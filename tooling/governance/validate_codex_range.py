@@ -103,6 +103,31 @@ def _remote_refs(repository: Path, expected_origin_url: str) -> dict[str, str]:
     return refs
 
 
+def _assert_non_empty_diff(repository: Path, base_sha: str, head_sha: str) -> None:
+    """Verify base_sha..head_sha produces a non-empty diff ignoring external drivers."""
+    git_bin = _codex_sys.resolve_system_git()
+    diff_result = subprocess.run(
+        [
+            git_bin,
+            "-C",
+            str(repository),
+            "diff",
+            "--quiet",
+            "--no-ext-diff",
+            "--no-textconv",
+            f"{base_sha}..{head_sha}",
+        ],
+        check=False,
+        env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if diff_result.returncode == 0:
+        raise ValueError("post range must contain a non-empty diff")
+    if diff_result.returncode != 1:
+        raise ValueError("post range diff could not be resolved")
+
+
 def validate_range(
     repository: Path,
     base_sha: str,
@@ -127,16 +152,7 @@ def validate_range(
     if merge_base != base_sha:
         raise ValueError("candidate is not based on protected origin/main")
 
-    git_bin = _codex_sys.resolve_system_git()
-    diff_result = subprocess.run(
-        [git_bin, "-C", str(repository), "diff", "--quiet", f"{base_sha}..{head_sha}"],
-        check=False,
-        env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"},
-    )
-    if diff_result.returncode == 0:
-        raise ValueError("post range must contain a non-empty diff")
-    if diff_result.returncode != 1:
-        raise ValueError("post range diff could not be resolved")
+    _assert_non_empty_diff(repository, base_sha, head_sha)
 
     candidate_refs = sorted(
         ref

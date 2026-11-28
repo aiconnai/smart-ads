@@ -153,7 +153,9 @@ def _build_post_manifest(
     aggregate_digest: str,
 ) -> tuple[dict[str, object], bytes]:
     """Build manifest entries and unified diff payload for post-commit mode."""
-    changed = _git(repository, "diff", "--name-only", "-z", f"{base_sha}..{head_sha}").split(b"\0")
+    changed = _git(
+        repository, "diff", "--name-only", "--no-renames", "-z", f"{base_sha}..{head_sha}"
+    ).split(b"\0")
     paths = sorted(set(changed) - {b""})
     entries: list[dict[str, object]] = []
     for raw_path in paths:
@@ -163,6 +165,7 @@ def _build_post_manifest(
             "--literal-pathspecs",
             "diff",
             "--binary",
+            "--no-renames",
             "--no-ext-diff",
             "--no-textconv",
             f"{base_sha}..{head_sha}",
@@ -184,6 +187,8 @@ def _build_post_manifest(
         "--no-textconv",
         f"{base_sha}..{head_sha}",
     )
+    if _codex_sys.sha256_bytes(payload) != aggregate_digest:
+        raise ValueError("aggregate digest mismatch")
     return {"diff_sha256": aggregate_digest, "paths": entries}, payload
 
 
@@ -208,11 +213,11 @@ def _read_tracked_pre_content(
     _read_regular_file_without_following(repository, raw_path)
     index_patch = _git(
         repository, "--literal-pathspecs", "diff", "--cached",
-        "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--", path,
+        "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "HEAD", "--", path,
     )
     worktree_patch = _git(
         repository, "--literal-pathspecs", "diff",
-        "--binary", "--no-ext-diff", "--no-textconv", "--", path,
+        "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "--", path,
     )
     content = (
         b"--- BEGIN INDEX PATCH ---\n" + index_patch + b"--- END INDEX PATCH ---\n"
@@ -264,10 +269,11 @@ def _build_pre_entry(
 def _build_pre_manifest(repository: Path) -> tuple[dict[str, object], bytes]:
     """Build manifest entries and rendered payload for pre-commit working-tree changes."""
     unstaged = _git(
-        repository, "diff", "--name-only", "--no-ext-diff", "--no-textconv", "-z", "HEAD"
+        repository, "diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", "HEAD"
     ).split(b"\0")
     staged = _git(
-        repository, "diff", "--cached", "--name-only", "--no-ext-diff", "--no-textconv", "-z", "HEAD"
+        repository,
+        "diff", "--cached", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", "HEAD",
     ).split(b"\0")
     untracked = _git(repository, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0")
     changed_tracked = set(unstaged + staged) - {b""}

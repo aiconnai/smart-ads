@@ -393,19 +393,11 @@ def test_pre_manifest_rejects_symlinks_without_reading_targets(tmp_path: Path) -
     (repo_sym / "external-link").symlink_to(sentinel)
     out_sym = tmp_path / "pre-sym.json"
     res_sym = run_isolated_script(
-        MANIFEST_BUILDER,
-        str(repo_sym),
-        "pre",
-        "0" * 40,
-        "0" * 40,
-        "0" * 64,
-        str(out_sym),
-        str(tmp_path / "pre-sym.diff"),
+        MANIFEST_BUILDER, str(repo_sym), "pre", "0" * 40, "0" * 40, "0" * 64,
+        str(out_sym), str(tmp_path / "pre-sym.diff"),
     )
-    assert res_sym.returncode == 2
-    assert "MANIFEST_BUILD_INVALID" in res_sym.stderr
-    assert not out_sym.exists()
-    assert "must-not-enter-manifest" not in res_sym.stdout + res_sym.stderr
+    assert res_sym.returncode == 2 and "MANIFEST_BUILD_INVALID" in res_sym.stderr
+    assert not out_sym.exists() and "must-not-enter-manifest" not in res_sym.stdout + res_sym.stderr
 
     repo_dir = initialize_repo(tmp_path / "repo-dir")
     (repo_dir / ".gitignore").write_text("dir\n", encoding="utf-8")
@@ -421,19 +413,11 @@ def test_pre_manifest_rejects_symlinks_without_reading_targets(tmp_path: Path) -
     tracked_dir.symlink_to(outside_dir, target_is_directory=True)
     out_dir = tmp_path / "pre-dir.json"
     res_dir = run_isolated_script(
-        MANIFEST_BUILDER,
-        str(repo_dir),
-        "pre",
-        "0" * 40,
-        "0" * 40,
-        "0" * 64,
-        str(out_dir),
-        str(tmp_path / "pre-dir.diff"),
+        MANIFEST_BUILDER, str(repo_dir), "pre", "0" * 40, "0" * 40, "0" * 64,
+        str(out_dir), str(tmp_path / "pre-dir.diff"),
     )
-    assert res_dir.returncode == 2
-    assert "MANIFEST_BUILD_INVALID" in res_dir.stderr
-    assert not out_dir.exists()
-    assert "must-not-hash-outside-parent" not in res_dir.stdout + res_dir.stderr
+    assert res_dir.returncode == 2 and "MANIFEST_BUILD_INVALID" in res_dir.stderr
+    assert not out_dir.exists() and "must-not-hash-outside-parent" not in res_dir.stdout + res_dir.stderr
 
 
 def test_pre_manifest_removed_content_mixed_ranges_and_payload_bound(
@@ -490,15 +474,72 @@ def test_python_isolated_ignores_sidecar_modules_in_script_dir_and_cwd(
     publish_branch(repo, base_sha, "main")
     publish_branch(repo, head_sha, "topic")
 
-    env = {"PYTHONPATH": str(sidecar_dir)}
     res = run_isolated_script(
-        RANGE_VALIDATOR,
-        str(repo),
-        base_sha,
-        head_sha,
-        str(remote),
-        cwd=sidecar_dir,
-        env=env,
+        RANGE_VALIDATOR, str(repo), base_sha, head_sha, str(remote),
+        cwd=sidecar_dir, env={"PYTHONPATH": str(sidecar_dir)},
     )
     assert res.returncode == 0, res.stderr
     assert res.stdout.strip() == "refs/heads/topic"
+
+
+def test_range_validator_ignores_external_diff_driver(tmp_path: Path) -> None:
+    repo = initialize_repo(tmp_path / "ext-diff-repo")
+    remote = initialize_remote(repo)
+    base_sha = commit_file(repo, "f.txt", "before\n", message="base")
+    publish_branch(repo, base_sha, "main")
+    head_sha = commit_file(repo, "f.txt", "after\n", message="head")
+    publish_branch(repo, head_sha, "topic")
+
+    sentinel = tmp_path / "ext-diff-ran"
+    driver = tmp_path / "ext-diff.sh"
+    driver.write_text(f"#!/bin/sh\ntouch '{sentinel}'\nexit 0\n", encoding="utf-8")
+    driver.chmod(0o755)
+    run_git(repo, "config", "diff.external", str(driver))
+
+    res = _run_range_cli(repo, base_sha, head_sha, remote)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip() == "refs/heads/topic" and not sentinel.exists()
+
+
+def test_post_manifest_rejects_mismatched_aggregate_digest(tmp_path: Path) -> None:
+    repo = initialize_repo(tmp_path / "mismatch-repo")
+    base_sha = commit_file(repo, "a.txt", "base\n", message="base")
+    head_sha = commit_file(repo, "a.txt", "head\n", message="head")
+    manifest_out, payload_out = tmp_path / "manifest.json", tmp_path / "payload.diff"
+
+    res = run_isolated_script(
+        MANIFEST_BUILDER, str(repo), "post", base_sha, head_sha, "0" * 64,
+        str(manifest_out), str(payload_out),
+    )
+    assert res.returncode == 2 and "MANIFEST_BUILD_INVALID" in res.stderr
+    assert not manifest_out.exists() and not payload_out.exists()
+
+
+def test_manifest_records_both_paths_on_git_rename_in_post_and_pre(tmp_path: Path) -> None:
+    repo = initialize_repo(tmp_path / "rename-repo")
+    base_sha = commit_file(repo, "old.txt", "same line 1\nsame line 2\nsame line 3\n", message="base")
+    run_git(repo, "mv", "old.txt", "new.txt")
+    run_git(repo, "commit", "-m", "rename", "-q")
+    head_sha = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    full_diff = subprocess.run(
+        [resolve_test_git(), "diff", "--binary", "--no-ext-diff", "--no-textconv", f"{base_sha}..{head_sha}"],
+        cwd=repo, check=True, capture_output=True,
+    ).stdout
+    post_m, post_p = tmp_path / "post-m.json", tmp_path / "post-p.diff"
+    post_res = run_isolated_script(
+        MANIFEST_BUILDER, str(repo), "post", base_sha, head_sha,
+        hashlib.sha256(full_diff).hexdigest(), str(post_m), str(post_p),
+    )
+    assert post_res.returncode == 0, post_res.stderr
+    post_paths = [entry["path"] for entry in json.loads(post_m.read_text(encoding="utf-8"))["paths"]]
+    assert post_paths == ["new.txt", "old.txt"]
+
+    run_git(repo, "mv", "new.txt", "newer.txt")
+    pre_m, pre_p = tmp_path / "pre-m.json", tmp_path / "pre-p.diff"
+    pre_res = run_isolated_script(
+        MANIFEST_BUILDER, str(repo), "pre", "0" * 40, "0" * 40, "0" * 64, str(pre_m), str(pre_p),
+    )
+    assert pre_res.returncode == 0, pre_res.stderr
+    pre_paths = [entry["path"] for entry in json.loads(pre_m.read_text(encoding="utf-8"))["paths"]]
+    assert pre_paths == ["new.txt", "newer.txt"]
