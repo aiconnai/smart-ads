@@ -5,3 +5,16 @@ __pycache__/
 .venv/
 dist/
 build/
+tooling/governance/reviews/
+meta_ad_details.json
+meta_leads_raw.csv
+meta_leads_raw.json
+meta_forms.json
+meta_lead_errors.json
+google_lead_context.csv
+google_click_context.csv
+google_lead_errors.json
+*leads_raw.csv
+*leads_raw.json
+*ad_details.json
+*lead_errors.json
