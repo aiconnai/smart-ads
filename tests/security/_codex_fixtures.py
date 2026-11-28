@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -8,6 +9,26 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GOVERNANCE_DIR = REPO_ROOT / "tooling" / "governance"
+CANONICAL_ORIGIN_URL = "https://github.com/aiconnai/smart-ads.git"
+POLICY_FILES: tuple[str, ...] = (
+    "docs/adr/ADR-0001-smart-ads-read-gateway.md",
+    "GLOSSARY.md",
+)
+CONTROL_PATHS: tuple[str, ...] = (
+    "tooling/governance/codex-gate.sh",
+    "tooling/governance/_codex_sys.py",
+    "tooling/governance/private_output.py",
+    "tooling/governance/build_codex_manifest.py",
+    "tooling/governance/write_codex_receipt.py",
+    "tooling/governance/build_trusted_policy.py",
+    "tooling/governance/validate_codex_range.py",
+    "tooling/governance/scan_codex_payload.py",
+    "tooling/governance/codex_scan/patterns.py",
+    "tooling/governance/codex_scan/syntax.py",
+    "tooling/governance/codex_scan/classifiers.py",
+    "tooling/governance/codex_scan/matcher.py",
+    "tooling/governance/codex-attestation.txt",
+)
 
 
 def resolve_test_git() -> str:
@@ -151,3 +172,62 @@ def run_isolated_script(
         text=True,
         timeout=timeout,
     )
+
+
+def copy_gate_controls(repository: Path) -> None:
+    """Copy all 13 gate control files from the working repository into repository."""
+    for relative_path in CONTROL_PATHS:
+        source = REPO_ROOT / relative_path
+        destination = repository / relative_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+
+
+def copy_policy_files(repository: Path) -> None:
+    """Copy clean synthetic protected-base policy files into repository."""
+    for relative_path in POLICY_FILES:
+        destination = repository / relative_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(f"protected {relative_path}\n", encoding="utf-8")
+
+
+def pin_test_gate_origin(repository: Path, remote: Path) -> None:
+    """Rewrite CANONICAL_ORIGIN_URL inside the temporary repository's codex-gate.sh."""
+    gate = repository / "tooling/governance/codex-gate.sh"
+    source = gate.read_text(encoding="utf-8")
+    updated = source.replace(
+        f'CANONICAL_ORIGIN_URL="{CANONICAL_ORIGIN_URL}"',
+        f'CANONICAL_ORIGIN_URL="{remote}"',
+    )
+    gate.write_text(updated, encoding="utf-8")
+
+
+def install_fake_codex(home_dir: Path, script_body: str) -> Path:
+    """Install an executable fake codex binary under <home_dir>/.local/bin/codex."""
+    fake_bin = home_dir / ".local" / "bin"
+    fake_bin.mkdir(parents=True, exist_ok=True)
+    fake_codex = fake_bin / "codex"
+    fake_codex.write_text(script_body, encoding="utf-8")
+    fake_codex.chmod(0o755)
+    return fake_codex
+
+
+def gate_env(
+    home_dir: Path,
+    review_dir: Path,
+    *,
+    date: str = "2099-01-01",
+    extra: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Build an isolated environment mapping for running codex-gate.sh in tests."""
+    env = os.environ.copy()
+    env.update(
+        {
+            "HOME": str(home_dir),
+            "CODEX_GATE_REVIEW_DIR": str(review_dir),
+            "CODEX_GATE_DATE": date,
+        }
+    )
+    if extra:
+        env.update(extra)
+    return env
