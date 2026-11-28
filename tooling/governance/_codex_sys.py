@@ -184,6 +184,29 @@ def load_sibling_module(
         os.close(file_fd)
 
 
+def _has_live_linux_pgid_member(pgid: int) -> bool | None:
+    """Inspect /proc/<pid>/stat on Linux to ignore zombie-only process groups."""
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return None
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return None
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat_text = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+            _, sep, rest = stat_text.rpartition(")")
+            fields = rest.split() if sep else []
+            if len(fields) >= 3 and int(fields[2]) == pgid and fields[0] != "Z":
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 def _process_group_exists(pgid: int) -> bool:
     """Return True if any process remains in process group pgid."""
     try:
@@ -192,7 +215,8 @@ def _process_group_exists(pgid: int) -> bool:
         return False
     except PermissionError:
         return True
-    return True
+    live = _has_live_linux_pgid_member(pgid)
+    return live if live is not None else True
 
 
 def _wait_for_process_group_exit(process: subprocess.Popen[bytes], timeout: float) -> bool:

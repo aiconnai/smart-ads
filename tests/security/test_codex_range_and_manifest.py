@@ -4,12 +4,12 @@ import hashlib
 import importlib
 import json
 import os
+import pwd
 import shutil
 import signal
 import stat
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,7 @@ from tests.security._codex_fixtures import (
     run_git,
     run_isolated_script,
     update_ref,
+    wait_for_pid_exit,
 )
 
 RANGE_VALIDATOR = GOVERNANCE_DIR / "validate_codex_range.py"
@@ -140,15 +141,8 @@ def test_codex_sys_bounded_process_group_kills_signal_ignoring_descendant(
             stdout_pipe=True,
         )
 
-    deadline = time.monotonic() + 3.0
     child_pid = int(child_pid_file.read_text(encoding="utf-8"))
-    while time.monotonic() < deadline:
-        try:
-            os.kill(child_pid, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.05)
-    else:
+    if not wait_for_pid_exit(child_pid, timeout=3.0):
         os.kill(child_pid, signal.SIGKILL)
         pytest.fail(f"descendant {child_pid} survived process-group cleanup")
 
@@ -297,16 +291,23 @@ def test_range_validator_kills_stalled_remote_process_group_on_timeout(
         validator._remote_refs(repository, expected_origin)
     assert observed["cmd"][1:4] == ["ls-remote", "--refs", expected_origin]
     child_pid = int(child_pid_file.read_text(encoding="utf-8"))
-    deadline = time.monotonic() + 2.0
-    while time.monotonic() < deadline:
-        try:
-            os.kill(child_pid, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.05)
-    else:
+    if not wait_for_pid_exit(child_pid, timeout=2.0):
         os.kill(child_pid, signal.SIGKILL)
         pytest.fail(f"remote descendant {child_pid} survived timeout")
+
+
+def test_range_validator_isolated_remote_env_falls_back_on_missing_uid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    validator = _load_gov_module("validate_codex_range")
+
+    def missing_uid(_uid: int) -> pwd.struct_passwd:
+        raise KeyError("uid not found")
+
+    monkeypatch.setattr(pwd, "getpwuid", missing_uid)
+    env = validator._isolated_remote_env()
+    assert env["HOME"] == "/"
+    assert env["XDG_CONFIG_HOME"] == "/.config"
 
 
 def test_trusted_policy_bundle_uses_base_blobs_and_rejects_invalid_paths(

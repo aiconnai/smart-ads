@@ -5,6 +5,7 @@ import importlib
 import json
 import os
 import shlex
+import signal
 import stat
 import subprocess
 import time
@@ -28,6 +29,7 @@ from tests.security._codex_fixtures import (
     resolve_test_python312_plus,
     run_git,
     run_isolated_script,
+    wait_for_pid_exit,
 )
 
 RECEIPT_WRITER = GOVERNANCE_DIR / "write_codex_receipt.py"
@@ -491,14 +493,11 @@ def test_external_sigterm_kills_entire_reviewer_process_group(tmp_path: Path) ->
     proc.communicate(timeout=15)
     assert proc.returncode == 143
     for pid in pids:
-        stop_by = time.monotonic() + 5
-        while time.monotonic() < stop_by:
+        if not wait_for_pid_exit(pid, timeout=5.0):
             try:
-                os.kill(pid, 0)
+                os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
-                break
-            time.sleep(0.05)
-        else:
+                pass
             pytest.fail(f"process {pid} survived gate SIGTERM")
 
 

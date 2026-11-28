@@ -4,6 +4,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -231,3 +232,30 @@ def gate_env(
     if extra:
         env.update(extra)
     return env
+
+
+def wait_for_pid_exit(pid: int, timeout: float = 3.0) -> bool:
+    """Poll until pid has exited or become a Linux /proc zombie, up to timeout seconds."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    proc_stat = Path(f"/proc/{pid}/stat")
+    while time.monotonic() < deadline:
+        try:
+            waited_pid, _ = os.waitpid(pid, os.WNOHANG)
+            if waited_pid == pid:
+                return True
+        except ChildProcessError:
+            pass
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        try:
+            if proc_stat.exists():
+                _, sep, rest = proc_stat.read_text(encoding="utf-8", errors="replace").rpartition(")")
+                fields = rest.split() if sep else []
+                if fields and fields[0] == "Z":
+                    return True
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.05)
+    return False

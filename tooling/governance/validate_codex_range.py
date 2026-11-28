@@ -59,7 +59,10 @@ def _git(repository: Path, *args: str) -> str:
 
 def _isolated_remote_env() -> dict[str, str]:
     """Build a minimal non-interactive environment for authoritative git ls-remote."""
-    account_home = pwd.getpwuid(os.getuid()).pw_dir
+    try:
+        account_home = pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        account_home = "/"
     false_bin = "/usr/bin/false" if Path("/usr/bin/false").exists() else "/bin/false"
     return {
         "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",

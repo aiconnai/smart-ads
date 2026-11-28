@@ -190,7 +190,24 @@ def group_exists() -> bool:
         return False
     except PermissionError:
         return True
-    return True
+    if not os.path.isdir("/proc"):
+        return True
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return True
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", encoding="utf-8", errors="replace") as fh:
+                _, sep, rest = fh.read().rpartition(")")
+            fields = rest.split() if sep else []
+            if len(fields) >= 3 and int(fields[2]) == process.pid and fields[0] != "Z":
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
 
 def wait_for_group_exit(timeout: float) -> bool:
     deadline = time.monotonic() + timeout
@@ -283,7 +300,24 @@ def group_exists() -> bool:
         return False
     except PermissionError:
         return True
-    return True
+    if not os.path.isdir("/proc"):
+        return True
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return True
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", encoding="utf-8", errors="replace") as fh:
+                _, sep, rest = fh.read().rpartition(")")
+            fields = rest.split() if sep else []
+            if len(fields) >= 3 and int(fields[2]) == process.pid and fields[0] != "Z":
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
 
 def wait_for_group_exit(wait_seconds: float) -> bool:
     deadline = time.monotonic() + wait_seconds
