@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -76,6 +78,9 @@ _PROHIBITED_ASSIGNMENT_PROBES = (
     b'+password' + _EQ + b'os.getenv("DB_PASSWORD") or "' + _LIT + b'"',
     b'+config["api_key"] ' + _EQ + b' "' + _LIT + b'"',
     b'+config["credentials"].google ' + _EQ + b' "' + _LIT + b'"',
+    b'+config["credentials"].google.v2 ' + _EQ + b' "' + _LIT + b'"',
+    b'+["api_key"].nested.token ' + _EQ + b' "' + _LIT + b'"',
+    b"+containers:\n+  - name: app\n+    env:\n+      - name: API_KEY\n+        value: " + b'"' + _VAL + b'"',
     b"+--api-key" + _EQ + _LIT,
     b"-client-secret " + _LIT,
     b"ENV API_KEY " + _LIT,
@@ -414,3 +419,87 @@ def test_fails_closed_on_resource_bounds_and_ambiguous_payloads(tmp_path: Path) 
     assert "PAYLOAD_SCAN_INVALID" in overlong_go.stderr
 
     assert _run_scanner(tmp_path, b"+const ordinaryValue = 1;\n" * 15_000).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "adversarial_payload",
+    [
+        b"a[b]" + b".a" * 40,
+        b"[a]" + b".b" * 40,
+        b"a" + b" " * 10_000,
+        b"a:" + b" " * 10_000,
+        b"a: " * 20_000,
+        b"a: " * 20_000 + b"\nx == 1",
+        b"a." * 200_000,
+    ],
+)
+def test_scanner_redos_inputs_complete_quickly(
+    tmp_path: Path, adversarial_payload: bytes
+) -> None:
+    from tooling.governance.scan_codex_payload import scan
+
+    payload_path = tmp_path / "redos.bin"
+    payload_path.write_bytes(adversarial_payload)
+    started = time.monotonic()
+    result = scan(None, payload_path)
+    elapsed = time.monotonic() - started
+    assert result is None
+    assert elapsed < 0.5, f"scan took {elapsed:.3f}s"
+
+
+def test_scanner_k8s_monotonically_indented_blocks_linear_time(tmp_path: Path) -> None:
+    from tooling.governance.codex_scan.matcher import _kubernetes_matches_from_lines
+    from tooling.governance.scan_codex_payload import scan
+
+    bounded_lines = tuple(f"{'  ' * (idx % 200)}- a: |-\n".encode() for idx in range(4_000))
+    path = tmp_path / "wrapped.yaml"
+    path.write_bytes(b"".join(bounded_lines))
+    started = time.monotonic()
+    result = scan(None, path)
+    elapsed = time.monotonic() - started
+    assert result is None
+    assert elapsed < 0.5, f"scan took {elapsed:.3f}s"
+
+    monotonic_lines = tuple(f"{' ' * idx}- a: |-".encode() for idx in range(4_000))
+    k8s_started = time.monotonic()
+    k8s_matches = _kubernetes_matches_from_lines(monotonic_lines)
+    k8s_elapsed = time.monotonic() - k8s_started
+    assert k8s_matches == ()
+    assert k8s_elapsed < 0.2, f"k8s scan took {k8s_elapsed:.3f}s"
+
+
+def test_scanner_rejects_symlinks_fifos_dirs_and_oversized_manifests(
+    tmp_path: Path,
+) -> None:
+    valid_payload = tmp_path / "valid.bin"
+    valid_payload.write_bytes(b"safe = 1\n")
+    valid_manifest = tmp_path / "valid.json"
+    valid_manifest.write_text('{"diff_sha256":"' + "a" * 64 + '","paths":[]}', encoding="utf-8")
+
+    sym_payload = tmp_path / "sym-payload.bin"
+    sym_payload.symlink_to(valid_payload)
+    sym_manifest = tmp_path / "sym-manifest.json"
+    sym_manifest.symlink_to(valid_manifest)
+
+    fifo_payload = tmp_path / "fifo-payload.bin"
+    os.mkfifo(fifo_payload)
+    fifo_manifest = tmp_path / "fifo-manifest.json"
+    os.mkfifo(fifo_manifest)
+
+    dir_target = tmp_path / "dir-target"
+    dir_target.mkdir()
+    big_manifest = tmp_path / "big-manifest.json"
+    big_manifest.write_bytes(b'{"diff_sha256":"' + b"a" * 64 + b'","paths":[]}' + b" " * 1_048_577)
+
+    for m_arg, p_arg in (
+        ("--content-only", str(sym_payload)),
+        ("--content-only", str(fifo_payload)),
+        ("--content-only", str(dir_target)),
+        (str(sym_manifest), str(valid_payload)),
+        (str(fifo_manifest), str(valid_payload)),
+        (str(dir_target), str(valid_payload)),
+        (str(big_manifest), str(valid_payload)),
+    ):
+        res = run_isolated_script(SCANNER_SCRIPT, m_arg, p_arg)
+        assert res.returncode == 2
+        assert "PAYLOAD_SCAN_INVALID" in res.stderr

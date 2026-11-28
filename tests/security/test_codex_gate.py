@@ -1,11 +1,8 @@
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 from pathlib import Path
-
-import pytest
 
 from tests.security._codex_fixtures import (
     CANONICAL_ORIGIN_URL,
@@ -30,7 +27,6 @@ GATE = GOVERNANCE_DIR / "codex-gate.sh"
 ATTESTATION = GOVERNANCE_DIR / "codex-attestation.txt"
 RECEIPT_WRITER = GOVERNANCE_DIR / "write_codex_receipt.py"
 MANIFEST_BUILDER = GOVERNANCE_DIR / "build_codex_manifest.py"
-PAYLOAD_SCANNER = GOVERNANCE_DIR / "scan_codex_payload.py"
 
 
 def _run_gate(

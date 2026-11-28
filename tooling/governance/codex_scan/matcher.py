@@ -53,11 +53,40 @@ _patterns, _syntax, _classifiers = _load_sibling("patterns"), _load_sibling("syn
 AssignmentMatch, _CLOSERS = _syntax.AssignmentMatch, {b"(": b")", b"[": b"]", b"{": b"}"}
 
 
-def load_manifest(manifest_path: Path) -> dict[str, Any]:
-    """Load and validate the JSON review manifest."""
+def _read_regular_bytes_nofollow(path: Path, max_bytes: int, label: str) -> bytes:
+    """Read up to max_bytes from a regular non-symlink file via O_NOFOLLOW | O_NONBLOCK."""
     try:
-        value = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        file_fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise ValueError(f"invalid {label}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+            raise ValueError(f"invalid {label}")
+        chunks: list[bytes] = []
+        remaining = max_bytes
+        while remaining > 0:
+            chunk = os.read(file_fd, min(65_536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+    except OSError as exc:
+        raise ValueError(f"invalid {label}") from exc
+    finally:
+        os.close(file_fd)
+
+
+def load_manifest(manifest_path: Path) -> dict[str, Any]:
+    """Load and validate a bounded JSON review manifest without following symlinks."""
+    raw = _read_regular_bytes_nofollow(
+        manifest_path, _patterns.MAX_PAYLOAD_BYTES + 1, "manifest"
+    )
+    if len(raw) > _patterns.MAX_PAYLOAD_BYTES:
+        raise ValueError("invalid manifest")
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError("invalid manifest") from exc
     if not isinstance(value, dict) or not isinstance(value.get("paths"), list):
         raise ValueError("invalid manifest")
@@ -105,9 +134,16 @@ def _resolve_composite_statement(statement: bytes, mapping: Sequence[int]) -> li
 
 def _composite_assignment_matches(payload: bytes) -> tuple[AssignmentMatch, ...]:
     """Collect deduplicated composite assignment matches across added and deleted lines."""
+    if b"=" not in payload:
+        return ()
     raw = _syntax.logical_statements(payload) + _syntax.logical_statements(payload, strip_deletions=True)
     return tuple(dict.fromkeys(
-        m for stmt, mp in raw for s, sm in _syntax.logical_statement_segments(stmt, mp) for m in _resolve_composite_statement(s, sm)
+        m
+        for stmt, mp in raw
+        if b"=" in stmt
+        for s, sm in _syntax.logical_statement_segments(stmt, mp)
+        if b"=" in s
+        for m in _resolve_composite_statement(s, sm)
     ))
 
 
@@ -138,18 +174,6 @@ def _collect_flow_matches(text: bytes) -> list[AssignmentMatch]:
     return found
 
 
-def _consume_yaml_list_block(lines: tuple[bytes, ...], index: int, base_indent: int, first: bytes) -> list[bytes]:
-    """Collect indented lines belonging to one YAML list item block."""
-    block = [first]
-    for candidate in lines[index + 1 :]:
-        stripped = candidate.strip()
-        if stripped and not stripped.startswith((b"#", b"//")):
-            if len(candidate) - len(candidate.lstrip(b" \t")) <= base_indent:
-                break
-        block.append(candidate)
-    return block
-
-
 def _collect_indented_scalar_lines(
     lines: Sequence[bytes], base_indent: int, *, skip_comments: bool, strip_diff_markers: bool
 ) -> bytes:
@@ -166,44 +190,73 @@ def _collect_indented_scalar_lines(
     return b" ".join(scalar_lines)
 
 
-def _parse_yaml_block_mapping(block: list[bytes]) -> dict[bytes, bytes]:
-    """Parse key: value fields inside a single YAML list item block."""
-    mapping: dict[bytes, bytes] = {}
-    for block_index, candidate in enumerate(block):
-        if not candidate.strip() or candidate.lstrip().startswith((b"#", b"//")):
-            continue
-        content = candidate.strip() if block_index == 0 else candidate.lstrip()
-        field = re.match(rb"[\"']?([A-Za-z_][A-Za-z0-9_.-]*)[\"']?[ \t]*:[ \t]*(.*)$", content, re.IGNORECASE)
-        if field is None:
-            continue
-        field_name = _syntax.decode_structured_scalar(field.group(1)).lower()
-        field_value = field.group(2).strip()
-        if field_value in _patterns.FOLDED_SCALAR_MARKERS:
-            field_value = _collect_indented_scalar_lines(
-                block[block_index + 1 :], len(candidate) - len(candidate.lstrip(b" \t")), skip_comments=True, strip_diff_markers=False
-            )
-        mapping[field_name] = field_value
-    return mapping
+def _flush_k8s_frame(frame: list[Any], matches: list[AssignmentMatch]) -> None:
+    """Finalize any open folded scalar in frame and append extracted K8s matches."""
+    if frame[2] is not None:
+        frame[1][frame[2]] = b" ".join(frame[4])
+        frame[2] = None
+    mapping = frame[1]
+    matches.extend(_structured_mapping_matches(mapping))
+    entry = _kubernetes_entry_match(mapping)
+    if entry is not None:
+        matches.append(entry)
+
+
+def _apply_yaml_mapping_line(frame: list[Any], content: bytes, indent: int) -> None:
+    """Parse one key: value line into an active YAML list item mapping frame."""
+    field = re.match(
+        rb"[\"']?([A-Za-z_][A-Za-z0-9_.-]*)[\"']?[ \t]*:[ \t]*(.*)$",
+        content,
+        re.IGNORECASE,
+    )
+    if field is None:
+        return
+    field_name = _syntax.decode_structured_scalar(field.group(1)).lower()
+    field_value = field.group(2).strip()
+    if field_value in _patterns.FOLDED_SCALAR_MARKERS:
+        frame[2], frame[3], frame[4] = field_name, indent, []
+        return
+    frame[1][field_name] = field_value
 
 
 def _kubernetes_matches_from_lines(lines: tuple[bytes, ...]) -> tuple[AssignmentMatch, ...]:
-    """Extract flow and YAML block matches across normalized lines."""
-    matches = _collect_flow_matches(b"\n".join(lines))
-    for index, line in enumerate(lines):
+    """Extract flow and YAML block matches in a single linear pass over normalized lines."""
+    joined = b"\n".join(lines)
+    matches = _collect_flow_matches(joined) if b"{" in joined else []
+    stack: list[list[Any]] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith((b"#", b"//")):
+            continue
+        indent = len(line) - len(line.lstrip(b" \t"))
+        if stack and stack[-1][2] is not None:
+            if indent > stack[-1][3]:
+                stack[-1][4].append(stripped)
+                continue
+            stack[-1][1][stack[-1][2]] = b" ".join(stack[-1][4])
+            stack[-1][2] = None
         list_item = re.match(rb"^([ \t]*)-[ \t]*(.*)$", line)
-        if list_item is None:
-            matches.extend(_collect_flow_matches(line.strip()))
+        if list_item is not None:
+            dash_indent = len(list_item.group(1))
+            while stack and stack[-1][0] >= dash_indent:
+                _flush_k8s_frame(stack.pop(), matches)
+            first = list_item.group(2).strip()
+            flow_matches = _collect_flow_matches(first) if b"{" in first else []
+            if flow_matches:
+                matches.extend(flow_matches)
+                continue
+            stack.append([dash_indent, {}, None, 0, []])
+            if first:
+                _apply_yaml_mapping_line(stack[-1], first, dash_indent)
             continue
-        block = _consume_yaml_list_block(lines, index, len(list_item.group(1)), list_item.group(2))
-        flow_matches = _collect_flow_matches(block[0].strip())
-        if flow_matches:
-            matches.extend(flow_matches)
-            continue
-        mapping = _parse_yaml_block_mapping(block)
-        matches.extend(_structured_mapping_matches(mapping))
-        entry = _kubernetes_entry_match(mapping)
-        if entry is not None:
-            matches.append(entry)
+        while stack and stack[-1][0] >= indent:
+            _flush_k8s_frame(stack.pop(), matches)
+        if b"{" in stripped:
+            matches.extend(_collect_flow_matches(stripped))
+        if stack:
+            _apply_yaml_mapping_line(stack[-1], line.lstrip(), indent)
+    while stack:
+        _flush_k8s_frame(stack.pop(), matches)
     return tuple(dict.fromkeys(matches))
 
 
@@ -284,22 +337,53 @@ def _flag_argument_matches(payload: bytes) -> tuple[AssignmentMatch, ...]:
     return tuple(matches)
 
 
+def _equal_assignment_matches(
+    payload: bytes, shadowed: set[tuple[bytes, int]]
+) -> list[AssignmentMatch]:
+    """Scan payload for operator-based and lookahead assignment starts using fast prechecks."""
+    if b"=" not in payload:
+        return []
+    has_bracket = b"[" in payload
+    has_dot = b"." in payload
+    patterns: list[re.Pattern[bytes]] = [
+        _patterns.EQUAL_ASSIGNMENT_START,
+        _patterns.GO_DECLARATION_START,
+    ]
+    if has_bracket:
+        patterns.extend((
+            _patterns.BRACKET_ASSIGNMENT_START,
+            _patterns.CONTAINER_ASSIGNMENT_START,
+            _patterns.BRACKET_COMPONENT_ASSIGNMENT_START,
+        ))
+    if has_dot:
+        patterns.append(_patterns.DOT_COMPONENT_ASSIGNMENT_START)
+    matches = [
+        AssignmentMatch(m.group(1), m.end())
+        for pattern in patterns
+        for m in pattern.finditer(payload)
+        if (m.group(1).lower(), m.end()) not in shadowed
+    ]
+    if has_bracket:
+        matches.extend(
+            AssignmentMatch(m.group(1), m.end(2))
+            for pattern in _patterns.LOOKAHEAD_ASSIGNMENT_START_PATTERNS
+            for m in pattern.finditer(payload)
+            if (m.group(1).lower(), m.end(2)) not in shadowed
+        )
+    return matches
+
+
 def assignment_matches(payload: bytes) -> list[AssignmentMatch]:
     """Collect all simple, composite, K8s/YAML, and CLI-flag assignment matches."""
     composite = _composite_assignment_matches(payload)
     shadowed = {(m.field.lower(), m.value_start) for m in composite if m.value_override is not None}
     matches = [
         AssignmentMatch(m.group(1), m.end())
-        for pattern in _patterns.ASSIGNMENT_START_PATTERNS
+        for pattern in _patterns.NON_EQUAL_ASSIGNMENT_START_PATTERNS
         for m in pattern.finditer(payload)
         if (m.group(1).lower(), m.end()) not in shadowed
     ]
-    matches.extend(
-        AssignmentMatch(m.group(1), m.end(2))
-        for pattern in _patterns.LOOKAHEAD_ASSIGNMENT_START_PATTERNS
-        for m in pattern.finditer(payload)
-        if (m.group(1).lower(), m.end(2)) not in shadowed
-    )
+    matches.extend(_equal_assignment_matches(payload, shadowed))
     matches.extend((*composite, *_kubernetes_assignment_matches(payload), *_flag_argument_matches(payload)))
     return matches
 
@@ -488,9 +572,10 @@ def _scan_pii_and_materials(payload: bytes) -> str | None:
         material_payload = material_payload.replace(example, b"SAFE_EXAMPLE_VALUE")
     if any(p.search(material_payload) for p in _patterns.PROHIBITED_MATERIAL_PATTERNS):
         return "SECRET_MATERIAL"
-    for match in _patterns.EMAIL.finditer(payload):
-        if not match.group(0).lower().rsplit(b"@", 1)[1].endswith(_patterns.SAFE_EMAIL_SUFFIXES):
-            return "CUSTOMER_EMAIL"
+    if b"@" in payload:
+        for match in _patterns.EMAIL.finditer(payload):
+            if not match.group(0).lower().rsplit(b"@", 1)[1].endswith(_patterns.SAFE_EMAIL_SUFFIXES):
+                return "CUSTOMER_EMAIL"
     if any(_classifiers.valid_cpf(m) for m in _patterns.CPF.finditer(payload)):
         return "CUSTOMER_CPF"
     if any(_classifiers.valid_cnpj(m) for m in _patterns.CNPJ.finditer(payload)):
@@ -506,11 +591,30 @@ def _scan_assignments_and_identifiers(payload: bytes) -> str | None:
     """Run semantic assignment extraction and fallback identifier regexes."""
     view = _syntax.semantic_assignment_view(payload)
     matches = assignment_matches(view)
-    if any(sensitive_assignment_contains_prohibited_value(view, m) for m in matches):
+    field_flags: dict[bytes, tuple[bool, bool, bool, bool]] = {}
+    for m in matches:
+        if m.field not in field_flags:
+            field_flags[m.field] = (
+                _classifiers.is_safe_reference_container_field(m.field),
+                _classifiers.is_sensitive_assignment_field(m.field),
+                _classifiers.is_provider_identifier_field(m.field),
+                _classifiers.is_raw_sensitive_field(m.field),
+            )
+    if any(
+        (field_flags[m.field][0] or field_flags[m.field][1])
+        and sensitive_assignment_contains_prohibited_value(view, m)
+        for m in matches
+    ):
         return "ASSIGNED_SECRET"
-    if any(assignment_contains_provider_identifier(view, m) for m in matches):
+    if any(
+        field_flags[m.field][2] and assignment_contains_provider_identifier(view, m)
+        for m in matches
+    ):
         return "PROVIDER_IDENTIFIER"
-    if any(assignment_contains_raw_sensitive_data(view, m) for m in matches):
+    if any(
+        field_flags[m.field][3] and assignment_contains_raw_sensitive_data(view, m)
+        for m in matches
+    ):
         return "RAW_SENSITIVE_DATA"
     if any(p.search(payload) for p in _patterns.PROVIDER_IDENTIFIER_PATTERNS):
         return "PROVIDER_IDENTIFIER"
@@ -527,11 +631,9 @@ def scan_payload(manifest_path: Path | None, payload_path: Path) -> str | None:
         manifest_reason = _scan_manifest_paths(manifest_path)
         if manifest_reason is not None:
             return manifest_reason
-    try:
-        with payload_path.open("rb") as handle:
-            payload = handle.read(_patterns.MAX_PAYLOAD_BYTES + 1)
-    except OSError as exc:
-        raise ValueError("unreadable payload") from exc
+    payload = _read_regular_bytes_nofollow(
+        payload_path, _patterns.MAX_PAYLOAD_BYTES + 1, "payload"
+    )
     if len(payload) > _patterns.MAX_PAYLOAD_BYTES:
         return "AMBIGUOUS_OVERSIZE_PAYLOAD"
     if _patterns.BINARY_PATCH_MARKER in payload or _patterns.BASE64_ENCODING_MARKER in payload:

@@ -62,3 +62,22 @@ def test_private_output_module_enforces_atomic_no_follow_and_zero_asserts() -> N
     assert "0o700" in source
     assert "src" not in imports
     assert "smart_ads" not in imports
+
+
+def test_codex_receipt_writer_uses_private_atomic_writer() -> None:
+    rel_path = "tooling/governance/write_codex_receipt.py"
+    source = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=rel_path)
+    calls = _call_names(tree)
+    imports = _imported_roots(tree)
+    assert "write_private_text" in calls
+    assert "write_text" not in calls
+    assert "write_bytes" not in calls
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id == "open":
+                raise AssertionError("builtin open() is forbidden in write_codex_receipt.py")
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "open":
+                assert isinstance(node.func.value, ast.Name) and node.func.value.id == "os"
+    assert "src" not in imports
+    assert "smart_ads" not in imports

@@ -48,11 +48,9 @@ REMOTE_KILL_GRACE_SECONDS = 5.0
 def _git(repository: Path, *args: str) -> str:
     """Run git in repository with replacement objects disabled."""
     git_bin = _codex_sys.resolve_system_git()
-    environment = os.environ.copy()
-    environment["GIT_NO_REPLACE_OBJECTS"] = "1"
     return subprocess.check_output(
         [git_bin, "-C", str(repository), *args],
-        env=environment,
+        env=_codex_sys.clean_git_env(),
         text=True,
     ).strip()
 
@@ -93,10 +91,10 @@ def _remote_refs(repository: Path, expected_origin_url: str) -> dict[str, str]:
         )
     except TimeoutError as error:
         if "survived" in str(error):
-            raise ValueError("authoritative origin process group survived timeout") from error
-        raise ValueError("authoritative origin readback timed out") from error
+            raise RuntimeError("authoritative origin process group survived timeout") from error
+        raise RuntimeError("authoritative origin readback timed out") from error
     if returncode != 0:
-        raise ValueError("authoritative origin readback failed")
+        raise RuntimeError("authoritative origin readback failed")
     refs: dict[str, str] = {}
     for line in raw_output.decode("utf-8", "replace").splitlines():
         fields = line.split("\t", 1)
@@ -121,7 +119,7 @@ def _assert_non_empty_diff(repository: Path, base_sha: str, head_sha: str) -> No
             f"{base_sha}..{head_sha}",
         ],
         check=False,
-        env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"},
+        env=_codex_sys.clean_git_env(),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -174,6 +172,9 @@ def main() -> int:
         return 2
     try:
         candidate_ref = validate_range(Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4])
+    except RuntimeError as error:
+        print(str(error), file=sys.stderr)
+        return 3
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 2

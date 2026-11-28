@@ -80,11 +80,9 @@ def _git(
 ) -> bytes:
     """Run bounded git command in repository with replacement objects disabled."""
     git_bin = _codex_sys.resolve_system_git()
-    environment = os.environ.copy()
-    environment["GIT_NO_REPLACE_OBJECTS"] = "1"
     process = subprocess.Popen(
         [git_bin, "-C", str(repository), *args],
-        env=environment,
+        env=_codex_sys.clean_git_env(),
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
@@ -313,6 +311,23 @@ def build_manifest(
     return manifest, payload
 
 
+def _write_bytes_nofollow(target: Path, content: bytes) -> None:
+    """Write content to target without following symlinks and with 0o600 permissions."""
+    file_fd = os.open(
+        target,
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK,
+        0o600,
+    )
+    try:
+        if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+            raise ValueError("output path must be a regular file")
+        os.fchmod(file_fd, 0o600)
+        with os.fdopen(file_fd, "wb", closefd=False) as handle:
+            handle.write(content)
+    finally:
+        os.close(file_fd)
+
+
 def main() -> int:
     """CLI entrypoint for building the Codex review manifest and bounded payload."""
     if len(sys.argv) != 8:
@@ -327,14 +342,14 @@ def main() -> int:
         manifest, payload = build_manifest(
             Path(repository), mode, base_sha, head_sha, aggregate_digest
         )
+        _write_bytes_nofollow(
+            Path(output),
+            (json.dumps(manifest, ensure_ascii=True, indent=2) + "\n").encode("utf-8"),
+        )
+        _write_bytes_nofollow(Path(payload_output), payload)
     except (OSError, subprocess.CalledProcessError, ValueError):
         print("MANIFEST_BUILD_INVALID", file=sys.stderr)
         return 2
-    Path(output).write_text(
-        json.dumps(manifest, ensure_ascii=True, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    Path(payload_output).write_bytes(payload)
     return 0
 
 

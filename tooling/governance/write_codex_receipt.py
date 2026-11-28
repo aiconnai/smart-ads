@@ -289,6 +289,8 @@ def validate_verdict(
     diff_digest: str,
 ) -> None:
     """Validate structured reviewer verdict JSON against manifest and closed invariants."""
+    if mode not in {"pre", "post"}:
+        raise ValueError("invalid review mode")
     if set(data) != EXPECTED_KEYS:
         raise ValueError("invalid structured verdict keys")
     if data["verdict"] not in {"PASS", "FAIL"}:
@@ -415,6 +417,8 @@ def write_receipt(
     delivered_input_digest: str,
 ) -> None:
     """Validate structured reviewer output and write a 0600 private Markdown receipt."""
+    if mode not in {"pre", "post"}:
+        raise ValueError("invalid review mode")
     data = _load_object(source, "verdict")
     manifest = _load_object(manifest_path, "manifest")
     validate_verdict(data, manifest, mode, diff_digest)
@@ -422,20 +426,10 @@ def write_receipt(
     manifest_paths = _manifest_map(manifest["paths"])
     expected_paths = {path: value[0] for path, value in manifest_paths.items()}
     rendered = _render_receipt_text(
-        data,
-        expected_paths,
-        reviewed_paths,
-        mode=mode,
-        task_id=task_id,
-        cli_version=cli_version,
-        model=model,
-        base_sha=base_sha,
-        head_sha=head_sha,
-        base_tree=base_tree,
-        head_tree=head_tree,
-        diff_digest=diff_digest,
-        gate_source=gate_source,
-        policy_digest=policy_digest,
+        data, expected_paths, reviewed_paths,
+        mode=mode, task_id=task_id, cli_version=cli_version, model=model,
+        base_sha=base_sha, head_sha=head_sha, base_tree=base_tree, head_tree=head_tree,
+        diff_digest=diff_digest, gate_source=gate_source, policy_digest=policy_digest,
         delivered_input_digest=delivered_input_digest,
     )
 

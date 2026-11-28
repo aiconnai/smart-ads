@@ -28,7 +28,7 @@ PROHIBITED_MATERIAL_PATTERNS = (
     ),
 )
 EMAIL = re.compile(
-    rb"\b[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}\b"
+    rb"(?<![A-Za-z0-9.!#$%&'*+/=?^_`{|}~-])[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,254}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}\b"
 )
 CPF = re.compile(
     rb"(?<![0-9])([0-9]{3})[.-]?([0-9]{3})[.-]?([0-9]{3})-?([0-9]{2})(?![0-9])"
@@ -52,6 +52,7 @@ PHONE_FIELD = re.compile(
     re.IGNORECASE,
 )
 ASSIGNMENT_FIELD = rb"[A-Za-z_][A-Za-z0-9_.-]*"
+DOT_SEGMENT = rb"[A-Za-z_][A-Za-z0-9_-]*"
 CAMEL_COMPONENT = re.compile(
     r"[A-Z]+(?=[A-Z][a-z]|[0-9]|\Z)|[A-Z]?[a-z]+|[A-Z]+|[0-9]+"
 )
@@ -234,33 +235,38 @@ COLLAPSED_DATA_SUFFIXES = (
     "payloads",
 )
 ASSIGNMENT_OPERATOR = rb"(?:\?\?=|\|\|=|&&=|\*\*=|<<=|>>=|[+\-*/%&|^]=|:=|=(?!=|>))"
+_TYPE_TOKEN = rb"[^=\r\n; \t]++"
+_TYPE_SEGMENT = _TYPE_TOKEN + rb"(?:[ \t]++" + _TYPE_TOKEN + rb"){0,15}"
 EQUAL_ASSIGNMENT_START = re.compile(
     rb"(?<![A-Za-z0-9_.-])[\"']?("
     + ASSIGNMENT_FIELD
-    + rb")[\"']?(?:[?!](?!=)[ \t]*)?(?::[ \t]*[^=\r\n;]+?)?"
-    + rb"[ \t]*"
+    + rb")[\"']?(?:[?!](?!=)[ \t]*+)?(?::[ \t]*+"
+    + _TYPE_SEGMENT
+    + rb")?[ \t]*+"
     + ASSIGNMENT_OPERATOR
     + rb"[ \t]*",
     re.IGNORECASE,
 )
 GO_DECLARATION_START = re.compile(
-    rb"(?m)^[+-]?[ \t]*(?:(?:var|const)[ \t]+)?("
+    rb"(?m)^[+-]?[ \t]*+(?:(?:var|const)[ \t]++)?("
     + ASSIGNMENT_FIELD
-    + rb")[ \t]+[^=\r\n;]+?[ \t]*"
+    + rb")[ \t]++"
+    + _TYPE_SEGMENT
+    + rb"[ \t]*+"
     + ASSIGNMENT_OPERATOR
     + rb"[ \t]*",
     re.IGNORECASE,
 )
 COLON_ASSIGNMENT_START = re.compile(
-    rb"(?m)(?:^[+-]?[ \t]*(?:-[ \t]+)?(?:[({\[]?[ \t]*)?|[(,{][ \t]*)[\"']?("
+    rb"(?m)(?:^[+-]?[ \t]*+(?:-[ \t]++)?(?:[({\[]?[ \t]*+)?|[(,{][ \t]*+)[\"']?("
     + ASSIGNMENT_FIELD
-    + rb")[\"']?[ \t]*:[ \t]*",
+    + rb")[\"']?[ \t]*+:[ \t]*",
     re.IGNORECASE,
 )
 BRACKET_ASSIGNMENT_START = re.compile(
-    rb"\[[ \t]*[\"']?("
+    rb"\[[ \t]*+[\"']?("
     + ASSIGNMENT_FIELD
-    + rb")[\"']?[ \t]*\][ \t]*"
+    + rb")[\"']?[ \t]*+\][ \t]*+"
     + ASSIGNMENT_OPERATOR
     + rb"[ \t]*",
     re.IGNORECASE,
@@ -268,36 +274,36 @@ BRACKET_ASSIGNMENT_START = re.compile(
 CONTAINER_ASSIGNMENT_START = re.compile(
     rb"(?<![A-Za-z0-9_.-])("
     + ASSIGNMENT_FIELD
-    + rb")(?:[ \t]*\[[^\]\r\n]{1,128}\])+"
-    rb"(?:[ \t]*\.[ \t]*"
-    + ASSIGNMENT_FIELD
-    + rb")*[ \t]*"
+    + rb")(?:[ \t]*+\[[^\]\r\n]{1,128}\])++"
+    rb"(?:[ \t]*+\.[ \t]*+"
+    + DOT_SEGMENT
+    + rb")*+[ \t]*+"
     + ASSIGNMENT_OPERATOR
     + rb"[ \t]*",
     re.IGNORECASE,
 )
 BRACKET_COMPONENT_ASSIGNMENT_START = re.compile(
-    rb"\[[ \t]*[\"']?("
+    rb"\[[ \t]*+[\"']?("
     + ASSIGNMENT_FIELD
-    + rb")[\"']?[ \t]*\]"
-    rb"(?:[ \t]*\.[ \t]*"
-    + ASSIGNMENT_FIELD
-    + rb")+[ \t]*"
+    + rb")[\"']?[ \t]*+\]"
+    rb"(?:[ \t]*+\.[ \t]*+"
+    + DOT_SEGMENT
+    + rb")++[ \t]*+"
     + ASSIGNMENT_OPERATOR
     + rb"[ \t]*",
     re.IGNORECASE,
 )
 DOT_COMPONENT_ASSIGNMENT_START = re.compile(
-    rb"\.[ \t]*(" + ASSIGNMENT_FIELD + rb")[ \t]*" + ASSIGNMENT_OPERATOR + rb"[ \t]*",
+    rb"\.[ \t]*+(" + ASSIGNMENT_FIELD + rb")[ \t]*+" + ASSIGNMENT_OPERATOR + rb"[ \t]*",
     re.IGNORECASE,
 )
 BRACKET_CHAIN_COMPONENT_ASSIGNMENT_START = re.compile(
-    rb"(?=\[[ \t]*[\"']?("
+    rb"(?=\[[ \t]*+[\"']?("
     + ASSIGNMENT_FIELD
-    + rb")[\"']?[ \t]*\]"
-    rb"(?:(?:[ \t]*\[[^\]\r\n]{1,128}\])|(?:[ \t]*\.[ \t]*"
-    + ASSIGNMENT_FIELD
-    + rb"))*[ \t]*("
+    + rb")[\"']?[ \t]*+\]"
+    rb"(?:(?:[ \t]*+\[[^\]\r\n]{1,128}\])|(?:[ \t]*+\.[ \t]*+"
+    + DOT_SEGMENT
+    + rb"))*+[ \t]*+("
     + ASSIGNMENT_OPERATOR
     + rb")[ \t]*)",
     re.IGNORECASE,
@@ -318,17 +324,22 @@ ENV_JSON_DECLARATION_START = re.compile(
     + ASSIGNMENT_FIELD
     + rb")[\"'][ \t]*,[ \t]*[\"']",
 )
-ASSIGNMENT_START_PATTERNS = (
+EQUAL_OPERATOR_ASSIGNMENT_START_PATTERNS = (
     EQUAL_ASSIGNMENT_START,
     GO_DECLARATION_START,
-    COLON_ASSIGNMENT_START,
     BRACKET_ASSIGNMENT_START,
     CONTAINER_ASSIGNMENT_START,
     BRACKET_COMPONENT_ASSIGNMENT_START,
     DOT_COMPONENT_ASSIGNMENT_START,
+)
+NON_EQUAL_ASSIGNMENT_START_PATTERNS = (
+    COLON_ASSIGNMENT_START,
     FLAG_ASSIGNMENT_START,
     ENV_DECLARATION_START,
     ENV_JSON_DECLARATION_START,
+)
+ASSIGNMENT_START_PATTERNS = (
+    EQUAL_OPERATOR_ASSIGNMENT_START_PATTERNS + NON_EQUAL_ASSIGNMENT_START_PATTERNS
 )
 LOOKAHEAD_ASSIGNMENT_START_PATTERNS = (BRACKET_CHAIN_COMPONENT_ASSIGNMENT_START,)
 ENV_REFERENCE = re.compile(

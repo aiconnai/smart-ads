@@ -57,7 +57,11 @@ def _open_or_create_subdir(parent_fd: int, part: str, *, create: bool) -> tuple[
         raise UnsafeOutputPathError(f"Unable to create private directory: {part}") from exc
     child_fd = _open_directory_component(part, dir_fd=parent_fd)
     if created:
-        os.fchmod(child_fd, _PRIVATE_DIR_MODE)
+        try:
+            os.fchmod(child_fd, _PRIVATE_DIR_MODE)
+        except BaseException:
+            os.close(child_fd)
+            raise
     return child_fd, created
 
 
@@ -126,31 +130,39 @@ def _write_temp_and_replace(
     """Create a 0o600 temp file in dir_fd, render UTF-8 content, and replace atomically."""
     tmp_name = f".{filename}.tmp.{os.getpid()}.{os.urandom(8).hex()}"
     file_fd = os.open(tmp_name, _FILE_OPEN_FLAGS, _PRIVATE_FILE_MODE, dir_fd=dir_fd)
+    fd_owned = True
     handle: TextIO | None = None
+    replaced = False
     try:
         os.fchmod(file_fd, _PRIVATE_FILE_MODE)
         handle = os.fdopen(file_fd, "w", encoding="utf-8", newline="")
+        fd_owned = False
         render_fn(handle)
         handle.flush()
         os.fsync(handle.fileno())
-        handle.close()
+        closing_handle = handle
         handle = None
+        closing_handle.close()
         _reject_unsafe_target(dir_fd, filename)
         os.replace(tmp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-    except BaseException:
+        replaced = True
+    finally:
         if handle is not None:
-            handle.close()
-        else:
+            try:
+                handle.close()
+            except OSError:
+                pass
+        elif fd_owned:
             try:
                 os.close(file_fd)
             except OSError as exc:
                 if exc.errno != errno.EBADF:
-                    raise
-        try:
-            os.unlink(tmp_name, dir_fd=dir_fd)
-        except FileNotFoundError:
-            pass
-        raise
+                    pass
+        if not replaced:
+            try:
+                os.unlink(tmp_name, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
 
 
 def write_private_text(

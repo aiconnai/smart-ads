@@ -83,6 +83,15 @@ def _probe_trusted_binary(
     return None
 
 
+def clean_git_env() -> dict[str, str]:
+    """Return os.environ stripped of inherited GIT_* overrides with GIT_NO_REPLACE_OBJECTS=1."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("GIT_")
+    } | {"GIT_NO_REPLACE_OBJECTS": "1"}
+
+
 def resolve_system_git() -> str:
     """Return a verified regular executable git path under TRUSTED_SYSTEM_PREFIXES."""
     resolved = _probe_trusted_binary(("git",))
@@ -270,15 +279,21 @@ def run_bounded_process_group(
         start_new_session=True,
     )
     try:
-        output, _ = process.communicate(timeout=timeout_seconds)
-    except subprocess.TimeoutExpired as error:
-        if not _stop_process_group(process, grace_seconds):
-            raise TimeoutError("process group survived timeout") from error
-        raise TimeoutError("process group timed out") from error
-    returncode = process.returncode
-    if _process_group_exists(process.pid) and not _stop_process_group(process, grace_seconds):
-        raise TimeoutError("process group survived completion")
-    return returncode, output or b""
+        try:
+            output, _ = process.communicate(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired as error:
+            if not _stop_process_group(process, grace_seconds):
+                raise TimeoutError("process group survived timeout") from error
+            raise TimeoutError("process group timed out") from error
+        returncode = process.returncode
+        if _process_group_exists(process.pid) and not _stop_process_group(process, grace_seconds):
+            raise TimeoutError("process group survived completion")
+        return returncode, output or b""
+    finally:
+        if process.stdout is not None:
+            process.stdout.close()
+        if process.stderr is not None:
+            process.stderr.close()
 
 
 def sha256_bytes(data: bytes) -> str:

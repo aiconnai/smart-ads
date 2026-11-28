@@ -120,13 +120,20 @@ def test_codex_sys_bounded_process_group_kills_signal_ignoring_descendant(
     py_bin = codex_sys.resolve_system_python(min_version=(3, 12))
     child_pid_file = tmp_path / "child.pid"
     wrapper = tmp_path / "wrapper.py"
+    child_code = (
+        "import os, pathlib, signal, sys, time; "
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "p = pathlib.Path(sys.argv[1]); "
+        "tmp = p.with_suffix('.tmp'); "
+        "tmp.write_text(str(os.getpid()), encoding='utf-8'); "
+        "os.replace(tmp, p); "
+        "time.sleep(300)"
+    )
     wrapper.write_text(
-        "import pathlib, signal, subprocess, sys, time\n"
-        "child = subprocess.Popen([\n"
-        f"    {py_bin!r}, '-I', '-c',\n"
-        "    'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(300)'\n"
+        "import signal, subprocess, sys, time\n"
+        "subprocess.Popen([\n"
+        f"    {py_bin!r}, '-I', '-c', {child_code!r}, sys.argv[1]\n"
         "])\n"
-        "pathlib.Path(sys.argv[1]).write_text(str(child.pid), encoding='utf-8')\n"
         "signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))\n"
         "time.sleep(300)\n",
         encoding="utf-8",
@@ -135,8 +142,8 @@ def test_codex_sys_bounded_process_group_kills_signal_ignoring_descendant(
     with pytest.raises(TimeoutError):
         codex_sys.run_bounded_process_group(
             [py_bin, "-I", str(wrapper), str(child_pid_file)],
-            timeout_seconds=0.3,
-            grace_seconds=0.3,
+            timeout_seconds=1.5,
+            grace_seconds=0.5,
             cwd=tmp_path,
             stdout_pipe=True,
         )
@@ -266,12 +273,19 @@ def test_range_validator_kills_stalled_remote_process_group_on_timeout(
     monkeypatch.setattr(validator, "_git", lambda *_args: expected_origin)
 
     child_pid_file = tmp_path / "remote-child.pid"
+    child_code = (
+        "import os, pathlib, signal, sys, time; "
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "p = pathlib.Path(sys.argv[1]); "
+        "tmp = p.with_suffix('.tmp'); "
+        "tmp.write_text(str(os.getpid()), encoding='utf-8'); "
+        "os.replace(tmp, p); "
+        "time.sleep(300)"
+    )
     fake_remote = tmp_path / "fake-remote.py"
     fake_remote.write_text(
-        "import pathlib, signal, subprocess, sys, time\n"
-        f"child = subprocess.Popen([{py_bin!r}, '-I', '-c', "
-        "'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(300)'])\n"
-        "pathlib.Path(sys.argv[1]).write_text(str(child.pid), encoding='utf-8')\n"
+        "import signal, subprocess, sys, time\n"
+        f"subprocess.Popen([{py_bin!r}, '-I', '-c', {child_code!r}, sys.argv[1]])\n"
         "signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))\n"
         "time.sleep(300)\n",
         encoding="utf-8",
@@ -285,9 +299,9 @@ def test_range_validator_kills_stalled_remote_process_group_on_timeout(
         return real_run([py_bin, "-I", str(fake_remote), str(child_pid_file)], **kwargs)
 
     monkeypatch.setattr(codex_sys, "run_bounded_process_group", intercepted_run)
-    monkeypatch.setattr(validator, "REMOTE_READ_TIMEOUT_SECONDS", 0.25)
+    monkeypatch.setattr(validator, "REMOTE_READ_TIMEOUT_SECONDS", 1.5)
     monkeypatch.setattr(validator, "REMOTE_KILL_GRACE_SECONDS", 1.0)
-    with pytest.raises(ValueError, match="readback timed out"):
+    with pytest.raises(RuntimeError, match="readback timed out"):
         validator._remote_refs(repository, expected_origin)
     assert observed["cmd"][1:4] == ["ls-remote", "--refs", expected_origin]
     child_pid = int(child_pid_file.read_text(encoding="utf-8"))
@@ -544,3 +558,75 @@ def test_manifest_records_both_paths_on_git_rename_in_post_and_pre(tmp_path: Pat
     assert pre_res.returncode == 0, pre_res.stderr
     pre_paths = [entry["path"] for entry in json.loads(pre_m.read_text(encoding="utf-8"))["paths"]]
     assert pre_paths == ["new.txt", "newer.txt"]
+
+
+def test_range_validator_exits_3_on_remote_readback_failure_and_ignores_poisoned_git_env(
+    tmp_path: Path,
+) -> None:
+    repo = initialize_repo(tmp_path / "err3-repo")
+    base_sha = commit_file(repo, "a.txt", "1\n", message="base")
+    head_sha = commit_file(repo, "a.txt", "2\n", message="head")
+    missing_remote = tmp_path / "missing-remote.git"
+    run_git(repo, "remote", "add", "origin", str(missing_remote))
+
+    res = _run_range_cli(repo, base_sha, head_sha, missing_remote)
+    assert res.returncode == 3
+    assert "readback failed" in res.stderr
+
+    poison_repo = initialize_repo(tmp_path / "poison-other")
+    commit_all(poison_repo, "poison")
+    real_remote = initialize_remote(repo, remote_name="real")
+    run_git(repo, "remote", "set-url", "origin", str(real_remote))
+    publish_branch(repo, base_sha, "main")
+    publish_branch(repo, head_sha, "topic")
+    poisoned = _run_range_cli(
+        repo, base_sha, head_sha, real_remote,
+        env={"GIT_DIR": str(poison_repo / ".git"), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "diff.external", "GIT_CONFIG_VALUE_0": "false"},
+    )
+    assert poisoned.returncode == 0, poisoned.stderr
+
+
+def test_policy_and_manifest_builders_reject_symlinks_and_enforce_0600(tmp_path: Path) -> None:
+    repo = initialize_repo(tmp_path / "sec-out-repo")
+    (repo / "GLOSSARY.md").write_text("glossary\n", encoding="utf-8")
+    base_sha = commit_all(repo, "base")
+    (repo / "GLOSSARY.md").write_text("glossary v2\n", encoding="utf-8")
+    head_sha = commit_all(repo, "head")
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("untouched\n", encoding="utf-8")
+    real_dir = tmp_path / "real-dir"
+    real_dir.mkdir()
+    sym_dir = tmp_path / "sym-dir"
+    sym_dir.symlink_to(real_dir, target_is_directory=True)
+    sym_file = tmp_path / "sym-file"
+    sym_file.symlink_to(outside)
+
+    bad_policy_dir = run_isolated_script(
+        POLICY_BUILDER, str(repo), base_sha, str(sym_dir / "bundle"), str(tmp_path / "pm.json"), "GLOSSARY.md"
+    )
+    assert bad_policy_dir.returncode == 2
+    bad_policy_manifest = run_isolated_script(
+        POLICY_BUILDER, str(repo), base_sha, str(tmp_path / "good-bundle"), str(sym_file), "GLOSSARY.md"
+    )
+    assert bad_policy_manifest.returncode == 2
+    assert outside.read_text(encoding="utf-8") == "untouched\n"
+
+    bad_m = run_isolated_script(
+        MANIFEST_BUILDER, str(repo), "pre", "0" * 40, "0" * 40, "0" * 64, str(sym_file), str(tmp_path / "p.bin")
+    )
+    assert bad_m.returncode == 2 and "MANIFEST_BUILD_INVALID" in bad_m.stderr
+    bad_p = run_isolated_script(
+        MANIFEST_BUILDER, str(repo), "pre", "0" * 40, "0" * 40, "0" * 64, str(tmp_path / "m.json"), str(sym_file)
+    )
+    assert bad_p.returncode == 2 and "MANIFEST_BUILD_INVALID" in bad_p.stderr
+    assert outside.read_text(encoding="utf-8") == "untouched\n"
+
+    ok_m, ok_p = tmp_path / "ok-m.json", tmp_path / "ok-p.bin"
+    ok_res = run_isolated_script(
+        MANIFEST_BUILDER, str(repo), "pre", "0" * 40, "0" * 40, "0" * 64, str(ok_m), str(ok_p)
+    )
+    assert ok_res.returncode == 0, ok_res.stderr
+    assert stat.S_IMODE(ok_m.lstat().st_mode) == 0o600
+    assert stat.S_IMODE(ok_p.lstat().st_mode) == 0o600
+    assert base_sha != head_sha

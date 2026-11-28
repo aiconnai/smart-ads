@@ -38,6 +38,11 @@ def _load_codex_sys(anchor_file: Path) -> ModuleType:
 
 
 _codex_sys = _load_codex_sys(Path(__file__))
+_private_output = _codex_sys.load_sibling_module(
+    Path(__file__),
+    ("private_output.py",),
+    f"{__package__}.private_output" if __package__ else "_private_output",
+)
 
 
 def _validate_policy_paths(policy_paths: tuple[str, ...]) -> None:
@@ -55,15 +60,29 @@ def _validate_policy_paths(policy_paths: tuple[str, ...]) -> None:
 
 
 def _write_bytes_nofollow(target: Path, content: bytes) -> None:
-    """Write content to target without following symlinks and with 0o600 permissions."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    """Write content to target inside an O_NOFOLLOW private directory without following symlinks."""
+    normalized = _private_output.normalize_private_output_path(target)
+    if normalized.name in {"", ".", ".."}:
+        raise ValueError("invalid policy output path")
+    dir_fd = _private_output.ensure_private_directory(normalized.parent)
     try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "wb", closefd=False) as handle:
-            handle.write(content)
+        _private_output._reject_unsafe_target(dir_fd, normalized.name)
+        file_fd = os.open(
+            normalized.name,
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK,
+            0o600,
+            dir_fd=dir_fd,
+        )
+        try:
+            if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+                raise ValueError("Refusing non-regular policy output target")
+            os.fchmod(file_fd, 0o600)
+            with os.fdopen(file_fd, "wb", closefd=False) as handle:
+                handle.write(content)
+        finally:
+            os.close(file_fd)
     finally:
-        os.close(fd)
+        os.close(dir_fd)
 
 
 def build_policy_bundle(
@@ -75,8 +94,7 @@ def build_policy_bundle(
     """Materialize trusted policy blobs from base_sha and return their manifest dictionary."""
     _validate_policy_paths(policy_paths)
     git_bin = _codex_sys.resolve_system_git()
-    environment = os.environ.copy()
-    environment["GIT_NO_REPLACE_OBJECTS"] = "1"
+    environment = _codex_sys.clean_git_env()
     files: list[dict[str, str]] = []
     for relative_path in policy_paths:
         content = subprocess.check_output(
@@ -113,13 +131,13 @@ def main() -> int:
             Path(destination),
             tuple(policy_paths),
         )
+        _write_bytes_nofollow(
+            Path(manifest_path),
+            (json.dumps(manifest, ensure_ascii=True, indent=2) + "\n").encode("utf-8"),
+        )
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 2
-    _write_bytes_nofollow(
-        Path(manifest_path),
-        (json.dumps(manifest, ensure_ascii=True, indent=2) + "\n").encode("utf-8"),
-    )
     print(manifest["policy_sha256"])
     return 0
 

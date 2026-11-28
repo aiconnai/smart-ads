@@ -19,6 +19,9 @@ fi
 # Candidate Codex locations are resolved separately by their attested digest.
 PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH
+while IFS= read -r git_var; do
+  unset "$git_var"
+done < <(compgen -v GIT_ || true)
 GIT_NO_REPLACE_OBJECTS=1
 export GIT_NO_REPLACE_OBJECTS
 unset PYTHONHOME PYTHONPATH
@@ -181,9 +184,11 @@ import time
 
 limit = int(sys.argv[1])
 grace = int(sys.argv[2])
-process = subprocess.Popen(sys.argv[3:], start_new_session=True)
+process: subprocess.Popen[bytes] | None = None
 
 def group_exists() -> bool:
+    if process is None:
+        return False
     try:
         os.killpg(process.pid, 0)
     except ProcessLookupError:
@@ -210,6 +215,8 @@ def group_exists() -> bool:
     return False
 
 def wait_for_group_exit(timeout: float) -> bool:
+    if process is None:
+        return True
     deadline = time.monotonic() + timeout
     while True:
         process.poll()
@@ -221,6 +228,8 @@ def wait_for_group_exit(timeout: float) -> bool:
         time.sleep(min(0.05, remaining))
 
 def stop_group(signal_number: int) -> None:
+    if process is None:
+        return
     try:
         os.killpg(process.pid, signal_number)
     except ProcessLookupError:
@@ -236,11 +245,13 @@ def stop_group(signal_number: int) -> None:
         process.wait()
 
 def forward_signal(signal_number: int, _frame: object) -> None:
-    stop_group(signal_number)
+    if process is not None:
+        stop_group(signal_number)
     raise SystemExit(128 + signal_number)
 
 signal.signal(signal.SIGINT, forward_signal)
 signal.signal(signal.SIGTERM, forward_signal)
+process = subprocess.Popen(sys.argv[3:], start_new_session=True)
 try:
     returncode = process.wait(timeout=limit)
 except subprocess.TimeoutExpired:
@@ -457,10 +468,17 @@ if [ "$MODE" = "post" ]; then
     fi
   done
   GATE_SOURCE="protected-base:$BASE_SHA"
+  RANGE_RC=0
   CANDIDATE_REF="$(
     "$PYTHON_BIN" -I -B "$RANGE_VALIDATOR" \
       "$REPO_ROOT" "$BASE_SHA" "$HEAD_SHA" "$CANONICAL_ORIGIN_URL"
-  )" || exit 2
+  )" || RANGE_RC=$?
+  if [ "$RANGE_RC" -ne 0 ]; then
+    if [ "$RANGE_RC" -eq 3 ]; then
+      exit 3
+    fi
+    exit 2
+  fi
 fi
 
 DATE="${CODEX_GATE_DATE:-$(date -u +%Y-%m-%d)}"
@@ -509,6 +527,10 @@ mkdir -p "$REVIEW_DIR" || {
 
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/smart-ads-codex-gate-${TASK_ID}.XXXXXX")" || {
   echo "FAIL: cannot create isolated review directory" >&2
+  exit 3
+}
+TMP_ROOT="$(cd -P "$TMP_ROOT" && pwd -P)" || {
+  echo "FAIL: cannot resolve isolated review directory" >&2
   exit 3
 }
 RAWFILE="$TMP_ROOT/transcript.raw"

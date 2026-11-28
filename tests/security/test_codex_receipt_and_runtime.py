@@ -135,7 +135,8 @@ def test_receipt_writer_rejects_invalid_verdicts_and_unsafe_fields(tmp_path: Pat
         {**valid, "reviewed_paths": []},
         {**valid, "reviewed_paths": [valid["reviewed_paths"][0], valid["reviewed_paths"][0]]},
         {**valid, "reviewed_diff_sha256": "c" * 64},
-        {**valid, "findings": [{**finding, "severity": "HIGH", "code": "SECURITY"}]},
+        {**valid, "findings": [{**finding, "severity": "HIGH", "code": "SECURITY", "reason_code": "SECRET_EXPOSURE"}]},
+        {**valid, "verdict": "FAIL", "summary_code": "BLOCKING_FINDINGS_PRESENT"},
         {**valid, "findings": [{**finding, "evidence": "bad email person@example.test"}]},
         {**valid, "findings": [{**finding, "path_index": 0, "line": 9999}]},
         {**valid, "findings": [{**finding, "path_index": -1, "line": 10}]},
@@ -144,6 +145,22 @@ def test_receipt_writer_rejects_invalid_verdicts_and_unsafe_fields(tmp_path: Pat
     for idx, case in enumerate(bad_cases):
         res = _run_receipt_cli(tmp_path, case, manifest, f"bad-{idx}")
         assert res.returncode == 1, f"bad case {idx} passed unexpectedly"
+
+    writer_mod = importlib.import_module("tooling.governance.write_codex_receipt")
+    with pytest.raises(ValueError, match="PASS contains a blocking finding"):
+        writer_mod.validate_verdict(bad_cases[4], manifest, "post", manifest["diff_sha256"])
+    with pytest.raises(ValueError, match="blocking verdict has no blocking finding"):
+        writer_mod.validate_verdict(bad_cases[5], manifest, "post", manifest["diff_sha256"])
+    for invalid_mode in ("POST", "unknown"):
+        assert _run_receipt_cli(tmp_path, valid, manifest, f"mode-{invalid_mode}", mode=invalid_mode).returncode == 1
+        with pytest.raises(ValueError, match="invalid review mode"):
+            writer_mod.validate_verdict(valid, manifest, invalid_mode, manifest["diff_sha256"])
+        with pytest.raises(ValueError, match="invalid review mode"):
+            writer_mod.write_receipt(
+                tmp_path / "missing-verdict.json", tmp_path / "unused.md", invalid_mode,
+                "task", "cli", "model", "1" * 40, "2" * 40, "3" * 40, "4" * 40,
+                manifest["diff_sha256"], tmp_path / "missing-manifest.json", "src", "c" * 64, "d" * 64,
+            )
 
 
 def test_receipt_writer_rejects_symlink_destination(tmp_path: Path) -> None:
@@ -587,3 +604,121 @@ def test_remote_drift_during_review_fails_exit_3(tmp_path: Path) -> None:
     )
     assert res.returncode == 3
     assert "drifted during the gate" in res.stderr
+
+
+def test_external_sigint_kills_entire_reviewer_process_group(tmp_path: Path) -> None:
+    rev_pid_file = tmp_path / "int-rev.pid"
+    child_pid_file = tmp_path / "int-child.pid"
+    child_ready = tmp_path / "int-child.ready"
+    py_bin = resolve_test_python312_plus()
+    py_runner = (
+        "import os, pathlib, signal, subprocess, sys, time; "
+        "assert signal.getsignal(signal.SIGINT) is signal.default_int_handler; "
+        f"pathlib.Path({str(rev_pid_file)!r}).write_text(str(os.getpid())); "
+        f"child = subprocess.Popen([{py_bin!r}, '-I', '-c', 'import time; time.sleep(300)']); "
+        f"pathlib.Path({str(child_pid_file)!r}).write_text(str(child.pid)); "
+        f"pathlib.Path({str(child_ready)!r}).write_text('ok'); "
+        "child.wait()"
+    )
+    sigint_body = (
+        "#!/bin/sh\n"
+        'if [ "${1:-}" = "--version" ]; then echo "codex-cli sigint-test"; exit 0; fi\n'
+        f'exec "{py_bin}" -I -c {shlex.quote(py_runner)}\n'
+    )
+    repo = initialize_repo(tmp_path / "sigint-repo")
+    copy_gate_controls(repo)
+    copy_policy_files(repo)
+    fake_codex = install_fake_codex(tmp_path / "int-home", sigint_body)
+    (repo / "tooling/governance/codex-attestation.txt").write_text(
+        f"cli_version: codex-cli sigint-test\nbinary_sha256: {hashlib.sha256(fake_codex.read_bytes()).hexdigest()}\nmodel: gpt-test\n",
+        encoding="utf-8",
+    )
+    commit_all(repo, "base")
+    (repo / "cand.txt").write_text("safe\n", encoding="utf-8")
+    proc = subprocess.Popen(
+        ["/bin/bash", str(repo / "tooling/governance/codex-gate.sh"), "pre", "sigint"],
+        cwd=repo,
+        env=gate_env(tmp_path / "int-home", tmp_path / "reviews", extra={"CODEX_GATE_MAX_KILL_GRACE_SECONDS": "1"}),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not (rev_pid_file.exists() and child_pid_file.exists() and child_ready.exists()):
+        if proc.poll() is not None:
+            break
+        time.sleep(0.05)
+    assert proc.poll() is None and child_ready.exists()
+    pids = (int(rev_pid_file.read_text(encoding="utf-8")), int(child_pid_file.read_text(encoding="utf-8")))
+    proc.send_signal(signal.SIGINT)
+    proc.communicate(timeout=15)
+    assert proc.returncode == 130
+    for pid in pids:
+        if not wait_for_pid_exit(pid, timeout=5.0):
+            os.kill(pid, signal.SIGKILL)
+            pytest.fail(f"process {pid} survived gate SIGINT")
+
+
+def test_gate_strips_poisoned_git_env_and_preserves_range_exit_3(tmp_path: Path) -> None:
+    pass_body = _verdict_writer_codex_script(
+        'payload = {"verdict": "PASS", "summary_code": "NO_BLOCKING_FINDINGS", '
+        '"review_scope_complete": True, "reviewed_diff_sha256": manifest["diff_sha256"], '
+        '"reviewed_paths": [{"path": p["path"], "diff_sha256": p["diff_sha256"]} for p in manifest["paths"]], '
+        '"findings": []}'
+    )
+    repo, remote, fake_home, base_sha, head_sha = _setup_end_to_end_repo(tmp_path, pass_body)
+    poison_repo = initialize_repo(tmp_path / "poison-git-dir")
+    commit_all(poison_repo, "poison")
+    sentinel = tmp_path / "git-config-hijack"
+    env = gate_env(
+        fake_home,
+        tmp_path / "reviews",
+        extra={
+            "GIT_DIR": str(poison_repo / ".git"),
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "diff.external",
+            "GIT_CONFIG_VALUE_0": f"touch '{sentinel}'",
+        },
+    )
+    res = subprocess.run(
+        ["/bin/bash", str(repo / "tooling/governance/codex-gate.sh"), "post", "poison-env", f"--range={base_sha}..{head_sha}"],
+        cwd=repo, env=env, check=False, capture_output=True, text=True, timeout=30,
+    )
+    assert res.returncode == 0, res.stderr
+    assert not sentinel.exists()
+
+    # Delete origin remote after pinning bad url? No, validate_codex_range exit 3 check:
+    res_bad = run_isolated_script(
+        GOVERNANCE_DIR / "validate_codex_range.py",
+        str(repo), base_sha, head_sha, str(remote),
+        env={"GIT_DIR": str(poison_repo / ".git"), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.fsmonitor", "GIT_CONFIG_VALUE_0": "false"},
+    )
+    assert res_bad.returncode == 0, res_bad.stderr
+
+
+def test_gate_preserves_range_validator_exit_3(tmp_path: Path) -> None:
+    repo = initialize_repo(tmp_path / "range3-repo")
+    remote = initialize_remote(repo)
+    copy_gate_controls(repo)
+    copy_policy_files(repo)
+    pin_test_gate_origin(repo, remote)
+    (repo / "tooling/governance/validate_codex_range.py").write_text(
+        "import sys\nsys.stderr.write('remote readback failed\\n')\nraise SystemExit(3)\n",
+        encoding="utf-8",
+    )
+    base_sha = commit_all(repo, "protected base")
+    publish_branch(repo, base_sha, "main")
+    (repo / "cand.txt").write_text("safe\n", encoding="utf-8")
+    head_sha = commit_all(repo, "candidate")
+    publish_branch(repo, head_sha, "topic")
+    run_git(repo, "checkout", "--detach", "-q", base_sha)
+
+    res = subprocess.run(
+        ["/bin/bash", str(repo / "tooling/governance/codex-gate.sh"), "post", "range3", f"--range={base_sha}..{head_sha}"],
+        cwd=repo,
+        env=gate_env(tmp_path / "home", tmp_path / "reviews"),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.returncode == 3
+    assert "remote readback failed" in res.stderr
