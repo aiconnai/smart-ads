@@ -332,7 +332,7 @@ def _parse_worker_response(
     return parsed
 
 
-def _build_worker_env(pkgs_dir: Path, work_dir: Path) -> dict[str, str]:
+def _build_worker_env(work_dir: Path) -> dict[str, str]:
     return {
         "HOME": "/nonexistent",
         "LANG": "C.UTF-8",
@@ -340,7 +340,6 @@ def _build_worker_env(pkgs_dir: Path, work_dir: Path) -> dict[str, str]:
         "PATH": gov1_wheel._clean_system_path(),
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONNOUSERSITE": "1",
-        "PYTHONPATH": str(pkgs_dir),
         "TMPDIR": str(work_dir),
         "TZ": "UTC",
     }
@@ -423,9 +422,9 @@ def invoke_pr45_worker(
         )
         _write_private_file(worker_script, body.encode("utf-8"))
         rc, out_b, err_b = _exec_worker_subprocess(
-            [sys.executable, "-I", "-B", str(worker_script)],
+            [sys.executable, "-I", "-B", "-S", str(worker_script), str(pkgs_dir)],
             cwd=work_dir,
-            env=_build_worker_env(pkgs_dir, work_dir),
+            env=_build_worker_env(work_dir),
             stdin_bytes=stdin_bytes,
             timeout_seconds=timeout_seconds,
         )
@@ -440,6 +439,17 @@ def _fsync_directory(dir_path: Path) -> None:
         os.close(dir_fd)
 
 
+def _resolve_writable_parent(parent: Path) -> Path:
+    parent.mkdir(parents=True, exist_ok=True)
+    abs_parent = Path(os.path.abspath(str(parent)))
+    if sys.platform == "darwin" and abs_parent in _MACOS_SYSTEM_SYMLINKS:
+        resolved = abs_parent.resolve()
+        if not resolved.is_dir():
+            raise ValueError(f"out.parent: expected directory at {parent}")
+        return resolved
+    return validate_regular_non_symlink_path(parent, expect_dir=True, label="out.parent")
+
+
 def atomic_write_jcs_json(
     out_path: str | Path, payload: Mapping[str, Any], *, allow_overwrite: bool
 ) -> dict[str, Any]:
@@ -451,11 +461,11 @@ def atomic_write_jcs_json(
     if out.is_symlink():
         raise ValueError(f"out: symlink output path forbidden: {out}")
     canonical = canonicalize(dict(payload))
-    out.parent.mkdir(parents=True, exist_ok=True)
-    validate_regular_non_symlink_path(out.parent, expect_dir=True, label="out.parent")
-    if not allow_overwrite and out.exists():
+    parent_dir = _resolve_writable_parent(out.parent)
+    target = parent_dir / out.name
+    if not allow_overwrite and target.exists():
         raise ValueError(f"out: output already exists without --allow-overwrite: {out}")
-    fd, tmp_name = tempfile.mkstemp(prefix=".pr45-out-", dir=str(out.parent))
+    fd, tmp_name = tempfile.mkstemp(prefix=".pr45-out-", dir=str(parent_dir))
     tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as stream:
@@ -463,18 +473,18 @@ def atomic_write_jcs_json(
             stream.flush()
             os.fsync(stream.fileno())
         if allow_overwrite:
-            os.replace(tmp_path, out)
+            os.replace(tmp_path, target)
         else:
             try:
-                os.link(tmp_path, out)
+                os.link(tmp_path, target)
             except FileExistsError as exc:
                 raise ValueError(
                     f"out: output already exists without --allow-overwrite: {out}"
                 ) from exc
-        _fsync_directory(out.parent)
+        _fsync_directory(parent_dir)
     finally:
         tmp_path.unlink(missing_ok=True)
-    if out.read_bytes() != canonical:
+    if target.read_bytes() != canonical:
         raise ValueError(f"out: readback verification failed for {out}")
     return {
         "path": str(out),

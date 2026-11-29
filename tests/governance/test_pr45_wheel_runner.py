@@ -255,6 +255,9 @@ def test_openssl_p1_verifier_roundtrip_and_tamper(
     )
     assert res["status"] == "PASS"
     assert res["verified_schema"] == "smart_ads/retention_root/v1"
+    resolved_smart_ads = Path(res["smart_ads_file"]).resolve()
+    assert not resolved_smart_ads.is_relative_to((REPO_ROOT / "src").resolve())
+    assert "pr45-worker-" in str(resolved_smart_ads)
 
     tampered_body = copy.deepcopy(signed_env)
     tampered_body["root_id"] = "root:tampered"
@@ -417,3 +420,97 @@ def test_atomic_write_jcs_json_refuses_overwrite_without_flag(
     assert rc == 0
     captured = capsys.readouterr()
     assert captured.out.strip().encode("utf-8") == canonicalize({"z": 1, "a": 2})
+
+
+def test_atomic_write_jcs_json_allows_system_tmp_parent() -> None:
+    tmp_out = Path("/tmp") / f"pr45-atomic-test-{os.getpid()}.json"
+    tmp_out.unlink(missing_ok=True)
+    try:
+        info = pr45_wheel_runner.atomic_write_jcs_json(
+            tmp_out, {"ok": True}, allow_overwrite=False
+        )
+        assert info["path"] == str(tmp_out)
+        assert tmp_out.read_bytes() == b'{"ok":true}'
+    finally:
+        tmp_out.unlink(missing_ok=True)
+
+
+def test_verifier_rejects_missing_registry_temporal_bounds_and_empty_action(
+    built_wheel: Path, tmp_path: Path
+) -> None:
+    store_root = tmp_path / "store"
+    store = FilesystemCellObjectStore(store_root)
+    bad_action = make_ed25519_signer(
+        tmp_path / "ba", store, actions=[("smart_ads/retention_root/v1", "")], name="ba"
+    )
+    bad_env, _ = _signed_test_envelope(store, bad_action)
+    with pytest.raises(ValueError, match="allowed_actions"):
+        pr45_wheel_runner.invoke_pr45_worker(
+            wheel_path=built_wheel, store_root=store_root, action="self_test_p1_verifier",
+            params={"mode": "verify", "envelope": bad_env}, require_signed=True,
+        )
+
+    base = make_ed25519_signer(tmp_path / "base", store, name="base")
+    no_val_reg = copy.deepcopy(base["registry"])
+    del no_val_reg["entries"][0]["validity"]
+    from tools.governance import p1 as gov_p1
+    no_val_signed = gov_p1.sign_envelope(
+        no_val_reg, gov_p1.DOMAIN_PREFIXES["key_authorization_registry/v1"], base["anchor_priv_pem"]
+    )
+    reg_loc = store.put_json_artifact("smart_ads/key_authorization_registry/v1", no_val_signed)
+    env_no_val, _ = sign_and_store_envelope(
+        store,
+        {
+            "$schema": "smart_ads/retention_root/v1",
+            "root_id": "root:no-val",
+            "created_at_utc": "2026-11-10T00:00:00Z",
+            "pinned_object_refs": ["cell-object:sha256:" + ("0" * 64)],
+            "pinned_object_set_digest": "sha256:" + ("1" * 64),
+        },
+        base["priv_pem"],
+        registry_locator=reg_loc,
+        key_id=base["key_id"],
+    )
+    with pytest.raises(ValueError, match="validity"):
+        pr45_wheel_runner.invoke_pr45_worker(
+            wheel_path=built_wheel, store_root=store_root, action="self_test_p1_verifier",
+            params={"mode": "verify", "envelope": env_no_val}, require_signed=True,
+        )
+
+
+def test_worker_core_store_and_intelligence_fail_closed(
+    built_wheel: Path, tmp_path: Path
+) -> None:
+    store_root = tmp_path / "store"
+    FilesystemCellObjectStore(store_root)
+    probe_ops = "\n".join(
+        [
+            "def _op_probe(ctx):",
+            "    try:",
+            "        ReadOnlyGuardStore(ctx['store'], verifier=None, require_signed=True)",
+            "        raise RuntimeError('store failed to reject missing verifier')",
+            "    except ClosedValidationError:",
+            "        pass",
+            "    prov = AlgorithmProvenanceIdentity(",
+            "        'algorithm:1', '1.0.0', ArtifactLocator.from_digest('smart_ads/git_artifact_provenance/v1', 'sha256:' + '1'*64),",
+            "        'aiconnai/smart-ads', 'a'*40, 'src/a.py', 'b'*40, 'sha256:' + '2'*64, 'cpython-3.12', 'smart_ads/finding/v1'",
+            "    )",
+            "    intel = BuiltinRuleOfflineIntelligence(prov)",
+            "    try:",
+            "        intel.evaluate_offline(context=None, evidence=())",
+            "        raise RuntimeError('intel failed to reject empty evidence')",
+            "    except ClosedValidationError:",
+            "        return {'status': 'PASS'}",
+            "ACTION_HANDLERS = {'probe_core': _op_probe}",
+            "if __name__ == '__main__':",
+            "    raise SystemExit(_run_worker_main(ACTION_HANDLERS))",
+        ]
+    )
+    res = pr45_wheel_runner.invoke_pr45_worker(
+        wheel_path=built_wheel,
+        store_root=store_root,
+        action="probe_core",
+        params={},
+        ops_source=probe_ops,
+    )
+    assert res["status"] == "PASS"

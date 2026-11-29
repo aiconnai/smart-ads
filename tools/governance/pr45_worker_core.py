@@ -10,9 +10,50 @@ import hashlib
 from pathlib import Path
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from types import MappingProxyType
 from typing import Any
+
+
+def _bootstrap_isolated_wheel() -> Path:
+    if (
+        sys.flags.isolated != 1
+        or sys.flags.dont_write_bytecode != 1
+        or sys.flags.no_site != 1
+        or "site" in sys.modules
+    ):
+        raise RuntimeError("worker requires -I -B -S flags without site")
+    if len(sys.argv) < 2:
+        raise RuntimeError("worker missing extracted wheel package dir arg")
+    pkgs_dir = Path(sys.argv[1]).resolve()
+    if not pkgs_dir.is_dir():
+        raise RuntimeError(f"invalid extracted wheel dir: {pkgs_dir}")
+    stdlib_roots = {
+        Path(p).resolve()
+        for p in (
+            sys.base_prefix,
+            sys.base_exec_prefix,
+            sysconfig.get_path("stdlib"),
+            sysconfig.get_path("platstdlib"),
+        )
+        if p
+    }
+    cleaned = [
+        e for e in sys.path
+        if e and "site-packages" not in Path(e).resolve().parts
+        and "dist-packages" not in Path(e).resolve().parts
+        and any(Path(e).resolve().is_relative_to(r) for r in stdlib_roots)
+    ]
+    sys.path[:] = [str(pkgs_dir), *cleaned]
+    return pkgs_dir
+
+
+_PKG_ROOT = _bootstrap_isolated_wheel()
+import smart_ads
+_MOD_FILE = getattr(smart_ads, "__file__", None)
+if type(_MOD_FILE) is not str or not Path(_MOD_FILE).resolve().is_relative_to(_PKG_ROOT):
+    raise RuntimeError(f"smart_ads imported outside extracted wheel: {_MOD_FILE!r}")
 
 from smart_ads.adapters.storage.object_store import FilesystemCellObjectStore
 from smart_ads.analytics.intelligence import (
@@ -53,18 +94,12 @@ _ALLOWED_P1_PREFIXES: Mapping[str, str] = MappingProxyType(
 _DER_ED25519_SPKI_HEADER = bytes.fromhex("302a300506032b6570032100")
 _KEY_REGISTRY_SCHEMA = "smart_ads/key_authorization_registry/v1"
 _ENVELOPE_TS_FIELDS = (
-    "issued_at_utc",
-    "created_at_utc",
-    "executed_at_utc",
-    "evaluated_at_utc",
-    "verified_at_utc",
-    "captured_at_utc",
-    "committed_at_utc",
-    "completed_at_utc",
-    "consumed_at_utc",
-    "built_at_utc",
-    "converged_at_utc",
-    "updated_at_utc",
+    "issued_at_utc", "created_at_utc", "executed_at_utc", "evaluated_at_utc",
+    "verified_at_utc", "captured_at_utc", "committed_at_utc", "completed_at_utc",
+    "consumed_at_utc", "built_at_utc", "converged_at_utc", "updated_at_utc",
+    "certified_at_utc", "resolved_at_utc", "admitted_at_utc", "reserved_at_utc",
+    "retrieved_at_utc", "revalidated_at_utc", "transitioned_at_utc",
+    "certificate_issued_at_utc",
 )
 
 
@@ -159,15 +194,16 @@ def _validate_registry_entry(
         raise ClosedValidationError("registry signer key lifecycle_state is not active")
     allowed = entry.get("allowed_actions")
     if not isinstance(allowed, list) or not any(
-        isinstance(item, Mapping) and item.get("schema") == schema_id
+        isinstance(item, Mapping)
+        and item.get("schema") == schema_id
+        and type(item.get("action")) is str
+        and bool(item["action"].strip())
         for item in allowed
     ):
         raise ClosedValidationError(
             f"registry signer lacks allowed_actions entry for {schema_id!r}"
         )
-    validity = entry.get("validity")
-    if validity is not None:
-        _validate_entry_validity(validity, env_ts_us=env_ts_us)
+    _validate_entry_validity(entry.get("validity"), env_ts_us=env_ts_us)
     return raw32
 
 
@@ -255,14 +291,15 @@ def _load_verified_registry(
 def _check_registry_issued_before_envelope(
     reg_doc: Mapping[str, Any], env_ts_us: int | None
 ) -> None:
-    if env_ts_us is None or reg_doc.get("issued_at_utc") is None:
-        return
+    raw_issued = reg_doc.get("issued_at_utc")
+    if raw_issued is None:
+        raise ClosedValidationError("key_authorization_registry: missing issued_at_utc")
     reg_us = parse_timestamp_utc_micros(
-        reg_doc["issued_at_utc"],
+        raw_issued,
         field_name="registry.issued_at_utc",
         allow_whole_seconds=True,
     )
-    if reg_us > env_ts_us:
+    if env_ts_us is not None and reg_us > env_ts_us:
         raise ClosedValidationError("registry issued_at_utc is after envelope timestamp")
 
 
@@ -276,6 +313,12 @@ class _VerifyingStoreBase(CellObjectStorePort):
         verifier: P1SignatureVerifierPort | None = None,
         require_signed: bool = False,
     ) -> None:
+        if type(require_signed) is not bool:
+            raise ClosedValidationError("verifying store: require_signed must be bool")
+        if require_signed and verifier is None:
+            raise ClosedValidationError(
+                "verifying store with require_signed=True requires signature_verifier"
+            )
         self._inner = inner
         self._verifier = verifier
         self._require_signed = require_signed
@@ -385,8 +428,10 @@ class BuiltinRuleOfflineIntelligence(OfflineIntelligencePort):
     def evaluate_offline(
         self, *, context: EvaluationContext, evidence: Sequence[AnalysisEvidence]
     ) -> tuple[Finding, ...]:
-        if not evidence:
-            raise ClosedValidationError("BuiltinRuleOfflineIntelligence: empty evidence")
+        if len(evidence) != 1:
+            raise ClosedValidationError(
+                f"BuiltinRuleOfflineIntelligence: expected 1 AnalysisEvidence, got {len(evidence)}"
+            )
         return evaluate_findings(context, evidence[0])
 
 
@@ -448,7 +493,12 @@ def _op_self_test_p1_verifier(ctx: Mapping[str, Any]) -> dict[str, Any]:
     verifier.verify_p1_envelope_signature(envelope=envelope, domain_prefix=prefix, store=ro_store)
     if params.get("locator") is not None:
         ro_store.get_json_artifact(_parse_locator(params["locator"]))
-    return {"status": "PASS", "verified_schema": schema_id, "key_id": envelope["integrity"]["key_id"]}
+    return {
+        "status": "PASS",
+        "verified_schema": schema_id,
+        "key_id": envelope["integrity"]["key_id"],
+        "smart_ads_file": str(Path(smart_ads.__file__).resolve()),
+    }
 
 
 _CORE_ACTION_HANDLERS: Mapping[str, Callable[[dict[str, Any]], dict[str, Any]]] = MappingProxyType(
