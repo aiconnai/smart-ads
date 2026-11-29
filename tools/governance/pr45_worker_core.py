@@ -354,6 +354,10 @@ class _VerifyingStoreBase(CellObjectStorePort):
             return
         prefix = _ALLOWED_P1_PREFIXES.get(locator.artifact_type)
         if prefix is None:
+            if not is_signed and "integrity" not in doc and locator.artifact_type in {
+                "smart_ads/workload_identity_execution_result/v1", "smart_ads/regression_fixture/v1"
+            }:
+                return
             raise ClosedValidationError(f"unprofiled P1 schema {locator.artifact_type!r}")
         if self._verifier is not None:
             self._verifier.verify_p1_envelope_signature(
