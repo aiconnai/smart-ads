@@ -314,22 +314,48 @@ def test_verify_mcp_read_handler_valid_and_unauthorized_rejection(
     assert res["status"] == "PASS" and len(res["results"]) == 1
     assert res["results"][0]["$schema"] == "smart_ads/mcp_campaign_performance_result/v1"
 
+    from smart_ads.contracts.consumer import IbviAdsDelegationContext
+    from tests.governance._pr45_pr5_seam_fixtures import sign_model
+
+    _, evil_del_loc = sign_model(w["store"], w["signer"], IbviAdsDelegationContext(
+        "/ibvi-ads", "conductor:hermes", "front:evil", "profile:pinna",
+        "tenant:ibvi", "binding:meta-primary", "scope:campaigns-active",
+        "smart_ads.queries.get_campaign_performance_v1", "sha256:" + ("8" * 64),
+        "2026-11-11T02:55:00Z", "2026-11-11T04:00:00Z", "nonce-evil",
+    ))
     bad_req = copy.deepcopy(w["mcp_requests"][0])
-    del bad_req["delegation_context_locator"]
-    bad_req["delegation_context"] = {
-        "$schema": "smart_ads/ibvi_ads_delegation_context/v1", "route": "/ibvi-ads",
-        "host_conductor_ref": "conductor:hermes", "front_ref": "front:evil", "profile_ref": "profile:pinna",
-        "tenant_ref": "tenant:ibvi", "binding_ref": "binding:meta-primary", "resource_scope_ref": "scope:campaigns-active",
-        "allowed_method": "smart_ads.queries.get_campaign_performance_v1", "policy_digest": "sha256:" + ("8" * 64),
-        "issued_at_utc": "2026-11-11T02:55:00Z", "valid_until_utc": "2026-11-11T04:00:00Z",
-        "nonce": "nonce-evil", "locator": w["mcp_requests"][0]["delegation_context_locator"],
-    }
+    bad_req["delegation_context_locator"] = evil_del_loc.to_dict()
     assert _invoke_pr5([
         "verify-mcp-read-handler", "--wheel", str(built_wheel),
         "--store-root", str(w["store_root"]),
         "--params", str(_write_json(tmp_path / "mcp_bad.json", {"mcp_index_spec": w["mcp_index_spec"], "requests": [bad_req]})),
         "--require-signed", "--pubkey-raw-base64", pub,
     ]) == 1
+
+
+def test_verify_mcp_read_handler_rejects_inline_delegation_bypass_under_require_signed(
+    built_wheel: Path, seeded_world: dict[str, Any], tmp_path: Path
+) -> None:
+    from smart_ads.contracts.jcs import ArtifactLocator
+
+    w = seeded_world
+    pub = w["signer"]["pubkey_b64"]
+    del_loc_dict = w["mcp_requests"][0]["delegation_context_locator"]
+    stored_env = w["store"].get_json_artifact(ArtifactLocator.from_dict(del_loc_dict))
+    unsig_del = {k: v for k, v in stored_env.items() if k != "integrity"}
+    unsig_del_loc = w["store"].put_json_artifact("smart_ads/ibvi_ads_delegation_context/v1", unsig_del)
+    base_inline = {k: v for k, v in unsig_del.items() if k != "$schema"}
+    for tag, inline_del in (
+        ("unsigned", {"$schema": "smart_ads/ibvi_ads_delegation_context/v1", **base_inline, "locator": unsig_del_loc.to_dict()}),
+        ("mismatch", {"$schema": "smart_ads/ibvi_ads_delegation_context/v1", **base_inline, "front_ref": "front:tampered", "locator": del_loc_dict}),
+    ):
+        req = {**{k: v for k, v in w["mcp_requests"][0].items() if k != "delegation_context_locator"}, "delegation_context": inline_del}
+        assert _invoke_pr5([
+            "verify-mcp-read-handler", "--wheel", str(built_wheel),
+            "--store-root", str(w["store_root"]),
+            "--params", str(_write_json(tmp_path / f"mcp_inline_{tag}.json", {"mcp_index_spec": w["mcp_index_spec"], "requests": [req]})),
+            "--require-signed", "--pubkey-raw-base64", pub,
+        ]) == 1
 
 
 def test_verify_mcp_read_handler_rejects_unsigned_snapshot_under_require_signed(

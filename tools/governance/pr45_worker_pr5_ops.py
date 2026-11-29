@@ -91,6 +91,11 @@ def _parse_delegation_ctx(
         locator=_parse_locator(inline_raw.get("locator"), expected_type=IbviAdsDelegationContext.SCHEMA),
     )
     ctx.validate()
+    stored_del = IbviAdsDelegationContext.from_dict(
+        store.get_json_artifact(ctx.locator), require_signed=require_signed
+    )
+    if project_delegation_envelope_to_mcp_context(stored_del, locator=ctx.locator, require_signed=require_signed) != ctx:
+        raise ClosedValidationError(f"{label}.delegation_context: mismatch against stored IbviAdsDelegationContext")
     return ctx
 
 
