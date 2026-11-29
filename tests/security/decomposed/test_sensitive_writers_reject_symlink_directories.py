@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -38,3 +39,23 @@ def test_sensitive_writers_reject_symlink_directories(tmp_path: Path) -> None:
     for parent in (tmp_path, tmp_path / "outer", nested_target):
         assert not (parent / "escaped.json").exists()
         assert not (parent / "escaped_dir").exists()
+
+
+def test_multi_level_parent_traversal_does_not_create_orphans_and_enforces_mode(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(UnsafeOutputPathError):
+        write_private_json(
+            tmp_path / "missing_a" / "missing_b" / ".." / ".." / "out.json",
+            {"classification": "private"},
+        )
+    assert not (tmp_path / "missing_a").exists()
+
+    dir_0755 = tmp_path / "dir_0755"
+    sub = dir_0755 / "sub"
+    sub.mkdir(parents=True)
+    os.chmod(dir_0755, 0o755)
+    written = write_private_json(sub / ".." / "out.json", {"classification": "private"}, private_parent=True)
+    assert written == dir_0755 / "sub" / ".." / "out.json"
+    assert (dir_0755 / "out.json").exists()
+    assert (os.stat(dir_0755).st_mode & 0o777) == 0o700

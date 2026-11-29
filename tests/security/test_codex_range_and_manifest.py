@@ -318,14 +318,16 @@ def test_pre_manifest_untracked_after_git_rm_cached_counts_worktree_lines_only(
     repo = initialize_repo(tmp_path / "rm-cached-repo")
     commit_file(repo, "kept.txt", "alpha\nbeta\n", message="base")
     run_git(repo, "rm", "--cached", "-q", "--", "kept.txt")
-    assert (repo / "kept.txt").read_text(encoding="utf-8") == "alpha\nbeta\n"
+    (repo / "kept.txt").write_text("+first\n@@ -1,1 +99,1 @@\n+injected\n", encoding="utf-8")
 
     builder = _load_gov_module("build_codex_manifest")
+    writer = _load_gov_module("write_codex_receipt")
     manifest, payload = builder.build_manifest(repo, "pre", "0" * 40, "0" * 40, "0" * 64)
 
     by_path = {entry["path"]: entry for entry in manifest["paths"]}
     assert b"BEGIN PRE TRACKED CHANGE" in payload
-    assert by_path["kept.txt"]["line_ranges"] == [[1, 2]]
+    assert by_path["kept.txt"]["line_ranges"] == [[1, 3]]
+    assert writer._manifest_map(manifest["paths"])["kept.txt"][1] == [(1, 3)]
 
 
 def test_range_validator_ignores_external_diff_driver(tmp_path: Path) -> None:

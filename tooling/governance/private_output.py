@@ -74,26 +74,39 @@ def _open_or_create_subdir(parent_fd: int, part: str, *, create: bool) -> tuple[
     return child_fd, created
 
 
+def _analyze_walk_parts(is_abs: bool, parts: Sequence[str]) -> tuple[set[int], bool]:
+    """Return cancelled component indices and whether the resolved directory is chmod-eligible."""
+    cancelled: set[int] = set()
+    stack: list[tuple[int | None, str]] = []
+    for idx, part in enumerate(parts):
+        if part == "..":
+            if stack and stack[-1][1] != "..":
+                popped_idx, _ = stack.pop()
+                if popped_idx is not None:
+                    cancelled.add(popped_idx)
+            elif not is_abs:
+                stack.append((None, ".."))
+        else:
+            stack.append((idx, part))
+    return cancelled, bool(stack) and stack[-1][1] != ".."
+
+
 def _walk_directory_fd(path: Path, *, create: bool, enforce_mode: bool) -> int:
     """Walk directory components from anchor with O_NOFOLLOW and return an open dir_fd."""
     is_abs, parts = _raw_components(os.fspath(path))
+    cancelled, chmod_eligible = _analyze_walk_parts(is_abs, parts)
     current_fd = _open_directory_component("/" if is_abs else ".", dir_fd=None)
     try:
-        last_chmod_eligible = False
         for idx, part in enumerate(parts):
-            if part == "..":
-                next_fd = _open_directory_component("..", dir_fd=current_fd)
-                last_chmod_eligible = False
-            elif idx + 1 < len(parts) and parts[idx + 1] == "..":
-                # Never create a directory that is immediately left via '..', and
-                # reject symlinks here rather than letting '..' resolve through them.
+            if part == ".." or idx in cancelled:
+                # Never create directories that will be exited by '..', and always
+                # enforce O_NOFOLLOW on traversed components.
                 next_fd = _open_directory_component(part, dir_fd=current_fd)
             else:
                 next_fd, _ = _open_or_create_subdir(current_fd, part, create=create)
-                last_chmod_eligible = True
             os.close(current_fd)
             current_fd = next_fd
-        if enforce_mode and last_chmod_eligible:
+        if enforce_mode and chmod_eligible:
             os.fchmod(current_fd, _PRIVATE_DIR_MODE)
         return current_fd
     except BaseException:

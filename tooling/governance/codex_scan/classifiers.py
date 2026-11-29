@@ -9,7 +9,6 @@ if __package__:
 else:
     _patterns = sys.modules["_codex_scan_patterns"]
     _syntax = sys.modules["_codex_scan_syntax"]
-_CLOSERS = {b"(": b")", b"[": b"]", b"{": b"}"}
 _COLLAPSED_PROVIDER_ID_NAMES = frozenset(
     prefix + marker + suffix
     for marker in _patterns.COLLAPSED_PROVIDER_IDENTIFIER_MARKERS
@@ -313,9 +312,9 @@ def assignment_value(payload: bytes, start: int) -> bytes | None:
             continue
         if ch in {b'"', b"'"}:
             quote = ch
-        elif ch in _CLOSERS:
+        elif ch in _syntax._CLOSERS:
             nesting.append(ch)
-        elif nesting and ch == _CLOSERS[nesting[-1]]:
+        elif nesting and ch == _syntax._CLOSERS[nesting[-1]]:
             nesting.pop()
         elif not nesting and ((ch == b"," and _top_level_comma_ends_assignment(payload, index)) or ch == b";"):
             break

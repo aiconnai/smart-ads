@@ -333,8 +333,15 @@ def run_inherited_with_timeout(
     caller tear down the whole child group and exit with 128 + signal number.
     """
     active: list[subprocess.Popen[bytes]] = []
+    stopping = False
 
     def forward_signal(signal_number: int, _frame: object) -> None:
+        nonlocal stopping
+        if stopping:
+            return
+        stopping = True
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(signum, signal.SIG_IGN)
         if active:
             _stop_or_raise(active[0], grace_seconds)
         raise SystemExit(128 + signal_number)

@@ -65,7 +65,8 @@ def _line_ranges(patch: bytes) -> list[list[int]]:
         if new_line is None or line.startswith(b"\\ No newline at end of file"):
             continue
         if line.startswith(b"+"):
-            changed_lines.append(new_line)
+            if new_line > 0:
+                changed_lines.append(new_line)
             new_line += 1
         elif not line.startswith(b"-"):
             new_line += 1
@@ -78,10 +79,10 @@ def _line_ranges(patch: bytes) -> list[list[int]]:
     return merged
 
 
-def _merge_range(ranges: list[list[int]], extra: list[int]) -> list[list[int]]:
-    """Return ranges plus extra as sorted, disjoint, adjacency-coalesced [start, end] pairs."""
+def _merge_ranges(ranges: list[list[int]], *extras: list[int]) -> list[list[int]]:
+    """Return ranges plus extras as sorted, disjoint, adjacency-coalesced [start, end] pairs."""
     merged: list[list[int]] = []
-    for start, end in sorted([*ranges, extra]):
+    for start, end in sorted([*ranges, *extras]):
         if merged and start <= merged[-1][1] + 1:
             merged[-1] = [merged[-1][0], max(merged[-1][1], end)]
         else:
@@ -222,14 +223,13 @@ def _read_tracked_pre_content(
     raw_path: bytes,
     path: str,
     untracked_paths: set[bytes],
-) -> tuple[bytes, bytes | None]:
-    """Return (rendered content, worktree content if also untracked) for a tracked path.
+) -> tuple[bytes, list[list[int]], bytes | None]:
+    """Return (rendered content, patch line_ranges, worktree content if also untracked).
 
-    Patches are read without following symlinks. The second element is the raw
-    worktree file only when the path is simultaneously untracked (e.g. after
-    `git rm --cached`), so callers can count its real lines.
+    Worktree state is read once without following symlinks; patch line_ranges are
+    extracted strictly from the git patches so untracked text cannot leak into ranges.
     """
-    _read_regular_file_without_following(repository, raw_path)
+    worktree_content = _read_regular_file_without_following(repository, raw_path)
     index_patch = _git(
         repository, "--literal-pathspecs", "diff", "--cached",
         "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "HEAD", "--", path,
@@ -238,19 +238,20 @@ def _read_tracked_pre_content(
         repository, "--literal-pathspecs", "diff",
         "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "--", path,
     )
+    patch_ranges = _merge_ranges(_line_ranges(index_patch), *_line_ranges(worktree_patch))
     content = (
         b"--- BEGIN INDEX PATCH ---\n" + index_patch + b"--- END INDEX PATCH ---\n"
         + b"--- BEGIN WORKTREE PATCH ---\n" + worktree_patch + b"--- END WORKTREE PATCH ---\n"
     )
     untracked_content: bytes | None = None
     if raw_path in untracked_paths:
-        untracked_content = _read_regular_file_without_following(repository, raw_path)
+        untracked_content = worktree_content
         content += (
             b"--- BEGIN UNTRACKED CONTENT ---\n"
             + untracked_content
             + b"\n--- END UNTRACKED CONTENT ---\n"
         )
-    return content, untracked_content
+    return content, patch_ranges, untracked_content
 
 
 def _build_pre_entry(
@@ -262,11 +263,10 @@ def _build_pre_entry(
     """Build one pre-review manifest entry and its rendered payload segments."""
     path = raw_path.decode("utf-8", "surrogateescape")
     if raw_path in changed_tracked:
-        content, untracked_content = _read_tracked_pre_content(
+        content, ranges, untracked_content = _read_tracked_pre_content(
             repository, raw_path, path, untracked_paths
         )
         content_kind = b"TRACKED CHANGE"
-        ranges = _line_ranges(content)
     else:
         content = _read_regular_file_without_following(repository, raw_path)
         untracked_content = content
@@ -275,7 +275,7 @@ def _build_pre_entry(
     if untracked_content is not None:
         untracked_line_count = len(untracked_content.splitlines())
         if untracked_line_count > 0:
-            ranges = _merge_range(ranges, [1, untracked_line_count])
+            ranges = _merge_ranges(ranges, [1, untracked_line_count])
     entry: dict[str, object] = {
         "path": path,
         "diff_sha256": _codex_sys.sha256_bytes(content),
