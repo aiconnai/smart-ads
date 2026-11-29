@@ -34,6 +34,8 @@ from tools.governance import (
     gov1_wheel,
     legacy_step2,
     p1,
+    pr4_cli,
+    pr5_cli,
 )
 from tools.governance.decomposition_governance import inspect_governance
 from tools.governance.decomposition_review import build_review_bundle
@@ -41,6 +43,9 @@ from tools.governance.decomposition_runtime import validity
 from tools.governance.decomposition_scope import resolve_scope
 from tools.governance.jcs import canonicalize, loads_strict
 from tools.governance.locator import Store, digest, exact_fields, make_locator, timestamp
+from tools.governance.pr45_wheel_runner import (
+    PR45_CLI_P1_DOMAIN_PREFIXES as _PR45_CLI_P1_DOMAIN_PREFIXES,
+)
 
 KEYGEN_INSTRUCTIONS = """\
 # Gerar chave Ed25519 (trust anchor OU operador) — executar OFFLINE.
@@ -139,7 +144,7 @@ def cmd_digest(args: argparse.Namespace) -> int:
 
 
 def cmd_sign(args: argparse.Namespace) -> int:
-    prefix = p1.DOMAIN_PREFIXES.get(args.schema)
+    prefix = _resolve_cli_p1_domain_prefix(args.schema)
     if prefix is None:
         print(f"error: unknown schema {args.schema!r}", file=sys.stderr)
         return 2
@@ -151,7 +156,7 @@ def cmd_sign(args: argparse.Namespace) -> int:
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
-    prefix = p1.DOMAIN_PREFIXES.get(args.schema)
+    prefix = _resolve_cli_p1_domain_prefix(args.schema)
     if prefix is None:
         print(f"error: unknown schema {args.schema!r}", file=sys.stderr)
         return 2
@@ -669,6 +674,14 @@ _GOV1_CLI_P1_DOMAIN_PREFIXES: Final[Mapping[str, str]] = MappingProxyType(
         gov1_convergence.GOV1_CONVERGENCE_SCHEMA: "SMART-ADS:GOV1-CONVERGENCE:V1\n",
     }
 )
+
+
+def _resolve_cli_p1_domain_prefix(schema: str) -> str | None:
+    return (
+        p1.DOMAIN_PREFIXES.get(schema)
+        or _GOV1_CLI_P1_DOMAIN_PREFIXES.get(schema)
+        or _PR45_CLI_P1_DOMAIN_PREFIXES.get(schema)
+    )
 
 
 def _verify_cli_p1_envelope_signature(
@@ -1690,6 +1703,8 @@ def build_parser() -> argparse.ArgumentParser:
     _register_pre_pr2_gate_subparser(sub)
     gov1_cli_7a.register_7a_subparsers(sub, cmd_gov1)
     gov1_cli_oci.register_oci_subparsers(sub)
+    pr4_cli.register_pr4_subparsers(sub)
+    pr5_cli.register_pr5_subparsers(sub)
     return parser
 
 
