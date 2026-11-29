@@ -458,3 +458,21 @@ def test_cli_subprocess_pr5_seam_parity_sign_verify_roundtrip(
         "--require-signed", "--pubkey-raw-base64", pub,
     )
     assert res_vsp.returncode == 0 and loads_strict(res_vsp.stdout)["status"] == "PASS"
+
+
+def test_pr5_verifiers_reject_private_key_fields(
+    built_wheel: Path, tmp_path: Path
+) -> None:
+    store_root = tmp_path / "store"
+    store_root.mkdir()
+    bad_params = _write_json(tmp_path / "bad_cd.json", {"mode": "delegation", "priv_pem": "SECRET"})
+    assert _invoke_pr5([
+        "verify-consumer-delegation", "--wheel", str(built_wheel),
+        "--store-root", str(store_root), "--params", str(bad_params),
+    ]) == 1
+    ok_params = _write_json(tmp_path / "ok_vp.json", {"mode": "verify"})
+    bad_in = _write_json(tmp_path / "bad_seam_in.json", {"signing_key": "SECRET"})
+    assert _invoke_pr5([
+        "verify-seam-parity-record", "--wheel", str(built_wheel),
+        "--store-root", str(store_root), "--in", str(bad_in), "--params", str(ok_params),
+    ]) == 1

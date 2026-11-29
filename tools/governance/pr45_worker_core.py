@@ -98,8 +98,8 @@ _ENVELOPE_TS_FIELDS = (
     "verified_at_utc", "captured_at_utc", "committed_at_utc", "completed_at_utc",
     "consumed_at_utc", "built_at_utc", "converged_at_utc", "updated_at_utc",
     "certified_at_utc", "resolved_at_utc", "admitted_at_utc", "reserved_at_utc",
-    "retrieved_at_utc", "revalidated_at_utc", "transitioned_at_utc",
-    "certificate_issued_at_utc",
+    "retrieved_at_utc", "revalidated_at_utc", "transitioned_at_utc", "created_at",
+    "certificate_issued_at_utc", "generated_at", "now_utc", "approved_at_utc", "decided_at_utc",
 )
 
 

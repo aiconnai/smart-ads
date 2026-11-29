@@ -26,13 +26,6 @@ PR4_CLI_COMMANDS: Final[frozenset[str]] = frozenset(
         "verify-retention-closure",
     }
 )
-_EMITTER_COMMANDS: Final[frozenset[str]] = frozenset(
-    {
-        "publish-dataset-snapshot",
-        "execute-analysis-replay",
-        "execute-certified-report",
-    }
-)
 _FORBIDDEN_PRIVATE_KEY_FIELDS: Final[frozenset[str]] = frozenset(
     {"private_key", "private_key_pem", "priv_pem", "signing_key", "signer_key_pem"}
 )
@@ -120,12 +113,13 @@ def _build_worker_dispatch(args: argparse.Namespace) -> tuple[str, dict[str, Any
     cmd = str(args.command)
     duckdb_timeout = 30
     if cmd == "verify-dataset-snapshot":
-        params: dict[str, Any] = {"input": _read_strict_json_object(args.input, label="in")}
+        in_payload = _read_strict_json_object(args.input, label="in")
+        _reject_private_key_fields(in_payload, label="in")
+        params: dict[str, Any] = {"input": in_payload}
         action = "verify_dataset_snapshot"
     else:
         params = _read_strict_json_object(args.params, label="params")
-        if cmd in _EMITTER_COMMANDS:
-            _reject_private_key_fields(params, label="params")
+        _reject_private_key_fields(params, label="params")
         if cmd == "execute-analysis-replay":
             duckdb_timeout = normalize_duckdb_timeout(getattr(args, "duckdb_timeout", 30))
         action = cmd.replace("-", "_")

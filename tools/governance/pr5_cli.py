@@ -29,12 +29,6 @@ PR5_CLI_COMMANDS: Final[frozenset[str]] = frozenset(
         "verify-mcp-read-handler",
     }
 )
-_EMITTER_COMMANDS: Final[frozenset[str]] = frozenset(
-    {
-        "build-seam-parity-record",
-        "run-offline-conductor",
-    }
-)
 
 
 def register_pr5_subparsers(
@@ -74,12 +68,13 @@ def register_pr5_subparsers(
 def _build_pr5_dispatch(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
     cmd = str(args.command)
     params = _read_strict_json_object(args.params, label="params")
+    _reject_private_key_fields(params, label="params")
     if cmd == "verify-seam-parity-record":
         if "input" in params:
             raise ValueError("params: 'input' must be supplied via --in")
-        params["input"] = _read_strict_json_object(args.input, label="in")
-    elif cmd in _EMITTER_COMMANDS:
-        _reject_private_key_fields(params, label="params")
+        in_payload = _read_strict_json_object(args.input, label="in")
+        _reject_private_key_fields(in_payload, label="in")
+        params["input"] = in_payload
     return cmd.replace("-", "_"), params
 
 

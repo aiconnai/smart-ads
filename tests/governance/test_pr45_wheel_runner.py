@@ -514,3 +514,33 @@ def test_worker_core_store_and_intelligence_fail_closed(
         ops_source=probe_ops,
     )
     assert res["status"] == "PASS"
+
+
+def test_verifier_rejects_expired_and_future_registry_on_non_utc_ts_keys(
+    built_wheel: Path, tmp_path: Path
+) -> None:
+    store_root = tmp_path / "store"
+    store = FilesystemCellObjectStore(store_root)
+    expired = make_ed25519_signer(
+        tmp_path / "exp", store, issued_at_utc="2026-01-01T00:00:00Z",
+        valid_from_utc="2026-01-01T00:00:00Z", valid_until_utc="2026-11-05T00:00:00Z", name="exp",
+    )
+    future_reg = make_ed25519_signer(
+        tmp_path / "fut", store, issued_at_utc="2026-12-01T00:00:00Z",
+        valid_from_utc="2026-01-01T00:00:00Z", valid_until_utc="2028-01-01T00:00:00Z", name="fut",
+    )
+    for schema_id, ts_key in (
+        ("smart_ads/dataset_snapshot/v1", "created_at"),
+        ("smart_ads/decomposition_manifest/v1", "generated_at"),
+        ("smart_ads/clock_attestation/v1", "now_utc"),
+    ):
+        for signer, pattern in ((expired, "validity"), (future_reg, "issued_at_utc")):
+            env, _ = sign_and_store_envelope(
+                store, {"$schema": schema_id, ts_key: "2026-11-10T00:00:00Z"},
+                signer["priv_pem"], registry_locator=signer["reg_locator"], key_id=signer["key_id"],
+            )
+            with pytest.raises(ValueError, match=pattern):
+                pr45_wheel_runner.invoke_pr45_worker(
+                    wheel_path=built_wheel, store_root=store_root, action="self_test_p1_verifier",
+                    params={"mode": "verify", "envelope": env}, require_signed=True,
+                )
