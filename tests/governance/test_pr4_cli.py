@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 from typing import Any
 
 import pytest
@@ -418,3 +419,83 @@ def test_verify_retention_closure_all_four_modes_readonly(
         "--store-root", str(world["store_root"]), "--params", str(bad_p),
         "--require-signed", "--pubkey-raw-base64", pub,
     ]) == 1
+
+
+def _run_gov_cli(*argv: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "tools.governance.cli", *argv],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_cli_subprocess_pr4_subparsers_and_exit_codes(
+    built_wheel: Path, tmp_path: Path
+) -> None:
+    from tools.governance import cli as gov_cli
+
+    parser = gov_cli.build_parser()
+    sub_action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    assert pr4_cli.PR4_CLI_COMMANDS.issubset(set(sub_action.choices))
+    missing_flag = _run_gov_cli(
+        "publish-dataset-snapshot", "--wheel", str(built_wheel),
+        "--store-root", str(tmp_path), "--out", str(tmp_path / "o.json"),
+    )
+    assert missing_flag.returncode == 2
+    bad_schema = _run_gov_cli(
+        "sign", "--schema", "smart_ads/unknown_schema/v1",
+        "--in", str(tmp_path / "x.json"), "--key", str(tmp_path / "k.pem"),
+        "--out", str(tmp_path / "o.json"),
+    )
+    assert bad_schema.returncode == 2
+
+
+def test_cli_subprocess_pr4_publish_sign_verify_roundtrip(
+    built_wheel: Path, tmp_path: Path
+) -> None:
+    world = seed_pr4_store(tmp_path, signed=True)
+    signer = world["signer"]
+    pub_params = _write_json(tmp_path / "cli_pub.json", {
+        "snapshot_id": "snapshot:e2e-01",
+        "created_at": "2026-11-11T03:12:00Z",
+        "cut_receipt_locator": world["cut2_loc"].to_dict(),
+        "integrity": {"key_id": signer["key_id"], "key_registry_snapshot_locator": signer["reg_locator"].to_dict()},
+    })
+    pub_out = tmp_path / "cli_pub_out.json"
+    res_pub = _run_gov_cli(
+        "publish-dataset-snapshot", "--wheel", str(built_wheel),
+        "--store-root", str(world["store_root"]), "--params", str(pub_params), "--out", str(pub_out),
+    )
+    assert res_pub.returncode == 0, res_pub.stderr
+    unsig_path = _write_json(tmp_path / "cli_unsig.json", loads_strict(pub_out.read_text(encoding="utf-8"))["envelope"])
+    signed_path = tmp_path / "cli_signed.json"
+    res_sign = _run_gov_cli(
+        "sign", "--schema", "smart_ads/dataset_snapshot/v1",
+        "--in", str(unsig_path), "--key", str(signer["priv_pem"]), "--out", str(signed_path),
+    )
+    assert res_sign.returncode == 0, res_sign.stderr
+    res_ver = _run_gov_cli(
+        "verify", "--schema", "smart_ads/dataset_snapshot/v1",
+        "--in", str(signed_path), "--pubkey-raw-base64", signer["pubkey_b64"],
+    )
+    assert res_ver.returncode == 0 and res_ver.stdout.strip() == "PASS"
+    res_vds = _run_gov_cli(
+        "verify-dataset-snapshot", "--wheel", str(built_wheel),
+        "--store-root", str(world["store_root"]), "--in", str(signed_path),
+        "--require-signed", "--pubkey-raw-base64", signer["pubkey_b64"],
+    )
+    assert res_vds.returncode == 0 and loads_strict(res_vds.stdout)["status"] == "PASS"
+    tampered = loads_strict(signed_path.read_text(encoding="utf-8"))
+    tampered["snapshot_id"] = "snapshot:tampered"
+    tampered_path = _write_json(tmp_path / "cli_tampered.json", tampered)
+    assert _run_gov_cli(
+        "verify", "--schema", "smart_ads/dataset_snapshot/v1",
+        "--in", str(tampered_path), "--pubkey-raw-base64", signer["pubkey_b64"],
+    ).returncode == 1
+    assert _run_gov_cli(
+        "verify-dataset-snapshot", "--wheel", str(built_wheel),
+        "--store-root", str(world["store_root"]), "--in", str(tampered_path),
+        "--require-signed", "--pubkey-raw-base64", signer["pubkey_b64"],
+    ).returncode == 1

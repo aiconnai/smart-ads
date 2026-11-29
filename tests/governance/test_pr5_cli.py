@@ -6,6 +6,8 @@ import ast
 import base64
 import copy
 from pathlib import Path
+import subprocess
+import sys
 from typing import Any
 
 import pytest
@@ -372,3 +374,87 @@ def test_verify_mcp_read_handler_rejects_unsigned_snapshot_under_require_signed(
         "--params", str(_write_json(tmp_path / "mcp_unsig.json", {"mcp_index_spec": bad_spec, "requests": w["mcp_requests"]})),
         "--require-signed", "--pubkey-raw-base64", w["signer"]["pubkey_b64"],
     ]) == 1
+
+
+def _run_gov_cli(*argv: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "tools.governance.cli", *argv],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_prefix_parity_pr45_and_legacy_p1() -> None:
+    from smart_ads.application.predecessor_validators import PREDECESSOR_P1_DOMAIN_PREFIXES
+    from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES
+    from tools.governance import cli as gov_cli
+
+    expected_merged = {**ADR_P1_DOMAIN_PREFIXES, **PREDECESSOR_P1_DOMAIN_PREFIXES}
+    assert len(PR45_CLI_P1_DOMAIN_PREFIXES) == 70
+    assert dict(PR45_CLI_P1_DOMAIN_PREFIXES) == expected_merged
+    assert set(p1.DOMAIN_PREFIXES) == {
+        "key_authorization_registry/v1",
+        "gate2_authority_policy/v1",
+        "protected_merge_evidence/v1",
+        "gate2_approval_receipt/v1",
+        "migration_run_context/v1",
+        "delivery_mode_decision_receipt/v1",
+        "legacy_step2_implementation_evidence/v1",
+    }
+    for schema, prefix in expected_merged.items():
+        assert gov_cli._resolve_cli_p1_domain_prefix(schema) == prefix
+    assert gov_cli._resolve_cli_p1_domain_prefix("smart_ads/nonexistent/v1") is None
+
+
+def test_cli_subprocess_pr5_subparsers_and_exit_codes(tmp_path: Path) -> None:
+    from tools.governance import cli as gov_cli
+
+    parser = gov_cli.build_parser()
+    sub_action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    assert pr5_cli.PR5_CLI_COMMANDS.issubset(set(sub_action.choices))
+    missing = _run_gov_cli("build-seam-parity-record", "--store-root", str(tmp_path))
+    assert missing.returncode == 2
+
+
+def test_cli_subprocess_pr5_seam_parity_sign_verify_roundtrip(
+    built_wheel: Path, seeded_world: dict[str, Any], tmp_path: Path
+) -> None:
+    w = seeded_world
+    pub = w["signer"]["pubkey_b64"]
+    bp = _write_json(tmp_path / "cli_bp.json", {
+        **_seam_common_params(w),
+        "legacy_seam_release_locator": w["rel_loc"].to_dict(),
+        "wheel_build_provenance_locator": w["can"]["prov_loc"].to_dict(),
+        "wheel_digest": w["can"]["whl_obj"].wheel_digest,
+        "seam_adapter_algorithm_identity": w["seam_alg"].to_dict(),
+        "evaluated_at_utc": "2026-11-11T03:27:00Z",
+        "integrity": {"key_id": w["signer"]["key_id"], "key_registry_snapshot_locator": w["signer"]["reg_locator"].to_dict()},
+    })
+    rec_out = tmp_path / "cli_seam_out.json"
+    res_build = _run_gov_cli(
+        "build-seam-parity-record", "--wheel", str(built_wheel),
+        "--store-root", str(w["store_root"]), "--params", str(bp),
+        "--require-signed", "--pubkey-raw-base64", pub, "--out", str(rec_out),
+    )
+    assert res_build.returncode == 0, res_build.stderr
+    unsig_rec = _write_json(tmp_path / "cli_unsig_seam.json", loads_strict(rec_out.read_text(encoding="utf-8"))["envelope"])
+    signed_rec = tmp_path / "cli_signed_seam.json"
+    res_sign = _run_gov_cli(
+        "sign", "--schema", "smart_ads/seam_parity_record/v1",
+        "--in", str(unsig_rec), "--key", str(w["signer"]["priv_pem"]), "--out", str(signed_rec),
+    )
+    assert res_sign.returncode == 0, res_sign.stderr
+    res_ver = _run_gov_cli(
+        "verify", "--schema", "smart_ads/seam_parity_record/v1",
+        "--in", str(signed_rec), "--pubkey-raw-base64", pub,
+    )
+    assert res_ver.returncode == 0 and res_ver.stdout.strip() == "PASS"
+    vp = _write_json(tmp_path / "cli_vp.json", _seam_common_params(w))
+    res_vsp = _run_gov_cli(
+        "verify-seam-parity-record", "--wheel", str(built_wheel),
+        "--store-root", str(w["store_root"]), "--in", str(signed_rec), "--params", str(vp),
+        "--require-signed", "--pubkey-raw-base64", pub,
+    )
+    assert res_vsp.returncode == 0 and loads_strict(res_vsp.stdout)["status"] == "PASS"
