@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import os
+import pwd
 import signal
 import stat
 import subprocess
@@ -90,6 +91,24 @@ def clean_git_env() -> dict[str, str]:
         for key, value in os.environ.items()
         if not key.startswith("GIT_")
     } | {"GIT_NO_REPLACE_OBJECTS": "1"}
+
+
+def isolated_remote_env() -> dict[str, str]:
+    """Build a minimal non-interactive environment for authoritative git ls-remote."""
+    try:
+        account_home = pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        account_home = "/"
+    false_bin = "/usr/bin/false" if Path("/usr/bin/false").exists() else "/bin/false"
+    return {
+        "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        "HOME": account_home,
+        "XDG_CONFIG_HOME": str(Path(account_home) / ".config"),
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_ASKPASS": false_bin,
+        "SSH_ASKPASS": false_bin,
+        "GIT_NO_REPLACE_OBJECTS": "1",
+    }
 
 
 def resolve_system_git() -> str:
@@ -296,6 +315,51 @@ def run_bounded_process_group(
             process.stderr.close()
 
 
+def _stop_or_raise(process: subprocess.Popen[bytes], grace_seconds: float) -> None:
+    """Stop the process group, raising RuntimeError if it survives SIGKILL."""
+    if not _stop_process_group(process, grace_seconds):
+        raise RuntimeError("reviewer process group survived SIGKILL")
+
+
+def run_inherited_with_timeout(
+    cmd: Sequence[str],
+    *,
+    limit_seconds: int,
+    grace_seconds: int,
+) -> int:
+    """Run cmd with inherited stdio in its own process group under a wall-clock limit.
+
+    Returns the child's exit status, 124 on timeout. SIGINT/SIGTERM received by the
+    caller tear down the whole child group and exit with 128 + signal number.
+    """
+    active: list[subprocess.Popen[bytes]] = []
+
+    def forward_signal(signal_number: int, _frame: object) -> None:
+        if active:
+            _stop_or_raise(active[0], grace_seconds)
+        raise SystemExit(128 + signal_number)
+
+    previous = {
+        signum: signal.signal(signum, forward_signal)
+        for signum in (signal.SIGINT, signal.SIGTERM)
+    }
+    try:
+        process = subprocess.Popen(list(cmd), start_new_session=True)
+        active.append(process)
+        try:
+            returncode = process.wait(timeout=limit_seconds)
+        except subprocess.TimeoutExpired:
+            _stop_or_raise(process, grace_seconds)
+            return 124
+        if _process_group_exists(process.pid):
+            _stop_or_raise(process, grace_seconds)
+        return returncode
+    finally:
+        for signum, handler in previous.items():
+            if handler is not None:
+                signal.signal(signum, handler)
+
+
 def sha256_bytes(data: bytes) -> str:
     """Return lowercase hex SHA-256 digest of bytes."""
     return hashlib.sha256(data).hexdigest()
@@ -314,3 +378,36 @@ def sha256_file(path: Path) -> str:
         return digest.hexdigest()
     finally:
         os.close(file_fd)
+
+
+def _parse_run_timeout_args(argv: Sequence[str]) -> tuple[int, int, list[str]] | None:
+    """Parse `run-timeout <limit> <grace> <cmd...>`; return None when invalid."""
+    if len(argv) < 5 or argv[1] != "run-timeout":
+        return None
+    try:
+        limit_seconds, grace_seconds = int(argv[2]), int(argv[3])
+    except ValueError:
+        return None
+    if limit_seconds < 1 or grace_seconds < 1:
+        return None
+    return limit_seconds, grace_seconds, list(argv[4:])
+
+
+def main() -> int:
+    """CLI entrypoint: run-timeout <limit_seconds> <grace_seconds> <cmd...>."""
+    parsed = _parse_run_timeout_args(sys.argv)
+    if parsed is None:
+        print("invalid process helper arguments", file=sys.stderr)
+        return 125
+    limit_seconds, grace_seconds, cmd = parsed
+    try:
+        return run_inherited_with_timeout(
+            cmd, limit_seconds=limit_seconds, grace_seconds=grace_seconds
+        )
+    except (OSError, RuntimeError) as error:
+        print(str(error), file=sys.stderr)
+        return 125
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

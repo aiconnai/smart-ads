@@ -1,56 +1,16 @@
 from __future__ import annotations
 
-import importlib.util
 import json
-import os
 import re
-import stat
 import sys
 from array import array
 from collections.abc import Sequence
-from pathlib import Path
-from types import ModuleType
 from typing import NamedTuple
 
-
-def _load_codex_sys(governance_dir: Path) -> ModuleType:
-    """Load _codex_sys.py via O_NOFOLLOW without mutating sys.path."""
-    parent_pkg = __package__.rpartition(".")[0] if __package__ else ""
-    name = f"{parent_pkg}._codex_sys" if parent_pkg else "_codex_sys"
-    target = governance_dir / "_codex_sys.py"
-    existing = sys.modules.get(name)
-    if existing is not None and getattr(existing, "__file__", None) == str(target):
-        return existing
-    dir_fd = os.open(governance_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    file_fd: int | None = None
-    try:
-        file_fd = os.open("_codex_sys.py", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
-        if not stat.S_ISREG(os.fstat(file_fd).st_mode):
-            raise ImportError("_codex_sys.py must be a regular file")
-        spec = importlib.util.spec_from_file_location(name, target)
-        if spec is None or spec.loader is None:
-            raise ImportError("Unable to load _codex_sys module spec")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
-        return module
-    finally:
-        if file_fd is not None:
-            os.close(file_fd)
-        os.close(dir_fd)
-
-
-def _load_patterns() -> ModuleType:
-    """Load sibling patterns module safely under python3 -I or package import."""
-    anchor = Path(__file__).resolve()
-    mod_name = f"{__package__}.patterns" if __package__ else "_codex_scan_patterns"
-    existing = sys.modules.get(mod_name)
-    if existing is not None and getattr(existing, "__file__", None) == str(anchor.parent / "patterns.py"):
-        return existing
-    return _load_codex_sys(anchor.parents[1]).load_sibling_module(anchor, ("patterns.py",), mod_name)
-
-
-_patterns = _load_patterns()
+if __package__:
+    from . import patterns as _patterns
+else:
+    _patterns = sys.modules["_codex_scan_patterns"]
 _OPERATORS = (
     b"??=", b"||=", b"&&=", b"**=", b"<<=", b">>=", b"+=", b"-=",
     b"*=", b"/=", b"%=", b"&=", b"|=", b"^=", b":=", b"=",

@@ -40,6 +40,11 @@ def _load_codex_sys(anchor_file: Path) -> ModuleType:
 
 
 _codex_sys = _load_codex_sys(Path(__file__))
+_private_output = _codex_sys.load_sibling_module(
+    Path(__file__),
+    ("private_output.py",),
+    f"{__package__}.private_output" if __package__ else "_private_output",
+)
 
 HUNK_HEADER = re.compile(rb"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@")
 MAX_REVIEW_PAYLOAD_BYTES = 1_048_576
@@ -70,6 +75,17 @@ def _line_ranges(patch: bytes) -> list[list[int]]:
             merged[-1][1] = line
         else:
             merged.append([line, line])
+    return merged
+
+
+def _merge_range(ranges: list[list[int]], extra: list[int]) -> list[list[int]]:
+    """Return ranges plus extra as sorted, disjoint, adjacency-coalesced [start, end] pairs."""
+    merged: list[list[int]] = []
+    for start, end in sorted([*ranges, extra]):
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1] = [merged[-1][0], max(merged[-1][1], end)]
+        else:
+            merged.append([start, end])
     return merged
 
 
@@ -206,8 +222,13 @@ def _read_tracked_pre_content(
     raw_path: bytes,
     path: str,
     untracked_paths: set[bytes],
-) -> bytes:
-    """Read staged and unstaged patches for a tracked path without following symlinks."""
+) -> tuple[bytes, bytes | None]:
+    """Return (rendered content, worktree content if also untracked) for a tracked path.
+
+    Patches are read without following symlinks. The second element is the raw
+    worktree file only when the path is simultaneously untracked (e.g. after
+    `git rm --cached`), so callers can count its real lines.
+    """
     _read_regular_file_without_following(repository, raw_path)
     index_patch = _git(
         repository, "--literal-pathspecs", "diff", "--cached",
@@ -221,6 +242,7 @@ def _read_tracked_pre_content(
         b"--- BEGIN INDEX PATCH ---\n" + index_patch + b"--- END INDEX PATCH ---\n"
         + b"--- BEGIN WORKTREE PATCH ---\n" + worktree_patch + b"--- END WORKTREE PATCH ---\n"
     )
+    untracked_content: bytes | None = None
     if raw_path in untracked_paths:
         untracked_content = _read_regular_file_without_following(repository, raw_path)
         content += (
@@ -228,7 +250,7 @@ def _read_tracked_pre_content(
             + untracked_content
             + b"\n--- END UNTRACKED CONTENT ---\n"
         )
-    return content
+    return content, untracked_content
 
 
 def _build_pre_entry(
@@ -240,16 +262,20 @@ def _build_pre_entry(
     """Build one pre-review manifest entry and its rendered payload segments."""
     path = raw_path.decode("utf-8", "surrogateescape")
     if raw_path in changed_tracked:
-        content = _read_tracked_pre_content(repository, raw_path, path, untracked_paths)
+        content, untracked_content = _read_tracked_pre_content(
+            repository, raw_path, path, untracked_paths
+        )
         content_kind = b"TRACKED CHANGE"
+        ranges = _line_ranges(content)
     else:
         content = _read_regular_file_without_following(repository, raw_path)
+        untracked_content = content
         content_kind = b"FILE"
-    ranges = _line_ranges(content)
-    if raw_path in untracked_paths:
-        untracked_line_count = len(content.splitlines())
-        if untracked_line_count:
-            ranges = [[1, untracked_line_count]]
+        ranges = []
+    if untracked_content is not None:
+        untracked_line_count = len(untracked_content.splitlines())
+        if untracked_line_count > 0:
+            ranges = _merge_range(ranges, [1, untracked_line_count])
     entry: dict[str, object] = {
         "path": path,
         "diff_sha256": _codex_sys.sha256_bytes(content),
@@ -311,23 +337,6 @@ def build_manifest(
     return manifest, payload
 
 
-def _write_bytes_nofollow(target: Path, content: bytes) -> None:
-    """Write content to target without following symlinks and with 0o600 permissions."""
-    file_fd = os.open(
-        target,
-        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK,
-        0o600,
-    )
-    try:
-        if not stat.S_ISREG(os.fstat(file_fd).st_mode):
-            raise ValueError("output path must be a regular file")
-        os.fchmod(file_fd, 0o600)
-        with os.fdopen(file_fd, "wb", closefd=False) as handle:
-            handle.write(content)
-    finally:
-        os.close(file_fd)
-
-
 def main() -> int:
     """CLI entrypoint for building the Codex review manifest and bounded payload."""
     if len(sys.argv) != 8:
@@ -342,11 +351,14 @@ def main() -> int:
         manifest, payload = build_manifest(
             Path(repository), mode, base_sha, head_sha, aggregate_digest
         )
-        _write_bytes_nofollow(
+        _private_output.write_private_bytes(
             Path(output),
             (json.dumps(manifest, ensure_ascii=True, indent=2) + "\n").encode("utf-8"),
+            private_parent=False,
         )
-        _write_bytes_nofollow(Path(payload_output), payload)
+        _private_output.write_private_bytes(
+            Path(payload_output), payload, private_parent=False
+        )
     except (OSError, subprocess.CalledProcessError, ValueError):
         print("MANIFEST_BUILD_INVALID", file=sys.stderr)
         return 2

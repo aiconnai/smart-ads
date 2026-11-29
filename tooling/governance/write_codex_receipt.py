@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any, TextIO
@@ -321,42 +322,48 @@ def validate_verdict(
         raise ValueError("blocking verdict has no blocking finding")
 
 
+@dataclass(frozen=True, slots=True)
+class ReceiptMetadata:
+    """Immutable gate metadata rendered into a sanitized receipt header."""
+
+    mode: str
+    task_id: str
+    cli_version: str
+    model: str
+    base_sha: str
+    head_sha: str
+    base_tree: str
+    head_tree: str
+    diff_digest: str
+    gate_source: str
+    policy_digest: str
+    delivered_input_digest: str
+
+
 def _render_receipt_header(
     data: dict[str, Any],
     reviewed_count: int,
-    *,
-    mode: str,
-    task_id: str,
-    cli_version: str,
-    model: str,
-    base_sha: str,
-    head_sha: str,
-    base_tree: str,
-    head_tree: str,
-    diff_digest: str,
-    gate_source: str,
-    policy_digest: str,
-    delivered_input_digest: str,
+    metadata: ReceiptMetadata,
 ) -> list[str]:
     """Render metadata and verdict header lines for a sanitized Codex receipt."""
     delivery_line = (
         "- Controller-delivered complete diff: yes"
-        if mode == "post"
+        if metadata.mode == "post"
         else "- Controller-delivered complete advisory payload: yes"
     )
     return [
-        f"# Codex {mode} gate for {task_id}",
+        f"# Codex {metadata.mode} gate for {metadata.task_id}",
         "",
-        f"- CLI: {cli_version}",
-        f"- Model: {model}",
-        f"- Base SHA: `{base_sha or 'working-tree'}`",
-        f"- Head SHA: `{head_sha}`",
-        f"- Base tree: `{base_tree or 'working-tree'}`",
-        f"- Head tree: `{head_tree}`",
-        f"- Diff SHA-256: `{diff_digest}`",
-        f"- Gate source: `{gate_source}`",
-        f"- Trusted policy SHA-256: `{policy_digest}`",
-        f"- Delivered review input SHA-256: `{delivered_input_digest}`",
+        f"- CLI: {metadata.cli_version}",
+        f"- Model: {metadata.model}",
+        f"- Base SHA: `{metadata.base_sha or 'working-tree'}`",
+        f"- Head SHA: `{metadata.head_sha}`",
+        f"- Base tree: `{metadata.base_tree or 'working-tree'}`",
+        f"- Head tree: `{metadata.head_tree}`",
+        f"- Diff SHA-256: `{metadata.diff_digest}`",
+        f"- Gate source: `{metadata.gate_source}`",
+        f"- Trusted policy SHA-256: `{metadata.policy_digest}`",
+        f"- Delivered review input SHA-256: `{metadata.delivered_input_digest}`",
         delivery_line,
         f"- Reconciled paths: {reviewed_count}",
         "- Isolation: neutral non-repository cwd, no model tools, ignored user config/rules, minimal process environment",
@@ -373,10 +380,10 @@ def _render_receipt_text(
     data: dict[str, Any],
     expected_paths: dict[str, str],
     reviewed_paths: dict[str, str],
-    **metadata: str,
+    metadata: ReceiptMetadata,
 ) -> str:
     """Render sanitized Markdown receipt lines without free-form candidate or finding text."""
-    lines = _render_receipt_header(data, len(reviewed_paths), **metadata)
+    lines = _render_receipt_header(data, len(reviewed_paths), metadata)
     lines.extend(["## Manifest path map", ""])
     lines.extend(
         f"path_index={index} path={json.dumps(path, ensure_ascii=True)} "
@@ -402,36 +409,19 @@ def _render_receipt_text(
 def write_receipt(
     source: Path,
     destination: Path,
-    mode: str,
-    task_id: str,
-    cli_version: str,
-    model: str,
-    base_sha: str,
-    head_sha: str,
-    base_tree: str,
-    head_tree: str,
-    diff_digest: str,
     manifest_path: Path,
-    gate_source: str,
-    policy_digest: str,
-    delivered_input_digest: str,
+    metadata: ReceiptMetadata,
 ) -> None:
     """Validate structured reviewer output and write a 0600 private Markdown receipt."""
-    if mode not in {"pre", "post"}:
+    if metadata.mode not in {"pre", "post"}:
         raise ValueError("invalid review mode")
     data = _load_object(source, "verdict")
     manifest = _load_object(manifest_path, "manifest")
-    validate_verdict(data, manifest, mode, diff_digest)
+    validate_verdict(data, manifest, metadata.mode, metadata.diff_digest)
     reviewed_paths = _path_map(data["reviewed_paths"], "reviewed")
     manifest_paths = _manifest_map(manifest["paths"])
     expected_paths = {path: value[0] for path, value in manifest_paths.items()}
-    rendered = _render_receipt_text(
-        data, expected_paths, reviewed_paths,
-        mode=mode, task_id=task_id, cli_version=cli_version, model=model,
-        base_sha=base_sha, head_sha=head_sha, base_tree=base_tree, head_tree=head_tree,
-        diff_digest=diff_digest, gate_source=gate_source, policy_digest=policy_digest,
-        delivered_input_digest=delivered_input_digest,
-    )
+    rendered = _render_receipt_text(data, expected_paths, reviewed_paths, metadata)
 
     def _render(handle: TextIO) -> None:
         handle.write(rendered)
@@ -444,24 +434,22 @@ def main() -> int:
     if len(sys.argv) != 16:
         print("invalid receipt writer arguments", file=sys.stderr)
         return 2
+    metadata = ReceiptMetadata(
+        mode=sys.argv[3],
+        task_id=sys.argv[4],
+        cli_version=sys.argv[5],
+        model=sys.argv[6],
+        base_sha=sys.argv[7],
+        head_sha=sys.argv[8],
+        base_tree=sys.argv[9],
+        head_tree=sys.argv[10],
+        diff_digest=sys.argv[11],
+        gate_source=sys.argv[13],
+        policy_digest=sys.argv[14],
+        delivered_input_digest=sys.argv[15],
+    )
     try:
-        write_receipt(
-            Path(sys.argv[1]),
-            Path(sys.argv[2]),
-            sys.argv[3],
-            sys.argv[4],
-            sys.argv[5],
-            sys.argv[6],
-            sys.argv[7],
-            sys.argv[8],
-            sys.argv[9],
-            sys.argv[10],
-            sys.argv[11],
-            Path(sys.argv[12]),
-            sys.argv[13],
-            sys.argv[14],
-            sys.argv[15],
-        )
+        write_receipt(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[12]), metadata)
     except (TypeError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1

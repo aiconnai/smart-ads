@@ -7,7 +7,7 @@ import os
 import stat
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TextIO
+from typing import IO, Any, TextIO
 
 _DIR_OPEN_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _FILE_OPEN_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
@@ -19,15 +19,24 @@ class UnsafeOutputPathError(ValueError):
     """Raised when an output path or directory component violates symlink/path safety."""
 
 
-def normalize_private_output_path(path: Path) -> Path:
-    """Normalize redundant separators without resolving symlinks or exempting root paths."""
-    raw = os.fspath(path)
+def _raw_components(raw: str) -> tuple[bool, list[str]]:
+    """Split raw into (is_absolute, parts), dropping only empty and '.' components.
+
+    Parent ('..') components are preserved in place: collapsing 'link/..' lexically
+    would skip the O_NOFOLLOW traversal of 'link'.
+    """
     if not raw or "\x00" in raw:
         raise UnsafeOutputPathError("Output path must be a non-empty path without NUL bytes")
-    normalized = os.path.normpath(raw)
-    if normalized.startswith("//"):
-        normalized = "/" + normalized.lstrip("/")
-    return Path(normalized)
+    parts = [part for part in raw.split("/") if part not in ("", ".")]
+    return raw.startswith("/"), parts
+
+
+def normalize_private_output_path(path: Path) -> Path:
+    """Collapse redundant separators and '.' without resolving symlinks or '..' components."""
+    is_abs, parts = _raw_components(os.fspath(path))
+    if is_abs:
+        return Path("/" + "/".join(parts))
+    return Path("/".join(parts)) if parts else Path(".")
 
 
 def _open_directory_component(name: str, *, dir_fd: int | None) -> int:
@@ -67,19 +76,18 @@ def _open_or_create_subdir(parent_fd: int, part: str, *, create: bool) -> tuple[
 
 def _walk_directory_fd(path: Path, *, create: bool, enforce_mode: bool) -> int:
     """Walk directory components from anchor with O_NOFOLLOW and return an open dir_fd."""
-    normalized = normalize_private_output_path(path)
-    if normalized.is_absolute():
-        current_fd = _open_directory_component(normalized.anchor, dir_fd=None)
-        parts = [part for part in normalized.parts[1:] if part not in ("", ".")]
-    else:
-        current_fd = _open_directory_component(".", dir_fd=None)
-        parts = [part for part in normalized.parts if part not in ("", ".")]
+    is_abs, parts = _raw_components(os.fspath(path))
+    current_fd = _open_directory_component("/" if is_abs else ".", dir_fd=None)
     try:
         last_chmod_eligible = False
-        for part in parts:
+        for idx, part in enumerate(parts):
             if part == "..":
-                next_fd = _open_directory_component(part, dir_fd=current_fd)
+                next_fd = _open_directory_component("..", dir_fd=current_fd)
                 last_chmod_eligible = False
+            elif idx + 1 < len(parts) and parts[idx + 1] == "..":
+                # Never create a directory that is immediately left via '..', and
+                # reject symlinks here rather than letting '..' resolve through them.
+                next_fd = _open_directory_component(part, dir_fd=current_fd)
             else:
                 next_fd, _ = _open_or_create_subdir(current_fd, part, create=create)
                 last_chmod_eligible = True
@@ -98,16 +106,23 @@ def ensure_private_directory(path: Path) -> int:
     return _walk_directory_fd(path, create=True, enforce_mode=True)
 
 
-def _validate_target_file_path(path: Path) -> tuple[Path, str]:
-    """Validate that path names a concrete file and return (normalized_path, filename)."""
+def _validate_target_file_path(path: Path) -> tuple[Path, Path, str]:
+    """Validate that path names a concrete file; return (normalized, raw_parent, filename).
+
+    raw_parent keeps '..' components so directory walks traverse every symlink-checked
+    component instead of a lexically collapsed parent.
+    """
     raw = os.fspath(path)
     if not raw or "\x00" in raw or raw in (".", "..") or raw.endswith(("/", "/.", "/..")):
         raise UnsafeOutputPathError("Output path must name a target file")
-    normalized = normalize_private_output_path(path)
-    filename = normalized.name
-    if filename in ("", ".", ".."):
+    is_abs, parts = _raw_components(raw)
+    if not parts or parts[-1] == "..":
         raise UnsafeOutputPathError("Output path must name a target file")
-    return normalized, filename
+    if len(parts) > 1:
+        raw_parent = Path(("/" if is_abs else "") + "/".join(parts[:-1]))
+    else:
+        raw_parent = Path("/" if is_abs else ".")
+    return normalize_private_output_path(path), raw_parent, parts[-1]
 
 
 def _reject_unsafe_target(dir_fd: int, filename: str) -> None:
@@ -122,20 +137,29 @@ def _reject_unsafe_target(dir_fd: int, filename: str) -> None:
         raise UnsafeOutputPathError(f"Refusing unsafe output target: {filename}")
 
 
+def _open_handle(file_fd: int, *, binary: bool) -> IO[Any]:
+    """Wrap file_fd as a binary handle or a UTF-8 text handle without newline translation."""
+    if binary:
+        return os.fdopen(file_fd, "wb")
+    return os.fdopen(file_fd, "w", encoding="utf-8", newline="")
+
+
 def _write_temp_and_replace(
     dir_fd: int,
     filename: str,
-    render_fn: Callable[[TextIO], None],
+    render_fn: Callable[[Any], None],
+    *,
+    binary: bool = False,
 ) -> None:
-    """Create a 0o600 temp file in dir_fd, render UTF-8 content, and replace atomically."""
+    """Create a 0o600 temp file in dir_fd, render content, and replace atomically."""
     tmp_name = f".{filename}.tmp.{os.getpid()}.{os.urandom(8).hex()}"
     file_fd = os.open(tmp_name, _FILE_OPEN_FLAGS, _PRIVATE_FILE_MODE, dir_fd=dir_fd)
     fd_owned = True
-    handle: TextIO | None = None
+    handle: IO[Any] | None = None
     replaced = False
     try:
         os.fchmod(file_fd, _PRIVATE_FILE_MODE)
-        handle = os.fdopen(file_fd, "w", encoding="utf-8", newline="")
+        handle = _open_handle(file_fd, binary=binary)
         fd_owned = False
         render_fn(handle)
         handle.flush()
@@ -165,6 +189,27 @@ def _write_temp_and_replace(
                 pass
 
 
+def _write_private_file(
+    path: Path,
+    render_fn: Callable[[Any], None],
+    *,
+    private_parent: bool,
+    binary: bool,
+) -> Path:
+    """Validate path, walk its parent with O_NOFOLLOW, and write atomically with 0o600."""
+    normalized, raw_parent, filename = _validate_target_file_path(path)
+    if private_parent:
+        dir_fd = ensure_private_directory(raw_parent)
+    else:
+        dir_fd = _walk_directory_fd(raw_parent, create=False, enforce_mode=False)
+    try:
+        _reject_unsafe_target(dir_fd, filename)
+        _write_temp_and_replace(dir_fd, filename, render_fn, binary=binary)
+        return normalized
+    finally:
+        os.close(dir_fd)
+
+
 def write_private_text(
     path: Path,
     render_fn: Callable[[TextIO], None],
@@ -172,17 +217,23 @@ def write_private_text(
     private_parent: bool = True,
 ) -> Path:
     """Write UTF-8 text atomically to a 0o600 file inside an O_NOFOLLOW parent dir_fd."""
-    normalized, filename = _validate_target_file_path(path)
-    if private_parent:
-        dir_fd = ensure_private_directory(normalized.parent)
-    else:
-        dir_fd = _walk_directory_fd(normalized.parent, create=False, enforce_mode=False)
-    try:
-        _reject_unsafe_target(dir_fd, filename)
-        _write_temp_and_replace(dir_fd, filename, render_fn)
-        return normalized
-    finally:
-        os.close(dir_fd)
+    return _write_private_file(path, render_fn, private_parent=private_parent, binary=False)
+
+
+def write_private_bytes(
+    path: Path,
+    data: bytes,
+    *,
+    private_parent: bool = True,
+) -> Path:
+    """Write raw bytes atomically to a 0o600 file inside an O_NOFOLLOW parent dir_fd."""
+    if not isinstance(data, bytes):
+        raise TypeError("data must be bytes")
+
+    def _render(handle: IO[bytes]) -> None:
+        handle.write(data)
+
+    return _write_private_file(path, _render, private_parent=private_parent, binary=True)
 
 
 def write_private_csv(

@@ -384,9 +384,22 @@ RAW_SENSITIVE_FIELD = re.compile(
     rb"[ \t\"']*[:=][ \t\"']*[^\"'\r\n,}]{3,}",
     re.IGNORECASE,
 )
+SAFE_EMAIL_DOMAINS = frozenset(
+    {
+        b"example",
+        b"example.com",
+        b"example.net",
+        b"example.org",
+        b"invalid",
+        b"localhost",
+        b"test",
+    }
+)
 SAFE_EMAIL_SUFFIXES = (
     b".example",
     b".example.com",
+    b".example.net",
+    b".example.org",
     b".invalid",
     b".localhost",
     b".test",

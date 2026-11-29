@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import pwd
 import stat
 import subprocess
 import sys
@@ -38,6 +37,7 @@ def _load_codex_sys(anchor_file: Path) -> ModuleType:
 
 
 _codex_sys = _load_codex_sys(Path(__file__))
+_isolated_remote_env = _codex_sys.isolated_remote_env
 
 PROTECTED_REF = "refs/heads/main"
 CANDIDATE_NAMESPACE = "refs/heads/"
@@ -53,24 +53,6 @@ def _git(repository: Path, *args: str) -> str:
         env=_codex_sys.clean_git_env(),
         text=True,
     ).strip()
-
-
-def _isolated_remote_env() -> dict[str, str]:
-    """Build a minimal non-interactive environment for authoritative git ls-remote."""
-    try:
-        account_home = pwd.getpwuid(os.getuid()).pw_dir
-    except KeyError:
-        account_home = "/"
-    false_bin = "/usr/bin/false" if Path("/usr/bin/false").exists() else "/bin/false"
-    return {
-        "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        "HOME": account_home,
-        "XDG_CONFIG_HOME": str(Path(account_home) / ".config"),
-        "GIT_TERMINAL_PROMPT": "0",
-        "GIT_ASKPASS": false_bin,
-        "SSH_ASKPASS": false_bin,
-        "GIT_NO_REPLACE_OBJECTS": "1",
-    }
 
 
 def _remote_refs(repository: Path, expected_origin_url: str) -> dict[str, str]:

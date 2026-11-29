@@ -32,6 +32,7 @@ TASK_ID="${2:-}"
 EXTRA="${3:-}"
 ATTESTATION_FILE="$REPO_ROOT/tooling/governance/codex-attestation.txt"
 MANIFEST_BUILDER="$REPO_ROOT/tooling/governance/build_codex_manifest.py"
+CODEX_SYS_HELPER="$REPO_ROOT/tooling/governance/_codex_sys.py"
 RECEIPT_WRITER="$REPO_ROOT/tooling/governance/write_codex_receipt.py"
 POLICY_BUILDER="$REPO_ROOT/tooling/governance/build_trusted_policy.py"
 RANGE_VALIDATOR="$REPO_ROOT/tooling/governance/validate_codex_range.py"
@@ -171,96 +172,14 @@ print(h.hexdigest())
 '
 }
 
+# Bounded process-group runner. CODEX_SYS_HELPER is attested against BASE_SHA
+# (CONTROL_PATHS) before the first call in post mode; pre mode is advisory and
+# uses the working tree copy.
 run_with_timeout() {
   local limit="$1"
   local grace="$2"
   shift 2
-  "$PYTHON_BIN" -I -c '
-import os
-import signal
-import subprocess
-import sys
-import time
-
-limit = int(sys.argv[1])
-grace = int(sys.argv[2])
-process: subprocess.Popen[bytes] | None = None
-
-def group_exists() -> bool:
-    if process is None:
-        return False
-    try:
-        os.killpg(process.pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    if not os.path.isdir("/proc"):
-        return True
-    try:
-        entries = os.listdir("/proc")
-    except OSError:
-        return True
-    for name in entries:
-        if not name.isdigit():
-            continue
-        try:
-            with open(f"/proc/{name}/stat", encoding="utf-8", errors="replace") as fh:
-                _, sep, rest = fh.read().rpartition(")")
-            fields = rest.split() if sep else []
-            if len(fields) >= 3 and int(fields[2]) == process.pid and fields[0] != "Z":
-                return True
-        except (OSError, ValueError):
-            continue
-    return False
-
-def wait_for_group_exit(timeout: float) -> bool:
-    if process is None:
-        return True
-    deadline = time.monotonic() + timeout
-    while True:
-        process.poll()
-        if not group_exists():
-            return True
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return False
-        time.sleep(min(0.05, remaining))
-
-def stop_group(signal_number: int) -> None:
-    if process is None:
-        return
-    try:
-        os.killpg(process.pid, signal_number)
-    except ProcessLookupError:
-        pass
-    if not wait_for_group_exit(grace):
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        if not wait_for_group_exit(grace):
-            raise RuntimeError("reviewer process group survived SIGKILL")
-    if process.poll() is None:
-        process.wait()
-
-def forward_signal(signal_number: int, _frame: object) -> None:
-    if process is not None:
-        stop_group(signal_number)
-    raise SystemExit(128 + signal_number)
-
-signal.signal(signal.SIGINT, forward_signal)
-signal.signal(signal.SIGTERM, forward_signal)
-process = subprocess.Popen(sys.argv[3:], start_new_session=True)
-try:
-    returncode = process.wait(timeout=limit)
-except subprocess.TimeoutExpired:
-    stop_group(signal.SIGTERM)
-    raise SystemExit(124)
-if group_exists():
-    stop_group(signal.SIGTERM)
-raise SystemExit(returncode)
-' "$limit" "$grace" "$@" <&0 &
+  "$PYTHON_BIN" -I -B "$CODEX_SYS_HELPER" run-timeout "$limit" "$grace" "$@" <&0 &
   ACTIVE_TIMEOUT_PID=$!
   local status=0
   wait "$ACTIVE_TIMEOUT_PID" || status=$?

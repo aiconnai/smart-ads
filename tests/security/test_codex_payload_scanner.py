@@ -281,14 +281,17 @@ def test_rejects_prohibited_secret_material_without_echoing(tmp_path: Path, prob
 def test_accepts_known_safe_material_examples_and_safe_emails(tmp_path: Path) -> None:
     safe_example = b"example_key" + _EQ + b'"' + b"AKIA" + b"IOSFODNN7EXAMPLE" + b'"'
     assert _run_scanner(tmp_path, safe_example).returncode == 0
-    for suffix in (b"example", b"example.com", b"invalid", b"localhost", b"test"):
-        probe = b"contact=person@sub." + suffix
-        assert _run_scanner(tmp_path, probe).returncode == 0
-    real_email = b"customer" + b"@real-domain.com"
-    res = _run_scanner(tmp_path, real_email)
-    assert res.returncode == 1
-    assert res.stderr.strip() == "CUSTOMER_EMAIL"
-    assert real_email.decode() not in res.stderr
+    bare_domains = (b"example.com", b"example.org", b"example.net", b"localhost")
+    subdomains = (b"example", b"example.com", b"example.org", b"invalid", b"localhost", b"test")
+    safe_probes = [b"contact=person@" + domain for domain in bare_domains]
+    safe_probes.extend(b"contact=person@sub." + suffix for suffix in subdomains)
+    for probe in safe_probes:
+        assert _run_scanner(tmp_path, probe).returncode == 0, probe
+    for real_email in (b"person@notexample.com", b"person@my-example.org", b"customer" + b"@real-domain.com"):
+        res = _run_scanner(tmp_path, real_email)
+        assert res.returncode == 1
+        assert res.stderr.strip() == "CUSTOMER_EMAIL"
+        assert real_email.decode() not in res.stderr
 
 
 def test_validates_cpf_and_cnpj_check_digits_and_pii_patterns(tmp_path: Path) -> None:

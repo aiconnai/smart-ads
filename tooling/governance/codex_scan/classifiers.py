@@ -1,54 +1,14 @@
 from __future__ import annotations
 
-import importlib.util
-import os
 import re
-import stat
 import sys
-from pathlib import Path
-from types import ModuleType
 
-
-def _load_codex_sys(governance_dir: Path) -> ModuleType:
-    """Load _codex_sys.py via O_NOFOLLOW without mutating sys.path."""
-    parent_pkg = __package__.rpartition(".")[0] if __package__ else ""
-    name = f"{parent_pkg}._codex_sys" if parent_pkg else "_codex_sys"
-    target = governance_dir / "_codex_sys.py"
-    existing = sys.modules.get(name)
-    if existing is not None and getattr(existing, "__file__", None) == str(target):
-        return existing
-    dir_fd = os.open(governance_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    file_fd: int | None = None
-    try:
-        file_fd = os.open("_codex_sys.py", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
-        if not stat.S_ISREG(os.fstat(file_fd).st_mode):
-            raise ImportError("_codex_sys.py must be a regular file")
-        spec = importlib.util.spec_from_file_location(name, target)
-        if spec is None or spec.loader is None:
-            raise ImportError("Unable to load _codex_sys module spec")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
-        return module
-    finally:
-        if file_fd is not None:
-            os.close(file_fd)
-        os.close(dir_fd)
-
-
-def _load_patterns() -> ModuleType:
-    """Load sibling patterns module safely under python3 -I or package import."""
-    anchor = Path(__file__).resolve()
-    mod_name = f"{__package__}.patterns" if __package__ else "_codex_scan_patterns"
-    existing = sys.modules.get(mod_name)
-    target = anchor.parent / "patterns.py"
-    if existing is not None and getattr(existing, "__file__", None) == str(target):
-        return existing
-    codex_sys = _load_codex_sys(anchor.parents[1])
-    return codex_sys.load_sibling_module(anchor, ("patterns.py",), mod_name)
-
-
-_patterns = _load_patterns()
+if __package__:
+    from . import patterns as _patterns, syntax as _syntax
+else:
+    _patterns = sys.modules["_codex_scan_patterns"]
+    _syntax = sys.modules["_codex_scan_syntax"]
+_CLOSERS = {b"(": b")", b"[": b"]", b"{": b"}"}
 
 
 def field_components(raw_field: bytes) -> tuple[str, ...]:
@@ -265,3 +225,96 @@ def is_safe_reference_container_field(raw_field: bytes) -> bool:
         any(components == seq for seq in _patterns.SAFE_REFERENCE_CONTAINER_SEQUENCES)
         or collapsed_field(raw_field) in _patterns.SAFE_REFERENCE_CONTAINER_MARKERS
     )
+
+
+def _top_level_comma_ends_assignment(payload: bytes, comma_index: int) -> bool:
+    """Return True if a top-level comma is immediately followed by another key assignment."""
+    line_end = len(payload)
+    for nl in (payload.find(b"\r", comma_index + 1), payload.find(b"\n", comma_index + 1)):
+        if nl >= 0:
+            line_end = min(line_end, nl)
+    return re.match(
+        rb"[ \t]*[\"']?" + _patterns.ASSIGNMENT_FIELD + rb"[\"']?[ \t]*(?::|" + _patterns.ASSIGNMENT_OPERATOR + rb")",
+        payload[comma_index + 1 : line_end],
+        re.IGNORECASE,
+    ) is not None
+
+
+def _skip_blank_and_comment_lines(payload: bytes, newline_index: int) -> tuple[int, int]:
+    """Advance past newlines, diff markers, blank lines, and comment lines."""
+    is_git_diff = payload.startswith(b"diff --git ") or b"\ndiff --git " in payload
+    next_idx = line_content_start = newline_index
+    while True:
+        if payload.startswith(b"\r\n", next_idx):
+            next_idx += 2
+        elif next_idx < len(payload) and payload[next_idx : next_idx + 1] in {b"\r", b"\n"}:
+            next_idx += 1
+        else:
+            break
+        if next_idx < len(payload) and payload[next_idx : next_idx + 1] in {b"+", b"-"}:
+            if is_git_diff or payload[next_idx + 1 :].lstrip(b" \t").startswith((b"#", b"//", b")", b"]", b"}")):
+                next_idx += 1
+        line_content_start = next_idx
+        while next_idx < len(payload) and payload[next_idx : next_idx + 1] in {b" ", b"\t"}:
+            next_idx += 1
+        line_end = next_idx
+        while line_end < len(payload) and payload[line_end : line_end + 1] not in {b"\r", b"\n"}:
+            line_end += 1
+        content = payload[next_idx:line_end].strip()
+        if content and not content.startswith((b"#", b"//")):
+            break
+        next_idx = line_end
+    return next_idx, line_content_start
+
+
+def _line_continues_assignment(payload: bytes, newline_index: int, value_start: int) -> bool:
+    """Return True if an assignment RHS continues across newline_index."""
+    if payload[value_start:newline_index].rstrip().endswith(_patterns.TRAILING_CONTINUATION):
+        return True
+    next_idx, line_content_start = _skip_blank_and_comment_lines(payload, newline_index)
+    if next_idx >= len(payload) or payload[next_idx : next_idx + 1] in {b"\r", b"\n"}:
+        return False
+    if any(payload.startswith(op, next_idx) for op in _patterns.LEADING_CONTINUATION):
+        return True
+    line_start = payload.rfind(b"\n", 0, value_start) + 1
+    if line_start < len(payload) and payload[line_start : line_start + 1] in {b"+", b"-"}:
+        line_start += 1
+    cur_start = line_start
+    while cur_start < len(payload) and payload[cur_start : cur_start + 1] in {b" ", b"\t"}:
+        cur_start += 1
+    return payload[line_start:value_start].rstrip().endswith(b":") and (next_idx - line_content_start) > (cur_start - line_start)
+
+
+def assignment_value(payload: bytes, start: int) -> bytes | None:
+    """Extract the full assignment RHS span from start to its logical terminator."""
+    if start >= len(payload) or payload[start : start + 1] in {b"\r", b"\n"}:
+        return None
+    index, quote, triple, escaped, nesting = start, None, False, False, []
+    while index < len(payload):
+        ch = payload[index : index + 1]
+        if quote is not None:
+            if triple and payload.startswith(quote * 3, index):
+                index, quote, triple = index + 3, None, False
+                continue
+            if not triple:
+                quote, escaped = _syntax.step_quote(ch, quote, escaped)
+            index += 1
+            continue
+        if ch in {b"\r", b"\n"}:
+            if nesting or _line_continues_assignment(payload, index, start):
+                index += 2 if payload.startswith(b"\r\n", index) else 1
+                continue
+            break
+        if payload.startswith(b'"""', index) or payload.startswith(b"'''", index):
+            quote, triple, index = ch, True, index + 3
+            continue
+        if ch in {b'"', b"'"}:
+            quote = ch
+        elif ch in _CLOSERS:
+            nesting.append(ch)
+        elif nesting and ch == _CLOSERS[nesting[-1]]:
+            nesting.pop()
+        elif not nesting and ((ch == b"," and _top_level_comma_ends_assignment(payload, index)) or ch == b";"):
+            break
+        index += 1
+    return payload[start:index]

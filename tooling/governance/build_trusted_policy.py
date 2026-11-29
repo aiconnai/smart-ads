@@ -59,32 +59,6 @@ def _validate_policy_paths(policy_paths: tuple[str, ...]) -> None:
             raise ValueError("invalid policy path")
 
 
-def _write_bytes_nofollow(target: Path, content: bytes) -> None:
-    """Write content to target inside an O_NOFOLLOW private directory without following symlinks."""
-    normalized = _private_output.normalize_private_output_path(target)
-    if normalized.name in {"", ".", ".."}:
-        raise ValueError("invalid policy output path")
-    dir_fd = _private_output.ensure_private_directory(normalized.parent)
-    try:
-        _private_output._reject_unsafe_target(dir_fd, normalized.name)
-        file_fd = os.open(
-            normalized.name,
-            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK,
-            0o600,
-            dir_fd=dir_fd,
-        )
-        try:
-            if not stat.S_ISREG(os.fstat(file_fd).st_mode):
-                raise ValueError("Refusing non-regular policy output target")
-            os.fchmod(file_fd, 0o600)
-            with os.fdopen(file_fd, "wb", closefd=False) as handle:
-                handle.write(content)
-        finally:
-            os.close(file_fd)
-    finally:
-        os.close(dir_fd)
-
-
 def build_policy_bundle(
     repository: Path,
     base_sha: str,
@@ -101,7 +75,9 @@ def build_policy_bundle(
             [git_bin, "-C", str(repository), "show", f"{base_sha}:{relative_path}"],
             env=environment,
         )
-        _write_bytes_nofollow(destination / relative_path, content)
+        _private_output.write_private_bytes(
+            destination / relative_path, content, private_parent=True
+        )
         files.append(
             {
                 "path": relative_path,
@@ -131,9 +107,10 @@ def main() -> int:
             Path(destination),
             tuple(policy_paths),
         )
-        _write_bytes_nofollow(
+        _private_output.write_private_bytes(
             Path(manifest_path),
             (json.dumps(manifest, ensure_ascii=True, indent=2) + "\n").encode("utf-8"),
+            private_parent=True,
         )
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         print(str(error), file=sys.stderr)
