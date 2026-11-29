@@ -506,3 +506,25 @@ def test_scanner_rejects_symlinks_fifos_dirs_and_oversized_manifests(
         res = run_isolated_script(SCANNER_SCRIPT, m_arg, p_arg)
         assert res.returncode == 2
         assert "PAYLOAD_SCAN_INVALID" in res.stderr
+
+
+def test_mask_comments_preserves_quotes_escapes_and_newlines() -> None:
+    from tooling.governance.codex_scan.syntax import mask_comments
+
+    plain = b"plain = 1\nnext_val = 'ok'\n"
+    assert mask_comments(plain) is plain
+
+    sample = (
+        b'a = "keep # hash // slash /* c */" # drop\n'
+        b"b = 'esc \\' # keep' // drop2\r\n"
+        b'c = "esc newline \\\nstill string # ok" /* blk\r\nline */ + x\n'
+    )
+    masked = mask_comments(sample)
+    assert b'"keep # hash // slash /* c */"' in masked
+    assert b"'esc \\' # keep'" in masked
+    assert b'"esc newline \\\nstill string # ok"' in masked
+    assert b"drop" not in masked and b"blk" not in masked
+    assert masked.count(b"\r\n") == 2 and masked.endswith(b" + x\n")
+    assert mask_comments(b'"unclosed # keep\\') == b'"unclosed # keep\\'
+    unclosed_blk = mask_comments(b"x = 1 /* open\nsecret")
+    assert unclosed_blk == b"x = 1        \n      "

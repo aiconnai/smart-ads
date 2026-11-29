@@ -17,6 +17,18 @@ _OPERATORS = (
 )
 _CLOSERS = {b"(": b")", b"[": b"]", b"{": b"}"}
 _IGNORED_TARGET_WORDS = frozenset({b"const", b"export", b"let", b"nil", b"none", b"null", b"string", b"var"})
+_COMMENT_OR_STRING = re.compile(
+    rb'"(?:\\.|[^"\\]|\\(?=\Z))*+(?:"|\Z)'
+    rb"|'(?:\\.|[^'\\]|\\(?=\Z))*+(?:'|\Z)"
+    rb"|/\*.*?(?:\*/|\Z)"
+    rb"|(?:#|//)[^\r\n]*",
+    re.DOTALL,
+)
+_NON_NEWLINE = re.compile(rb"[^\r\n]")
+_ASCII_ESCAPE = re.compile(rb"\\u(?:\{([0-9A-Fa-f]{1,6})\}|([0-9A-Fa-f]{4}))")
+_ASCII_ID_BYTE = re.compile(rb"[A-Za-z0-9_$]")
+_BEFORE_ASSIGN_WS = re.compile(rb"([A-Za-z0-9_\"'\]])[ \t\r\n]+(" + _patterns.ASSIGNMENT_OPERATOR + rb"|:)")
+_AFTER_ASSIGN_WS = re.compile(rb"(" + _patterns.ASSIGNMENT_OPERATOR + rb")[ \t\r\n]+")
 
 
 class AssignmentMatch(NamedTuple):
@@ -65,38 +77,21 @@ def split_top_level(value: bytes, delimiter: bytes = b",") -> tuple[bytes, ...]:
     return tuple(parts)
 
 
+def _mask_comment_token(match: re.Match[bytes]) -> bytes:
+    """Mask comment match to spaces preserving quotes and line breaks."""
+    token = match.group(0)
+    if token[:1] in {b'"', b"'"}:
+        return token
+    if b"\n" not in token and b"\r" not in token:
+        return b" " * len(token)
+    return _NON_NEWLINE.sub(b" ", token)
+
+
 def mask_comments(value: bytes) -> bytes:
     """Replace #, //, and /* ... */ comments outside strings with spaces."""
-    masked = bytearray(value)
-    quote: bytes | None = None
-    escaped = block_comment = False
-    index = 0
-    while index < len(value):
-        ch = value[index : index + 1]
-        if block_comment:
-            if value.startswith(b"*/", index):
-                masked[index : index + 2], index, block_comment = b"  ", index + 2, False
-            else:
-                if ch not in {b"\r", b"\n"}:
-                    masked[index] = 32
-                index += 1
-            continue
-        if quote is not None:
-            quote, escaped = step_quote(ch, quote, escaped)
-        elif ch in {b'"', b"'"}:
-            quote = ch
-        elif value.startswith(b"/*", index):
-            masked[index : index + 2], index, block_comment = b"  ", index + 2, True
-            continue
-        elif ch == b"#" or value.startswith(b"//", index):
-            end = index
-            while end < len(value) and value[end : end + 1] not in {b"\r", b"\n"}:
-                masked[end] = 32
-                end += 1
-            index = end
-            continue
-        index += 1
-    return bytes(masked)
+    if b"#" not in value and b"//" not in value and b"/*" not in value:
+        return value
+    return _COMMENT_OR_STRING.sub(_mask_comment_token, value)
 
 
 def _ascii_identifier_escape(match: re.Match[bytes]) -> bytes:
@@ -105,22 +100,16 @@ def _ascii_identifier_escape(match: re.Match[bytes]) -> bytes:
     if codepoint > 127:
         return match.group(0)
     decoded = bytes((codepoint,))
-    return decoded if re.fullmatch(rb"[A-Za-z0-9_$]", decoded) is not None else match.group(0)
+    return decoded if _ASCII_ID_BYTE.fullmatch(decoded) is not None else match.group(0)
 
 
 def semantic_assignment_view(payload: bytes) -> bytes:
     """Mask comments, decode ASCII escapes, and normalize assignment spacing."""
-    semantic = re.sub(
-        rb"\\u(?:\{([0-9A-Fa-f]{1,6})\}|([0-9A-Fa-f]{4}))",
-        _ascii_identifier_escape,
-        mask_comments(payload),
-    )
-    semantic = re.sub(
-        rb"([A-Za-z0-9_\"'\]])[ \t\r\n]+(" + _patterns.ASSIGNMENT_OPERATOR + rb"|:)",
-        rb"\1 \2",
-        semantic,
-    )
-    return re.sub(rb"(" + _patterns.ASSIGNMENT_OPERATOR + rb")[ \t\r\n]+", rb"\1 ", semantic)
+    semantic = mask_comments(payload)
+    if b"\\u" in semantic:
+        semantic = _ASCII_ESCAPE.sub(_ascii_identifier_escape, semantic)
+    semantic = _BEFORE_ASSIGN_WS.sub(rb"\1 \2", semantic)
+    return _AFTER_ASSIGN_WS.sub(rb"\1 ", semantic)
 
 
 def outer_group_close_index(value: bytes) -> int | None:

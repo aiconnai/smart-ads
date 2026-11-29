@@ -27,6 +27,13 @@ PROHIBITED_MATERIAL_PATTERNS = (
         re.IGNORECASE,
     ),
 )
+PROHIBITED_MATERIAL_SCAN = re.compile(
+    b"|".join(
+        rb"(?i:" + pattern.pattern + rb")" if (pattern.flags & re.IGNORECASE) else pattern.pattern
+        for pattern in PROHIBITED_MATERIAL_PATTERNS
+    )
+)
+HAS_ASCII_DIGIT = re.compile(rb"[0-9]")
 EMAIL = re.compile(
     rb"(?<![A-Za-z0-9.!#$%&'*+/=?^_`{|}~-])[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,254}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}\b"
 )

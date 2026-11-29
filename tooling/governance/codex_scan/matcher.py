@@ -17,6 +17,11 @@ else:
     _syntax = sys.modules["_codex_scan_syntax"]
     _classifiers = sys.modules["_codex_scan_classifiers"]
 AssignmentMatch = _syntax.AssignmentMatch
+_YAML_MAPPING_LINE = re.compile(rb"[\"']?([A-Za-z_][A-Za-z0-9_.-]*)[\"']?[ \t]*:[ \t]*(.*)$", re.IGNORECASE)
+_YAML_LIST_ITEM = re.compile(rb"^([ \t]*)-[ \t]*(.*)$")
+_YAML_ARGS_HEADER = re.compile(rb"^([ \t]*)(?:args|command)[ \t]*:[ \t]*(.*)$", re.IGNORECASE)
+_YAML_SEQ_ITEM = re.compile(rb"^[ \t]*-[ \t]+(.+?)[ \t]*$")
+_YAML_FLAG_ITEM = re.compile(rb"-{1,2}(" + _patterns.ASSIGNMENT_FIELD + rb")", re.IGNORECASE)
 
 
 @dataclass(slots=True)
@@ -191,11 +196,7 @@ def _flush_k8s_frame(frame: _YamlListFrame, matches: list[AssignmentMatch]) -> N
 
 def _apply_yaml_mapping_line(frame: _YamlListFrame, content: bytes, indent: int) -> None:
     """Parse one key: value line into an active YAML list item mapping frame."""
-    pair = re.match(
-        rb"[\"']?([A-Za-z_][A-Za-z0-9_.-]*)[\"']?[ \t]*:[ \t]*(.*)$",
-        content,
-        re.IGNORECASE,
-    )
+    pair = _YAML_MAPPING_LINE.match(content)
     if pair is None:
         return
     field_name = _syntax.decode_structured_scalar(pair.group(1)).lower()
@@ -222,7 +223,7 @@ def _kubernetes_matches_from_lines(lines: tuple[bytes, ...]) -> tuple[Assignment
                 continue
             stack[-1].mapping[stack[-1].folded_key] = b" ".join(stack[-1].folded_lines)
             stack[-1].folded_key = None
-        list_item = re.match(rb"^([ \t]*)-[ \t]*(.*)$", line)
+        list_item = _YAML_LIST_ITEM.match(line) if b"-" in stripped else None
         if list_item is not None:
             dash_indent = len(list_item.group(1))
             while stack and stack[-1].dash_indent >= dash_indent:
@@ -251,7 +252,9 @@ def _yaml_block_flag_matches(lines: tuple[bytes, ...]) -> tuple[AssignmentMatch,
     """Extract CLI flag-argument pairs from YAML args/command sequences."""
     matches: list[AssignmentMatch] = []
     for index, line in enumerate(lines):
-        header = re.match(rb"^([ \t]*)(?:args|command)[ \t]*:[ \t]*(.*)$", line, re.IGNORECASE)
+        if b":" not in line:
+            continue
+        header = _YAML_ARGS_HEADER.match(line)
         if header is None:
             continue
         base_indent = len(header.group(1))
@@ -263,11 +266,11 @@ def _yaml_block_flag_matches(lines: tuple[bytes, ...]) -> tuple[AssignmentMatch,
                 continue
             if len(candidate) - len(candidate.lstrip(b" \t")) <= base_indent:
                 break
-            item = re.match(rb"^[ \t]*-[ \t]+(.+?)[ \t]*$", candidate)
+            item = _YAML_SEQ_ITEM.match(candidate)
             if item is not None:
                 items.append(_syntax.decode_structured_scalar(_syntax.strip_yaml_inline_comment(item.group(1)).strip()))
         for idx, item in enumerate(items[:-1]):
-            flag = re.fullmatch(rb"-{1,2}(" + _patterns.ASSIGNMENT_FIELD + rb")", item, re.IGNORECASE)
+            flag = _YAML_FLAG_ITEM.fullmatch(item)
             if flag is not None:
                 matches.append(AssignmentMatch(flag.group(1), 0, items[idx + 1]))
     return tuple(matches)
@@ -277,10 +280,10 @@ def _kubernetes_assignment_matches(payload: bytes) -> tuple[AssignmentMatch, ...
     """Extract K8s/YAML flow, block, and CLI-flag assignments on added and deleted lines."""
     lines = tuple(line for line, _ in _syntax.normalized_lines_with_offsets(payload))
     deleted = tuple(line[1:] if line.startswith(b"-") and not line.startswith(b"---") else line for line in lines)
-    return tuple(dict.fromkeys(
-        _kubernetes_matches_from_lines(lines) + _kubernetes_matches_from_lines(deleted)
-        + _yaml_block_flag_matches(lines) + _yaml_block_flag_matches(deleted)
-    ))
+    items = list(_kubernetes_matches_from_lines(lines) + _yaml_block_flag_matches(lines))
+    if deleted != lines:
+        items.extend(_kubernetes_matches_from_lines(deleted) + _yaml_block_flag_matches(deleted))
+    return tuple(dict.fromkeys(items))
 
 
 def _next_argument_start(payload: bytes, start: int) -> int:
@@ -463,22 +466,24 @@ def _scan_pii_and_materials(payload: bytes) -> str | None:
     """Scan raw payload for prohibited secret material, emails, CPF/CNPJ, SSN, and phones."""
     material_payload = payload
     for example in _patterns.KNOWN_SAFE_MATERIAL_EXAMPLES:
-        material_payload = material_payload.replace(example, b"SAFE_EXAMPLE_VALUE")
-    if any(p.search(material_payload) for p in _patterns.PROHIBITED_MATERIAL_PATTERNS):
+        if example in material_payload:
+            material_payload = material_payload.replace(example, b"SAFE_EXAMPLE_VALUE")
+    if _patterns.PROHIBITED_MATERIAL_SCAN.search(material_payload) is not None:
         return "SECRET_MATERIAL"
     if b"@" in payload:
         for match in _patterns.EMAIL.finditer(payload):
             domain = match.group(0).lower().rsplit(b"@", 1)[1]
             if domain not in _patterns.SAFE_EMAIL_DOMAINS and not domain.endswith(_patterns.SAFE_EMAIL_SUFFIXES):
                 return "CUSTOMER_EMAIL"
-    if any(_classifiers.valid_cpf(m) for m in _patterns.CPF.finditer(payload)):
-        return "CUSTOMER_CPF"
-    if any(_classifiers.valid_cnpj(m) for m in _patterns.CNPJ.finditer(payload)):
-        return "CUSTOMER_CNPJ"
-    if _patterns.US_SSN.search(payload):
-        return "CUSTOMER_SSN"
-    if _patterns.BRAZIL_PHONE.search(payload) or _patterns.INTERNATIONAL_PHONE.search(payload) or _patterns.PHONE_FIELD.search(payload):
-        return "CUSTOMER_PHONE"
+    if _patterns.HAS_ASCII_DIGIT.search(payload) is not None:
+        if any(_classifiers.valid_cpf(m) for m in _patterns.CPF.finditer(payload)):
+            return "CUSTOMER_CPF"
+        if any(_classifiers.valid_cnpj(m) for m in _patterns.CNPJ.finditer(payload)):
+            return "CUSTOMER_CNPJ"
+        if _patterns.US_SSN.search(payload):
+            return "CUSTOMER_SSN"
+        if _patterns.BRAZIL_PHONE.search(payload) or _patterns.INTERNATIONAL_PHONE.search(payload) or _patterns.PHONE_FIELD.search(payload):
+            return "CUSTOMER_PHONE"
     return None
 
 
@@ -505,7 +510,9 @@ def _scan_assignments_and_identifiers(payload: bytes) -> str | None:
         return "PROVIDER_IDENTIFIER"
     if any(field_flags[m.field].raw_sensitive and assignment_contains_raw_sensitive_data(view, m) for m in matches):
         return "RAW_SENSITIVE_DATA"
-    if any(p.search(payload) for p in _patterns.PROVIDER_IDENTIFIER_PATTERNS):
+    if _patterns.HAS_ASCII_DIGIT.search(payload) is not None and any(
+        p.search(payload) for p in _patterns.PROVIDER_IDENTIFIER_PATTERNS
+    ):
         return "PROVIDER_IDENTIFIER"
     if _patterns.CLICK_IDENTIFIER.search(payload):
         return "CLICK_IDENTIFIER"

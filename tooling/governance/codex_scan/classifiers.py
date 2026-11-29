@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import sys
+from functools import lru_cache
 
 if __package__:
     from . import patterns as _patterns, syntax as _syntax
@@ -9,6 +10,18 @@ else:
     _patterns = sys.modules["_codex_scan_patterns"]
     _syntax = sys.modules["_codex_scan_syntax"]
 _CLOSERS = {b"(": b")", b"[": b"]", b"{": b"}"}
+_COLLAPSED_PROVIDER_ID_NAMES = frozenset(
+    prefix + marker + suffix
+    for marker in _patterns.COLLAPSED_PROVIDER_IDENTIFIER_MARKERS
+    for prefix in _patterns.COLLAPSED_DATA_PREFIXES
+    for suffix in _patterns.COLLAPSED_DATA_SUFFIXES
+)
+_COLLAPSED_RAW_SENSITIVE_NAMES = frozenset(
+    prefix + marker + suffix
+    for marker in _patterns.COLLAPSED_RAW_SENSITIVE_MARKERS
+    for prefix in _patterns.COLLAPSED_DATA_PREFIXES
+    for suffix in _patterns.COLLAPSED_DATA_SUFFIXES
+)
 
 
 def field_components(raw_field: bytes) -> tuple[str, ...]:
@@ -157,15 +170,7 @@ def _contains_component_sequence(
     )
 
 
-def _collapsed_data_marker_matches(collapsed: str, marker: str) -> bool:
-    """Match prefix + marker + suffix across known provider/data namespaces."""
-    return any(
-        collapsed == prefix + marker + suffix
-        for prefix in _patterns.COLLAPSED_DATA_PREFIXES
-        for suffix in _patterns.COLLAPSED_DATA_SUFFIXES
-    )
-
-
+@lru_cache(maxsize=4096)
 def is_sensitive_assignment_field(raw_field: bytes) -> bool:
     """Classify credential-family field names across camelCase, snake_case, and collapsed forms."""
     components = field_components(raw_field)
@@ -192,32 +197,30 @@ def is_sensitive_assignment_field(raw_field: bytes) -> bool:
     return _contains_component_sequence(components, _patterns.SENSITIVE_COMPONENT_SEQUENCES)
 
 
+@lru_cache(maxsize=4096)
 def is_provider_identifier_field(raw_field: bytes) -> bool:
     """Classify provider-identifier field names."""
     components = field_components(raw_field)
     collapsed = collapsed_field(raw_field)
-    return _contains_component_sequence(
-        components, _patterns.PROVIDER_IDENTIFIER_COMPONENT_SEQUENCES
-    ) or any(
-        _collapsed_data_marker_matches(collapsed, marker)
-        for marker in _patterns.COLLAPSED_PROVIDER_IDENTIFIER_MARKERS
+    return (
+        _contains_component_sequence(components, _patterns.PROVIDER_IDENTIFIER_COMPONENT_SEQUENCES)
+        or collapsed in _COLLAPSED_PROVIDER_ID_NAMES
     )
 
 
+@lru_cache(maxsize=4096)
 def is_raw_sensitive_field(raw_field: bytes) -> bool:
     """Classify raw lead/search sensitive field names."""
     components = field_components(raw_field)
     collapsed = collapsed_field(raw_field)
     return (
         _contains_component_sequence(components, _patterns.RAW_SENSITIVE_COMPONENT_SEQUENCES)
-        or any(
-            _collapsed_data_marker_matches(collapsed, marker)
-            for marker in _patterns.COLLAPSED_RAW_SENSITIVE_MARKERS
-        )
+        or collapsed in _COLLAPSED_RAW_SENSITIVE_NAMES
         or (collapsed.startswith("raw") and collapsed.endswith(("lead", "leads")))
     )
 
 
+@lru_cache(maxsize=4096)
 def is_safe_reference_container_field(raw_field: bytes) -> bool:
     """Identify Kubernetes Secret/ConfigMap reference container fields."""
     components = field_components(raw_field)
