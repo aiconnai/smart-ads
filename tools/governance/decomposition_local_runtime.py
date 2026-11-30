@@ -21,7 +21,7 @@ from tools.governance.decomposition_d4_builders import (
 )
 from tools.governance.decomposition_governance import ANCHOR_PUBLIC, REPO_ROOT
 from tools.governance.decomposition_runtime import (
-    CHECKPOINT, COMMON, HEAD, REGISTRY, STATE, TIMES, ClockInterval, Floor, InstallationPins,
+    CHECKPOINT, COMMON, HEAD, INTEGRITY, REGISTRY, STATE, TIMES, ClockInterval, Floor, InstallationPins,
     exact_fields, fresh, hash_value, historical, integer, public_key, registry as verify_registry_obj,
     require, validity,
 )
@@ -241,6 +241,7 @@ def _floor_from_state(state: Mapping[str, Any]) -> Floor:
 
 
 def _verify_anchored_window(obj: dict[str, Any], cfg: dict[str, Any], profile: dict[str, Any]) -> None:
+    exact_fields(obj.get("integrity"), INTEGRITY, "P1 integrity")
     require(obj["trust_anchor_id"] == cfg["trust_anchor_id"] and obj["cell_id"] == cfg["cell_id"], "cell/anchor mismatch")
     validity(cfg["validity"], obj["issued_at_utc"])
     require(timestamp(obj["issued_at_utc"]) < timestamp(obj["valid_until_utc"]), "invalid proof validity window")

@@ -9,6 +9,7 @@ from typing import Any, Final
 from tools.governance import decomposition as dec, decomposition_governance, p1
 from tools.governance.decomposition_d4_builders import (
     NoFollowStore,
+    _validate_signer_key_id,
     read_store_object_nofollow,
     validate_strict_id,
     validate_utc_second_timestamp,
@@ -16,6 +17,7 @@ from tools.governance.decomposition_d4_builders import (
 from tools.governance.decomposition_governance import ADR_DIGEST
 from tools.governance.decomposition_local_runtime import B2InstallationPins
 from tools.governance.decomposition_runtime import (
+    INTEGRITY,
     MANIFEST,
     REGISTRY,
     ClockInterval,
@@ -163,8 +165,9 @@ def verify_historical_prerequisites_and_step2(
 
 
 def verify_manifest_structure_and_candidate(man: Mapping[str, Any], source: SourceSnapshot) -> None:
-    """Verify closed manifest fields, D1 digest, and recomputed `build_candidate` parity."""
+    """Verify closed manifest fields, closed P1 integrity, D1 digest, and `build_candidate` parity."""
     exact_fields(dict(man), MANIFEST_CORE_KEYS | {"integrity"}, "decomposition manifest")
+    exact_fields(man.get("integrity"), INTEGRITY, "P1 integrity")
     validate_utc_second_timestamp(man["generated_at"], label="manifest.generated_at")
     require(man["manifest_digest"] == dec.manifest_digest(dict(man)), "manifest semantic digest mismatch")
     expected = dec.build_candidate(source, man["source_inventory"], man["entries"], man["generated_at"], dec.CONTRACT)
@@ -205,21 +208,26 @@ def walk_build_supersedes_chain(
     cur_loc: dict[str, Any] | None = sup_loc
     newer_ts, seen = timestamp(generated_at), set()
     scope_bytes = canonicalize(dict(scope_obj))
-    for _ in range(MAX_MANIFEST_CHAIN_STEPS):
+    for _ in range(MAX_MANIFEST_CHAIN_STEPS - 1):
         require(cur_loc is not None, "missing predecessor manifest")
         tok = canonicalize(cur_loc)
         require(tok not in seen, "manifest supersedes cycle detected")
         seen.add(tok)
         prev = nf_store.get(cur_loc, MANIFEST)
         exact_fields(prev, MANIFEST_CORE_KEYS | {"integrity"}, "predecessor manifest")
+        exact_fields(prev.get("integrity"), INTEGRITY, "P1 integrity")
+        _validate_signer_key_id(prev["integrity"]["key_id"], label="prev.integrity.key_id")
+        validate_locator(prev["integrity"]["key_registry_snapshot_locator"], expected_type=REGISTRY)
         prev_ts = timestamp(validate_utc_second_timestamp(prev["generated_at"], label="prev.generated_at"))
         require(newer_ts > prev_ts, "correction generated_at must strictly increase")
         require(prev["manifest_digest"] == dec.manifest_digest(prev), "predecessor manifest_digest mismatch")
         require(canonicalize(prev["source_inventory"]["inventory_scope"]) == scope_bytes, "inventory_scope drift")
         nxt_loc = verify_manifest_supersedes_trio(prev, cur_loc)
+        if not allow_synthetic:
+            check_ratified_parity(
+                prev["source_inventory"], prev["entries"], is_genesis=(nxt_loc is None), governance_root=governance_root
+            )
         if nxt_loc is None:
-            if not allow_synthetic:
-                check_ratified_parity(prev["source_inventory"], prev["entries"], is_genesis=True, governance_root=governance_root)
             return
         cur_loc, newer_ts = nxt_loc, prev_ts
     raise ValueError("admission: manifest chain exceeds 256 links without genesis")
@@ -272,6 +280,7 @@ def verify_manifest_chain_d4(
     governance_root: Path,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Verify the complete manifest lineage `manifest_locator..genesis` against D4 and `source`."""
+    require(isinstance(manifest_locator, Mapping), "manifest_locator must be a locator object")
     cur_loc = copy.deepcopy(dict(manifest_locator))
     seen, manifests, locs, owners = set(), [], [], []
     for _ in range(MAX_MANIFEST_CHAIN_STEPS):

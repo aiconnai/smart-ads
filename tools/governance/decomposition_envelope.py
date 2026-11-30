@@ -31,6 +31,7 @@ from tools.governance.decomposition_manifest_chain import (
 from tools.governance.decomposition_runtime import (
     CHECKPOINT,
     COMMON,
+    INTEGRITY,
     INVENTORY,
     MANIFEST,
     ProtectedRuntime,
@@ -115,6 +116,7 @@ def build_decomposition_manifest_envelope(
 
 
 def _verify_anchored_obj(obj: Mapping[str, Any], cfg: Mapping[str, Any], profile: Mapping[str, Any]) -> None:
+    exact_fields(obj.get("integrity"), INTEGRITY, "P1 integrity")
     require(obj["trust_anchor_id"] == cfg["trust_anchor_id"] and obj["cell_id"] == cfg["cell_id"], "cell or anchor changed")
     validity(dict(cfg["validity"]), obj["issued_at_utc"])
     require(timestamp(obj["issued_at_utc"]) < timestamp(obj["valid_until_utc"]), "invalid proof validity")
@@ -129,6 +131,7 @@ def _verify_inventory_chain(
     profiles: Mapping[str, dict[str, Any]],
     clock: ClockInterval,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    require(isinstance(inventory_locator, Mapping), "inventory_locator must be a locator object")
     inv_loc = copy.deepcopy(dict(inventory_locator))
     validate_locator(inv_loc, expected_type=INVENTORY)
     value = nf_store.get(inv_loc, INVENTORY)

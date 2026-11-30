@@ -471,3 +471,78 @@ def test_draft_decomposition_build_and_verify_non_regression(tmp_path, monkeypat
     ver_meta = json.loads(capsys.readouterr().out)
     assert ver_meta["validation_status"] == "INCOMPLETE"
     assert ver_meta["signable"] is False
+
+
+def test_closed_integrity_fields_and_non_mapping_locators_rejected(tmp_path):
+    from tools.governance.decomposition_local_runtime import verify_d4_key_state_chain
+
+    world = build_ephemeral_b2_world(tmp_path)
+    rt_dir = _init_runtime(tmp_path, world)
+    source, entries = make_sample_source_and_entries()
+    man_ok, man_loc = _build_and_sign_manifest(world, source, entries, generated_at=DEFAULT_ISSUED)
+    rt = LocalFileProtectedRuntime(rt_dir, world["pins"], clock_provider=make_sequence_clock_provider([ClockInterval(DEFAULT_NOW, DEFAULT_NOW)]))
+
+    for bad_loc in ("not-a-mapping", 123):
+        with pytest.raises(ValueError, match="locator"):
+            verify_decomposition_manifest_admission(
+                runtime=rt, pins=world["pins"], store=world["store"], source=source, adr_bytes=world["adr_bytes"],
+                inventory_locator=bad_loc, manifest_locator=man_loc, allow_synthetic_dispositions=True,
+            )
+        with pytest.raises(ValueError, match="locator"):
+            verify_decomposition_manifest_admission(
+                runtime=rt, pins=world["pins"], store=world["store"], source=source, adr_bytes=world["adr_bytes"],
+                inventory_locator=world["inventory"][1], manifest_locator=bad_loc, allow_synthetic_dispositions=True,
+            )
+
+    man_extra = copy.deepcopy(man_ok)
+    man_extra["integrity"]["unexpected"] = "bad"
+    _, man_extra_loc = sign_and_put(world["store"], man_extra, world["profiles"][MANIFEST]["domain_prefix"], world["owner_key"][0])
+    with pytest.raises(ValueError, match="integrity"):
+        verify_decomposition_manifest_admission(
+            runtime=rt, pins=world["pins"], store=world["store"], source=source, adr_bytes=world["adr_bytes"],
+            inventory_locator=world["inventory"][1], manifest_locator=man_extra_loc, allow_synthetic_dispositions=True,
+        )
+
+    inv_extra = copy.deepcopy(world["inventory"][0])
+    inv_extra["integrity"]["unexpected"] = "bad"
+    _, inv_extra_loc = sign_and_put(world["store"], inv_extra, world["profiles"]["smart_ads/artifact_contract_inventory/v1"]["domain_prefix"], world["anchor_key"][0])
+    with pytest.raises(ValueError, match="integrity"):
+        verify_decomposition_manifest_admission(
+            runtime=rt, pins=world["pins"], store=world["store"], source=source, adr_bytes=world["adr_bytes"],
+            inventory_locator=inv_extra_loc, manifest_locator=man_loc, allow_synthetic_dispositions=True,
+        )
+
+    hd_extra = copy.deepcopy(world["head"][0])
+    hd_extra["integrity"]["unexpected"] = "bad"
+    _, hd_extra_loc = sign_and_put(world["store"], hd_extra, world["profiles"][HEAD]["domain_prefix"], world["anchor_key"][0])
+    with pytest.raises(ValueError, match="integrity"):
+        verify_d4_key_state_chain(
+            world["store"], cfg=world["config"], profiles=world["profiles"], pins=world["pins"],
+            checkpoint_locator=world["checkpoint"][1], head_locator=hd_extra_loc, clock=ClockInterval(DEFAULT_NOW, DEFAULT_NOW),
+        )
+
+
+def test_build_chain_cap_and_intermediate_ratified_parity(tmp_path, monkeypatch):
+    from tools.governance import decomposition_manifest_chain as chain_mod
+
+    world = build_ephemeral_b2_world(tmp_path)
+    source, entries = make_sample_source_and_entries()
+    _, m1_loc = _build_and_sign_manifest(world, source, entries, generated_at="2026-09-07T10:00:00Z")
+    _, m2_loc = _build_and_sign_manifest(world, source, entries, generated_at="2026-09-07T10:00:01Z", supersedes_loc=m1_loc, correction_reason="c2")
+    _, m3_loc = _build_and_sign_manifest(world, source, entries, generated_at="2026-09-07T10:00:02Z", supersedes_loc=m2_loc, correction_reason="c3")
+
+    monkeypatch.setattr(chain_mod, "MAX_MANIFEST_CHAIN_STEPS", 4)
+    _, m4_loc = _build_and_sign_manifest(world, source, entries, generated_at="2026-09-07T10:00:03Z", supersedes_loc=m3_loc, correction_reason="c4")
+    with pytest.raises(ValueError, match="exceeds 256 links"):
+        _build_and_sign_manifest(world, source, entries, generated_at="2026-09-07T10:00:04Z", supersedes_loc=m4_loc, correction_reason="c5")
+    monkeypatch.undo()
+
+    source44, entries44, gov_root = _make_ratified_44_path_fixture(tmp_path, monkeypatch)
+    _, g_loc = _build_and_sign_manifest(world, source44, entries44, generated_at="2026-09-07T10:00:00Z", allow_synthetic=False, governance_root=gov_root)
+    bad_inv = copy.deepcopy(dec.resolve_inventory(source44))
+    bad_inv["items"][0]["coverage_role"] = "tampered_intermediate"
+    m_mid = {"$schema": MANIFEST, "generated_at": "2026-09-07T10:00:01Z", "supersedes_manifest_locator": g_loc, "supersedes_digest": g_loc["content_digest"], "correction_reason": "mid", "source_inventory": bad_inv, "coverage_assertion": dec.build_candidate(source44, dec.resolve_inventory(source44), entries44, "2026-09-07T10:00:01Z")["payload"]["coverage_assertion"], "entries": entries44, "integrity": {"key_id": world["owner_key"][2], "key_registry_snapshot_locator": world["registry"][1]}}
+    m_mid["manifest_digest"] = dec.manifest_digest(m_mid)
+    _, mid_loc = sign_and_put(world["store"], m_mid, world["profiles"][MANIFEST]["domain_prefix"], world["owner_key"][0])
+    with pytest.raises(ValueError, match="ratified"):
+        _build_and_sign_manifest(world, source44, entries44, generated_at="2026-09-07T10:00:02Z", supersedes_loc=mid_loc, correction_reason="c3", allow_synthetic=False, governance_root=gov_root)
