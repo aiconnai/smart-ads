@@ -129,16 +129,17 @@ def _seed_ephemeral_registries(
         make_registry_entry(anchor_raw, principal="principal:b2-anchor", tenant="mbras", role="trust_anchor", actions=anchor_actions),
         make_registry_entry(owner_raw, principal="principal:ronaldo", tenant="mbras", role="decomposition_owner", actions=[(MANIFEST, "decomposition_manifest_issue")]),
     ]
-    if head_service_in_registry:
-        entries.append(
-            make_registry_entry(svc_raw, principal="principal:b2-head-service", tenant="mbras", role=DECOMPOSITION_HEAD_ROLE, actions=[(DECOMPOSITION_HEAD_SCHEMA, DECOMPOSITION_HEAD_ACTION)])
-        )
     registries: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
     prefix = p1.DOMAIN_PREFIXES["key_authorization_registry/v1"]
     for ep in range(1, start_registry_epoch + 1):
+        ep_entries = copy.deepcopy(entries)
+        if head_service_in_registry and ep >= 5:
+            ep_entries.append(
+                make_registry_entry(svc_raw, principal="principal:b2-head-service", tenant="mbras", role=DECOMPOSITION_HEAD_ROLE, actions=[(DECOMPOSITION_HEAD_SCHEMA, DECOMPOSITION_HEAD_ACTION)])
+            )
         reg_u = {
             "$schema": REGISTRY, "trust_anchor_id": "b2-ephemeral-anchor", "epoch": ep,
-            "issued_at_utc": issued_at_utc, "entries": copy.deepcopy(entries),
+            "issued_at_utc": issued_at_utc, "entries": ep_entries,
             "integrity": {"key_id": anchor_kid, "key_registry_snapshot_locator": None},
         }
         registries[ep] = sign_and_put(store, reg_u, prefix, anchor_priv)
@@ -181,6 +182,8 @@ def _make_world_config_and_pins(
     anchor_raw: bytes,
     adr_bytes: bytes,
     pre_locs: tuple[dict[str, Any], ...],
+    *,
+    allow_synthetic_dispositions: bool = True,
 ) -> tuple[dict[str, Any], B2InstallationPins]:
     config = build_d4_trust_anchor_config(
         {
@@ -207,6 +210,7 @@ def _make_world_config_and_pins(
         head_service_principal="principal:b2-head-service",
         head_service_tenant="mbras",
         pinned_pre_head_registry_locators=pre_locs,
+        allow_synthetic_dispositions=allow_synthetic_dispositions,
     )
     return config, pins
 
@@ -220,6 +224,7 @@ def build_ephemeral_b2_world(
     issued_at_utc: str = DEFAULT_ISSUED,
     proof_valid_until_utc: str = DEFAULT_PROOF_UNTIL,
     maximum_age_seconds: int = 300,
+    allow_synthetic_dispositions: bool = True,
 ) -> dict[str, Any]:
     """Create a self-contained ephemeral Ed25519 store, D4 chain, and pins."""
     keys_dir = tmp_path / "keys"
@@ -245,7 +250,9 @@ def build_ephemeral_b2_world(
         common=common, checkpoint_epoch=checkpoint_epoch,
     )
     pre_locs = tuple(registries[ep][1] for ep in range(1, start_registry_epoch))
-    config, pins = _make_world_config_and_pins(anchor_key[1], adr_bytes, pre_locs)
+    config, pins = _make_world_config_and_pins(
+        anchor_key[1], adr_bytes, pre_locs, allow_synthetic_dispositions=allow_synthetic_dispositions
+    )
     return {
         "adr_bytes": adr_bytes, "profiles": profiles, "store": store, "store_root": tmp_path / "cell-objects",
         "config": config, "pins": pins, "anchor_key": anchor_key, "owner_key": owner_key,

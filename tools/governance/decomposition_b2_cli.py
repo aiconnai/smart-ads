@@ -3,12 +3,10 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Mapping
-from pathlib import Path
 import sys
 from typing import Any, Final
 
 from tools.governance.decomposition_d4_builders import (
-    NoFollowStore,
     build_artifact_contract_inventory,
     build_current_key_state,
     build_current_key_state_head,
@@ -20,6 +18,15 @@ from tools.governance.decomposition_envelope import (
     build_decomposition_manifest_envelope,
     verify_decomposition_manifest_admission,
 )
+from tools.governance.decomposition_fs import (
+    NoFollowStore,
+    check_jcs_safe_ints,
+    emit_b2_cli_json_result,
+    make_clock_provider,
+    preflight_b2_out,
+    read_regular_file_nofollow_bytes,
+    validate_dir_nofollow,
+)
 from tools.governance.decomposition_head import (
     build_decomposition_head_envelope,
     verify_decomposition_head,
@@ -29,15 +36,9 @@ from tools.governance.decomposition_local_runtime import (
     LocalFileProtectedRuntime,
     advance_d4_key_state,
     init_local_d4_runtime,
-    make_clock_provider,
-    reject_out_inside_protected_dirs,
 )
 from tools.governance.decomposition_scope import resolve_scope
 from tools.governance.jcs import loads_strict
-from tools.governance.pr45_wheel_runner import (
-    emit_cli_json_result,
-    validate_regular_non_symlink_path,
-)
 
 B2_CLI_COMMANDS: Final[frozenset[str]] = frozenset(
     {
@@ -54,35 +55,17 @@ B2_CLI_COMMANDS: Final[frozenset[str]] = frozenset(
 
 
 def _read_json_obj(raw_path: str, *, label: str) -> dict[str, Any]:
-    checked = validate_regular_non_symlink_path(raw_path, expect_dir=False, label=label)
-    parsed = loads_strict(checked.read_text(encoding="utf-8"))
+    raw = read_regular_file_nofollow_bytes(raw_path, label=label)
+    parsed = loads_strict(raw.decode("utf-8"))
     if type(parsed) is not dict:
-        raise ValueError(f"{label}: expected JSON object at {checked}")
+        raise ValueError(f"{label}: expected JSON object at {raw_path}")
+    check_jcs_safe_ints(parsed, label=label)
     reject_private_key_fields(parsed, label=label)
     return parsed
 
 
 def _read_non_symlink_bytes(raw_path: str, *, label: str) -> bytes:
-    return validate_regular_non_symlink_path(raw_path, expect_dir=False, label=label).read_bytes()
-
-
-def _preflight_b2_out(
-    out_raw: str | None,
-    *,
-    allow_overwrite: bool,
-    store_root: str | None = None,
-    runtime_state_dir: str | None = None,
-) -> None:
-    reject_out_inside_protected_dirs(
-        out_raw, store_root=store_root, runtime_state_dir=runtime_state_dir
-    )
-    if out_raw is None:
-        return
-    out_path = Path(out_raw)
-    if out_path.is_symlink():
-        raise ValueError(f"out: symlink output path forbidden: {out_path}")
-    if not allow_overwrite and out_path.exists():
-        raise ValueError(f"out: output already exists without --allow-overwrite: {out_path}")
+    return read_regular_file_nofollow_bytes(raw_path, label=label)
 
 
 def _resolve_cli_clock(
@@ -91,17 +74,21 @@ def _resolve_cli_clock(
     provider = getattr(args, "clock_provider", None)
     lower = getattr(args, "clock_lower_utc", None)
     upper = getattr(args, "clock_upper_utc", None)
-    skew = getattr(args, "max_clock_skew_seconds", 0)
+    raw_skew = getattr(args, "max_clock_skew_seconds", None)
     if provider == "system-utc":
         if lower is not None or upper is not None:
             raise ValueError("clock: system-utc mode forbids --clock-lower-utc/--clock-upper-utc")
+        skew = 0 if raw_skew is None else raw_skew
         return make_clock_provider(clock_mode="system-utc", max_clock_skew_seconds=skew)
     if provider == "fixture" or lower is not None or upper is not None:
+        if raw_skew is not None:
+            raise ValueError("clock: --max-clock-skew-seconds is forbidden in fixture clock mode")
         return make_clock_provider(clock_mode="fixture", lower_utc=lower, upper_utc=upper)
     if required:
         raise ValueError(
             "clock: --clock-lower-utc and --clock-upper-utc (or --clock-provider system-utc) are required"
         )
+    skew = 0 if raw_skew is None else raw_skew
     return make_clock_provider(clock_mode="system-utc", max_clock_skew_seconds=skew)
 
 
@@ -109,153 +96,178 @@ def _add_clock_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--clock-provider", choices=("fixture", "system-utc"), default=None)
     parser.add_argument("--clock-lower-utc", default=None)
     parser.add_argument("--clock-upper-utc", default=None)
-    parser.add_argument("--max-clock-skew-seconds", type=int, default=0)
+    parser.add_argument("--max-clock-skew-seconds", type=int, default=None)
 
 
 def _cmd_build_d4_trust_anchor_config(args: argparse.Namespace) -> int:
     allow_overwrite = bool(args.allow_overwrite)
-    _preflight_b2_out(args.out, allow_overwrite=allow_overwrite)
+    preflight_b2_out(args.out, allow_overwrite=allow_overwrite)
     params = _read_json_obj(args.params, label="params")
     adr_bytes = _read_non_symlink_bytes(args.adr, label="adr")
     cfg = build_d4_trust_anchor_config(params, adr_bytes=adr_bytes)
-    return emit_cli_json_result(cfg, out_path=args.out, allow_overwrite=allow_overwrite)
+    return emit_b2_cli_json_result(cfg, out_path=args.out, allow_overwrite=allow_overwrite)
 
 
 def _cmd_build_d4_bootstrap_envelope(args: argparse.Namespace) -> int:
     allow_overwrite = bool(args.allow_overwrite)
-    _preflight_b2_out(args.out, allow_overwrite=allow_overwrite, store_root=args.store_root)
-    store = NoFollowStore(
-        validate_regular_non_symlink_path(args.store_root, expect_dir=True, label="store_root")
+    preflight_b2_out(args.out, allow_overwrite=allow_overwrite, store_root=args.store_root)
+    store = NoFollowStore(validate_dir_nofollow(args.store_root, label="store_root"))
+    try:
+        params = _read_json_obj(args.params, label="params")
+        adr_bytes = _read_non_symlink_bytes(args.adr, label="adr") if args.adr is not None else None
+        if args.kind == "inventory":
+            env = build_artifact_contract_inventory(params, store=store, adr_bytes=adr_bytes)
+        elif args.kind == "checkpoint":
+            env = build_key_state_checkpoint(params)
+        elif args.kind == "key-state":
+            env = build_current_key_state(params, store=store)
+        else:
+            env = build_current_key_state_head(params, store=store)
+    finally:
+        store.close()
+    return emit_b2_cli_json_result(
+        env, out_path=args.out, allow_overwrite=allow_overwrite, store_root=args.store_root
     )
-    params = _read_json_obj(args.params, label="params")
-    adr_bytes = _read_non_symlink_bytes(args.adr, label="adr") if args.adr is not None else None
-    if args.kind == "inventory":
-        env = build_artifact_contract_inventory(params, store=store, adr_bytes=adr_bytes)
-    elif args.kind == "checkpoint":
-        env = build_key_state_checkpoint(params)
-    elif args.kind == "key-state":
-        env = build_current_key_state(params, store=store)
-    else:
-        env = build_current_key_state_head(params, store=store)
-    return emit_cli_json_result(env, out_path=args.out, allow_overwrite=allow_overwrite)
 
 
 def _cmd_init_local_d4_runtime(args: argparse.Namespace) -> int:
-    _preflight_b2_out(
+    preflight_b2_out(
         args.out, allow_overwrite=False, store_root=args.store_root, runtime_state_dir=args.runtime_state_dir
     )
-    store = NoFollowStore(
-        validate_regular_non_symlink_path(args.store_root, expect_dir=True, label="store_root")
+    store = NoFollowStore(validate_dir_nofollow(args.store_root, label="store_root"))
+    try:
+        pins = B2InstallationPins.from_json_file(args.pins)
+        cfg = _read_json_obj(args.config, label="config")
+        adr_bytes = _read_non_symlink_bytes(args.adr, label="adr")
+        ckpt_loc = _read_json_obj(args.checkpoint_locator, label="checkpoint_locator")
+        head_loc = _read_json_obj(args.head_locator, label="head_locator")
+        clock_fn, clock_mode = _resolve_cli_clock(args, required=False)
+        res = init_local_d4_runtime(
+            runtime_state_dir=args.runtime_state_dir, store=store, pins=pins, config=cfg,
+            adr_bytes=adr_bytes, checkpoint_locator=ckpt_loc, head_locator=head_loc,
+            clock_provider=clock_fn, clock_mode=clock_mode,
+            pre_bootstrap_floor=bool(args.pre_bootstrap_floor),
+        )
+    finally:
+        store.close()
+    return emit_b2_cli_json_result(
+        res, out_path=args.out, allow_overwrite=False,
+        store_root=args.store_root, runtime_state_dir=args.runtime_state_dir,
     )
-    pins = B2InstallationPins.from_json_file(args.pins)
-    cfg = _read_json_obj(args.config, label="config")
-    adr_bytes = _read_non_symlink_bytes(args.adr, label="adr")
-    ckpt_loc = _read_json_obj(args.checkpoint_locator, label="checkpoint_locator")
-    head_loc = _read_json_obj(args.head_locator, label="head_locator")
-    clock_fn, clock_mode = _resolve_cli_clock(args, required=False)
-    res = init_local_d4_runtime(
-        runtime_state_dir=args.runtime_state_dir, store=store, pins=pins, config=cfg,
-        adr_bytes=adr_bytes, checkpoint_locator=ckpt_loc, head_locator=head_loc,
-        clock_provider=clock_fn, clock_mode=clock_mode,
-        pre_bootstrap_floor=bool(args.pre_bootstrap_floor),
-    )
-    return emit_cli_json_result(res, out_path=args.out, allow_overwrite=False)
 
 
 def _cmd_advance_d4_key_state(args: argparse.Namespace) -> int:
     allow_overwrite = bool(args.allow_overwrite)
-    _preflight_b2_out(
+    preflight_b2_out(
         args.out, allow_overwrite=allow_overwrite,
         store_root=args.store_root, runtime_state_dir=args.runtime_state_dir,
     )
-    store = NoFollowStore(
-        validate_regular_non_symlink_path(args.store_root, expect_dir=True, label="store_root")
+    store = NoFollowStore(validate_dir_nofollow(args.store_root, label="store_root"))
+    try:
+        pins = B2InstallationPins.from_json_file(args.pins)
+        adr_bytes = _read_non_symlink_bytes(args.adr, label="adr")
+        ckpt_loc = _read_json_obj(args.checkpoint_locator, label="checkpoint_locator")
+        head_loc = _read_json_obj(args.head_locator, label="head_locator")
+        clock_fn, clock_mode = _resolve_cli_clock(args, required=True)
+        res = advance_d4_key_state(
+            runtime_state_dir=args.runtime_state_dir, store=store, pins=pins, adr_bytes=adr_bytes,
+            checkpoint_locator=ckpt_loc, head_locator=head_loc,
+            clock_provider=clock_fn, clock_mode=clock_mode,
+        )
+    finally:
+        store.close()
+    return emit_b2_cli_json_result(
+        res, out_path=args.out, allow_overwrite=allow_overwrite,
+        store_root=args.store_root, runtime_state_dir=args.runtime_state_dir,
     )
-    pins = B2InstallationPins.from_json_file(args.pins)
-    adr_bytes = _read_non_symlink_bytes(args.adr, label="adr")
-    ckpt_loc = _read_json_obj(args.checkpoint_locator, label="checkpoint_locator")
-    head_loc = _read_json_obj(args.head_locator, label="head_locator")
-    clock_fn, clock_mode = _resolve_cli_clock(args, required=True)
-    res = advance_d4_key_state(
-        runtime_state_dir=args.runtime_state_dir, store=store, pins=pins, adr_bytes=adr_bytes,
-        checkpoint_locator=ckpt_loc, head_locator=head_loc,
-        clock_provider=clock_fn, clock_mode=clock_mode,
-    )
-    return emit_cli_json_result(res, out_path=args.out, allow_overwrite=allow_overwrite)
 
 
 def _cmd_build_decomposition_manifest_envelope(args: argparse.Namespace) -> int:
     allow_overwrite = bool(args.allow_overwrite)
-    _preflight_b2_out(args.out, allow_overwrite=allow_overwrite, store_root=args.store_root)
-    repo_dir = validate_regular_non_symlink_path(args.legacy_repo, expect_dir=True, label="legacy_repo")
+    allow_synthetic = bool(args.allow_synthetic_dispositions)
+    preflight_b2_out(args.out, allow_overwrite=allow_overwrite, store_root=args.store_root)
+    repo_dir = validate_dir_nofollow(args.legacy_repo, label="legacy_repo")
     source = resolve_scope(repo_dir)
     params = _read_json_obj(args.params, label="params")
     reg_loc = _read_json_obj(args.registry_locator, label="registry_locator")
-    store = (
-        NoFollowStore(validate_regular_non_symlink_path(args.store_root, expect_dir=True, label="store_root"))
-        if args.store_root is not None
-        else None
+    store = NoFollowStore(validate_dir_nofollow(args.store_root, label="store_root")) if args.store_root is not None else None
+    try:
+        sup_loc = (
+            _read_json_obj(args.supersedes_manifest_locator, label="supersedes_manifest_locator")
+            if args.supersedes_manifest_locator is not None
+            else None
+        )
+        env = build_decomposition_manifest_envelope(
+            source, params, generated_at=args.generated_at, signer_key_id=args.signer_key_id,
+            registry_locator=reg_loc, store=store, supersedes_manifest_locator=sup_loc,
+            correction_reason=args.correction_reason, allow_synthetic_dispositions=allow_synthetic,
+        )
+    finally:
+        if store is not None:
+            store.close()
+    mode_label = "synthetic_non_authoritative" if allow_synthetic else "ratified"
+    return emit_b2_cli_json_result(
+        env, out_path=args.out, allow_overwrite=allow_overwrite,
+        store_root=args.store_root, extra_meta={"dispositions_mode": mode_label},
     )
-    sup_loc = (
-        _read_json_obj(args.supersedes_manifest_locator, label="supersedes_manifest_locator")
-        if args.supersedes_manifest_locator is not None
-        else None
-    )
-    env = build_decomposition_manifest_envelope(
-        source, params, generated_at=args.generated_at, signer_key_id=args.signer_key_id,
-        registry_locator=reg_loc, store=store, supersedes_manifest_locator=sup_loc,
-        correction_reason=args.correction_reason,
-        allow_synthetic_dispositions=bool(args.allow_synthetic_dispositions),
-    )
-    return emit_cli_json_result(env, out_path=args.out, allow_overwrite=allow_overwrite)
 
 
 def _cmd_verify_decomposition_admission(args: argparse.Namespace) -> int:
     allow_overwrite = bool(args.allow_overwrite)
-    _preflight_b2_out(
+    preflight_b2_out(
         args.out, allow_overwrite=allow_overwrite,
         store_root=args.store_root, runtime_state_dir=args.runtime_state_dir,
     )
-    repo_dir = validate_regular_non_symlink_path(args.legacy_repo, expect_dir=True, label="legacy_repo")
+    repo_dir = validate_dir_nofollow(args.legacy_repo, label="legacy_repo")
     source = resolve_scope(repo_dir)
-    store = NoFollowStore(
-        validate_regular_non_symlink_path(args.store_root, expect_dir=True, label="store_root")
+    store = NoFollowStore(validate_dir_nofollow(args.store_root, label="store_root"))
+    runtime: LocalFileProtectedRuntime | None = None
+    try:
+        pins = B2InstallationPins.from_json_file(args.pins)
+        adr_bytes = _read_non_symlink_bytes(args.adr, label="adr")
+        inv_loc = _read_json_obj(args.inventory_locator, label="inventory_locator")
+        man_loc = _read_json_obj(args.manifest_locator, label="manifest_locator")
+        clock_fn, clock_mode = _resolve_cli_clock(args, required=True)
+        runtime = LocalFileProtectedRuntime(
+            args.runtime_state_dir, pins, clock_provider=clock_fn, clock_mode=clock_mode
+        )
+        res = verify_decomposition_manifest_admission(
+            runtime=runtime, pins=pins, store=store, source=source, adr_bytes=adr_bytes,
+            inventory_locator=inv_loc, manifest_locator=man_loc,
+            allow_synthetic_dispositions=bool(args.allow_synthetic_dispositions),
+        )
+    finally:
+        if runtime is not None:
+            runtime.close()
+        store.close()
+    return emit_b2_cli_json_result(
+        res, out_path=args.out, allow_overwrite=allow_overwrite,
+        store_root=args.store_root, runtime_state_dir=args.runtime_state_dir,
     )
-    pins = B2InstallationPins.from_json_file(args.pins)
-    adr_bytes = _read_non_symlink_bytes(args.adr, label="adr")
-    inv_loc = _read_json_obj(args.inventory_locator, label="inventory_locator")
-    man_loc = _read_json_obj(args.manifest_locator, label="manifest_locator")
-    clock_fn, clock_mode = _resolve_cli_clock(args, required=True)
-    runtime = LocalFileProtectedRuntime(
-        args.runtime_state_dir, pins, clock_provider=clock_fn, clock_mode=clock_mode
-    )
-    res = verify_decomposition_manifest_admission(
-        runtime=runtime, pins=pins, store=store, source=source, adr_bytes=adr_bytes,
-        inventory_locator=inv_loc, manifest_locator=man_loc,
-        allow_synthetic_dispositions=bool(args.allow_synthetic_dispositions),
-    )
-    return emit_cli_json_result(res, out_path=args.out, allow_overwrite=allow_overwrite)
 
 
 def _cmd_build_decomposition_head(args: argparse.Namespace) -> int:
     allow_overwrite = bool(args.allow_overwrite)
-    _preflight_b2_out(args.out, allow_overwrite=allow_overwrite, store_root=args.store_root)
-    store = NoFollowStore(
-        validate_regular_non_symlink_path(args.store_root, expect_dir=True, label="store_root")
+    preflight_b2_out(args.out, allow_overwrite=allow_overwrite, store_root=args.store_root)
+    store = NoFollowStore(validate_dir_nofollow(args.store_root, label="store_root"))
+    try:
+        act_loc = _read_json_obj(args.active_manifest_locator, label="active_manifest_locator")
+        reg_loc = _read_json_obj(args.registry_locator, label="registry_locator")
+        prev_loc = (
+            _read_json_obj(args.previous_head_locator, label="previous_head_locator")
+            if args.previous_head_locator is not None
+            else None
+        )
+        env = build_decomposition_head_envelope(
+            store, active_manifest_locator=act_loc, updated_at_utc=args.updated_at_utc,
+            update_kind=args.update_kind, signer_key_id=args.signer_key_id,
+            registry_locator=reg_loc, previous_head_locator=prev_loc,
+        )
+    finally:
+        store.close()
+    return emit_b2_cli_json_result(
+        env, out_path=args.out, allow_overwrite=allow_overwrite, store_root=args.store_root
     )
-    act_loc = _read_json_obj(args.active_manifest_locator, label="active_manifest_locator")
-    reg_loc = _read_json_obj(args.registry_locator, label="registry_locator")
-    prev_loc = (
-        _read_json_obj(args.previous_head_locator, label="previous_head_locator")
-        if args.previous_head_locator is not None
-        else None
-    )
-    env = build_decomposition_head_envelope(
-        store, active_manifest_locator=act_loc, updated_at_utc=args.updated_at_utc,
-        update_kind=args.update_kind, signer_key_id=args.signer_key_id,
-        registry_locator=reg_loc, previous_head_locator=prev_loc,
-    )
-    return emit_cli_json_result(env, out_path=args.out, allow_overwrite=allow_overwrite)
 
 
 def _resolve_d4_tip_runtime_args(
@@ -282,43 +294,43 @@ def _resolve_d4_tip_runtime_args(
 
 def _cmd_verify_decomposition_head(args: argparse.Namespace) -> int:
     allow_overwrite = bool(args.allow_overwrite)
-    _preflight_b2_out(
+    preflight_b2_out(
         args.out, allow_overwrite=allow_overwrite,
         store_root=args.store_root, runtime_state_dir=args.runtime_state_dir,
     )
-    store = NoFollowStore(
-        validate_regular_non_symlink_path(args.store_root, expect_dir=True, label="store_root")
-    )
-    head_loc = _read_json_obj(args.head_locator, label="head_locator")
-    exp_loc = (
-        _read_json_obj(args.expected_active_head_locator, label="expected_active_head_locator")
-        if args.expected_active_head_locator is not None
-        else None
-    )
-    source = (
-        resolve_scope(validate_regular_non_symlink_path(args.legacy_repo, expect_dir=True, label="legacy_repo"))
-        if args.legacy_repo is not None
-        else None
-    )
+    store = NoFollowStore(validate_dir_nofollow(args.store_root, label="store_root"))
     runtime: LocalFileProtectedRuntime | None = None
-    pins: B2InstallationPins | None = None
-    adr_bytes: bytes | None = None
-    inv_loc: dict[str, Any] | None = None
-    if args.mode == "d4-tip":
-        runtime, pins, adr_bytes, inv_loc = _resolve_d4_tip_runtime_args(args)
-    elif any(
-        getattr(args, attr, None) is not None
-        for attr in ("runtime_state_dir", "pins", "inventory_locator", "clock_provider", "clock_lower_utc", "clock_upper_utc")
-    ):
-        raise ValueError("verify-decomposition-head: runtime/clock flags require --mode d4-tip")
-    res = verify_decomposition_head(
-        mode=args.mode, store=store, head_locator=head_loc,
-        expected_active_head_locator=exp_loc, pubkey_raw_base64=args.pubkey_raw_base64,
-        source=source, runtime=runtime, pins=pins, adr_bytes=adr_bytes,
-        inventory_locator=inv_loc, advance_cas=bool(args.advance_cas),
-        allow_synthetic_dispositions=bool(args.allow_synthetic_dispositions),
+    try:
+        head_loc = _read_json_obj(args.head_locator, label="head_locator")
+        exp_loc = (
+            _read_json_obj(args.expected_active_head_locator, label="expected_active_head_locator")
+            if args.expected_active_head_locator is not None
+            else None
+        )
+        source = resolve_scope(validate_dir_nofollow(args.legacy_repo, label="legacy_repo")) if args.legacy_repo is not None else None
+        pins, adr_bytes, inv_loc = None, None, None
+        if args.mode == "d4-tip":
+            runtime, pins, adr_bytes, inv_loc = _resolve_d4_tip_runtime_args(args)
+        elif any(
+            getattr(args, attr, None) is not None
+            for attr in ("runtime_state_dir", "pins", "inventory_locator", "clock_provider", "clock_lower_utc", "clock_upper_utc", "max_clock_skew_seconds")
+        ):
+            raise ValueError("verify-decomposition-head: runtime/clock flags require --mode d4-tip")
+        res = verify_decomposition_head(
+            mode=args.mode, store=store, head_locator=head_loc,
+            expected_active_head_locator=exp_loc, pubkey_raw_base64=args.pubkey_raw_base64,
+            source=source, runtime=runtime, pins=pins, adr_bytes=adr_bytes,
+            inventory_locator=inv_loc, advance_cas=bool(args.advance_cas),
+            allow_synthetic_dispositions=bool(args.allow_synthetic_dispositions),
+        )
+    finally:
+        if runtime is not None:
+            runtime.close()
+        store.close()
+    return emit_b2_cli_json_result(
+        res, out_path=args.out, allow_overwrite=allow_overwrite,
+        store_root=args.store_root, runtime_state_dir=args.runtime_state_dir,
     )
-    return emit_cli_json_result(res, out_path=args.out, allow_overwrite=allow_overwrite)
 
 
 _HANDLERS: Final[Mapping[str, Callable[[argparse.Namespace], int]]] = {

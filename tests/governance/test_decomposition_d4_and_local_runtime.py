@@ -7,6 +7,7 @@ import multiprocessing
 import os
 from pathlib import Path
 import stat
+import threading
 
 import pytest
 
@@ -61,6 +62,7 @@ def _flock_worker(
     runtime_dir_str: str,
     pins_dict: dict,
     expected_head: dict,
+    barrier: Any,
     results_queue: multiprocessing.Queue,
 ) -> None:
     pins = B2InstallationPins.from_dict(pins_dict)
@@ -68,10 +70,12 @@ def _flock_worker(
     rt = LocalFileProtectedRuntime(Path(runtime_dir_str), pins, clock_provider=clock_fn)
     _, floor = rt.read_checkpoint(pins.checkpoint_register)
     new_floor = Floor(floor.epoch, expected_head["content_digest"], floor.version)
+    barrier.wait(timeout=10)
     ok = rt.compare_and_swap(
         pins.checkpoint_register, floor, new_floor, pins.head_register, expected_head
     )
     results_queue.put((ok, rt.read_checkpoint(pins.checkpoint_register)[1].version))
+    rt.close()
 
 
 def test_d4_domain_prefixes_match_adr_profiles():
@@ -253,19 +257,36 @@ def test_local_runtime_lock_inode_stability_and_concurrent_flock(tmp_path):
         clock_provider=clock_fn,
     )
     lock_ino_before = os.stat(rt_dir / ".runtime.lock").st_ino
+    barrier, thread_res = threading.Barrier(2), []
+
+    def _thread_cas() -> None:
+        rt = LocalFileProtectedRuntime(rt_dir, world["pins"], clock_provider=clock_fn)
+        try:
+            _, fl = rt.read_checkpoint(world["pins"].checkpoint_register)
+            nf = Floor(fl.epoch, world["head"][1]["content_digest"], fl.version)
+            barrier.wait(timeout=10)
+            thread_res.append(rt.compare_and_swap(world["pins"].checkpoint_register, fl, nf, world["pins"].head_register, world["head"][1]))
+        finally:
+            rt.close()
+
+    threads = [threading.Thread(target=_thread_cas) for _ in range(2)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(timeout=10)
+    assert sorted(thread_res) == [False, True]
+    assert lock_ino_before == os.stat(rt_dir / ".runtime.lock").st_ino
     ctx = multiprocessing.get_context("spawn")
-    q: multiprocessing.Queue = ctx.Queue()
-    pins_dict = world["pins"].to_dict()
-    procs = [ctx.Process(target=_flock_worker, args=(str(rt_dir), pins_dict, world["head"][1], q)) for _ in range(2)]
+    q, proc_barrier = ctx.Queue(), ctx.Barrier(2)
+    procs = [ctx.Process(target=_flock_worker, args=(str(rt_dir), world["pins"].to_dict(), world["head"][1], proc_barrier, q)) for _ in range(2)]
     for proc in procs:
         proc.start()
     for proc in procs:
         proc.join(timeout=15)
         assert proc.exitcode == 0
     results = [q.get(timeout=5), q.get(timeout=5)]
-    assert lock_ino_before == os.stat(rt_dir / ".runtime.lock").st_ino
-    assert any(r[0] is True for r in results)
-    assert "v:2" in {r[1] for r in results}
+    assert sorted(r[0] for r in results) == [False, True]
+    assert "v:3" in {r[1] for r in results}
 
 
 def test_admission_verifier_detects_second_sample_clock_expiration(tmp_path):

@@ -54,36 +54,19 @@ def _init_runtime(tmp_path: Path, world: dict, *, clock_intervals=None, pre_boot
 
 
 def _build_and_sign_manifest(
-    world: dict,
-    source: scope.SourceSnapshot,
-    entries: list[dict],
-    *,
-    generated_at: str,
-    supersedes_loc: dict | None = None,
-    correction_reason: str | None = None,
-    reg_loc: dict | None = None,
-    allow_synthetic: bool = True,
-    governance_root: Path = REPO_ROOT,
+    world: dict, source: scope.SourceSnapshot, entries: list[dict], *, generated_at: str,
+    supersedes_loc: dict | None = None, correction_reason: str | None = None, reg_loc: dict | None = None,
+    allow_synthetic: bool = True, governance_root: Path = REPO_ROOT, ratified_override: dict | None = None,
 ) -> tuple[dict, dict]:
-    inv = dec.resolve_inventory(source)
-    params = {
-        "artifact_kind": "decomposition_inputs_draft",
-        "draft_contract": dec.CONTRACT,
-        "inventory": inv,
-        "entries": entries,
-    }
+    params = {"artifact_kind": "decomposition_inputs_draft", "draft_contract": dec.CONTRACT, "inventory": dec.resolve_inventory(source), "entries": entries}
     env = build_decomposition_manifest_envelope(
-        source, params, generated_at=generated_at,
-        signer_key_id=world["owner_key"][2],
-        registry_locator=reg_loc or world["registry"][1],
-        store=world["store"],
-        supersedes_manifest_locator=supersedes_loc,
-        correction_reason=correction_reason,
-        allow_synthetic_dispositions=allow_synthetic,
-        governance_root=governance_root,
+        source, params, generated_at=generated_at, signer_key_id=world["owner_key"][2],
+        registry_locator=reg_loc or world["registry"][1], store=world["store"],
+        supersedes_manifest_locator=supersedes_loc, correction_reason=correction_reason,
+        allow_synthetic_dispositions=allow_synthetic, governance_root=governance_root,
+        ratified_dispositions_override=ratified_override,
     )
-    prefix = world["profiles"][MANIFEST]["domain_prefix"]
-    return sign_and_put(world["store"], env, prefix, world["owner_key"][0])
+    return sign_and_put(world["store"], env, world["profiles"][MANIFEST]["domain_prefix"], world["owner_key"][0])
 
 
 _ADR_9_2_REF = {
@@ -130,16 +113,16 @@ def _make_ratified_44_path_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         target.write_bytes(b"def test_stub():\n    return 1\n" if rel == dec.SECURITY_PATH else b"fixture\n")
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "baseline")
-    head, tree = _git(repo, "rev-parse", "HEAD"), _git(repo, "rev-parse", "HEAD^{tree}")
-    monkeypatch.setattr(scope, "BASELINE", head)
-    monkeypatch.setattr(scope, "TREE", tree)
-    source = scope.resolve_scope(repo, head)
+    monkeypatch.setattr(scope, "BASELINE", _git(repo, "rev-parse", "HEAD"))
+    monkeypatch.setattr(scope, "TREE", _git(repo, "rev-parse", "HEAD^{tree}"))
+    source = scope.resolve_scope(repo, scope.BASELINE)
     inv = dec.resolve_inventory(source)
     entries = [_compliant_entry_for_item(item) for item in inv["items"]]
     gov_root = tmp_path / "gov_root"
     shutil.copytree(REPO_ROOT / "docs", gov_root / "docs")
-    rat_path = gov_root / "docs/governance/decomposition/ratification/dispositions.ratified.json"
-    rat_path.write_text(json.dumps({"artifact_kind": "decomposition_inputs_draft", "draft_contract": dec.CONTRACT, "inventory": inv, "entries": entries}), encoding="utf-8")
+    (gov_root / "docs/governance/decomposition/ratification/dispositions.ratified.json").write_text(
+        json.dumps({"artifact_kind": "decomposition_inputs_draft", "draft_contract": dec.CONTRACT, "inventory": inv, "entries": entries}), encoding="utf-8"
+    )
     return source, entries, gov_root
 
 
@@ -208,11 +191,14 @@ def test_build_envelope_rejects_bad_timestamps_strict_id_and_private_keys(tmp_pa
 
 
 def test_ratified_dispositions_parity_and_synthetic_opt_in(tmp_path, monkeypatch):
-    ratified = json.loads((REPO_ROOT / "docs/governance/decomposition/ratification/dispositions.ratified.json").read_text(encoding="utf-8"))
+    from tools.governance.decomposition_manifest_chain import check_ratified_parity, load_ratified_dispositions
+
+    ratified = load_ratified_dispositions(REPO_ROOT)
     items = {i["inventory_id"]: i for i in ratified["inventory"]["items"]}
     assert len(ratified["entries"]) == 122 and len(items) == 122
     for entry in ratified["entries"]:
         dec.validate_entry(entry, items[entry["inventory_id"]])
+    check_ratified_parity(ratified["inventory"], ratified["entries"], is_genesis=True, governance_root=REPO_ROOT)
 
     world = build_ephemeral_b2_world(tmp_path)
     syn_source, syn_entries = make_sample_source_and_entries()
@@ -224,21 +210,27 @@ def test_ratified_dispositions_parity_and_synthetic_opt_in(tmp_path, monkeypatch
         )
 
     source44, entries44, gov_root = _make_ratified_44_path_fixture(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="digest|mismatch"):
+        load_ratified_dispositions(gov_root)
+    rat_override = {"artifact_kind": "decomposition_inputs_draft", "draft_contract": dec.CONTRACT, "inventory": dec.resolve_inventory(source44), "entries": entries44}
+    with pytest.raises(ValueError, match="allow_synthetic_dispositions=True"):
+        load_ratified_dispositions(REPO_ROOT, ratified_dispositions_override=rat_override, allow_synthetic_dispositions=False)
+
     rt_dir = _init_runtime(tmp_path, world)
     altered = copy.deepcopy(entries44)
     idx = next(i for i, e in enumerate(altered) if e["decision_status"] == "approved")
-    altered[idx]["preserved_invariants"] = [*altered[idx]["preserved_invariants"], "tampered_without_allow_synthetic"]
+    altered[idx]["preserved_invariants"] = [*altered[idx]["preserved_invariants"], "tampered"]
     with pytest.raises(ValueError, match="ratified"):
-        _build_and_sign_manifest(world, source44, altered, generated_at=DEFAULT_ISSUED, allow_synthetic=False, governance_root=gov_root)
+        _build_and_sign_manifest(world, source44, altered, generated_at=DEFAULT_ISSUED, allow_synthetic=True, ratified_override=rat_override)
 
-    _, man_loc = _build_and_sign_manifest(world, source44, entries44, generated_at=DEFAULT_ISSUED, allow_synthetic=False, governance_root=gov_root)
+    _, man_loc = _build_and_sign_manifest(world, source44, entries44, generated_at=DEFAULT_ISSUED, allow_synthetic=True, ratified_override=rat_override)
     rt = LocalFileProtectedRuntime(rt_dir, world["pins"], clock_provider=make_sequence_clock_provider([ClockInterval(DEFAULT_NOW, DEFAULT_NOW)]))
     res = verify_decomposition_manifest_admission(
         runtime=rt, pins=world["pins"], store=world["store"], source=source44, adr_bytes=world["adr_bytes"],
-        inventory_locator=world["inventory"][1], manifest_locator=man_loc, allow_synthetic_dispositions=False, governance_root=gov_root,
+        inventory_locator=world["inventory"][1], manifest_locator=man_loc, allow_synthetic_dispositions=True,
+        ratified_dispositions_override=rat_override,
     )
-    assert res["verification_status"] == "VERIFIED"
-    assert res["dispositions_mode"] == "ratified"
+    assert res["verification_status"] == "VERIFIED" and res["dispositions_mode"] == "synthetic_non_authoritative"
 
 
 def test_admission_genesis_and_correction_chain_with_m2_action_withdrawal(tmp_path):
@@ -537,12 +529,13 @@ def test_build_chain_cap_and_intermediate_ratified_parity(tmp_path, monkeypatch)
         _build_and_sign_manifest(world, source, entries, generated_at="2026-09-07T10:00:04Z", supersedes_loc=m4_loc, correction_reason="c5")
     monkeypatch.undo()
 
-    source44, entries44, gov_root = _make_ratified_44_path_fixture(tmp_path, monkeypatch)
-    _, g_loc = _build_and_sign_manifest(world, source44, entries44, generated_at="2026-09-07T10:00:00Z", allow_synthetic=False, governance_root=gov_root)
+    source44, entries44, _ = _make_ratified_44_path_fixture(tmp_path, monkeypatch)
+    rat_ov = {"artifact_kind": "decomposition_inputs_draft", "draft_contract": dec.CONTRACT, "inventory": dec.resolve_inventory(source44), "entries": entries44}
+    _, g_loc = _build_and_sign_manifest(world, source44, entries44, generated_at="2026-09-07T10:00:00Z", allow_synthetic=True, ratified_override=rat_ov)
     bad_inv = copy.deepcopy(dec.resolve_inventory(source44))
     bad_inv["items"][0]["coverage_role"] = "tampered_intermediate"
     m_mid = {"$schema": MANIFEST, "generated_at": "2026-09-07T10:00:01Z", "supersedes_manifest_locator": g_loc, "supersedes_digest": g_loc["content_digest"], "correction_reason": "mid", "source_inventory": bad_inv, "coverage_assertion": dec.build_candidate(source44, dec.resolve_inventory(source44), entries44, "2026-09-07T10:00:01Z")["payload"]["coverage_assertion"], "entries": entries44, "integrity": {"key_id": world["owner_key"][2], "key_registry_snapshot_locator": world["registry"][1]}}
     m_mid["manifest_digest"] = dec.manifest_digest(m_mid)
     _, mid_loc = sign_and_put(world["store"], m_mid, world["profiles"][MANIFEST]["domain_prefix"], world["owner_key"][0])
-    with pytest.raises(ValueError, match="ratified"):
-        _build_and_sign_manifest(world, source44, entries44, generated_at="2026-09-07T10:00:02Z", supersedes_loc=mid_loc, correction_reason="c3", allow_synthetic=False, governance_root=gov_root)
+    with pytest.raises(ValueError, match="inventory_digest|ratified"):
+        _build_and_sign_manifest(world, source44, entries44, generated_at="2026-09-07T10:00:02Z", supersedes_loc=mid_loc, correction_reason="c3", allow_synthetic=True, ratified_override=rat_ov)

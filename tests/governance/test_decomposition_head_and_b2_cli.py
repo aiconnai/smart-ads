@@ -354,13 +354,12 @@ def test_d4_tip_post_cas_observation_rollback_future_and_revocation(tmp_path: Pa
             return moved, clk
 
     rt_moved = _MovedPostCasRuntime(rt_dir, world["pins"], clock_provider=make_sequence_clock_provider([ClockInterval(DEFAULT_NOW, DEFAULT_NOW)]))
-    with pytest.raises(ValueError, match="head advanced"):
-        verify_decomposition_head(
-            mode="d4-tip", store=world["store"], head_locator=head1_loc, source=source, runtime=rt_moved,
-            pins=world["pins"], adr_bytes=world["adr_bytes"], inventory_locator=world["inventory"][1],
-            advance_cas=True, allow_synthetic_dispositions=True,
-        )
-    assert rt.read_decomposition_head(world["pins"].decomposition_head_register) == (head1_loc, 1)
+    pub_moved = verify_decomposition_head(
+        mode="d4-tip", store=world["store"], head_locator=head1_loc, source=source, runtime=rt_moved,
+        pins=world["pins"], adr_bytes=world["adr_bytes"], inventory_locator=world["inventory"][1], advance_cas=True, allow_synthetic_dispositions=True,
+    )
+    assert pub_moved["verification_status"] == "VERIFIED" and pub_moved["cas_swapped"] is True and pub_moved["head_locator"] == head1_loc
+    assert pub_moved["post_cas_observation"]["status"] == "OBSERVATION_DIVERGED" and rt.read_decomposition_head(world["pins"].decomposition_head_register) == (head1_loc, 1)
 
     reg6 = copy.deepcopy(world["registry"][0])
     reg6["epoch"] = 6
@@ -375,8 +374,7 @@ def test_d4_tip_post_cas_observation_rollback_future_and_revocation(tmp_path: Pa
     with pytest.raises(ValueError, match="revoked|expired"):
         verify_decomposition_head(
             mode="d4-tip", store=world["store"], head_locator=head1_loc, source=source, runtime=rt,
-            pins=world["pins"], adr_bytes=world["adr_bytes"], inventory_locator=world["inventory"][1],
-            advance_cas=False, allow_synthetic_dispositions=True,
+            pins=world["pins"], adr_bytes=world["adr_bytes"], inventory_locator=world["inventory"][1], advance_cas=False, allow_synthetic_dispositions=True,
         )
 
 

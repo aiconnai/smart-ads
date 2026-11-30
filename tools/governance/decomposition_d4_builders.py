@@ -1,18 +1,27 @@
 """Closed wire-shape builders and verifiers for D4 bootstrap envelopes."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence, Set as AbstractSet
 import copy
-import os
+from dataclasses import dataclass
 from pathlib import Path
 import re
-import stat
 from types import MappingProxyType
 from typing import Any, Final
-import unicodedata
 
 from tools.governance import p1
 from tools.governance.decomposition_admission import profile_proposals
+from tools.governance.decomposition_fs import (
+    NoFollowStore,
+    check_jcs_safe_ints,
+    read_fd_bytes as _read_fd_bytes,
+    read_regular_file_nofollow_bytes,
+    read_store_object_nofollow,
+    reject_private_key_fields,
+    safe_int,
+    validate_strict_id,
+    validate_utc_second_timestamp,
+)
 from tools.governance.decomposition_governance import REPO_ROOT
 from tools.governance.decomposition_runtime import (
     CHECKPOINT,
@@ -24,16 +33,15 @@ from tools.governance.decomposition_runtime import (
     REGISTRY,
     STATE,
     TIMES,
+    InstallationPins,
     exact_fields,
     hash_value,
-    integer,
     public_key,
     require,
     validity,
 )
 from tools.governance.jcs import canonicalize, loads_strict
 from tools.governance.locator import Store, digest, timestamp, validate_locator
-from tools.governance.pr45_wheel_runner import validate_regular_non_symlink_path
 
 D4_CLI_P1_DOMAIN_PREFIXES: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -66,42 +74,87 @@ _FORBIDDEN_KEY_NAMES: Final[frozenset[str]] = frozenset(
     }
 )
 _D4_ACTIONS_BY_SCHEMA: Final[Mapping[str, str]] = MappingProxyType(dict(D4_ANCHOR_ACTIONS))
+_RUN_CONTEXT_SCHEMA: Final[str] = "smart_ads/migration_run_context/v1"
+_PIN_STR_FIELDS: Final[tuple[str, ...]] = (
+    "installation_authority", "cell_id", "head_register", "checkpoint_register",
+    "decomposition_head_register", "owner_principal", "owner_tenant",
+    "head_service_principal", "head_service_tenant",
+)
+_PIN_REQ_FIELDS: Final[frozenset[str]] = frozenset({"configuration_digest", *_PIN_STR_FIELDS})
 
 
-def validate_utc_second_timestamp(value: object, *, label: str = "timestamp") -> str:
-    """Validate whole-second UTC timestamp `YYYY-MM-DDTHH:MM:SSZ`."""
-    try:
-        timestamp(value)
-    except ValueError as exc:
-        raise ValueError(f"{label}: {exc}") from exc
-    return str(value)
+def _coerce_pre_head_locators(raw_pre: object) -> tuple[dict[str, Any], ...]:
+    if raw_pre is None:
+        return ()
+    require(not isinstance(raw_pre, (str, bytes, bytearray)) and isinstance(raw_pre, Sequence), "invalid pre-head locators")
+    checked = []
+    for item in raw_pre:
+        require(isinstance(item, Mapping), "pre-head registry locator must be Mapping")
+        loc = copy.deepcopy(dict(item))
+        validate_locator(loc, expected_type=REGISTRY)
+        checked.append(loc)
+    return tuple(checked)
 
 
-def validate_strict_id(value: object, *, field_name: str = "id") -> str:
-    """Validate a strict identifier matching `effects._strict_id` grammar."""
-    if type(value) is not str or not value or value != value.strip():
-        raise ValueError(f"{field_name}: expected non-empty stripped string")
-    if any(
-        unicodedata.category(ch) == "Cc" or ord(ch) <= 0x1F or 0x7F <= ord(ch) <= 0x9F
-        for ch in value
-    ):
-        raise ValueError(f"{field_name}: control characters are forbidden")
-    return value
+@dataclass(frozen=True)
+class B2InstallationPins(InstallationPins):
+    """Out-of-band installation pins for Stage 4/5 local runtime verification."""
 
+    decomposition_head_register: str
+    head_service_principal: str
+    head_service_tenant: str
+    pinned_run_context_locator: dict[str, Any] | None = None
+    pinned_pre_head_registry_locators: tuple[dict[str, Any], ...] = ()
+    allow_synthetic_dispositions: bool = False
 
-def reject_private_key_fields(obj: object, *, label: str = "params") -> None:
-    """Recursively reject private-key fields or PEM private-key material."""
-    if isinstance(obj, Mapping):
-        for key, val in obj.items():
-            low = str(key).lower()
-            if low in _FORBIDDEN_KEY_NAMES or "private_key" in low or "secret_key" in low:
-                raise ValueError(f"{label}: private key field {key!r} is forbidden")
-            reject_private_key_fields(val, label=f"{label}.{key}")
-    elif isinstance(obj, list):
-        for idx, item in enumerate(obj):
-            reject_private_key_fields(item, label=f"{label}[{idx}]")
-    elif isinstance(obj, str) and "PRIVATE KEY" in obj and "BEGIN " in obj:
-        raise ValueError(f"{label}: private key material is forbidden")
+    def __post_init__(self) -> None:
+        hash_value(self.configuration_digest)
+        for attr in _PIN_STR_FIELDS:
+            validate_strict_id(getattr(self, attr), field_name=f"B2InstallationPins.{attr}")
+        require(len({self.head_register, self.checkpoint_register, self.decomposition_head_register}) == 3, "registers must be distinct")
+        require(type(self.allow_synthetic_dispositions) is bool, "allow_synthetic_dispositions must be bool")
+        if self.pinned_run_context_locator is not None:
+            require(isinstance(self.pinned_run_context_locator, Mapping), "pinned_run_context_locator must be Mapping")
+            loc = copy.deepcopy(dict(self.pinned_run_context_locator))
+            validate_locator(loc, expected_type=_RUN_CONTEXT_SCHEMA)
+            object.__setattr__(self, "pinned_run_context_locator", loc)
+        object.__setattr__(self, "pinned_pre_head_registry_locators", _coerce_pre_head_locators(self.pinned_pre_head_registry_locators))
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> B2InstallationPins:
+        """Parse closed pins JSON object, rejecting private key fields."""
+        require(isinstance(data, Mapping), "pins must be a JSON object")
+        reject_private_key_fields(data, label="pins")
+        check_jcs_safe_ints(data, label="pins")
+        opt = {"pinned_run_context_locator", "pinned_pre_head_registry_locators", "allow_synthetic_dispositions"}
+        if _PIN_REQ_FIELDS - set(data) or set(data) - (_PIN_REQ_FIELDS | opt):
+            raise ValueError(f"pins: invalid keys (missing={sorted(_PIN_REQ_FIELDS - set(data))}, extra={sorted(set(data) - (_PIN_REQ_FIELDS | opt))})")
+        allow_syn = data.get("allow_synthetic_dispositions", False)
+        require(type(allow_syn) is bool, "pins.allow_synthetic_dispositions must be bool")
+        return cls(
+            **{k: data[k] for k in _PIN_REQ_FIELDS},
+            pinned_run_context_locator=data.get("pinned_run_context_locator"),
+            pinned_pre_head_registry_locators=_coerce_pre_head_locators(data.get("pinned_pre_head_registry_locators")),
+            allow_synthetic_dispositions=allow_syn,
+        )
+
+    @classmethod
+    def from_json_file(cls, path: str | Path) -> B2InstallationPins:
+        """Load out-of-band pins from a regular non-symlink JSON file."""
+        raw = read_regular_file_nofollow_bytes(path, label="pins")
+        parsed = loads_strict(raw.decode("utf-8"))
+        require(isinstance(parsed, Mapping), "pins: expected JSON object")
+        return cls.from_dict(parsed)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize pins to a plain dict for JCS / subprocess serialization."""
+        out: dict[str, Any] = {k: getattr(self, k) for k in _PIN_REQ_FIELDS}
+        out["allow_synthetic_dispositions"] = self.allow_synthetic_dispositions
+        if self.pinned_run_context_locator is not None:
+            out["pinned_run_context_locator"] = copy.deepcopy(self.pinned_run_context_locator)
+        if self.pinned_pre_head_registry_locators:
+            out["pinned_pre_head_registry_locators"] = [copy.deepcopy(x) for x in self.pinned_pre_head_registry_locators]
+        return out
 
 
 def _load_adr_bytes(adr_bytes: bytes | None) -> bytes:
@@ -111,61 +164,11 @@ def _load_adr_bytes(adr_bytes: bytes | None) -> bytes:
     return adr_path.read_bytes()
 
 
-def read_store_object_nofollow(
-    store: Store, locator: Mapping[str, Any], expected_type: str | None = None
-) -> dict[str, Any]:
-    """Read a canonical JSON envelope from `store` without following symlinks."""
-    require(isinstance(store, Store), "invalid Store instance")
-    loc = copy.deepcopy(dict(locator)) if isinstance(locator, Mapping) else locator
-    validate_locator(loc, expected_type=expected_type)
-    store_root = validate_regular_non_symlink_path(store.root, expect_dir=True, label="store_root")
-    sha_dir = validate_regular_non_symlink_path(store_root / "sha256", expect_dir=True, label="store.sha256")
-    digest_hex = loc["content_digest"][len("sha256:") :]
-    obj_path = sha_dir / f"{digest_hex}.json"
-    if obj_path.is_symlink():
-        raise ValueError(f"store: symlink object forbidden: {obj_path}")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(obj_path, flags)
-    except OSError as exc:
-        raise ValueError(f"store: cannot open {obj_path}: {exc}") from exc
-    try:
-        fst = os.fstat(fd)
-        if not stat.S_ISREG(fst.st_mode):
-            raise ValueError(f"store: non-regular object at {obj_path}")
-        raw = _read_fd_bytes(fd)
-    finally:
-        os.close(fd)
-    if digest(raw) != loc["content_digest"]:
-        raise ValueError(f"store: digest mismatch at {obj_path}")
-    value = loads_strict(raw.decode("utf-8"))
-    if not isinstance(value, dict) or canonicalize(value) != raw:
-        raise ValueError(f"store: object at {obj_path} is not canonical RFC 8785 JSON")
-    if value.get("$schema") != loc["artifact_type"]:
-        raise ValueError(f"store: $schema mismatch at {obj_path}")
-    return value
-
-
-def _read_fd_bytes(fd: int) -> bytes:
-    chunks: list[bytes] = []
-    while True:
-        chunk = os.read(fd, 65_536)
-        if not chunk:
-            return b"".join(chunks)
-        chunks.append(chunk)
-
-
-class NoFollowStore(Store):
-    """Read-only Store view enforcing `O_NOFOLLOW` and canonical JCS bytes."""
-
-    def get(self, locator: dict[str, Any], expected_type: str | None = None) -> dict[str, Any]:
-        return read_store_object_nofollow(self, locator, expected_type=expected_type)
-
-
 def validate_config_against_pins(raw_cfg: bytes, pins: Any, adr_bytes: bytes) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """Verify protected configuration bytes against `pins` and approved ADR profiles."""
     require(digest(raw_cfg) == pins.configuration_digest, "configuration_digest mismatch against pins")
     cfg = loads_strict(raw_cfg.decode("utf-8"))
+    check_jcs_safe_ints(cfg, label="protected configuration")
     exact_fields(cfg, CONFIG, "protected configuration")
     require(cfg["$schema"] == CONFIG_SCHEMA, "configuration schema mismatch")
     for f in ("cell_id", "head_register", "checkpoint_register", "installation_authority"):
@@ -204,18 +207,19 @@ def _prepare_params(
     params: Mapping[str, Any],
     *,
     expected_schema: str,
-    required_keys: set[str],
-    optional_keys: set[str] = set(),
+    required_keys: AbstractSet[str],
+    optional_keys: AbstractSet[str] = frozenset(),
 ) -> dict[str, Any]:
     if not isinstance(params, Mapping):
         raise ValueError("params: expected JSON object")
     reject_private_key_fields(params, label="params")
+    check_jcs_safe_ints(params, label="params")
     data = copy.deepcopy(dict(params))
     if "$schema" in data and data["$schema"] != expected_schema:
         raise ValueError(f"params.$schema: expected {expected_schema!r}")
     keys = set(data) - {"$schema"}
-    missing = required_keys - keys
-    extra = keys - (required_keys | optional_keys)
+    missing = set(required_keys) - keys
+    extra = keys - (set(required_keys) | set(optional_keys))
     if missing or extra:
         raise ValueError(f"params: missing={sorted(missing)}, extra={sorted(extra)}")
     return data
@@ -227,7 +231,7 @@ def _validate_common_times(data: Mapping[str, Any]) -> dict[str, Any]:
     issued = validate_utc_second_timestamp(data["issued_at_utc"], label="issued_at_utc")
     until = validate_utc_second_timestamp(data["valid_until_utc"], label="valid_until_utc")
     require(timestamp(issued) < timestamp(until), "issued_at_utc must precede valid_until_utc")
-    max_age = integer(data["maximum_age_seconds"], 1)
+    max_age = safe_int(data["maximum_age_seconds"], 1, label="maximum_age_seconds")
     signer = _validate_signer_key_id(data["signer_key_id"])
     return {
         "trust_anchor_id": anchor_id,
@@ -296,7 +300,7 @@ def build_artifact_contract_inventory(
     }
     data = _prepare_params(params, expected_schema=INVENTORY, required_keys=required)
     hdr = _validate_common_times(data)
-    epoch = integer(data["epoch"], 1)
+    epoch = safe_int(data["epoch"], 1, label="epoch")
     pred = _validate_optional_locator(
         data["predecessor_inventory_locator"],
         expected_type=INVENTORY, allow_none=(epoch == 1), label="predecessor_inventory_locator",
@@ -310,7 +314,7 @@ def build_artifact_contract_inventory(
         require(reg_obj["trust_anchor_id"] == hdr["trust_anchor_id"], "registry anchor mismatch")
         if pred is not None:
             prev = read_store_object_nofollow(store, pred, INVENTORY)
-            require(prev["epoch"] + 1 == epoch, "inventory epoch skipped")
+            require(safe_int(prev["epoch"], 1, label="prev.epoch") + 1 == epoch, "inventory epoch skipped")
             require(prev["trust_anchor_id"] == hdr["trust_anchor_id"] and prev["cell_id"] == hdr["cell_id"], "inventory cell/anchor drift")
             require(timestamp(prev["issued_at_utc"]) <= timestamp(hdr["issued_at_utc"]), "inventory time reversed")
     profiles = profile_proposals(_load_adr_bytes(adr_bytes))
@@ -335,7 +339,7 @@ def build_key_state_checkpoint(params: Mapping[str, Any]) -> dict[str, Any]:
     if data.get("key_registry_snapshot_locator") is not None:
         raise ValueError("checkpoint: Rule A requires key_registry_snapshot_locator to be null")
     hdr = _validate_common_times(data)
-    highest = integer(data["highest_seen_epoch"], 0)
+    highest = safe_int(data["highest_seen_epoch"], 0, label="highest_seen_epoch")
     head_digest = data["head_digest"]
     if highest == 0:
         require(head_digest is None, "checkpoint epoch 0 requires null head_digest")
@@ -358,7 +362,7 @@ def build_current_key_state(params: Mapping[str, Any], *, store: Store) -> dict[
     }
     data = _prepare_params(params, expected_schema=STATE, required_keys=required)
     hdr = _validate_common_times(data)
-    epoch = integer(data["epoch"], 1)
+    epoch = safe_int(data["epoch"], 1, label="epoch")
     reg_loc = _validate_optional_locator(
         data["registry_locator"], expected_type=REGISTRY, allow_none=False, label="registry_locator"
     )
@@ -371,7 +375,7 @@ def build_current_key_state(params: Mapping[str, Any], *, store: Store) -> dict[
     require(epoch > 1 or pred is None, "state epoch 1 must have null predecessor")
     if pred is not None:
         prev = read_store_object_nofollow(store, pred, STATE)
-        require(prev["epoch"] + 1 == epoch, "state epoch skipped")
+        require(safe_int(prev["epoch"], 1, label="prev.epoch") + 1 == epoch, "state epoch skipped")
         require(prev["trust_anchor_id"] == hdr["trust_anchor_id"] and prev["cell_id"] == hdr["cell_id"], "state cell/anchor drift")
         require(timestamp(prev["issued_at_utc"]) <= timestamp(hdr["issued_at_utc"]), "state time reversed")
     key_states = [
@@ -399,12 +403,12 @@ def build_current_key_state_head(params: Mapping[str, Any], *, store: Store) -> 
         optional_keys={"current_state_digest", "predecessor_head_digest"},
     )
     hdr = _validate_common_times(data)
-    epoch = integer(data["epoch"], 1)
+    epoch = safe_int(data["epoch"], 1, label="epoch")
     state_loc = _validate_optional_locator(
         data["current_state_locator"], expected_type=STATE, allow_none=False, label="current_state_locator"
     )
     state_obj = read_store_object_nofollow(store, state_loc, STATE)
-    require(state_obj["epoch"] == epoch, "head/state epoch mismatch")
+    require(safe_int(state_obj["epoch"], 1, label="state.epoch") == epoch, "head/state epoch mismatch")
     require(state_obj["issued_at_utc"] == hdr["issued_at_utc"], "head/state issuance mismatch")
     require(state_obj["trust_anchor_id"] == hdr["trust_anchor_id"] and state_obj["cell_id"] == hdr["cell_id"], "head/state cell/anchor mismatch")
     if "current_state_digest" in data:
@@ -418,7 +422,7 @@ def build_current_key_state_head(params: Mapping[str, Any], *, store: Store) -> 
         require(data.get("predecessor_head_digest") is None, "head epoch 1 requires null predecessor digest")
     else:
         prev_head = read_store_object_nofollow(store, pred_loc, HEAD)
-        require(prev_head["epoch"] + 1 == epoch, "head epoch skipped")
+        require(safe_int(prev_head["epoch"], 1, label="prev_head.epoch") + 1 == epoch, "head epoch skipped")
         require(canonicalize(prev_head["current_state_locator"]) == canonicalize(state_obj["predecessor_state_locator"]), "state predecessor mismatch")
         require(timestamp(prev_head["issued_at_utc"]) <= timestamp(hdr["issued_at_utc"]), "head time reversed")
         pred_digest = pred_loc["content_digest"]
@@ -465,16 +469,16 @@ def _verify_d4_shape(env: dict[str, Any], profiles: dict[str, dict[str, Any]]) -
     issued = validate_utc_second_timestamp(env["issued_at_utc"], label="issued_at_utc")
     until = validate_utc_second_timestamp(env["valid_until_utc"], label="valid_until_utc")
     require(timestamp(issued) < timestamp(until), "invalid envelope validity window")
-    integer(env["maximum_age_seconds"], 1)
+    safe_int(env["maximum_age_seconds"], 1, label="maximum_age_seconds")
     if schema == INVENTORY:
-        integer(env["epoch"], 1)
+        safe_int(env["epoch"], 1, label="epoch")
         require(canonicalize(env["profiles"]) == canonicalize(list(profiles.values())), "inventory profiles mismatch")
     elif schema == CHECKPOINT:
         require(env["integrity"].get("key_registry_snapshot_locator") is None, "checkpoint requires null registry locator")
-        highest = integer(env["highest_seen_epoch"], 0)
+        highest = safe_int(env["highest_seen_epoch"], 0, label="highest_seen_epoch")
         require(env["head_digest"] is None if highest == 0 else bool(hash_value(env["head_digest"])), "invalid checkpoint digest")
     else:
-        integer(env["epoch"], 1)
+        safe_int(env["epoch"], 1, label="epoch")
     return schema
 
 
@@ -488,7 +492,8 @@ def _verify_d4_integrity(integ: object, schema: str) -> bool:
     reg_loc = integ["key_registry_snapshot_locator"]
     if schema == CHECKPOINT:
         require(reg_loc is None, "checkpoint requires null registry locator")
-    elif reg_loc is not None:
+    else:
+        require(reg_loc is not None, f"{schema} requires non-null registry locator")
         validate_locator(reg_loc, expected_type=REGISTRY)
     return has_dig
 
@@ -503,21 +508,25 @@ def verify_d4_bootstrap_envelope(
     """Verify closed wire shape and optional config/P1 signature for a D4 object."""
     require(isinstance(envelope, Mapping), "envelope must be a JSON object")
     env = copy.deepcopy(dict(envelope))
+    check_jcs_safe_ints(env, label="d4_envelope")
     profiles = {p["schema"]: p for p in profile_proposals(_load_adr_bytes(adr_bytes))}
     if env.get("$schema") == CONFIG_SCHEMA:
         return _verify_config_object(env, profiles)
     schema = _verify_d4_shape(env, profiles)
     integ = env["integrity"]
     signed = _verify_d4_integrity(integ, schema)
-    if signed and config is not None:
-        cfg = dict(config)
-        require(env["trust_anchor_id"] == cfg["trust_anchor_id"] and env["cell_id"] == cfg["cell_id"], "cell or anchor mismatch")
-        validity(cfg["validity"], env["issued_at_utc"])
-        prefix = D4_CLI_P1_DOMAIN_PREFIXES[schema]
-        p1.verify_envelope(env, prefix, public_key(cfg))
-        if integ.get("key_registry_snapshot_locator") is not None and store is not None:
-            reg_obj = read_store_object_nofollow(store, integ["key_registry_snapshot_locator"], REGISTRY)
-            p1.verify_historical_signer(
-                env, reg_obj, prefix, _D4_ACTIONS_BY_SCHEMA[schema], env["issued_at_utc"], required_role="trust_anchor"
-            )
-    return {"status": "VERIFIED", "schema": schema, "signed": signed}
+    if config is None:
+        status = "SHAPE_AND_KEYS_VALID_NO_TRUST_CONFIG" if signed else "SHAPE_VALID_UNSIGNED"
+        return {"status": status, "schema": schema, "signed": signed, "signature_verified": False}
+    require(signed, "signed envelope required when config is provided")
+    cfg = dict(config)
+    require(env["trust_anchor_id"] == cfg["trust_anchor_id"] and env["cell_id"] == cfg["cell_id"], "cell or anchor mismatch")
+    validity(cfg["validity"], env["issued_at_utc"])
+    prefix = D4_CLI_P1_DOMAIN_PREFIXES[schema]
+    p1.verify_envelope(env, prefix, public_key(cfg))
+    if integ.get("key_registry_snapshot_locator") is not None and store is not None:
+        reg_obj = read_store_object_nofollow(store, integ["key_registry_snapshot_locator"], REGISTRY)
+        p1.verify_historical_signer(
+            env, reg_obj, prefix, _D4_ACTIONS_BY_SCHEMA[schema], env["issued_at_utc"], required_role="trust_anchor"
+        )
+    return {"status": "VERIFIED", "schema": schema, "signed": True, "signature_verified": True}

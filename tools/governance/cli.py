@@ -155,9 +155,16 @@ _STRICT_SCHEMA_CHECK_SCHEMAS: Final[frozenset[str]] = frozenset(
 
 
 def _reject_schema_mismatch(envelope: dict[str, Any], schema: str) -> bool:
-    if schema in _STRICT_SCHEMA_CHECK_SCHEMAS and "$schema" in envelope and envelope["$schema"] != schema:
+    env_schema = envelope.get("$schema")
+    if schema in _STRICT_SCHEMA_CHECK_SCHEMAS and env_schema != schema:
         print(
-            f"error: envelope $schema {envelope['$schema']!r} does not match --schema {schema!r}",
+            f"error: envelope $schema {env_schema!r} does not match --schema {schema!r}",
+            file=sys.stderr,
+        )
+        return True
+    if env_schema in _STRICT_SCHEMA_CHECK_SCHEMAS and env_schema != schema:
+        print(
+            f"error: protected envelope $schema {env_schema!r} cannot be used with --schema {schema!r}",
             file=sys.stderr,
         )
         return True

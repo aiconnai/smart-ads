@@ -55,8 +55,9 @@ _B2_SUBCOMMANDS = (
 
 
 def _run_cli(*args: str, cwd: Path = REPO_ROOT) -> subprocess.CompletedProcess[str]:
+    opt = ["-O"] if sys.flags.optimize else []
     return subprocess.run(
-        [sys.executable, "-m", "tools.governance.cli", *args],
+        [sys.executable, *opt, "-m", "tools.governance.cli", *args],
         cwd=str(cwd),
         capture_output=True,
         text=True,
@@ -212,19 +213,21 @@ def _seed_sample_head(tmp_path: Path, world: dict[str, Any]) -> tuple[Path, Path
 
 
 def test_ast_invariants_b2_cli_and_tests() -> None:
-    tools_dir = REPO_ROOT / "tools" / "governance"
-    b2_path = tools_dir / "decomposition_b2_cli.py"
-    b2_src = b2_path.read_text(encoding="utf-8")
-    assert len(b2_src.splitlines()) <= 550
-    for node in ast.walk(ast.parse(b2_src, filename=str(b2_path))):
-        assert not isinstance(node, ast.Assert), f"decomposition_b2_cli.py:{node.lineno}: ast.Assert"
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            mod = getattr(node, "module", "") or ""
-            assert not mod.startswith("smart_ads")
-            if isinstance(node, ast.Import):
-                assert all(not a.name.startswith("smart_ads") for a in node.names)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            assert (node.end_lineno or node.lineno) - node.lineno + 1 <= 49, f"b2_cli:{node.name}"
+    tools_dir, tests_dir = REPO_ROOT / "tools" / "governance", REPO_ROOT / "tests" / "governance"
+    b2_gov = (
+        "decomposition_fs.py", "decomposition_d4_builders.py", "decomposition_local_runtime.py",
+        "decomposition_manifest_chain.py", "decomposition_envelope.py", "decomposition_head.py", "decomposition_b2_cli.py",
+    )
+    for name in b2_gov:
+        src = (tools_dir / name).read_text(encoding="utf-8")
+        assert len(src.splitlines()) <= 550, name
+        for node in ast.walk(ast.parse(src, filename=name)):
+            assert not isinstance(node, ast.Assert), f"{name}:{node.lineno}: ast.Assert"
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                mod = getattr(node, "module", "") or ""
+                assert not mod.startswith("smart_ads") and (not isinstance(node, ast.Import) or all(not a.name.startswith("smart_ads") for a in node.names))
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                assert (node.end_lineno or node.lineno) - node.lineno + 1 <= 49, f"{name}:{node.name}"
 
     cli_tree = ast.parse((tools_dir / "cli.py").read_text(encoding="utf-8"))
     for node in ast.walk(cli_tree):
@@ -233,11 +236,16 @@ def test_ast_invariants_b2_cli_and_tests() -> None:
         }:
             assert (node.end_lineno or node.lineno) - node.lineno + 1 <= 49, f"cli.py:{node.name}"
 
-    test_src = Path(__file__).read_text(encoding="utf-8")
-    assert len(test_src.splitlines()) <= 550
-    for node in ast.walk(ast.parse(test_src)):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            assert (node.end_lineno or node.lineno) - node.lineno + 1 <= 49, f"test:{node.name}"
+    for tname in (
+        "_decomposition_b2_fixtures.py", "test_decomposition_d4_and_local_runtime.py",
+        "test_decomposition_envelope_and_admission.py", "test_decomposition_head_and_b2_cli.py",
+        "test_decomposition_b2_cli.py", "test_decomposition_b2_security_and_parity.py",
+    ):
+        t_src = (tests_dir / tname).read_text(encoding="utf-8")
+        assert len(t_src.splitlines()) <= 550, tname
+        for node in ast.walk(ast.parse(t_src, filename=tname)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                assert (node.end_lineno or node.lineno) - node.lineno + 1 <= 49, f"{tname}:{node.name}"
 
 
 def test_cli_help_lists_all_eight_b2_subcommands() -> None:
@@ -326,11 +334,12 @@ def _run_stage45_genesis_cli(
     inv_draft = dec.resolve_inventory(scope.resolve_scope(repo))
     m1_p = _write_json(tmp_path / "m1_p.json", {"artifact_kind": "decomposition_inputs_draft", "draft_contract": dec.CONTRACT, "inventory": inv_draft, "entries": entries})
     m1_u = tmp_path / "m1_u.json"
-    _cli_json(capsys, [
+    m1_meta = _cli_json(capsys, [
         "build-decomposition-manifest-envelope", "--legacy-repo", str(repo), "--params", str(m1_p),
         "--generated-at", DEFAULT_ISSUED, "--signer-key-id", world["owner_key"][2], "--registry-locator", str(files["reg_loc"]),
         "--store-root", str(world["store_root"]), "--allow-synthetic-dispositions", "--out", str(m1_u),
     ])
+    assert m1_meta["dispositions_mode"] == "synthetic_non_authoritative"
     m1_signed, m1_loc_p, _ = _sign_and_store_via_cli(tmp_path, tag="m1", schema=MANIFEST, key_pem=world["owner_key"][0], unsigned_path=m1_u, store_root=world["store_root"], pub_b64=owner_pub)
     assert _run_cli("sign", "--schema", DECOMPOSITION_HEAD_SCHEMA, "--key", str(world["owner_key"][0]), "--in", str(m1_signed), "--out", str(tmp_path / "x.json")).returncode == 1
     adm1 = _cli_json(capsys, [
@@ -454,7 +463,7 @@ def test_cli_fail_closed_expired_epoch4_and_post_cas_readback(
     assert _run_cli("verify-decomposition-head", "--mode", "chain", "--store-root", str(w4["store_root"]), "--head-locator", str(h4_loc_p), "--allow-synthetic-dispositions").returncode == 1
 
     from tools.governance import decomposition_b2_cli as b2_cli
-    monkeypatch.setattr(b2_cli, "emit_cli_json_result", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("disk full")))
+    monkeypatch.setattr(b2_cli, "emit_b2_cli_json_result", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("disk full")))
     assert cli.main(["verify-decomposition-head", "--mode", "d4-tip", "--store-root", str(world["store_root"]), "--head-locator", str(h44_loc_p), "--legacy-repo", str(repo), "--pins", str(files["pins"]), "--runtime-state-dir", str(rt_dir), "--adr", str(files["adr"]), "--inventory-locator", str(files["inv_loc"]), "--clock-lower-utc", DEFAULT_NOW, "--clock-upper-utc", DEFAULT_NOW, "--advance-cas", "--allow-synthetic-dispositions", "--out", str(tmp_path / "post_cas.json")]) == 1
     rt = LocalFileProtectedRuntime(rt_dir, world["pins"], clock_provider=make_sequence_clock_provider([ClockInterval(DEFAULT_NOW, DEFAULT_NOW)]))
     assert rt.read_decomposition_head(world["pins"].decomposition_head_register) == (h44_loc, 1)
