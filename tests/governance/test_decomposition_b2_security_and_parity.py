@@ -18,7 +18,7 @@ from smart_ads.application.predecessor_validators import verify_stored_decomposi
 from smart_ads.contracts.jcs import ArtifactLocator
 from smart_ads.contracts.scalars import ClosedValidationError
 
-from tools.governance import decomposition as dec, decomposition_fs as d_fs, decomposition_scope as scope, p1
+from tools.governance import cli, decomposition as dec, decomposition_b2_cli as b2_cli, decomposition_fs as d_fs, decomposition_scope as scope, p1
 from tools.governance.decomposition_d4_builders import (
     DECOMPOSITION_HEAD_SCHEMA,
     build_artifact_contract_inventory,
@@ -403,10 +403,10 @@ def test_chain_mode_without_legacy_repo_rejects_corrupt_coverage_assertion(tmp_p
         verify_decomposition_head(mode="chain", store=world["store"], head_locator=bad_h_loc, allow_synthetic_dispositions=True)
 
 
-def _promote_stage45_step_via_subprocess(
+def _promote_stage45_step_via_cli(
     tmp_path: Path, world: dict[str, Any], files: dict[str, Path], rt_dir: Path, repo: Path,
     *, tag: str, entries: list[dict[str, Any]], inv44: dict[str, Any], generated_at: str,
-    update_kind: str, supersedes_p: Path | None, prev_head_p: Path | None, env: dict[str, str],
+    update_kind: str, supersedes_p: Path | None, prev_head_p: Path | None, capsys: pytest.CaptureFixture[str],
 ) -> tuple[Path, Path, dict[str, Any], dict[str, Any], dict[str, Any]]:
     m_p = _write_json(tmp_path / f"{tag}_p.json", {"artifact_kind": "decomposition_inputs_draft", "draft_contract": dec.CONTRACT, "inventory": inv44, "entries": entries})
     m_u = tmp_path / f"{tag}_u.json"
@@ -414,21 +414,25 @@ def _promote_stage45_step_via_subprocess(
              "--signer-key-id", world["owner_key"][2], "--registry-locator", str(files["reg_loc"]), "--store-root", str(world["store_root"]), "--allow-synthetic-dispositions", "--out", str(m_u)]
     if supersedes_p is not None:
         b_cmd.extend(["--supersedes-manifest-locator", str(supersedes_p), "--correction-reason", f"corr_{tag}"])
-    assert _run_cli(*b_cmd, env=env).returncode == 0
-    m_loc_p, m_loc = _sign_put_cli(tmp_path, tag=tag, schema=MANIFEST, key_pem=world["owner_key"][0], unsigned_path=m_u, store_root=world["store_root"], env=env)
-    assert _run_cli("verify-decomposition-admission", "--legacy-repo", str(repo), "--store-root", str(world["store_root"]), "--runtime-state-dir", str(rt_dir), "--pins", str(files["pins"]), "--adr", str(files["adr"]), "--inventory-locator", str(files["inv_loc"]), "--manifest-locator", str(m_loc_p), "--clock-lower-utc", DEFAULT_NOW, "--clock-upper-utc", DEFAULT_NOW, "--allow-synthetic-dispositions", env=env).returncode == 0
+    assert cli.main(b_cmd) == 0
+    capsys.readouterr()
+    m_loc_p, m_loc = _sign_put_cli(tmp_path, tag=tag, schema=MANIFEST, key_pem=world["owner_key"][0], unsigned_path=m_u, store_root=world["store_root"])
+    assert cli.main(["verify-decomposition-admission", "--legacy-repo", str(repo), "--store-root", str(world["store_root"]), "--runtime-state-dir", str(rt_dir), "--pins", str(files["pins"]), "--adr", str(files["adr"]), "--inventory-locator", str(files["inv_loc"]), "--manifest-locator", str(m_loc_p), "--clock-lower-utc", DEFAULT_NOW, "--clock-upper-utc", DEFAULT_NOW, "--allow-synthetic-dispositions"]) == 0
+    capsys.readouterr()
     h_u = tmp_path / f"h_{tag}_u.json"
     h_cmd = ["build-decomposition-head", "--store-root", str(world["store_root"]), "--active-manifest-locator", str(m_loc_p), "--updated-at-utc", generated_at, "--update-kind", update_kind, "--signer-key-id", world["head_service_key"][2], "--registry-locator", str(files["reg_loc"]), "--out", str(h_u)]
     if prev_head_p is not None:
         h_cmd.extend(["--previous-head-locator", str(prev_head_p)])
-    assert _run_cli(*h_cmd, env=env).returncode == 0
-    h_loc_p, h_loc = _sign_put_cli(tmp_path, tag=f"h_{tag}", schema=DECOMPOSITION_HEAD_SCHEMA, key_pem=world["head_service_key"][0], unsigned_path=h_u, store_root=world["store_root"], env=env)
-    p_tip = _run_cli("verify-decomposition-head", "--mode", "d4-tip", "--store-root", str(world["store_root"]), "--head-locator", str(h_loc_p), "--legacy-repo", str(repo), "--pins", str(files["pins"]), "--runtime-state-dir", str(rt_dir), "--adr", str(files["adr"]), "--inventory-locator", str(files["inv_loc"]), "--clock-lower-utc", DEFAULT_NOW, "--clock-upper-utc", DEFAULT_NOW, "--advance-cas", "--allow-synthetic-dispositions", env=env)
-    assert p_tip.returncode == 0, p_tip.stderr
-    return m_loc_p, h_loc_p, m_loc, h_loc, loads_strict(p_tip.stdout)
+    assert _run_cli(*h_cmd).returncode == 0
+    h_loc_p, h_loc = _sign_put_cli(tmp_path, tag=f"h_{tag}", schema=DECOMPOSITION_HEAD_SCHEMA, key_pem=world["head_service_key"][0], unsigned_path=h_u, store_root=world["store_root"])
+    assert _run_cli("verify-decomposition-head", "--mode", "chain", "--store-root", str(world["store_root"]), "--head-locator", str(h_loc_p), "--allow-synthetic-dispositions").returncode == 0
+    assert cli.main(["verify-decomposition-head", "--mode", "d4-tip", "--store-root", str(world["store_root"]), "--head-locator", str(h_loc_p), "--legacy-repo", str(repo), "--pins", str(files["pins"]), "--runtime-state-dir", str(rt_dir), "--adr", str(files["adr"]), "--inventory-locator", str(files["inv_loc"]), "--clock-lower-utc", DEFAULT_NOW, "--clock-upper-utc", DEFAULT_NOW, "--advance-cas", "--allow-synthetic-dispositions"]) == 0
+    return m_loc_p, h_loc_p, m_loc, h_loc, loads_strict(capsys.readouterr().out)
 
 
-def test_subprocess_cli_genesis_and_correction_wheel_cross_parity(tmp_path: Path) -> None:
+def test_subprocess_cli_genesis_and_correction_wheel_cross_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
     from tests.governance.test_decomposition_b2_cli import _write_world_files
     from tests.governance.test_decomposition_head_and_b2_cli import _make_44_path_source_and_entries
 
@@ -437,33 +441,25 @@ def test_subprocess_cli_genesis_and_correction_wheel_cross_parity(tmp_path: Path
     source44, entries = _make_44_path_source_and_entries()
     repo = tmp_path / "dummy_repo"
     repo.mkdir()
-    patch_dir = tmp_path / "py_patch"
-    patch_dir.mkdir()
-    (patch_dir / "sitecustomize.py").write_text(
-        f"import json, tools.governance.decomposition as dec, tools.governance.decomposition_scope as s\n"
-        f"from pathlib import Path\n"
-        f"paths = json.loads((Path({str(REPO_ROOT)!r}) / 'tests/governance/fixtures/decomposition_scope_paths.json').read_text())\n"
-        f"snap = s.SourceSnapshot({{p: (b'def test_stub():\\n    return 1\\n' if p == dec.SECURITY_PATH else f'# {{p}}\\n'.encode()) for p in paths}}, {{p: '100644' for p in paths}})\n"
-        f"s.resolve_scope = lambda _repo, _base=None: snap\n", encoding="utf-8"
-    )
-    env = {**os.environ, "PYTHONPATH": f"{patch_dir}{os.pathsep}{REPO_ROOT}"}
+    monkeypatch.setattr(scope, "resolve_scope", lambda _repo, _base=None: source44)
+    monkeypatch.setattr(b2_cli, "resolve_scope", lambda _repo, _base=None: source44)
     rt_dir = tmp_path / "rt_sub"
     assert _run_cli(
         "init-local-d4-runtime", "--runtime-state-dir", str(rt_dir), "--store-root", str(world["store_root"]),
         "--pins", str(files["pins"]), "--config", str(files["cfg"]), "--adr", str(files["adr"]),
         "--checkpoint-locator", str(files["ckpt_loc"]), "--head-locator", str(files["head_loc"]),
-        "--clock-lower-utc", DEFAULT_NOW, "--clock-upper-utc", DEFAULT_NOW, env=env,
+        "--clock-lower-utc", DEFAULT_NOW, "--clock-upper-utc", DEFAULT_NOW,
     ).returncode == 0
     inv44 = dec.resolve_inventory(source44)
-    m1_p, h1_p, _, _, _ = _promote_stage45_step_via_subprocess(
+    m1_p, h1_p, _, _, _ = _promote_stage45_step_via_cli(
         tmp_path, world, files, rt_dir, repo, tag="m1", entries=entries, inv44=inv44,
-        generated_at=DEFAULT_ISSUED, update_kind="genesis", supersedes_p=None, prev_head_p=None, env=env,
+        generated_at=DEFAULT_ISSUED, update_kind="genesis", supersedes_p=None, prev_head_p=None, capsys=capsys,
     )
     entries2 = copy.deepcopy(entries)
     entries2[0]["preserved_invariants"] = ["fail_closed", "sub_corr"]
-    _, _, m2_loc, h2_loc, tip2 = _promote_stage45_step_via_subprocess(
+    _, _, m2_loc, h2_loc, tip2 = _promote_stage45_step_via_cli(
         tmp_path, world, files, rt_dir, repo, tag="m2", entries=entries2, inv44=inv44,
-        generated_at=DEFAULT_NOW, update_kind="correction", supersedes_p=m1_p, prev_head_p=h1_p, env=env,
+        generated_at=DEFAULT_NOW, update_kind="correction", supersedes_p=m1_p, prev_head_p=h1_p, capsys=capsys,
     )
     head_dict, man_dict = verify_stored_decomposition_tip(
         FilesystemCellObjectStore(world["store_root"]),

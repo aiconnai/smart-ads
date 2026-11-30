@@ -28,6 +28,7 @@ from tools.governance import (
     decomposition as dec,
     decomposition_b2_cli,
     decomposition_d4_builders,
+    decomposition_fs,
     gov1_cli_7a,
     gov1_cli_oci,
     gov1_convergence,
@@ -162,12 +163,24 @@ def _reject_schema_mismatch(envelope: dict[str, Any], schema: str) -> bool:
             file=sys.stderr,
         )
         return True
-    if env_schema in _STRICT_SCHEMA_CHECK_SCHEMAS and env_schema != schema:
+    if (
+        type(env_schema) is str
+        and env_schema in _STRICT_SCHEMA_CHECK_SCHEMAS
+        and env_schema != schema
+    ):
         print(
             f"error: protected envelope $schema {env_schema!r} cannot be used with --schema {schema!r}",
             file=sys.stderr,
         )
         return True
+    if schema in _STRICT_SCHEMA_CHECK_SCHEMAS or (
+        type(env_schema) is str and env_schema in _STRICT_SCHEMA_CHECK_SCHEMAS
+    ):
+        try:
+            decomposition_fs.check_jcs_safe_ints(envelope, label="envelope")
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return True
     return False
 
 

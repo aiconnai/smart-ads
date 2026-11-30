@@ -123,38 +123,24 @@ def load_ratified_dispositions(
 
 
 def check_ratified_parity(
-    inventory: Mapping[str, Any],
-    entries: Sequence[dict[str, Any]],
-    *,
-    is_genesis: bool,
-    governance_root: Path,
-    ratified_dispositions_override: Mapping[str, Any] | None = None,
+    inventory: Mapping[str, Any], entries: Sequence[dict[str, Any]], *, is_genesis: bool,
+    governance_root: Path, ratified_dispositions_override: Mapping[str, Any] | None = None,
     allow_synthetic_dispositions: bool = False,
 ) -> None:
     """Verify exact parity against pinned `dispositions.ratified.json` (or explicit synthetic override)."""
     ratified = load_ratified_dispositions(
-        governance_root,
-        ratified_dispositions_override=ratified_dispositions_override,
+        governance_root, ratified_dispositions_override=ratified_dispositions_override,
         allow_synthetic_dispositions=allow_synthetic_dispositions,
     )
-    require(
-        canonicalize(dict(inventory)) == canonicalize(ratified["inventory"]),
-        "manifest inventory diverges from ratified dispositions",
-    )
+    require(canonicalize(dict(inventory)) == canonicalize(ratified["inventory"]), "manifest inventory diverges from ratified dispositions")
     if is_genesis:
         rat_entries = sorted(ratified["entries"], key=lambda e: e["inventory_id"].encode("utf-8"))
         cur_entries = sorted(entries, key=lambda e: e["inventory_id"].encode("utf-8"))
-        require(
-            canonicalize(cur_entries) == canonicalize(rat_entries),
-            "genesis manifest entries diverge from ratified dispositions",
-        )
+        require(canonicalize(cur_entries) == canonicalize(rat_entries), "genesis manifest entries diverge from ratified dispositions")
 
 
 def verify_current_registry_authority(
-    entry: Mapping[str, Any],
-    reg: Mapping[str, Any],
-    clock: ClockInterval,
-    required_actions: Sequence[tuple[str, str]],
+    entry: Mapping[str, Any], reg: Mapping[str, Any], clock: ClockInterval, required_actions: Sequence[tuple[str, str]],
 ) -> None:
     """Verify `entry` remains active with unchanged identity and required actions in `reg`."""
     matches = [e for e in reg["entries"] if e["key_id"] == entry["key_id"]]
@@ -164,10 +150,7 @@ def verify_current_registry_authority(
         require(current[field] == entry[field], "authority identity changed")
     require(current["lifecycle_state"] == "active", "authority key currently revoked or expired")
     for schema, action in required_actions:
-        require(
-            {"schema": schema, "action": action} in current["allowed_actions"],
-            "required action withdrawn from current authority",
-        )
+        require({"schema": schema, "action": action} in current["allowed_actions"], "required action withdrawn from current authority")
     validity(current["validity"], clock.lower_utc)
     validity(current["validity"], clock.upper_utc)
 
@@ -219,12 +202,70 @@ def _validate_inventory_static(inv: object, *, allow_synthetic_dispositions: boo
     return inv_d
 
 
+_SEL_EXTRA: Final[Mapping[str, set[str]]] = {
+    "whole_file": {"file_mode"}, "text_region": {"selector_abi"},
+    "ast_symbol": {"symbol_name", "parser_abi", "ast_digest"},
+}
+_ASSEMBLY_COUPLED_FIELDS: Final[tuple[str, ...]] = (
+    "target_layer", "migration_mode", "decision_status", "system_owner",
+    "preserved_invariants", "required_tests", "compatibility_surface", "blocking_defects",
+)
+
+
+def _validate_item_static(it: Mapping[str, Any], spans_by_path: dict[str, list[tuple[int, int]]]) -> None:
+    sel = it["source_selector"]
+    require(isinstance(sel, Mapping) and sel.get("selector_kind") in _SEL_EXTRA, "selector: unknown kind")
+    kind = sel["selector_kind"]
+    exact_fields(sel, {"selector_kind", "byte_range", "raw_span_digest"} | _SEL_EXTRA[kind], "selector")
+    span = sel["byte_range"]
+    require(type(span) is list and len(span) == 2 and type(span[0]) is int and type(span[1]) is int, "selector: invalid byte_range")
+    require(0 <= span[0] <= span[1] and (span[0] < span[1] or (kind == "whole_file" and span == [0, 0])), "selector: invalid byte_range")
+    hash_value(sel["raw_span_digest"])
+    if "ast_digest" in sel:
+        hash_value(sel["ast_digest"])
+    require(canonicalize(dec.make_item(it["source_path"], dict(sel))) == canonicalize(dict(it)), "item: make_item metadata mismatch")
+    spans_by_path.setdefault(it["source_path"], []).append((span[0], span[1]))
+
+
+def _assembly_static(items_by_id: Mapping[str, Mapping[str, Any]], entries: list[dict[str, Any]]) -> None:
+    roles = {e["target_selector"]["role"] for e in entries}
+    require(len(entries) == 2 and roles == {"decorator", "definition"}, "target: assembly requires exactly one decorator and one definition")
+    by_role = {e["target_selector"]["role"]: e for e in entries}
+    dec_e, def_e = by_role["decorator"], by_role["definition"]
+    a, b = items_by_id[dec_e["inventory_id"]], items_by_id[def_e["inventory_id"]]
+    sa, sb = a["source_selector"], b["source_selector"]
+    require(
+        a["source_path"] == b["source_path"] and sa["selector_kind"] == "text_region"
+        and sb["selector_kind"] == "ast_symbol" and sa["byte_range"][1] == sb["byte_range"][0],
+        "target: assembly members must be adjacent decorator and AST definition",
+    )
+    expected_aid = dec.assembly_id(entries)
+    for entry, other in ((dec_e, def_e), (def_e, dec_e)):
+        ts = entry["target_selector"]
+        require(ts["assembly_id"] == expected_aid and ts["companion_inventory_id"] == other["inventory_id"], "target: assembly identity/companion mismatch")
+    for field in _ASSEMBLY_COUPLED_FIELDS:
+        require(canonicalize(dec_e[field]) == canonicalize(def_e[field]), "target: coupled assembly dispositions disagree")
+
+
+def _validate_target_groups_static(items_by_id: Mapping[str, Mapping[str, Any]], entries: Sequence[dict[str, Any]]) -> None:
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for e in entries:
+        if e["target_path"] is not None:
+            groups.setdefault((e["target_repository"], e["target_path"]), []).append(e)
+    for group in groups.values():
+        kinds = {e["target_selector"]["selector_kind"] if e["target_selector"] else None for e in group}
+        if (len(group) == 1 and kinds != {"planned_assembly_member"}) or kinds == {"retained_source"}:
+            continue
+        if kinds == {"planned_assembly_member"}:
+            _assembly_static(items_by_id, group)
+        else:
+            raise ValueError("target: shared target requires complete retained selectors or an assembly")
+
+
 def _validate_items_and_entries_static(inv_d: Mapping[str, Any], entries: object) -> int:
     items = inv_d["items"]
     require(type(items) is list and bool(items) and type(entries) is list and len(entries) == len(items), "decomposition_manifest: items/entries must be equal-length non-empty lists")
-    items_by_id: dict[str, dict[str, Any]] = {}
-    item_ids: list[str] = []
-    item_paths: set[str] = set()
+    items_by_id, item_ids, item_paths, spans_by_path = {}, [], set(), {}
     for it in items:
         exact_fields(it, _DECOMP_ITEM_KEYS, "manifest.source_inventory.item")
         iid = validate_strict_id(it["inventory_id"], field_name="item.inventory_id")
@@ -232,8 +273,12 @@ def _validate_items_and_entries_static(inv_d: Mapping[str, Any], entries: object
         items_by_id[iid] = it
         item_ids.append(iid)
         item_paths.add(source_path(it["source_path"]))
-        hash_value(it["source_digest"])
-        require(hash_value(it["source_selector_digest"]) == json_digest(it["source_selector"]), "item.source_selector_digest mismatch")
+        _validate_item_static(it, spans_by_path)
+    for spans in spans_by_path.values():
+        end = 0
+        for a, b in sorted(spans):
+            require(a == end, "inventory: overlapping or gapped source byte ranges")
+            end = b
     require(item_paths == set(inv_d["declared_paths"]) and item_ids == sorted(item_ids, key=lambda s: s.encode("utf-8")), "source_inventory: path coverage or item order violation")
     entry_ids: list[str] = []
     for ent in entries:
@@ -244,6 +289,7 @@ def _validate_items_and_entries_static(inv_d: Mapping[str, Any], entries: object
         dec.validate_entry(ent, items_by_id[eid])
         entry_ids.append(eid)
     require(len(set(entry_ids)) == len(item_ids) and set(entry_ids) == set(item_ids), "entries/items inventory_id bijection mismatch")
+    _validate_target_groups_static(items_by_id, list(entries))
     return len(entries)
 
 

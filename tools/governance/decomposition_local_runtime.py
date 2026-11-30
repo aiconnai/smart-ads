@@ -82,7 +82,7 @@ def _locked_runtime_op(runtime_dir: str | Path, fn: Callable[[int], _T], *, crea
 
 def _read_state_from_dir_fd(dir_fd: int) -> dict[str, Any]:
     try:
-        fd = os.open("state.json", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
+        fd = os.open("state.json", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
     except OSError as exc:
         raise ValueError(f"runtime: cannot open state.json: {exc}") from exc
     try:
@@ -129,8 +129,11 @@ def _validate_pins_against_state(state: Mapping[str, Any], pins: B2InstallationP
     require(digest(raw_cfg) == pins.configuration_digest, "protected configuration digest mismatch")
     for field in ("cell_id", "installation_authority", "head_register", "checkpoint_register", "decomposition_head_register"):
         require(state.get(field) == getattr(pins, field), f"runtime {field} pin mismatch")
-    allow_syn = state.get("allow_synthetic_dispositions")
-    require(type(allow_syn) is bool and allow_syn is pins.allow_synthetic_dispositions, "runtime allow_synthetic_dispositions pin mismatch")
+    if "allow_synthetic_dispositions" in state:
+        allow_syn = state["allow_synthetic_dispositions"]
+        require(type(allow_syn) is bool and allow_syn is pins.allow_synthetic_dispositions, "runtime allow_synthetic_dispositions pin mismatch")
+    else:
+        require(pins.allow_synthetic_dispositions is False, "runtime allow_synthetic_dispositions pin mismatch")
     safe_int(state.get("decomposition_floor_epoch"), minimum=0, label="decomposition_floor_epoch")
     if "key_state_head_epoch" in state:
         safe_int(state["key_state_head_epoch"], minimum=1, label="key_state_head_epoch")
@@ -269,6 +272,7 @@ class LocalFileProtectedRuntime:
         expected_decomposition_head_locator: dict[str, Any] | None, expected_decomposition_floor_epoch: int,
         new_decomposition_head_locator: dict[str, Any], new_decomposition_floor_epoch: int,
         post_lock_check: Callable[[dict[str, Any], ClockInterval], None] | None = None,
+        recheck_freshness_and_authority: Callable[[ClockInterval], None] | None = None,
     ) -> dict[str, Any]:
         """Single atomic flock CAS for Stage-5 `decomposition_manifest_head/v1`."""
         validate_locator(new_decomposition_head_locator, expected_type="smart_ads/decomposition_manifest_head/v1")
@@ -281,12 +285,17 @@ class LocalFileProtectedRuntime:
             fresh_clock = self._sample_clock(state.get("last_clock_lower_utc"))
             if post_lock_check is not None:
                 post_lock_check(copy.deepcopy(state), fresh_clock)
+            final_clock = self._sample_clock(fresh_clock.lower_utc)
+            if recheck_freshness_and_authority is not None:
+                recheck_freshness_and_authority(final_clock)
             seq = safe_int(state["floor"]["seq"], minimum=1, label="floor.seq") + 1
             state["floor"].update(seq=seq, version=f"v:{seq}")
-            state.update(decomposition_head_locator=copy.deepcopy(new_decomposition_head_locator), decomposition_floor_epoch=new_ep, last_clock_lower_utc=fresh_clock.lower_utc)
+            if "allow_synthetic_dispositions" not in state and self.pins.allow_synthetic_dispositions is False:
+                state["allow_synthetic_dispositions"] = False
+            state.update(decomposition_head_locator=copy.deepcopy(new_decomposition_head_locator), decomposition_floor_epoch=new_ep, last_clock_lower_utc=final_clock.lower_utc)
             _write_state_via_dir_fd(dir_fd, state)
             return {"swapped": True, "authority_mode": AUTHORITY_MODE, "clock_mode": self.clock_mode, "cas_version": f"v:{seq}",
-                    "observed_clock": {"lower_utc": fresh_clock.lower_utc, "upper_utc": fresh_clock.upper_utc},
+                    "observed_clock": {"lower_utc": final_clock.lower_utc, "upper_utc": final_clock.upper_utc},
                     "decomposition_head_locator": copy.deepcopy(new_decomposition_head_locator), "decomposition_floor_epoch": new_ep}
         return _locked_runtime_op_fd(self._dir_fd, _op, expected_dir_id=self._dir_id)
 
@@ -335,15 +344,62 @@ def _write_new_state_only(dir_fd: int, state: Mapping[str, Any]) -> None:
     raise ValueError("runtime: state.json already initialized")
 
 
+def _upgrade_v1_state_fd(
+    dir_fd: int, store: Store, pins: B2InstallationPins, adr_bytes: bytes,
+    clock_provider: Callable[[], ClockInterval], clock_mode: str,
+) -> dict[str, Any]:
+    require(pins.allow_synthetic_dispositions is False, "v1 runtime upgrade requires non-synthetic pins")
+    state = _read_validated_state(dir_fd, pins)
+    cfg, profiles = validate_config_against_pins(base64.b64decode(state["config_bytes_b64"], validate=True), pins, adr_bytes)
+    clock = _sample_checked_clock(clock_provider, state.get("last_clock_lower_utc"))
+    verified = verify_d4_key_state_chain(
+        store, cfg=cfg, profiles=profiles, pins=pins,
+        checkpoint_locator=state["checkpoint_locator"], head_locator=state["key_state_head_locator"], clock=clock,
+    )
+    key_head_ep = safe_int(verified["tip_head"]["epoch"], minimum=1, label="tip_head.epoch")
+    if "key_state_head_epoch" in state:
+        require(state["key_state_head_epoch"] == key_head_ep, "v1 runtime key_state_head_epoch mismatch")
+    decomp_ep = safe_int(state.get("decomposition_floor_epoch"), minimum=0, label="decomposition_floor_epoch")
+    decomp_loc = state.get("decomposition_head_locator")
+    if decomp_loc is None:
+        require(decomp_ep == 0, "null decomposition_head_locator requires floor_epoch 0")
+    else:
+        validate_locator(decomp_loc, expected_type="smart_ads/decomposition_manifest_head/v1")
+        require(decomp_ep >= 1, "published decomposition_head_locator requires floor_epoch >= 1")
+    final_clock = _sample_checked_clock(clock_provider, clock.lower_utc)
+    recheck_d4_freshness_and_validity(cfg, verified, final_clock)
+    state.update(allow_synthetic_dispositions=False, key_state_head_epoch=key_head_ep, clock_mode=clock_mode, last_clock_lower_utc=final_clock.lower_utc)
+    _write_state_via_dir_fd(dir_fd, state)
+    return _runtime_op_result("UPGRADED_V1", clock_mode, state)
+
+
+def upgrade_local_d4_runtime_v1(
+    *, runtime_state_dir: str | Path, store: Store, pins: B2InstallationPins, adr_bytes: bytes,
+    clock_provider: Callable[[], ClockInterval], clock_mode: str = "system_utc",
+) -> dict[str, Any]:
+    """Verify lineage and upgrade pre-hardening v1 `state.json` preserving published heads and floors."""
+    require(isinstance(pins, B2InstallationPins), "expected B2InstallationPins")
+    return _locked_runtime_op(
+        runtime_state_dir, lambda d: _upgrade_v1_state_fd(d, store, pins, adr_bytes, clock_provider, clock_mode), create=False
+    )
+
+
 def init_local_d4_runtime(
     *, runtime_state_dir: str | Path, store: Store, pins: B2InstallationPins, config: Mapping[str, Any] | bytes,
     adr_bytes: bytes, checkpoint_locator: dict[str, Any], head_locator: dict[str, Any],
-    clock_provider: Callable[[], ClockInterval], clock_mode: str = "system_utc", pre_bootstrap_floor: bool = False,
+    clock_provider: Callable[[], ClockInterval], clock_mode: str = "system_utc",
+    pre_bootstrap_floor: bool = False, upgrade_v1: bool = False,
 ) -> dict[str, Any]:
-    """Initialize local non-production D4 runtime state with Stage 5 at `(None, 0)`."""
+    """Initialize local non-production D4 runtime state with Stage 5 at `(None, 0)` (or upgrade v1)."""
     require(isinstance(pins, B2InstallationPins), "expected B2InstallationPins")
     raw_cfg = config if type(config) is bytes else canonicalize(dict(config))
     cfg, profiles = validate_config_against_pins(raw_cfg, pins, adr_bytes)
+    if upgrade_v1:
+        require(not pre_bootstrap_floor, "upgrade_v1 cannot be combined with pre_bootstrap_floor")
+        return upgrade_local_d4_runtime_v1(
+            runtime_state_dir=runtime_state_dir, store=store, pins=pins, adr_bytes=adr_bytes,
+            clock_provider=clock_provider, clock_mode=clock_mode,
+        )
     clock = _sample_checked_clock(clock_provider)
     verified = verify_d4_key_state_chain(store, cfg=cfg, profiles=profiles, pins=pins, checkpoint_locator=checkpoint_locator, head_locator=head_locator, clock=clock)
     ckpt_ep = safe_int(verified["checkpoint"]["highest_seen_epoch"], minimum=0, label="checkpoint.highest_seen_epoch")
@@ -386,6 +442,8 @@ def _apply_key_state_advance(
     final_clock = _sample_checked_clock(clock_provider, clock.lower_utc)
     recheck_d4_freshness_and_validity(cfg, verified, final_clock)
     seq = safe_int(state["floor"]["seq"], minimum=1, label="floor.seq") + 1
+    if "allow_synthetic_dispositions" not in state and pins.allow_synthetic_dispositions is False:
+        state["allow_synthetic_dispositions"] = False
     state.update(key_state_head_locator=copy.deepcopy(head_locator), key_state_head_epoch=new_ep, checkpoint_locator=copy.deepcopy(checkpoint_locator),
                  floor={"epoch": new_ep, "head_digest": head_locator["content_digest"], "seq": seq, "version": f"v:{seq}"}, last_clock_lower_utc=final_clock.lower_utc)
     _write_state_via_dir_fd(dir_fd, state)
@@ -405,5 +463,5 @@ def advance_d4_key_state(
 __all__ = [
     "AUTHORITY_MODE", "B2InstallationPins", "LocalFileProtectedRuntime", "STATE_SCHEMA",
     "advance_d4_key_state", "init_local_d4_runtime", "make_clock_provider",
-    "reject_out_inside_protected_dirs", "verify_d4_key_state_chain",
+    "reject_out_inside_protected_dirs", "upgrade_local_d4_runtime_v1", "verify_d4_key_state_chain",
 ]

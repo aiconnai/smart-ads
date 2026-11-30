@@ -240,6 +240,7 @@ def test_ast_invariants_b2_cli_and_tests() -> None:
         "_decomposition_b2_fixtures.py", "test_decomposition_d4_and_local_runtime.py",
         "test_decomposition_envelope_and_admission.py", "test_decomposition_head_and_b2_cli.py",
         "test_decomposition_b2_cli.py", "test_decomposition_b2_security_and_parity.py",
+        "test_decomposition_b2_parity_extra.py",
     ):
         t_src = (tests_dir / tname).read_text(encoding="utf-8")
         assert len(t_src.splitlines()) <= 550, tname

@@ -359,20 +359,21 @@ def _reverify_stage5_under_lock(
     inventory_locator: Mapping[str, Any], head_loc: dict[str, Any], tip_head: dict[str, Any],
     state_copy: Mapping[str, Any], fresh_clock: ClockInterval, initial_clock: ClockInterval,
     allow_synthetic_dispositions: bool, governance_root: Path,
-    ratified_dispositions_override: Mapping[str, Any] | None,
+    ratified_dispositions_override: Mapping[str, Any] | None, recheck_ctx: dict[str, Any],
 ) -> None:
     require(fresh_clock.bounds()[0] >= initial_clock.bounds()[0], "authenticated clock moved backwards")
-    require(state_copy.get("allow_synthetic_dispositions") is pins.allow_synthetic_dispositions, "synthetic pin mismatch under lock")
+    allow_syn_state = state_copy["allow_synthetic_dispositions"] if "allow_synthetic_dispositions" in state_copy else False
+    require(type(allow_syn_state) is bool and allow_syn_state is pins.allow_synthetic_dispositions, "synthetic pin mismatch under lock")
     cfg, profiles = validate_config_against_pins(base64.b64decode(state_copy["config_bytes_b64"], validate=True), pins, adr_bytes)
     validity(cfg["validity"], fresh_clock.lower_utc)
     validity(cfg["validity"], fresh_clock.upper_utc)
-    _, inv_hist = _verify_inventory_chain(nf_store, inventory_locator, cfg, profiles, fresh_clock)
+    inv, inv_hist = _verify_inventory_chain(nf_store, inventory_locator, cfg, profiles, fresh_clock)
     d4 = verify_d4_key_state_chain(
         nf_store, cfg=cfg, profiles=profiles, pins=pins,
         checkpoint_locator=state_copy["checkpoint_locator"], head_locator=state_copy["key_state_head_locator"], clock=fresh_clock,
     )
     floor = Floor(state_copy["floor"]["epoch"], state_copy["floor"]["head_digest"], state_copy["floor"]["version"])
-    _verify_floor_and_inventory_anchors(nf_store, cfg=cfg, profiles=profiles, d4=d4, floor=floor, inv_history=inv_hist, clock=fresh_clock)
+    inv_anchors = _verify_floor_and_inventory_anchors(nf_store, cfg=cfg, profiles=profiles, d4=d4, floor=floor, inv_history=inv_hist, clock=fresh_clock)
     manifests, man_locs, owners = verify_manifest_chain_d4(
         nf_store, tip_head["active_manifest_locator"], source=source, cfg=cfg, profiles=profiles, pins=pins,
         tip_reg=d4["tip_reg"], chain_registries_by_epoch=d4["chain_registries_by_epoch"], clock=fresh_clock,
@@ -380,12 +381,15 @@ def _reverify_stage5_under_lock(
         ratified_dispositions_override=ratified_dispositions_override,
     )
     v_lock = {"config": cfg, "profiles": profiles, "clock": fresh_clock, "reg": d4["tip_reg"],
-              "chain_registries_by_epoch": d4["chain_registries_by_epoch"], "manifest_locators": man_locs, "manifest_chain": manifests}
+              "chain_registries_by_epoch": d4["chain_registries_by_epoch"], "manifest_locators": man_locs, "manifest_chain": manifests,
+              "inventory": inv, "checkpoint": d4["checkpoint"], "head": d4["tip_head"], "state": d4["tip_state"],
+              "inventory_anchors": inv_anchors, "manifest_owners": owners}
     _, _, lock_signers = _verify_d4_head_chain(nf_store, head_loc, v_lock, pins, clock=fresh_clock)
     for owner in owners:
         verify_current_registry_authority(owner, d4["tip_reg"], fresh_clock, [(MANIFEST, "decomposition_manifest_issue")])
     for signer in lock_signers:
         verify_current_registry_authority(signer, d4["tip_reg"], fresh_clock, [(DECOMPOSITION_HEAD_SCHEMA, DECOMPOSITION_HEAD_ACTION)])
+    recheck_ctx.update(v=v_lock, head_signers=lock_signers, initial_clock=fresh_clock)
 
 
 def _post_cas_diagnostic_observation(
@@ -397,9 +401,10 @@ def _post_cas_diagnostic_observation(
         _recheck_stage5_authorities(v, head_signers, final_clock, v["clock"])
         require(canonicalize(final_head) == canonicalize(v["head_locator"]), "head advanced after committed CAS")
         return {"status": "MATCHED", "observed_clock": {"lower_utc": final_clock.lower_utc, "upper_utc": final_clock.upper_utc}}
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
+        status = "OBSERVATION_ERROR" if isinstance(exc, OSError) else "OBSERVATION_DIVERGED"
         return {
-            "status": "OBSERVATION_DIVERGED", "detail": str(exc),
+            "status": status, "detail": str(exc),
             "committed_head_locator": copy.deepcopy(head_loc),
             "committed_decomposition_floor_epoch": committed_epoch,
         }
@@ -409,17 +414,15 @@ def _observe_readonly_coherent_snapshot(
     runtime: Any, v: dict[str, Any], head_signers: Sequence[dict[str, Any]],
     initial_decomp_loc: dict[str, Any] | None, initial_decomp_floor: int,
 ) -> None:
-    if callable(getattr(runtime, "observe_coherent_state_and_clock", None)):
-        snap = runtime.observe_coherent_state_and_clock()
-        final_head, final_clock = snap["key_state_head_locator"], snap["clock"]
-        require(snap["floor"] == v["floor"], "D4 floor or CAS version changed; retry full verification")
-        require(
-            canonicalize(snap["decomposition_head_locator"]) == canonicalize(initial_decomp_loc)
-            and snap["decomposition_floor_epoch"] == initial_decomp_floor,
-            "decomposition head advanced during read-only check; retry full verification",
-        )
-    else:
-        final_head, final_clock = runtime.observe_head_and_clock(v["config"]["head_register"])
+    require(callable(getattr(runtime, "observe_coherent_state_and_clock", None)), "runtime must implement observe_coherent_state_and_clock")
+    snap = runtime.observe_coherent_state_and_clock()
+    final_head, final_clock = snap["key_state_head_locator"], snap["clock"]
+    require(snap["floor"] == v["floor"], "D4 floor or CAS version changed; retry full verification")
+    require(
+        canonicalize(snap["decomposition_head_locator"]) == canonicalize(initial_decomp_loc)
+        and snap["decomposition_floor_epoch"] == initial_decomp_floor,
+        "decomposition head advanced during read-only check; retry full verification",
+    )
     _recheck_stage5_authorities(v, head_signers, final_clock, v["clock"])
     require(canonicalize(final_head) == canonicalize(v["head_locator"]), "head advanced after validation; retry full verification")
 
@@ -434,6 +437,7 @@ def _run_stage5_cas_or_observe(
     if not advance_cas:
         _observe_readonly_coherent_snapshot(runtime, v, head_signers, cur_decomp_loc, cur_decomp_floor)
         return None, None
+    recheck_ctx: dict[str, Any] = {}
     cas_res = runtime.compare_and_swap_decomposition_head(
         expected_floor=v["floor"], expected_key_head_locator=v["head_locator"],
         expected_decomposition_head_locator=heads[0]["previous_head_locator"],
@@ -443,8 +447,12 @@ def _run_stage5_cas_or_observe(
             nf_store=nf_store, pins=pins, adr_bytes=adr_bytes, source=source, inventory_locator=inventory_locator,
             head_loc=head_loc, tip_head=heads[0], state_copy=st, fresh_clock=clk, initial_clock=v["clock"],
             allow_synthetic_dispositions=allow_synthetic_dispositions, governance_root=governance_root,
-            ratified_dispositions_override=ratified_dispositions_override,
+            ratified_dispositions_override=ratified_dispositions_override, recheck_ctx=recheck_ctx,
         ),
+        recheck_freshness_and_authority=lambda final_clk: (
+            require("v" in recheck_ctx, "missing under-lock verification context"),
+            _recheck_stage5_authorities(recheck_ctx["v"], recheck_ctx["head_signers"], final_clk, recheck_ctx["initial_clock"]),
+        )[1],
     )
     return cas_res, _post_cas_diagnostic_observation(runtime, v, head_signers, head_loc, heads[0]["head_epoch"])
 
@@ -476,7 +484,8 @@ def _verify_d4_tip_mode(
     out = {
         "verification_status": "VERIFIED", "mode": "d4-tip",
         "authority_mode": getattr(runtime, "AUTHORITY_MODE", "unknown"), "clock_mode": getattr(runtime, "clock_mode", "unknown"),
-        "dispositions_mode": v["dispositions_mode"], "effect_authorized": False, "cas_swapped": cas_res is not None,
+        "dispositions_mode": v["dispositions_mode"], "effect_authorized": False,
+        "cas_swapped": cas_res is not None, "published": cas_res is not None,
         "cas_version": cas_res["cas_version"] if cas_res is not None else v["floor"].version,
         "head_locator": head_loc, "head_epoch": heads[0]["head_epoch"], "head_chain_length": len(heads),
         "update_kind": heads[0]["update_kind"], "active_manifest_locator": heads[0]["active_manifest_locator"],

@@ -1,7 +1,8 @@
 """Low-level dirfd, O_NOFOLLOW, clock, and scalar boundary primitives for Subprojeto 11."""
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
@@ -22,10 +23,9 @@ MAX_JCS_SAFE_INT: Final[int] = (1 << 53) - 1
 MIN_JCS_SAFE_INT: Final[int] = -MAX_JCS_SAFE_INT
 _MAX_CLOCK_SKEW_SECONDS: Final[int] = 86_400
 _MACOS_ROOT_SYMLINKS: Final[frozenset[str]] = frozenset({"var", "tmp", "etc"})
-_FORBIDDEN_KEY_NAMES: Final[frozenset[str]] = frozenset({
-    "private_key", "private_key_pem", "private_key_base64", "private_key_path",
-    "priv_pem", "signing_key", "signer_key_pem", "secret_key",
-})
+_FORBIDDEN_KEY_NAMES: Final[frozenset[str]] = frozenset(
+    {"private_key", "private_key_pem", "private_key_base64", "private_key_path", "priv_pem", "signing_key", "signer_key_pem", "secret_key"}
+)
 
 
 def safe_int(value: object, minimum: int = 1, maximum: int = MAX_JCS_SAFE_INT, *, label: str = "integer") -> int:
@@ -132,14 +132,25 @@ def _normalize_abs_parts(raw_str: str, *, label: str) -> list[str]:
     return parts
 
 
+def _assert_fd_not_protected(fd: int, protected_ids: Mapping[tuple[int, int], str] | None) -> None:
+    if not protected_ids:
+        return
+    st = os.fstat(fd)
+    lbl = protected_ids.get((st.st_dev, st.st_ino))
+    if lbl is not None:
+        raise ValueError(f"out: writing inside protected {lbl} is forbidden")
+
+
 def open_dir_nofollow(
-    raw_path: str | Path, *, create: bool = False, mode: int = 0o755, label: str = "dir"
+    raw_path: str | Path, *, create: bool = False, mode: int = 0o755,
+    label: str = "dir", protected_ids: Mapping[tuple[int, int], str] | None = None,
 ) -> int:
     """Open `raw_path` segment-by-segment using `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`."""
     parts = _normalize_abs_parts(coerce_nofollow_path_str(raw_path, label=label), label=label)
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     cur_fd = os.open("/", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     try:
+        _assert_fd_not_protected(cur_fd, protected_ids)
         for seg in parts:
             try:
                 nxt_fd = os.open(seg, dir_flags, dir_fd=cur_fd)
@@ -158,6 +169,7 @@ def open_dir_nofollow(
                 raise ValueError(f"{label}: symlink or invalid directory at {seg!r}: {exc}") from exc
             os.close(cur_fd)
             cur_fd = nxt_fd
+            _assert_fd_not_protected(cur_fd, protected_ids)
         return cur_fd
     except BaseException:
         os.close(cur_fd)
@@ -182,8 +194,22 @@ def read_fd_bytes(fd: int) -> bytes:
         chunks.append(chunk)
 
 
+def _read_regular_at(dir_fd: int, name: str, *, label: str) -> bytes:
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(name, open_flags, dir_fd=dir_fd)
+    except OSError as exc:
+        raise ValueError(f"{label}: cannot open {name}: {exc}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"{label}: non-regular file {name}")
+        return read_fd_bytes(fd)
+    finally:
+        os.close(fd)
+
+
 def read_regular_file_nofollow_bytes(raw_path: str | Path, *, label: str = "file") -> bytes:
-    """Open `raw_path` anchored via `open_dir_nofollow` and `O_NOFOLLOW` and read bytes."""
+    """Open `raw_path` anchored via `open_dir_nofollow` and `O_NOFOLLOW | O_NONBLOCK` and read bytes."""
     raw_str = coerce_nofollow_path_str(raw_path, label=label)
     if raw_str.endswith("/"):
         raise ValueError(f"{label}: expected file path, got trailing slash")
@@ -192,16 +218,7 @@ def read_regular_file_nofollow_bytes(raw_path: str | Path, *, label: str = "file
         raise ValueError(f"{label}: invalid file name")
     parent_fd = open_dir_nofollow(path.parent, create=False, label=f"{label}.parent")
     try:
-        try:
-            fd = os.open(path.name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=parent_fd)
-        except OSError as exc:
-            raise ValueError(f"{label}: cannot open {path}: {exc}") from exc
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise ValueError(f"{label}: expected regular file at {path}")
-            return read_fd_bytes(fd)
-        finally:
-            os.close(fd)
+        return _read_regular_at(parent_fd, path.name, label=label)
     finally:
         os.close(parent_fd)
 
@@ -213,16 +230,7 @@ def _read_store_bytes_via_root_fd(root_fd: int, digest_hex: str) -> bytes:
     except OSError as exc:
         raise ValueError(f"store: cannot open sha256 dir: {exc}") from exc
     try:
-        try:
-            obj_fd = os.open(f"{digest_hex}.json", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=sha_fd)
-        except OSError as exc:
-            raise ValueError(f"store: cannot open {digest_hex}.json: {exc}") from exc
-        try:
-            if not stat.S_ISREG(os.fstat(obj_fd).st_mode):
-                raise ValueError("store: non-regular object file")
-            return read_fd_bytes(obj_fd)
-        finally:
-            os.close(obj_fd)
+        return _read_regular_at(sha_fd, f"{digest_hex}.json", label="store")
     finally:
         os.close(sha_fd)
 
@@ -264,16 +272,13 @@ class NoFollowStore(Store):
 
     def close(self) -> None:
         """Close the anchored `store_root` directory descriptor."""
-        fd = getattr(self, "_root_fd", -1)
-        if fd >= 0:
+        if (fd := getattr(self, "_root_fd", -1)) >= 0:
             self._root_fd = -1
             os.close(fd)
 
     def __del__(self) -> None:
-        try:
-            self.close()
-        except Exception:
-            pass
+        try: self.close()
+        except Exception: pass
 
     def get(self, locator: dict[str, Any], expected_type: str | None = None) -> dict[str, Any]:
         return read_store_object_nofollow(self, locator, expected_type=expected_type)
@@ -299,32 +304,63 @@ def _dir_ancestor_ids(dir_fd: int) -> set[tuple[int, int]]:
         os.close(cur_fd)
 
 
+def _open_dir_if_present(
+    raw_path: str | Path, *, label: str, protected_ids: Mapping[tuple[int, int], str] | None = None
+) -> int | None:
+    try:
+        return open_dir_nofollow(raw_path, create=False, label=label, protected_ids=protected_ids)
+    except ValueError as exc:
+        if "directory missing" in str(exc):
+            return None
+        raise
+
+
+@contextmanager
+def retained_protected_dir_fds(
+    *, store_root: str | Path | None = None, runtime_state_dir: str | Path | None = None
+) -> Iterator[dict[str, int]]:
+    """Retain `O_NOFOLLOW` fds for existing protected directories until command completion."""
+    with ExitStack() as stack:
+        fds: dict[str, int] = {}
+        for label, prot in (("store_root", store_root), ("runtime_state_dir", runtime_state_dir)):
+            if prot is not None and (fd := _open_dir_if_present(prot, label=label)) is not None:
+                stack.callback(os.close, fd)
+                fds[label] = fd
+        yield fds
+
+
+def _collect_protected_ids(
+    *, store_root: str | Path | None, runtime_state_dir: str | Path | None,
+    protected_dir_fds: Mapping[str, int] | None = None,
+) -> dict[tuple[int, int], str]:
+    ids: dict[tuple[int, int], str] = {}
+    for lbl, fd in (protected_dir_fds or {}).items():
+        st = os.fstat(fd)
+        ids[(st.st_dev, st.st_ino)] = lbl
+    for lbl, prot in (("store_root", store_root), ("runtime_state_dir", runtime_state_dir)):
+        if prot is not None and (pfd := _open_dir_if_present(prot, label=lbl)) is not None:
+            try:
+                st = os.fstat(pfd)
+                ids.setdefault((st.st_dev, st.st_ino), lbl)
+            finally:
+                os.close(pfd)
+    return ids
+
+
 def _check_dirfd_outside_protected(
-    parent_fd: int, out_name: str, *, store_root: str | Path | None, runtime_state_dir: str | Path | None
+    parent_fd: int, out_name: str, *, protected_ids: Mapping[tuple[int, int], str]
 ) -> None:
-    ancestor_ids = _dir_ancestor_ids(parent_fd)
-    target_id: tuple[int, int] | None = None
+    if not protected_ids:
+        return
+    for anc_id in _dir_ancestor_ids(parent_fd):
+        if anc_id in protected_ids:
+            raise ValueError(f"out: writing inside protected {protected_ids[anc_id]} is forbidden")
     try:
         tst = os.lstat(out_name, dir_fd=parent_fd)
-        target_id = (tst.st_dev, tst.st_ino)
     except FileNotFoundError:
-        pass
-    for label, prot in (("store_root", store_root), ("runtime_state_dir", runtime_state_dir)):
-        if prot is None:
-            continue
-        try:
-            prot_fd = open_dir_nofollow(prot, create=False, label=label)
-        except ValueError as exc:
-            if "directory missing" in str(exc):
-                continue
-            raise
-        try:
-            pst = os.fstat(prot_fd)
-            prot_id = (pst.st_dev, pst.st_ino)
-            if prot_id in ancestor_ids or (target_id is not None and prot_id == target_id):
-                raise ValueError(f"out: writing inside protected {label} is forbidden")
-        finally:
-            os.close(prot_fd)
+        return
+    if (lbl := protected_ids.get((tst.st_dev, tst.st_ino))) is not None:
+        raise ValueError(f"out: writing inside protected {lbl} is forbidden")
 
 
 def _validate_out_path_parts(out_path: str | Path, *, label: str = "out") -> tuple[str, Path]:
@@ -337,51 +373,57 @@ def _validate_out_path_parts(out_path: str | Path, *, label: str = "out") -> tup
     return raw_str, out
 
 
-def reject_out_inside_protected_dirs(
-    out_path: str | Path | None, *, store_root: str | Path | None = None, runtime_state_dir: str | Path | None = None
+def _check_syntactic_out_path(raw_str: str, *, store_root: str | Path | None, runtime_state_dir: str | Path | None) -> None:
+    out_norm = Path("/" + "/".join(_normalize_abs_parts(raw_str, label="out")))
+    for label, prot in (("store_root", store_root), ("runtime_state_dir", runtime_state_dir)):
+        if prot is not None:
+            p_norm = Path("/" + "/".join(_normalize_abs_parts(coerce_nofollow_path_str(prot, label=label), label=label)))
+            if out_norm == p_norm or out_norm.is_relative_to(p_norm):
+                raise ValueError(f"out: writing inside protected {label} is forbidden")
+
+
+def _preflight_out_impl(
+    out_path: str | Path | None, *, allow_overwrite: bool | None,
+    store_root: str | Path | None, runtime_state_dir: str | Path | None,
+    protected_dir_fds: Mapping[str, int] | None,
 ) -> None:
-    """Reject `--out` paths located inside `--store-root` or `--runtime-state-dir`."""
     if out_path is None:
         return
     raw_str, out = _validate_out_path_parts(out_path)
-    out_norm = Path("/" + "/".join(_normalize_abs_parts(raw_str, label="out")))
-    for label, prot in (("store_root", store_root), ("runtime_state_dir", runtime_state_dir)):
-        if prot is None:
-            continue
-        p_norm = Path("/" + "/".join(_normalize_abs_parts(coerce_nofollow_path_str(prot, label=label), label=label)))
-        if out_norm == p_norm or out_norm.is_relative_to(p_norm):
-            raise ValueError(f"out: writing inside protected {label} is forbidden")
-    try:
-        parent_fd = open_dir_nofollow(out.parent, create=False, label="out.parent")
-    except ValueError as exc:
-        if "directory missing" in str(exc):
-            return
-        raise
-    try:
-        _check_dirfd_outside_protected(parent_fd, out.name, store_root=store_root, runtime_state_dir=runtime_state_dir)
-    finally:
-        os.close(parent_fd)
+    _check_syntactic_out_path(raw_str, store_root=store_root, runtime_state_dir=runtime_state_dir)
+    protected_ids = _collect_protected_ids(
+        store_root=store_root, runtime_state_dir=runtime_state_dir, protected_dir_fds=protected_dir_fds
+    )
+    if (parent_fd := _open_dir_if_present(out.parent, label="out.parent", protected_ids=protected_ids)) is not None:
+        try:
+            _check_dirfd_outside_protected(parent_fd, out.name, protected_ids=protected_ids)
+            if allow_overwrite is not None:
+                _check_existing_out_target(parent_fd, out.name, allow_overwrite=allow_overwrite, label=str(out))
+        finally:
+            os.close(parent_fd)
+
+
+def reject_out_inside_protected_dirs(
+    out_path: str | Path | None, *, store_root: str | Path | None = None,
+    runtime_state_dir: str | Path | None = None, protected_dir_fds: Mapping[str, int] | None = None,
+) -> None:
+    """Reject `--out` paths located inside `--store-root` or `--runtime-state-dir`."""
+    _preflight_out_impl(
+        out_path, allow_overwrite=None, store_root=store_root,
+        runtime_state_dir=runtime_state_dir, protected_dir_fds=protected_dir_fds,
+    )
 
 
 def preflight_b2_out(
     out_raw: str | None, *, allow_overwrite: bool,
     store_root: str | Path | None = None, runtime_state_dir: str | Path | None = None,
+    protected_dir_fds: Mapping[str, int] | None = None,
 ) -> None:
     """Preflight `--out` path safety without creating missing parent directories."""
-    reject_out_inside_protected_dirs(out_raw, store_root=store_root, runtime_state_dir=runtime_state_dir)
-    if out_raw is None:
-        return
-    _, out = _validate_out_path_parts(out_raw)
-    try:
-        parent_fd = open_dir_nofollow(out.parent, create=False, label="out.parent")
-    except ValueError as exc:
-        if "directory missing" in str(exc):
-            return
-        raise
-    try:
-        _check_existing_out_target(parent_fd, out.name, allow_overwrite=allow_overwrite, label=str(out))
-    finally:
-        os.close(parent_fd)
+    _preflight_out_impl(
+        out_raw, allow_overwrite=allow_overwrite, store_root=store_root,
+        runtime_state_dir=runtime_state_dir, protected_dir_fds=protected_dir_fds,
+    )
 
 
 def _check_existing_out_target(parent_fd: int, out_name: str, *, allow_overwrite: bool, label: str) -> None:
@@ -389,14 +431,10 @@ def _check_existing_out_target(parent_fd: int, out_name: str, *, allow_overwrite
         st = os.lstat(out_name, dir_fd=parent_fd)
     except FileNotFoundError:
         return
-    if stat.S_ISLNK(st.st_mode):
-        raise ValueError(f"out: symlink output path forbidden: {label}")
-    if stat.S_ISDIR(st.st_mode):
-        raise ValueError(f"out: directory output target forbidden: {label}")
-    if not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"out: non-regular output target forbidden: {label}")
-    if not allow_overwrite:
-        raise ValueError(f"out: output already exists without --allow-overwrite: {label}")
+    if stat.S_ISLNK(st.st_mode): raise ValueError(f"out: symlink output path forbidden: {label}")
+    if stat.S_ISDIR(st.st_mode): raise ValueError(f"out: directory output target forbidden: {label}")
+    if not stat.S_ISREG(st.st_mode): raise ValueError(f"out: non-regular output target forbidden: {label}")
+    if not allow_overwrite: raise ValueError(f"out: output already exists without --allow-overwrite: {label}")
 
 
 def _write_commit_readback_via_dirfd(
@@ -420,7 +458,7 @@ def _write_commit_readback_via_dirfd(
             raise ValueError(f"out: output already exists without --allow-overwrite: {label}") from exc
         os.unlink(tmp_name, dir_fd=parent_fd)
     os.fsync(parent_fd)
-    rb_fd = os.open(out_name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=parent_fd)
+    rb_fd = os.open(out_name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=parent_fd)
     try:
         require(stat.S_ISREG(os.fstat(rb_fd).st_mode) and read_fd_bytes(rb_fd) == canonical, f"out readback mismatch: {label}")
     finally:
@@ -430,28 +468,28 @@ def _write_commit_readback_via_dirfd(
 def atomic_write_b2_json_out(
     out_raw: str | Path, payload: Mapping[str, Any], *, allow_overwrite: bool,
     store_root: str | Path | None = None, runtime_state_dir: str | Path | None = None,
+    protected_dir_fds: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """Atomically write canonical JCS JSON through a single validated `dir_fd`."""
-    if type(allow_overwrite) is not bool:
-        raise ValueError("allow_overwrite: expected bool")
-    _, out = _validate_out_path_parts(out_raw)
-    reject_out_inside_protected_dirs(out_raw, store_root=store_root, runtime_state_dir=runtime_state_dir)
+    require(type(allow_overwrite) is bool, "allow_overwrite: expected bool")
+    raw_str, out = _validate_out_path_parts(out_raw)
+    _check_syntactic_out_path(raw_str, store_root=store_root, runtime_state_dir=runtime_state_dir)
+    protected_ids = _collect_protected_ids(
+        store_root=store_root, runtime_state_dir=runtime_state_dir, protected_dir_fds=protected_dir_fds
+    )
     check_jcs_safe_ints(payload, label="out")
     canonical = canonicalize(dict(payload))
-    parent_fd = open_dir_nofollow(out.parent, create=True, mode=0o755, label="out.parent")
-    tmp_name = f".b2-out.{os.getpid()}.{uuid.uuid4().hex}"
-    committed = False
+    parent_fd = open_dir_nofollow(out.parent, create=True, mode=0o755, label="out.parent", protected_ids=protected_ids)
+    tmp_name, committed = f".b2-out.{os.getpid()}.{uuid.uuid4().hex}", False
     try:
-        _check_dirfd_outside_protected(parent_fd, out.name, store_root=store_root, runtime_state_dir=runtime_state_dir)
+        _check_dirfd_outside_protected(parent_fd, out.name, protected_ids=protected_ids)
         _check_existing_out_target(parent_fd, out.name, allow_overwrite=allow_overwrite, label=str(out))
         _write_commit_readback_via_dirfd(parent_fd, tmp_name, out.name, canonical, allow_overwrite=allow_overwrite, label=str(out))
         committed = True
     finally:
         if not committed:
-            try:
-                os.unlink(tmp_name, dir_fd=parent_fd)
-            except OSError:
-                pass
+            try: os.unlink(tmp_name, dir_fd=parent_fd)
+            except OSError: pass
         os.close(parent_fd)
     return {"path": str(out), "sha256": digest(canonical), "size_bytes": len(canonical)}
 
@@ -459,21 +497,15 @@ def atomic_write_b2_json_out(
 def emit_b2_cli_json_result(
     result: Mapping[str, Any], *, out_path: str | Path | None, allow_overwrite: bool,
     store_root: str | Path | None = None, runtime_state_dir: str | Path | None = None,
-    extra_meta: Mapping[str, Any] | None = None,
+    protected_dir_fds: Mapping[str, int] | None = None, extra_meta: Mapping[str, Any] | None = None,
 ) -> int:
     """Write `result` atomically via `dir_fd` or print canonical JCS JSON to stdout."""
-    if out_path is not None:
-        info = atomic_write_b2_json_out(
-            out_path, result, allow_overwrite=allow_overwrite, store_root=store_root, runtime_state_dir=runtime_state_dir
-        )
-        if extra_meta:
-            info.update(extra_meta)
-        print(canonicalize(info).decode("utf-8"))
-    else:
-        out_obj = dict(result)
-        if extra_meta:
-            out_obj.update(extra_meta)
-        print(canonicalize(out_obj).decode("utf-8"))
+    out_obj = atomic_write_b2_json_out(
+        out_path, result, allow_overwrite=allow_overwrite, store_root=store_root,
+        runtime_state_dir=runtime_state_dir, protected_dir_fds=protected_dir_fds,
+    ) if out_path is not None else dict(result)
+    if extra_meta: out_obj.update(extra_meta)
+    print(canonicalize(out_obj).decode("utf-8"))
     return 0
 
 
@@ -494,12 +526,11 @@ def make_clock_provider(
         def _sys_clock() -> ClockInterval:
             try:
                 raw_now = datetime.now(timezone.utc)
-                lower_base = raw_now.replace(microsecond=0)
-                upper_base = lower_base + timedelta(seconds=1) if raw_now.microsecond > 0 else lower_base
-                return ClockInterval((lower_base - skew).strftime("%Y-%m-%dT%H:%M:%SZ"), (upper_base + skew).strftime("%Y-%m-%dT%H:%M:%SZ"))
+                lo = raw_now.replace(microsecond=0)
+                hi = lo + timedelta(seconds=1) if raw_now.microsecond > 0 else lo
+                return ClockInterval((lo - skew).strftime("%Y-%m-%dT%H:%M:%SZ"), (hi + skew).strftime("%Y-%m-%dT%H:%M:%SZ"))
             except OverflowError as exc:
                 raise ValueError(f"clock: timestamp overflow: {exc}") from exc
-
         return _sys_clock, "system_utc"
     raise ValueError(f"clock: unsupported clock_mode {clock_mode!r}")
 
