@@ -30,6 +30,7 @@ from tools.governance.decomposition_local_runtime import (
     advance_d4_key_state,
     init_local_d4_runtime,
     reject_out_inside_protected_dirs,
+    verify_d4_key_state_chain,
 )
 from tools.governance.decomposition_runtime import (
     CHECKPOINT,
@@ -330,3 +331,84 @@ def test_advance_d4_key_state_enforces_m2_and_preserves_stage5(tmp_path):
     assert adv["floor"]["epoch"] == 2
     assert adv["decomposition_head_locator"] is None
     assert adv["decomposition_floor_epoch"] == 0
+
+
+def _append_head_link(world, *, epoch: int, reg_loc: dict, prev_state_loc: dict, prev_head_loc: dict) -> tuple[dict, dict]:
+    common = {
+        "trust_anchor_id": world["config"]["trust_anchor_id"], "cell_id": world["config"]["cell_id"],
+        "issued_at_utc": DEFAULT_NOW, "valid_until_utc": "2026-09-07T10:10:00Z",
+        "maximum_age_seconds": 600, "signer_key_id": world["anchor_key"][2],
+    }
+    st_u = build_current_key_state({**common, "epoch": epoch, "registry_locator": reg_loc, "predecessor_state_locator": prev_state_loc}, store=world["store"])
+    _, st_loc = sign_and_put(world["store"], st_u, world["profiles"][STATE]["domain_prefix"], world["anchor_key"][0])
+    hd_u = build_current_key_state_head({**common, "epoch": epoch, "current_state_locator": st_loc, "predecessor_head_locator": prev_head_loc}, store=world["store"])
+    _, hd_loc = sign_and_put(world["store"], hd_u, world["profiles"][HEAD]["domain_prefix"], world["anchor_key"][0])
+    return st_loc, hd_loc
+
+
+def test_verify_d4_chain_rejects_registry_epoch_dip_and_bad_predecessor_digest(tmp_path):
+    world = build_ephemeral_b2_world(tmp_path)
+    reg4_loc = world["registries"][4][1]
+    reg5, reg5_loc = world["registry"]
+    reg6_u = copy.deepcopy(reg5)
+    reg6_u["epoch"] = 6
+    _, reg6_loc = sign_and_put(world["store"], reg6_u, p1.DOMAIN_PREFIXES["key_authorization_registry/v1"], world["anchor_key"][0])
+    # Chain has reg5 (ep1) -> reg4 (ep2, dip!) -> reg6 (ep3)
+    st2_loc, hd2_loc = _append_head_link(world, epoch=2, reg_loc=reg4_loc, prev_state_loc=world["state"][1], prev_head_loc=world["head"][1])
+    _, hd3_loc = _append_head_link(world, epoch=3, reg_loc=reg6_loc, prev_state_loc=st2_loc, prev_head_loc=hd2_loc)
+    clk = ClockInterval(DEFAULT_NOW, DEFAULT_NOW)
+    with pytest.raises(ValueError, match="rollback|precedes"):
+        verify_d4_key_state_chain(world["store"], cfg=world["config"], profiles=world["profiles"], pins=world["pins"],
+                                  checkpoint_locator=world["checkpoint"][1], head_locator=hd3_loc, clock=clk)
+    # Tamper predecessor_head_digest at epoch 2 (good reg5 -> reg5)
+    st2b_loc, hd2b_loc = _append_head_link(world, epoch=2, reg_loc=reg5_loc, prev_state_loc=world["state"][1], prev_head_loc=world["head"][1])
+    hd2b = world["store"].get(hd2b_loc)
+    hd2b["predecessor_head_digest"] = "sha256:" + "0" * 64
+    _, bad_hd2_loc = sign_and_put(world["store"], hd2b, world["profiles"][HEAD]["domain_prefix"], world["anchor_key"][0])
+    with pytest.raises(ValueError, match="predecessor"):
+        verify_d4_key_state_chain(world["store"], cfg=world["config"], profiles=world["profiles"], pins=world["pins"],
+                                  checkpoint_locator=world["checkpoint"][1], head_locator=bad_hd2_loc, clock=clk)
+
+
+def test_verify_d4_chain_rejects_epoch0_digest_and_zero_width_or_outside_validity(tmp_path):
+    world = build_ephemeral_b2_world(tmp_path)
+    clk = ClockInterval(DEFAULT_NOW, DEFAULT_NOW)
+    ckpt0_bad = copy.deepcopy(world["checkpoint"][0])
+    ckpt0_bad.update(highest_seen_epoch=0, head_digest="sha256:" + "1" * 64)
+    _, ckpt0_bad_loc = sign_and_put(world["store"], ckpt0_bad, world["profiles"][CHECKPOINT]["domain_prefix"], world["anchor_key"][0])
+    with pytest.raises(ValueError, match="digest|null"):
+        verify_d4_key_state_chain(world["store"], cfg=world["config"], profiles=world["profiles"], pins=world["pins"],
+                                  checkpoint_locator=ckpt0_bad_loc, head_locator=world["head"][1], clock=clk)
+    # Zero-width window (issued_at_utc == valid_until_utc) on checkpoint
+    ckpt_zero = copy.deepcopy(world["checkpoint"][0])
+    ckpt_zero["valid_until_utc"] = ckpt_zero["issued_at_utc"]
+    _, ckpt_zero_loc = sign_and_put(world["store"], ckpt_zero, world["profiles"][CHECKPOINT]["domain_prefix"], world["anchor_key"][0])
+    with pytest.raises(ValueError, match="validity"):
+        verify_d4_key_state_chain(world["store"], cfg=world["config"], profiles=world["profiles"], pins=world["pins"],
+                                  checkpoint_locator=ckpt_zero_loc, head_locator=world["head"][1], clock=clk)
+    # Checkpoint issued outside config.validity
+    ckpt_old = copy.deepcopy(world["checkpoint"][0])
+    ckpt_old["issued_at_utc"] = "2025-01-01T00:00:00Z"
+    _, ckpt_old_loc = sign_and_put(world["store"], ckpt_old, world["profiles"][CHECKPOINT]["domain_prefix"], world["anchor_key"][0])
+    with pytest.raises(ValueError, match="validity"):
+        verify_d4_key_state_chain(world["store"], cfg=world["config"], profiles=world["profiles"], pins=world["pins"],
+                                  checkpoint_locator=ckpt_old_loc, head_locator=world["head"][1], clock=clk)
+
+
+def test_verify_d4_bootstrap_rejects_partial_or_extra_integrity_and_bad_pins(tmp_path):
+    world = build_ephemeral_b2_world(tmp_path)
+    partial = copy.deepcopy(world["checkpoint"][0])
+    del partial["integrity"]["signature_base64"]
+    with pytest.raises(ValueError, match="partial|integrity"):
+        verify_d4_bootstrap_envelope(partial, adr_bytes=world["adr_bytes"])
+    extra = copy.deepcopy(world["checkpoint"][0])
+    extra["integrity"]["unexpected"] = "boom"
+    with pytest.raises(ValueError, match="integrity"):
+        verify_d4_bootstrap_envelope(extra, adr_bytes=world["adr_bytes"])
+    base_pins = world["pins"].to_dict()
+    for bad_pre in (123, "not-a-seq", [123]):
+        bad = dict(base_pins, pinned_pre_head_registry_locators=bad_pre)
+        with pytest.raises(ValueError):
+            B2InstallationPins.from_dict(bad)
+    with pytest.raises(ValueError):
+        B2InstallationPins.from_dict(dict(base_pins, pinned_run_context_locator="not-a-mapping"))

@@ -44,6 +44,19 @@ _PIN_REQ_FIELDS: Final[frozenset[str]] = frozenset({"configuration_digest", *_PI
 _T = TypeVar("_T")
 
 
+def _coerce_pre_head_locators(raw_pre: object) -> tuple[dict[str, Any], ...]:
+    if raw_pre is None:
+        return ()
+    require(not isinstance(raw_pre, (str, bytes, bytearray)) and isinstance(raw_pre, Sequence), "invalid pre-head locators")
+    checked = []
+    for item in raw_pre:
+        require(isinstance(item, Mapping), "pre-head registry locator must be Mapping")
+        loc = copy.deepcopy(dict(item))
+        validate_locator(loc, expected_type=REGISTRY)
+        checked.append(loc)
+    return tuple(checked)
+
+
 @dataclass(frozen=True)
 class B2InstallationPins(InstallationPins):
     """Out-of-band installation pins for Stage 4/5 local runtime verification."""
@@ -60,15 +73,11 @@ class B2InstallationPins(InstallationPins):
             validate_strict_id(getattr(self, attr), field_name=f"B2InstallationPins.{attr}")
         require(len({self.head_register, self.checkpoint_register, self.decomposition_head_register}) == 3, "registers must be distinct")
         if self.pinned_run_context_locator is not None:
+            require(isinstance(self.pinned_run_context_locator, Mapping), "pinned_run_context_locator must be Mapping")
             loc = copy.deepcopy(dict(self.pinned_run_context_locator))
             validate_locator(loc, expected_type=_RUN_CONTEXT_SCHEMA)
             object.__setattr__(self, "pinned_run_context_locator", loc)
-        raw_pre = self.pinned_pre_head_registry_locators
-        require(not isinstance(raw_pre, (str, bytes, bytearray)) and isinstance(raw_pre, Sequence), "invalid pre-head locators")
-        checked = [copy.deepcopy(dict(item)) for item in raw_pre]
-        for loc in checked:
-            validate_locator(loc, expected_type=REGISTRY)
-        object.__setattr__(self, "pinned_pre_head_registry_locators", tuple(checked))
+        object.__setattr__(self, "pinned_pre_head_registry_locators", _coerce_pre_head_locators(self.pinned_pre_head_registry_locators))
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> B2InstallationPins:
@@ -79,7 +88,7 @@ class B2InstallationPins(InstallationPins):
         if _PIN_REQ_FIELDS - set(data) or set(data) - (_PIN_REQ_FIELDS | opt):
             raise ValueError(f"pins: invalid keys (missing={sorted(_PIN_REQ_FIELDS - set(data))}, extra={sorted(set(data) - (_PIN_REQ_FIELDS | opt))})")
         return cls(**{k: data[k] for k in _PIN_REQ_FIELDS}, pinned_run_context_locator=data.get("pinned_run_context_locator"),
-                   pinned_pre_head_registry_locators=tuple(data.get("pinned_pre_head_registry_locators") or ()))
+                   pinned_pre_head_registry_locators=_coerce_pre_head_locators(data.get("pinned_pre_head_registry_locators")))
 
     @classmethod
     def from_json_file(cls, path: str | Path) -> B2InstallationPins:
@@ -231,18 +240,24 @@ def _floor_from_state(state: Mapping[str, Any]) -> Floor:
     return floor
 
 
+def _verify_anchored_window(obj: dict[str, Any], cfg: dict[str, Any], profile: dict[str, Any]) -> None:
+    require(obj["trust_anchor_id"] == cfg["trust_anchor_id"] and obj["cell_id"] == cfg["cell_id"], "cell/anchor mismatch")
+    validity(cfg["validity"], obj["issued_at_utc"])
+    require(timestamp(obj["issued_at_utc"]) < timestamp(obj["valid_until_utc"]), "invalid proof validity window")
+    integer(obj["maximum_age_seconds"], 1)
+    p1.verify_envelope(obj, profile["domain_prefix"], public_key(cfg))
+
+
 def _verify_head_state_link(
     nf_store: NoFollowStore, head_loc: dict[str, Any], cfg: dict[str, Any], profiles: dict[str, dict[str, Any]]
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     head = nf_store.get(head_loc, HEAD)
     exact_fields(head, COMMON | TIMES | {"epoch", "current_state_locator", "current_state_digest", "predecessor_head_locator", "predecessor_head_digest"}, "key_state_head")
-    require(head["trust_anchor_id"] == cfg["trust_anchor_id"] and head["cell_id"] == cfg["cell_id"], "head cell/anchor mismatch")
-    validity(cfg["validity"], head["issued_at_utc"])
-    p1.verify_envelope(head, profiles[HEAD]["domain_prefix"], public_key(cfg))
+    _verify_anchored_window(head, cfg, profiles[HEAD])
     require(head["current_state_locator"]["content_digest"] == head["current_state_digest"], "head/state digest mismatch")
     state = nf_store.get(head["current_state_locator"], STATE)
     exact_fields(state, COMMON | TIMES | {"epoch", "registry_locator", "predecessor_state_locator", "key_states"}, "key_state")
-    require(state["trust_anchor_id"] == cfg["trust_anchor_id"] and state["cell_id"] == cfg["cell_id"], "state cell/anchor mismatch")
+    _verify_anchored_window(state, cfg, profiles[STATE])
     require(state["epoch"] == head["epoch"] and state["issued_at_utc"] == head["issued_at_utc"], "head/state mismatch")
     reg = verify_registry_obj(nf_store, state["registry_locator"], cfg, profiles)
     expected_ks = [{"key_id": e["key_id"], "public_key_sha256": e["public_key_sha256"], "lifecycle_state": e["lifecycle_state"]} for e in reg["entries"]]
@@ -266,7 +281,10 @@ def _verify_contiguous_registry_chain(
     regs_by_ep = {ep: verify_registry_obj(nf_store, loc, cfg, profiles) for ep, loc in enumerate(pre_locs, start=1)}
     for ep, r in regs_by_ep.items():
         require(r["epoch"] == ep, f"pre-head registry expected epoch {ep}")
+    for a, b in zip(head_regs, head_regs[1:]):
+        require(a["epoch"] <= b["epoch"], "registry epoch rollback along head chain")
     for r in head_regs:
+        require(r["epoch"] >= h1_ep, "head registry epoch precedes head_1_reg")
         if r["epoch"] in regs_by_ep:
             require(canonicalize(regs_by_ep[r["epoch"]]) == canonicalize(r), "same-epoch registry fork")
         regs_by_ep[r["epoch"]] = r
@@ -294,10 +312,12 @@ def verify_d4_key_state_chain(
     validity(cfg["validity"], clock.upper_utc)
     ckpt = nf_store.get(checkpoint_locator, CHECKPOINT)
     exact_fields(ckpt, COMMON | TIMES | {"highest_seen_epoch", "head_digest"}, "checkpoint")
-    require(ckpt["trust_anchor_id"] == cfg["trust_anchor_id"] and ckpt["cell_id"] == cfg["cell_id"] and ckpt["integrity"]["key_registry_snapshot_locator"] is None, "invalid checkpoint")
-    p1.verify_envelope(ckpt, profiles[CHECKPOINT]["domain_prefix"], public_key(cfg))
+    require(ckpt["integrity"]["key_registry_snapshot_locator"] is None, "checkpoint requires null registry locator")
+    _verify_anchored_window(ckpt, cfg, profiles[CHECKPOINT])
+    ckpt_ep = integer(ckpt["highest_seen_epoch"], 0)
+    require(ckpt["head_digest"] is None if ckpt_ep == 0 else bool(hash_value(ckpt["head_digest"])), "invalid checkpoint head_digest")
     fresh(ckpt, clock)
-    ckpt_ep, cur_loc, head_regs_rev, head_locs_rev, newer = integer(ckpt["highest_seen_epoch"], 0), copy.deepcopy(head_locator), [], [], None
+    cur_loc, head_regs_rev, head_locs_rev, newer = copy.deepcopy(head_locator), [], [], None
     tip_head, tip_state, found_ckpt = None, None, (ckpt_ep == 0)
     for _ in range(256):
         head, state, reg = _verify_head_state_link(nf_store, cur_loc, cfg, profiles)
@@ -309,17 +329,20 @@ def verify_d4_key_state_chain(
         if newer is not None:
             require(head["epoch"] + 1 == newer[0]["epoch"] and timestamp(head["issued_at_utc"]) <= timestamp(newer[0]["issued_at_utc"]), "head order invalid")
             require(canonicalize(newer[1]["predecessor_state_locator"]) == canonicalize(head["current_state_locator"]), "state predecessor mismatch")
+            require(reg["epoch"] <= newer[2]["epoch"] and (reg["epoch"] != newer[2]["epoch"] or canonicalize(reg) == canonicalize(newer[2])), "registry epoch rollback or fork")
         if head["epoch"] == ckpt_ep:
             require(cur_loc["content_digest"] == ckpt["head_digest"], "checkpoint head digest fork")
             found_ckpt = True
         head_regs_rev.append(reg)
         head_locs_rev.append(cur_loc)
         if head["epoch"] == 1:
-            require(head["predecessor_head_locator"] is None and state["predecessor_state_locator"] is None and found_ckpt, "incomplete genesis head chain")
+            require(head["predecessor_head_locator"] is None and head["predecessor_head_digest"] is None and state["predecessor_state_locator"] is None and found_ckpt, "incomplete genesis head chain")
             tip_reg, by_ep = _verify_contiguous_registry_chain(nf_store, list(reversed(head_regs_rev)), pins, cfg, profiles, clock)
             return {"checkpoint": ckpt, "tip_head": tip_head, "tip_state": tip_state, "tip_reg": tip_reg,
                     "head_chain_locators": tuple(reversed(head_locs_rev)), "chain_registries_by_epoch": by_ep}
-        newer, cur_loc = (head, state), head["predecessor_head_locator"]
+        prev_loc = head["predecessor_head_locator"]
+        require(isinstance(prev_loc, dict) and prev_loc.get("content_digest") == head["predecessor_head_digest"], "head predecessor missing or digest mismatch")
+        newer, cur_loc = (head, state, reg), prev_loc
     raise ValueError("admission: head chain exceeds 256 links")
 
 
@@ -448,28 +471,22 @@ def _sample_checked_clock(clock_provider: Callable[[], ClockInterval], min_lower
     clock = clock_provider()
     require(type(clock) is ClockInterval, "authenticated clock unavailable")
     lo, _ = clock.bounds()
-    if min_lower_utc is not None:
-        require(lo >= timestamp(min_lower_utc), "authenticated clock moved backwards")
+    require(min_lower_utc is None or lo >= timestamp(min_lower_utc), "authenticated clock moved backwards")
     return clock
 
 
 def _runtime_op_result(status: str, clock_mode: str, state: Mapping[str, Any]) -> dict[str, Any]:
     fl = state["floor"]
-    return {
-        "status": status, "authority_mode": AUTHORITY_MODE, "clock_mode": clock_mode,
-        "floor": {"epoch": fl["epoch"], "head_digest": fl["head_digest"], "version": fl["version"]},
-        "key_state_head_locator": copy.deepcopy(state["key_state_head_locator"]),
-        "decomposition_head_locator": copy.deepcopy(state["decomposition_head_locator"]),
-        "decomposition_floor_epoch": int(state["decomposition_floor_epoch"]),
-    }
+    return {"status": status, "authority_mode": AUTHORITY_MODE, "clock_mode": clock_mode,
+            "floor": {"epoch": fl["epoch"], "head_digest": fl["head_digest"], "version": fl["version"]},
+            "key_state_head_locator": copy.deepcopy(state["key_state_head_locator"]),
+            "decomposition_head_locator": copy.deepcopy(state["decomposition_head_locator"]),
+            "decomposition_floor_epoch": int(state["decomposition_floor_epoch"])}
 
 
 def _write_new_state_only(dir_fd: int, state: Mapping[str, Any]) -> None:
-    try:
-        os.close(os.open("state.json", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd))
-    except FileNotFoundError:
-        _write_state_via_dir_fd(dir_fd, state)
-        return
+    try: os.close(os.open("state.json", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd))
+    except FileNotFoundError: _write_state_via_dir_fd(dir_fd, state); return
     raise ValueError("runtime: state.json already initialized")
 
 
@@ -501,28 +518,22 @@ def init_local_d4_runtime(
 
 
 def _apply_key_state_advance(
-    dir_fd: int, store: Store, pins: B2InstallationPins, adr_bytes: bytes,
-    checkpoint_locator: dict[str, Any], head_locator: dict[str, Any],
-    clock_provider: Callable[[], ClockInterval], clock_mode: str,
+    dir_fd: int, store: Store, pins: B2InstallationPins, adr_bytes: bytes, checkpoint_locator: dict[str, Any],
+    head_locator: dict[str, Any], clock_provider: Callable[[], ClockInterval], clock_mode: str,
 ) -> dict[str, Any]:
     state = _read_validated_state(dir_fd, pins)
     cfg, profiles = validate_config_against_pins(base64.b64decode(state["config_bytes_b64"], validate=True), pins, adr_bytes)
     clock = _sample_checked_clock(clock_provider, state.get("last_clock_lower_utc"))
     verified = verify_d4_key_state_chain(store, cfg=cfg, profiles=profiles, pins=pins, checkpoint_locator=checkpoint_locator, head_locator=head_locator, clock=clock)
-    old_head = read_store_object_nofollow(store, state["key_state_head_locator"], HEAD)
-    old_ckpt = read_store_object_nofollow(store, state["checkpoint_locator"], CHECKPOINT)
-    new_head = verified["tip_head"]
+    old_head, old_ckpt, new_head = read_store_object_nofollow(store, state["key_state_head_locator"], HEAD), read_store_object_nofollow(store, state["checkpoint_locator"], CHECKPOINT), verified["tip_head"]
     require(new_head["epoch"] >= old_head["epoch"], "key_state_head epoch rollback rejected")
     require(not (new_head["epoch"] == old_head["epoch"] and canonicalize(head_locator) != canonicalize(state["key_state_head_locator"])), "same-epoch head fork")
     require(any(canonicalize(loc) == canonicalize(state["key_state_head_locator"]) for loc in verified["head_chain_locators"]), "head continuity broken")
     require(verified["checkpoint"]["highest_seen_epoch"] >= old_ckpt["highest_seen_epoch"], "checkpoint rollback rejected")
     require(new_head["epoch"] >= _floor_from_state(state).epoch, "new key_state_head behind floor")
     seq = int(state["floor"]["seq"]) + 1
-    state.update(
-        key_state_head_locator=copy.deepcopy(head_locator), checkpoint_locator=copy.deepcopy(checkpoint_locator),
-        floor={"epoch": new_head["epoch"], "head_digest": head_locator["content_digest"], "seq": seq, "version": f"v:{seq}"},
-        last_clock_lower_utc=clock.lower_utc,
-    )
+    state.update(key_state_head_locator=copy.deepcopy(head_locator), checkpoint_locator=copy.deepcopy(checkpoint_locator),
+                 floor={"epoch": new_head["epoch"], "head_digest": head_locator["content_digest"], "seq": seq, "version": f"v:{seq}"}, last_clock_lower_utc=clock.lower_utc)
     _write_state_via_dir_fd(dir_fd, state)
     return _runtime_op_result("ADVANCED", clock_mode, state)
 
@@ -534,7 +545,4 @@ def advance_d4_key_state(
 ) -> dict[str, Any]:
     """Monotonically advance `key_state_head_locator`, `checkpoint_locator`, and `Floor` under flock."""
     require(isinstance(pins, B2InstallationPins), "expected B2InstallationPins")
-    return _locked_runtime_op(
-        runtime_state_dir,
-        lambda d: _apply_key_state_advance(d, store, pins, adr_bytes, checkpoint_locator, head_locator, clock_provider, clock_mode),
-    )
+    return _locked_runtime_op(runtime_state_dir, lambda d: _apply_key_state_advance(d, store, pins, adr_bytes, checkpoint_locator, head_locator, clock_provider, clock_mode))

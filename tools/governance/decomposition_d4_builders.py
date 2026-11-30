@@ -19,6 +19,7 @@ from tools.governance.decomposition_runtime import (
     COMMON,
     CONFIG,
     HEAD,
+    INTEGRITY,
     INVENTORY,
     REGISTRY,
     STATE,
@@ -477,6 +478,21 @@ def _verify_d4_shape(env: dict[str, Any], profiles: dict[str, dict[str, Any]]) -
     return schema
 
 
+def _verify_d4_integrity(integ: object, schema: str) -> bool:
+    require(isinstance(integ, dict), "integrity must be a JSON object")
+    has_dig, has_sig = "content_digest" in integ, "signature_base64" in integ
+    require(has_dig == has_sig, "partial signature integrity fields forbidden")
+    expected = INTEGRITY if has_dig else {"key_id", "key_registry_snapshot_locator"}
+    exact_fields(integ, expected, "P1 integrity")
+    _validate_signer_key_id(integ["key_id"], label="integrity.key_id")
+    reg_loc = integ["key_registry_snapshot_locator"]
+    if schema == CHECKPOINT:
+        require(reg_loc is None, "checkpoint requires null registry locator")
+    elif reg_loc is not None:
+        validate_locator(reg_loc, expected_type=REGISTRY)
+    return has_dig
+
+
 def verify_d4_bootstrap_envelope(
     envelope: Mapping[str, Any],
     *,
@@ -492,8 +508,7 @@ def verify_d4_bootstrap_envelope(
         return _verify_config_object(env, profiles)
     schema = _verify_d4_shape(env, profiles)
     integ = env["integrity"]
-    require(isinstance(integ, dict), "integrity must be a JSON object")
-    signed = "content_digest" in integ or "signature_base64" in integ
+    signed = _verify_d4_integrity(integ, schema)
     if signed and config is not None:
         cfg = dict(config)
         require(env["trust_anchor_id"] == cfg["trust_anchor_id"] and env["cell_id"] == cfg["cell_id"], "cell or anchor mismatch")
