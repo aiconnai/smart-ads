@@ -26,6 +26,9 @@ from typing import Any, Final
 from tools.governance import (
     artifacts,
     decomposition as dec,
+    decomposition_b2_cli,
+    decomposition_d4_builders,
+    decomposition_fs,
     gov1_cli_7a,
     gov1_cli_oci,
     gov1_convergence,
@@ -143,12 +146,52 @@ def cmd_digest(args: argparse.Namespace) -> int:
     return 0
 
 
+_STRICT_SCHEMA_CHECK_SCHEMAS: Final[frozenset[str]] = frozenset(
+    {
+        *decomposition_d4_builders.D4_CLI_P1_DOMAIN_PREFIXES,
+        "smart_ads/decomposition_manifest/v1",
+        "smart_ads/decomposition_manifest_head/v1",
+    }
+)
+
+
+def _reject_schema_mismatch(envelope: dict[str, Any], schema: str) -> bool:
+    env_schema = envelope.get("$schema")
+    if schema in _STRICT_SCHEMA_CHECK_SCHEMAS and env_schema != schema:
+        print(
+            f"error: envelope $schema {env_schema!r} does not match --schema {schema!r}",
+            file=sys.stderr,
+        )
+        return True
+    if (
+        type(env_schema) is str
+        and env_schema in _STRICT_SCHEMA_CHECK_SCHEMAS
+        and env_schema != schema
+    ):
+        print(
+            f"error: protected envelope $schema {env_schema!r} cannot be used with --schema {schema!r}",
+            file=sys.stderr,
+        )
+        return True
+    if schema in _STRICT_SCHEMA_CHECK_SCHEMAS or (
+        type(env_schema) is str and env_schema in _STRICT_SCHEMA_CHECK_SCHEMAS
+    ):
+        try:
+            decomposition_fs.check_jcs_safe_ints(envelope, label="envelope")
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return True
+    return False
+
+
 def cmd_sign(args: argparse.Namespace) -> int:
     prefix = _resolve_cli_p1_domain_prefix(args.schema)
     if prefix is None:
         print(f"error: unknown schema {args.schema!r}", file=sys.stderr)
         return 2
     envelope = _read_json_file(args.input)
+    if _reject_schema_mismatch(envelope, args.schema):
+        return 1
     signed = p1.sign_envelope(envelope, prefix, Path(args.key))
     info = _write_json_file(args.out, signed, allow_overwrite=True)
     _print_json(info)
@@ -161,6 +204,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
         print(f"error: unknown schema {args.schema!r}", file=sys.stderr)
         return 2
     envelope = _read_json_file(args.input)
+    if _reject_schema_mismatch(envelope, args.schema):
+        return 1
     raw32 = base64.b64decode(args.pubkey_raw_base64, validate=True)
     try:
         p1.verify_envelope(envelope, prefix, raw32)
@@ -681,6 +726,7 @@ def _resolve_cli_p1_domain_prefix(schema: str) -> str | None:
         p1.DOMAIN_PREFIXES.get(schema)
         or _GOV1_CLI_P1_DOMAIN_PREFIXES.get(schema)
         or _PR45_CLI_P1_DOMAIN_PREFIXES.get(schema)
+        or decomposition_d4_builders.D4_CLI_P1_DOMAIN_PREFIXES.get(schema)
     )
 
 
@@ -1705,6 +1751,7 @@ def build_parser() -> argparse.ArgumentParser:
     gov1_cli_oci.register_oci_subparsers(sub)
     pr4_cli.register_pr4_subparsers(sub)
     pr5_cli.register_pr5_subparsers(sub)
+    decomposition_b2_cli.register_b2_subparsers(sub)
     return parser
 
 
