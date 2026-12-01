@@ -1,8 +1,12 @@
 """Unit tests for deterministic curation, Parquet generations, global catalog CAS, and dataset snapshots."""
 from __future__ import annotations
 
+import base64
+from collections.abc import Mapping
 import dataclasses
 import hashlib
+from pathlib import Path
+import subprocess
 from typing import Any
 
 import pytest
@@ -41,7 +45,10 @@ from smart_ads.domain.catalog import (
     DatasetCatalogGenesisConsumptionRecord, DatasetCatalogGenesisRecord, DatasetSnapshot,
     GenerationManifest, ParquetObjectLocator, compute_logical_rows_digest,
 )
+from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES
 from smart_ads.domain.curation import CurationExecution, compute_curation_window
+from smart_ads.ports.storage import CellObjectStorePort
+from tools.governance import p1 as gov_p1
 
 _METRICS_3 = ("metric:clicks_v1", "metric:impressions_v1", "metric:spend_v1")
 _CAMP_A = "resource:" + ("a" * 52)
@@ -778,6 +785,59 @@ def test_codec_free_cas_and_snapshot_publish_reject_manifest_partition_mismatch(
     forged_rec_loc = curation_world.store.put_json_artifact(DatasetCatalogCutReceipt.SCHEMA, forged_rec.to_dict())
     with pytest.raises(ClosedValidationError, match="partition_key"):
         publish_dataset_snapshot(snapshot_id="snapshot:forged", created_at="2026-11-11T03:08:00Z", cut_receipt_locator=forged_rec_loc, store=curation_world.store)
+
+
+class _Ed25519Verifier:
+    """Real Ed25519 P1 verifier (openssl via tools.governance.p1) that records every verified schema."""
+
+    def __init__(self, keys: Mapping[str, bytes]) -> None:
+        self._keys = dict(keys)
+        self.verified: list[str] = []
+
+    def verify_p1_envelope_signature(self, *, envelope: Mapping[str, Any], domain_prefix: str, store: CellObjectStorePort) -> None:
+        integ = P1Integrity.from_dict(envelope.get("integrity"), require_signed=True)
+        if integ.key_id not in self._keys:
+            raise ClosedValidationError("verifier: unknown key id")
+        try:
+            gov_p1.verify_envelope(dict(envelope), domain_prefix, self._keys[integ.key_id])
+        except ValueError as exc:
+            raise ClosedValidationError(f"verifier: {exc}") from None
+        self.verified.append(str(envelope["$schema"]))
+
+
+def test_operational_read_evidence_signature_verifier_checks_ed25519(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    pem = tmp_path / "op.pem"
+    subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(pem)], check=True, capture_output=True)
+    raw32 = gov_p1.raw_public_key_from_pem(pem)
+    key_id, corrupt = gov_p1.key_id_for(raw32), {"schema": ""}
+
+    def _real_sign_and_store(store: InMemoryCellObjectStore, schema_id: str, obj: Any) -> tuple[dict[str, Any], ArtifactLocator]:
+        unsigned = {k: v for k, v in obj.to_dict().items() if k != "integrity"}
+        base = {**unsigned, "integrity": P1Integrity(key_id, _unsigned_p1().key_registry_snapshot_locator).to_dict()}
+        signed = gov_p1.sign_envelope(base, ADR_P1_DOMAIN_PREFIXES[schema_id], pem)
+        if schema_id == corrupt["schema"]:
+            signed["integrity"]["signature_base64"] = base64.b64encode(b"\x01" * 64).decode("ascii")
+        return signed, store.put_json_artifact(schema_id, signed)
+
+    monkeypatch.setitem(globals(), "_sign_and_store", _real_sign_and_store)
+    world = CurationWorld()
+    ev, _, _, _ = world.store_operational_read(tag="ed-ok", signed=True)
+    verifier = _Ed25519Verifier({key_id: raw32})
+    verify_operational_read_evidence(ev, store=world.store, require_signed=True, signature_verifier=verifier)
+    expected = {AdmittedCollection.SCHEMA, CollectionResult.SCHEMA, PipeboardPhase1Contract.SCHEMA, ExpectedResourceInventory.SCHEMA,
+                AuthorizationReceipt.SCHEMA, AuthorizationReservationRecord.SCHEMA, ExecutionReceipt.SCHEMA,
+                AuthorizationConsumptionRecord.SCHEMA, EffectProof.SCHEMA}
+    assert set(verifier.verified) == expected
+    with pytest.raises(ClosedValidationError, match="unknown key id"):
+        verify_operational_read_evidence(ev, store=world.store, require_signed=True, signature_verifier=_Ed25519Verifier({}))
+    with pytest.raises(ClosedValidationError, match="signature_verifier"):
+        verify_operational_read_evidence(ev, store=world.store, require_signed=True, signature_verifier=object())  # type: ignore[arg-type]
+    for schema in (AdmittedCollection.SCHEMA, CollectionResult.SCHEMA, AuthorizationReceipt.SCHEMA, EffectProof.SCHEMA):
+        corrupt["schema"] = schema
+        bad_ev, _, _, _ = world.store_operational_read(tag=f"ed-bad-{schema.split('/')[1]}", signed=True)
+        verify_operational_read_evidence(bad_ev, store=world.store, require_signed=True)  # integrity-only path cannot see it
+        with pytest.raises(ClosedValidationError, match=r"^verifier: "):
+            verify_operational_read_evidence(bad_ev, store=world.store, require_signed=True, signature_verifier=_Ed25519Verifier({key_id: raw32}))
 
 
 def test_application_package_reexports_all_curation_and_catalog_symbols() -> None:

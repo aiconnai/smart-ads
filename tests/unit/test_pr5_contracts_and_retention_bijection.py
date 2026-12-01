@@ -23,6 +23,9 @@ import smart_ads.contracts.activation_reconciliation as activation_mod
 import smart_ads.contracts.consumer as consumer_mod
 import smart_ads.contracts.fork_adjudication as fork_mod
 import smart_ads.contracts.gate3 as gate3_mod
+import smart_ads.contracts.shadow_acceptance as shadow_acceptance_mod
+import smart_ads.contracts.shadow_calendar as shadow_calendar_mod
+import smart_ads.contracts.shadow_proof_set as shadow_proof_set_mod
 import smart_ads.contracts.seam as seam_mod
 from smart_ads.contracts import (
     ADR_DATA_DOMAIN_PREFIXES, ADR_P1_DOMAIN_PREFIXES, SUPPLEMENTAL_DOMAIN_PREFIXES,
@@ -40,6 +43,7 @@ from smart_ads.transports.mcp import (
     handle_mcp_request_bytes, project_delegation_envelope_to_mcp_context, verify_mcp_delegation_context,
 )
 from tests.contract._s12_instances import S12_P1_TYPES
+from tests.contract._s13_instances import S13_P1_TYPES
 from smart_ads.contracts.activation_reconciliation import ReservationReconciliationRecord
 from smart_ads.contracts.effects import AuthorizationReceipt, AuthorizationReservationRecord, ProviderCallTarget
 from smart_ads.contracts.fork_adjudication import DecompositionForkAdjudication
@@ -167,10 +171,10 @@ def test_pr5_domain_prefixes_and_contracts_pure_isolation() -> None:
     for sid, pfx in expected_new.items():
         assert ADR_P1_DOMAIN_PREFIXES[sid] == pfx
     all_prefixes = [*ADR_P1_DOMAIN_PREFIXES.values(), *ADR_DATA_DOMAIN_PREFIXES.values(), *SUPPLEMENTAL_DOMAIN_PREFIXES.values()]
-    assert len(ADR_P1_DOMAIN_PREFIXES) == 67 and len(all_prefixes) == len(set(all_prefixes)) == 78
+    assert len(ADR_P1_DOMAIN_PREFIXES) == 74 and len(all_prefixes) == len(set(all_prefixes)) == 85
     assert WheelObjectLocator is AppWheelObjectLocator is contracts_pkg.WheelObjectLocator
 
-    for mod in (seam_mod, consumer_mod, gate3_mod, activation_mod, fork_mod):
+    for mod in (seam_mod, consumer_mod, gate3_mod, activation_mod, fork_mod, shadow_calendar_mod, shadow_acceptance_mod, shadow_proof_set_mod):
         src = Path(mod.__file__).read_text(encoding="utf-8")
         assert scan_pure_layer_ast_violations(src, filename=str(mod.__file__)) == []
         for node in ast.walk(ast.parse(src)):
@@ -429,12 +433,12 @@ def _populate_pr5_seam_store() -> tuple[InMemoryCellObjectStore, ArtifactLocator
 
 def test_retention_schema_bijection_and_pr5_reachability_closure() -> None:
     parsers = retention_service._schema_parsers()
-    assert len(retention_service._OTHER_ADR_STANDALONE_SCHEMAS) == 58
+    assert len(retention_service._OTHER_ADR_STANDALONE_SCHEMAS) == 51
     assert len(parsers) == 117
     for pr5_cls in (
         LegacySeamContract, LegacySeamRelease, SeamParityRecord, IbviAdsDelegationContext,
         IbviAdsDelegationContract, ConsumerFeatureFlagContract, ConsumerDeploymentReadback,
-        *S12_P1_TYPES,
+        *S12_P1_TYPES, *S13_P1_TYPES,
     ):
         assert pr5_cls.SCHEMA in parsers and pr5_cls.SCHEMA not in retention_service._OTHER_ADR_STANDALONE_SCHEMAS
 

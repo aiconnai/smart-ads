@@ -644,7 +644,7 @@ def test_domain_prefix_tables_immutable_and_pairwise_disjoint() -> None:
         ADR_DATA_DOMAIN_PREFIXES,
         SUPPLEMENTAL_DOMAIN_PREFIXES,
     )
-    assert len(ADR_P1_DOMAIN_PREFIXES) == 67
+    assert len(ADR_P1_DOMAIN_PREFIXES) == 74
     assert len(ADR_DATA_DOMAIN_PREFIXES) == 9
     assert len(SUPPLEMENTAL_DOMAIN_PREFIXES) == 2
 
@@ -658,9 +658,9 @@ def test_domain_prefix_tables_immutable_and_pairwise_disjoint() -> None:
             assert prefix.startswith("SMART-ADS:") and prefix.endswith(":V1\n")
             all_values.append(prefix)
 
-    # All 78 prefix values across the 3 tables are pairwise disjoint
-    assert len(all_values) == 78
-    assert len(set(all_values)) == 78
+    # All 85 prefix values across the 3 tables are pairwise disjoint
+    assert len(all_values) == 85
+    assert len(set(all_values)) == 85
 
 
 _EXPECTED_ADR_PREFIX_GROUPS = (
@@ -722,6 +722,15 @@ _EXPECTED_ADR_PREFIX_GROUPS = (
         "smart_ads/gate3_evidence_packet/v1": "SMART-ADS:GATE3-EVIDENCE:V1\n",
         "smart_ads/reservation_reconciliation_record/v1": "SMART-ADS:RESERVATION-RECONCILIATION:V1\n",
         "smart_ads/decomposition_fork_adjudication/v1": "SMART-ADS:DECOMPOSITION-FORK:V1\n",
+    },
+    {
+        "smart_ads/business_calendar/v1": "SMART-ADS:BUSINESS-CALENDAR:V1\n",
+        "smart_ads/acceptance_profile/v1": "SMART-ADS:ACCEPTANCE-PROFILE:V1\n",
+        "smart_ads/daily_acceptance_token/v1": "SMART-ADS:DAILY-ACCEPTANCE:V1\n",
+        "smart_ads/weekly_acceptance_token/v1": "SMART-ADS:WEEKLY-ACCEPTANCE:V1\n",
+        "smart_ads/shadow_mode_activation_result/v1": "SMART-ADS:SHADOW-ACTIVATION-RESULT:V1\n",
+        "smart_ads/operational_read_proof_set/v1": "SMART-ADS:OPERATIONAL-READ-PROOF-SET:V1\n",
+        "smart_ads/shadow_acceptance_record/v1": "SMART-ADS:SHADOW-ACCEPTANCE:V1\n",
     },
 )
 

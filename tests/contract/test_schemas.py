@@ -1319,7 +1319,14 @@ def test_intrinsic_currency_self_consistency_and_non_brl_projection() -> None:
         )
 
 
-_EXPECTED_72_CORE_SCHEMA_IDS = {
+_EXPECTED_79_CORE_SCHEMA_IDS = {
+    "smart_ads/business_calendar/v1",
+    "smart_ads/acceptance_profile/v1",
+    "smart_ads/daily_acceptance_token/v1",
+    "smart_ads/weekly_acceptance_token/v1",
+    "smart_ads/shadow_mode_activation_result/v1",
+    "smart_ads/operational_read_proof_set/v1",
+    "smart_ads/shadow_acceptance_record/v1",
     "smart_ads/gate3_freshness_profile/v1",
     "smart_ads/gate3_evidence_packet/v1",
     "smart_ads/gate3_selection_receipt/v1",
@@ -1398,9 +1405,9 @@ _EXPECTED_72_CORE_SCHEMA_IDS = {
 def test_core_schema_descriptors_and_bundle_digest_determinism() -> None:
     schema_ids = [d["schema_id"] for d in CORE_SCHEMA_DESCRIPTORS]
     assert schema_ids == sorted(schema_ids, key=lambda s: s.encode("utf-8"))
-    assert len(schema_ids) == 72
+    assert len(schema_ids) == 79
     assert len(set(schema_ids)) == len(schema_ids)
-    assert set(schema_ids) == _EXPECTED_72_CORE_SCHEMA_IDS
+    assert set(schema_ids) == _EXPECTED_79_CORE_SCHEMA_IDS
 
     by_id = {d["schema_id"]: d for d in CORE_SCHEMA_DESCRIPTORS}
     for sid, desc in by_id.items():
