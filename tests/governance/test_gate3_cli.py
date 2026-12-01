@@ -17,24 +17,19 @@ from smart_ads.contracts.effects import AuthorizationReceipt, AuthorizationReser
 from smart_ads.contracts.fork_adjudication import DecompositionForkAdjudication
 from smart_ads.contracts.jcs import ArtifactLocator, canonicalize_jcs
 from smart_ads.ports.cell_runtime import ClockAttestation
-from smart_ads.application.gate3_verification import (
-    PINNED_UPSTREAM_COMMIT_SHA, PINNED_UPSTREAM_PATH, PINNED_UPSTREAM_REPOSITORY,
-)
-from smart_ads.contracts.gate3 import (
-    Gate3EvidencePacket, Gate3FreshnessProfile, Gate3SelectionReceipt, official_source_locators_digest,
-    supported_versions_observed_digest,
-)
-from smart_ads.contracts.git_provenance import GitArtifactProvenance, compute_git_blob_oid
-from tests.contract._s12_prereqs import _gate3_receipt_kwargs, build_s12_prereqs
+from tests.contract._s12_prereqs import build_s12_prereqs
 from tests.governance._pr45_fixtures import (
     REPO_ROOT, build_clean_wheel, make_ed25519_signer, sign_and_store_envelope,
 )
 from tests.governance._pr45_pr4_fixtures import _store_driver_and_registry, store_model, store_p1_env
+from tests.governance._pr45_pr5_seam_fixtures import build_real_decomp_artifacts
+from tools.governance import decomposition as gov_decomp
 from tools.governance import gate3_cli, pr45_worker_gate3_ops
 from tools.governance.jcs import canonicalize, loads_strict
 
 _TOOLS_GOV = REPO_ROOT / "tools" / "governance"
 _TESTS_GOV = REPO_ROOT / "tests" / "governance"
+_INJECTED = ("store", "signature_verifier", "step2_signature_verifier", "require_signed")
 _EXPECTED_ACTIONS = {
     "verify-gate3-selection": "verify_gate3_selection",
     "verify-live-read-activation": "verify_live_read_activation",
@@ -135,7 +130,9 @@ def test_command_set_and_parser_registration() -> None:
     sub_action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
     assert set(sub_action.choices) == set(_EXPECTED_ACTIONS)
     args = parser.parse_args(["verify-gate3-selection", "--wheel", "w", "--store-root", "s", "--params", "p"])
-    assert args.out is None and args.require_signed is False and args.worker_timeout == 60
+    assert args.out is None and args.require_signed is True and args.worker_timeout == 60
+    relaxed = parser.parse_args(["verify-gate3-selection", "--wheel", "w", "--store-root", "s", "--params", "p", "--allow-unsigned"])
+    assert relaxed.require_signed is False
 
 
 def test_register_accepts_custom_handler() -> None:
@@ -165,9 +162,12 @@ def test_dispatch_maps_command_to_worker_action(
         return {"status": "PASS"}
 
     monkeypatch.setattr(gate3_cli, "invoke_pr45_worker", fake_invoke)
-    rc = _invoke([cmd, "--wheel", str(wheel), "--store-root", str(store), "--params", str(params), "--require-signed"])
-    assert rc == 0
+    base = [cmd, "--wheel", str(wheel), "--store-root", str(store), "--params", str(params)]
+    assert _invoke(base) == 0
     assert seen["action"] == action and seen["params"] == {"x": 1} and seen["require_signed"] is True
+    assert _invoke([*base, "--allow-unsigned"]) == 0 and seen["require_signed"] is False
+    capsys.readouterr()
+    assert _invoke(base) == 0
     assert seen["ops_source"] is pr45_worker_gate3_ops.WORKER_GATE3_OPS_SOURCE
     assert loads_strict(capsys.readouterr().out)["status"] == "PASS"
 
@@ -239,15 +239,14 @@ def test_out_written_atomically_via_stubbed_worker(
     assert _invoke(argv) == 1
 
 
-# --- Real-wheel integration (requires Wave B committed into HEAD so the wheel carries the verifiers) ---
+# --- Real-wheel integration (the built wheel carries the Gate 3 verifiers) ---
 
 
 def test_wheel_worker_rejects_unknown_and_injected_params(built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _, store = _dummy_env(tmp_path)
-    for name, payload, needle in (
-        ("unk", {"definitely_not_an_argument": 1}, "unknown arguments"),
-        ("inj", {"store": "x"}, "worker-injected"),
-    ):
+    cases = [("unk", {"definitely_not_an_argument": 1}, "unknown arguments")]
+    cases += [(f"inj_{n}", {n: "x"}, "worker-injected") for n in sorted(_INJECTED)]
+    for name, payload, needle in cases:
         params = _write_json(tmp_path / f"{name}.json", payload)
         rc = _invoke(["verify-gate3-selection", "--wheel", str(built_wheel), "--store-root", str(store), "--params", str(params)])
         assert rc == 1
@@ -269,8 +268,6 @@ def test_wheel_worker_fails_closed_on_empty_params(cmd: str, built_wheel: Path, 
 # --- Real-wheel E2E with signed Ed25519 stores (no stubs) ---
 
 _RUN = "smart_ads/migration_run_context/v1"
-_DMH = "smart_ads/decomposition_manifest_head/v1"
-_DM = "smart_ads/decomposition_manifest/v1"
 _ACTION, _SLOT = "provider_call_7b_candidate", "candidate_live_call_7b_effect_proof"
 _VERIFIED = {
     "verify-gate3-selection": "gate3_selection_chain",
@@ -318,8 +315,8 @@ def _seed_reconciliation(store: FilesystemCellObjectStore, signer: dict[str, Any
         "recon-001", run, res_loc, res_loc.content_digest, "res-001", "nonce-001", "in_doubt", reason,
         True, True, "principal:recon-01", "2026-11-11T01:00:00Z",
     ))
-    good, _ = put(_auth(run, "auth-002", "nonce-002", "2026-11-11T01:00:00Z", (recon_loc,)))
-    bad, _ = put(_auth(run, "auth-003", "nonce-003", "2026-11-11T01:00:00Z"))
+    good, _ = put(_auth(run, "auth-002", "nonce-002", "2026-11-11T01:01:00Z", (recon_loc,)))
+    bad, _ = put(_auth(run, "auth-003", "nonce-003", "2026-11-11T01:01:00Z"))
     return {"recon": recon_loc, "good": good.to_dict(), "bad": bad.to_dict()}
 
 
@@ -329,68 +326,36 @@ def _seed_fork(store: FilesystemCellObjectStore, signer: dict[str, Any]) -> dict
             store, env, signer["priv_pem"], registry_locator=signer["reg_locator"], key_id=signer["key_id"]
         )[1]
 
-    scope = _digest("scope")
-    man = _loc(_DM, "m0")
-    genesis = {
-        "$schema": _DMH, "repository": "mbras-tech/mbras-campaigns",
-        "commit_sha": "d26c73d8508c7c3d43161fe36a80c44a46bf0f2d",
-        "source_tree_oid": "68ff6d6dbd6d7ecaafa3bca7d5de85a54d705798", "scope_digest": scope, "head_epoch": 1,
-        "active_manifest_locator": man.to_dict(), "active_manifest_digest": man.content_digest,
-        "previous_head_locator": None, "previous_head_digest": None, "update_kind": "genesis",
-        "updated_at_utc": "2026-11-05T00:05:00Z",
-    }
-    g_loc = put(genesis)
+    g_loc, m_loc = build_real_decomp_artifacts(store, signer)
+    genesis = {k: v for k, v in store.get_json_artifact(g_loc).items() if k != "integrity"}
+    manifest = {k: v for k, v in store.get_json_artifact(m_loc).items() if k != "integrity"}
 
     def tip(tag: str) -> ArtifactLocator:
-        m = _loc(_DM, tag)
+        man = {**manifest, "supersedes_manifest_locator": m_loc.to_dict(),
+               "supersedes_digest": m_loc.content_digest, "correction_reason": tag,
+               "generated_at": "2026-09-09T00:00:00Z"}
+        man["manifest_digest"] = gov_decomp.manifest_digest(man)
+        m = put(man)
         return put({**genesis, "head_epoch": 2, "active_manifest_locator": m.to_dict(),
                     "active_manifest_digest": m.content_digest, "previous_head_locator": g_loc.to_dict(),
                     "previous_head_digest": g_loc.content_digest, "update_kind": "correction",
-                    "updated_at_utc": "2026-11-05T01:00:00Z"})
+                    "updated_at_utc": "2026-09-07T01:00:00Z"})
 
     t1, t2 = tip("m1"), tip("m2")
     competing = tuple(sorted((t1, t2), key=lambda loc: canonicalize_jcs(loc.to_dict())))
     _, adj_loc = store_model(store, signer, DecompositionForkAdjudication(
-        "fork-001", genesis["repository"], genesis["commit_sha"], genesis["source_tree_oid"], scope, g_loc,
-        g_loc.content_digest, competing, t1, tuple(t for t in competing if t != t1),
-        "principal:adjudicator-01", "concurrent-successors", True, "2026-11-06T00:00:00Z",
+        "fork-001", genesis["repository"], genesis["commit_sha"], genesis["source_tree_oid"],
+        str(genesis["scope_digest"]), g_loc, g_loc.content_digest, competing, t1,
+        tuple(t for t in competing if t != t1), "principal:adjudicator-01", "concurrent-successors",
+        True, "2026-09-08T00:00:00Z",
     ), signed=True)
     return {"genesis": g_loc, "wrong_active": t1, "adj": adj_loc}
-
-
-def _seed_gate3(store: FilesystemCellObjectStore, signer: dict[str, Any], run: ArtifactLocator, driver: ArtifactLocator) -> ArtifactLocator:
-    def put(obj: Any) -> ArtifactLocator:
-        return store_model(store, signer, obj, signed=True)[1]
-
-    def git(repo: str, commit: str, path: str, sha: str) -> ArtifactLocator:
-        return put(GitArtifactProvenance(
-            repo, commit, path, compute_git_blob_oid(path.encode("utf-8")), sha, "2026-11-10T00:00:00Z"))
-
-    official = tuple(sorted((
-        git(PINNED_UPSTREAM_REPOSITORY, PINNED_UPSTREAM_COMMIT_SHA, PINNED_UPSTREAM_PATH, _digest("upstream")),
-        git("facebook/facebook-business", "b" * 40, "facebook_business/api.py", _digest("sdk-wheel")),
-    ), key=lambda loc: canonicalize_jcs(loc.to_dict())))
-    fresh = put(Gate3FreshnessProfile(
-        "gate3-freshness-2026", "principal:gate3-owner", 900, 1000, 60, "2026-11-01T00:00:00Z", "2027-11-01T00:00:00Z"))
-    versions = ("v20.0", "v21.0")
-
-    def receipt(role: str, at: str, until: str, cert: ArtifactLocator | None) -> ArtifactLocator:
-        evidence = put(Gate3EvidencePacket(
-            run, fresh, "scope:gate3-cert", _digest("query"), driver, driver.content_digest, official,
-            official_source_locators_digest(official), versions, supported_versions_observed_digest(versions),
-            at, until, "principal:gate3-verifier"))
-        base = {**_gate3_receipt_kwargs(run, driver, official, versions, fresh, evidence),
-                "revalidated_at_utc": at, "valid_until_utc": until}
-        return put(Gate3SelectionReceipt(selection_role=role, certification_selection_locator=cert, **base))
-
-    cert = receipt("certification", "2026-11-09T00:00:00Z", "2026-11-09T00:15:00Z", None)
-    return receipt("operational_renewal", "2026-11-10T00:00:00Z", "2026-11-10T00:15:00Z", cert)
 
 
 def _seed_world(tmp: Path, wheel: Path) -> dict[str, Any]:
     root = tmp / "store"
     store = FilesystemCellObjectStore(root)
-    signer = make_ed25519_signer(tmp / "keys", store)
+    signer = make_ed25519_signer(tmp / "keys", store, issued_at_utc="2026-09-01T00:00:00Z")
     other = make_ed25519_signer(tmp / "other_keys", FilesystemCellObjectStore(tmp / "other_store"), name="other")
     _, run = store_p1_env(store, signer, _RUN, {"$schema": _RUN, "run_id": "run:g3-001"}, signed=True)
     _, driver, _ = _store_driver_and_registry(store, signer, signed=True)
@@ -400,9 +365,9 @@ def _seed_world(tmp: Path, wheel: Path) -> dict[str, Any]:
         put_env=lambda sch, body: store_p1_env(store, signer, sch, {"$schema": sch, **body}, signed=True)[1],
         put_bytes=store.put_bytes,
     )
-    gate3 = _seed_gate3(store, signer, run, driver)
+    gate3 = pre["gate3"]
     ok_clock = store_model(store, signer, _clock(
-        "2026-11-10T00:05:00.000000Z", "2026-11-10T00:04:50Z", "2026-11-10T00:05:30Z"), signed=True)[0].to_dict()
+        "2026-11-10T00:06:00.000000Z", "2026-11-10T00:05:50Z", "2026-11-10T00:06:30Z"), signed=True)[0].to_dict()
     stale = store_model(store, signer, _clock(
         "2026-11-13T00:00:00.000000Z", "2026-11-12T23:59:50Z", "2026-11-13T00:00:30Z"), signed=True)[0].to_dict()
     rec, fork = _seed_reconciliation(store, signer, run), _seed_fork(store, signer)
@@ -455,6 +420,7 @@ def test_real_wheel_signed_store_pass_is_read_only(cmd: str, world: dict[str, An
     assert rc == 0
     data = loads_strict(out.read_text(encoding="utf-8"))
     assert data["status"] == "PASS" and data["verified"] == _VERIFIED[cmd]
+    assert data["require_signed"] is True and data["pubkey_pinned"] is True
     assert isinstance(data["result"], dict) and data["result"]
     assert _store_names(world["root"]) == before
 
@@ -471,13 +437,18 @@ def test_real_wheel_signed_store_rejects_bad_params(idx: int, world: dict[str, A
 
 
 @pytest.mark.parametrize("cmd", sorted(_VERIFIED))
-def test_real_wheel_rejects_wrong_pubkey(cmd: str, world: dict[str, Any], tmp_path: Path) -> None:
+def test_real_wheel_rejects_wrong_pubkey(
+    cmd: str, world: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     rc, out = _run(world, cmd, world["ok"][cmd], tmp_path, pub=world["other_pub"])
     assert rc == 1 and not out.exists()
+    assert "key_id mismatch against pubkey" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("cmd", sorted(_VERIFIED))
-def test_real_wheel_rejects_tampered_store_object(cmd: str, world: dict[str, Any], tmp_path: Path) -> None:
+def test_real_wheel_rejects_tampered_store_object(
+    cmd: str, world: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     copy_root = tmp_path / "store_copy"
     shutil.copytree(world["root"], copy_root)
     target = copy_root / "sha256" / world["targets"][cmd].content_digest.split(":", 1)[1]
@@ -487,3 +458,53 @@ def test_real_wheel_rejects_tampered_store_object(cmd: str, world: dict[str, Any
     target.write_bytes(bytes(raw))
     rc, out = _run(world, cmd, world["ok"][cmd], tmp_path, root=copy_root)
     assert rc == 1 and not out.exists()
+    assert "SHA-256 mismatch" in capsys.readouterr().err
+
+
+def _forged_clock(clock: dict[str, Any]) -> dict[str, Any]:
+    return {**clock, "now_utc": "2026-11-10T00:06:30.000000Z"}
+
+
+@pytest.mark.parametrize("cmd", ["verify-gate3-selection", "verify-live-read-activation"])
+@pytest.mark.parametrize(
+    "mutate,needle",
+    [
+        (lambda c: {k: v for k, v in c.items() if k != "integrity"}, "missing=['integrity']"),
+        (_forged_clock, "clock_attestation.integrity.content_digest"),
+    ],
+    ids=["unsigned", "forged"],
+)
+def test_real_wheel_rejects_unsigned_or_forged_clock(
+    cmd: str, mutate: Any, needle: str, world: dict[str, Any], tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    params = {**world["ok"][cmd], "clock": mutate(world["ok"][cmd]["clock"])}
+    rc, out = _run(world, cmd, params, tmp_path)
+    assert rc == 1 and not out.exists()
+    assert needle in capsys.readouterr().err
+
+
+def test_real_wheel_allow_unsigned_is_explicit_and_reported(world: dict[str, Any], tmp_path: Path) -> None:
+    cmd = "verify-fork-adjudication"
+    params = _write_json(tmp_path / "params.json", world["ok"][cmd])
+    out = tmp_path / "result.json"
+    argv = [cmd, "--wheel", str(world["wheel"]), "--store-root", str(world["root"]),
+            "--params", str(params), "--allow-unsigned", "--out", str(out)]
+    assert _invoke(argv) == 0
+    data = loads_strict(out.read_text(encoding="utf-8"))
+    assert data["require_signed"] is False and data["pubkey_pinned"] is False
+
+
+def test_symlinked_store_root_and_params_rejected(
+    world: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cmd = "verify-fork-adjudication"
+    params = _write_json(tmp_path / "params.json", world["ok"][cmd])
+    root_link, params_link = tmp_path / "root_link", tmp_path / "params_link.json"
+    root_link.symlink_to(world["root"], target_is_directory=True)
+    params_link.symlink_to(params)
+    rc, out = _run(world, cmd, world["ok"][cmd], tmp_path / "a", root=root_link)
+    assert rc == 1 and not out.exists() and "error:" in capsys.readouterr().err
+    argv = [cmd, "--wheel", str(world["wheel"]), "--store-root", str(world["root"]), "--params", str(params_link)]
+    assert _invoke(argv) == 1
+    assert "error:" in capsys.readouterr().err

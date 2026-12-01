@@ -16,12 +16,12 @@ from smart_ads.contracts.effects import AuthorizationReceipt
 from smart_ads.ports.cell_runtime import ClockAttestation
 
 _GATE3_INJECTED_NAMES = frozenset(
-    {"store", "signature_verifier", "step2_signature_verifier", "verifier", "require_signed"}
+    {"store", "signature_verifier", "step2_signature_verifier", "require_signed"}
 )
 _GATE3_LOCATOR_SCHEMA = ArtifactLocator.SCHEMA
 
 
-def _gate3_coerce_value(value: object, *, label: str, require_signed: bool) -> object:
+def _gate3_coerce_value(value: object, *, require_signed: bool) -> object:
     if isinstance(value, Mapping):
         schema_id = value.get("$schema")
         if schema_id == _GATE3_LOCATOR_SCHEMA:
@@ -30,15 +30,9 @@ def _gate3_coerce_value(value: object, *, label: str, require_signed: bool) -> o
             return ClockAttestation.from_dict(value, require_signed=require_signed)
         if schema_id == AuthorizationReceipt.SCHEMA:
             return AuthorizationReceipt.from_dict(value, require_signed=require_signed)
-        return {
-            k: _gate3_coerce_value(v, label=f"{label}.{k}", require_signed=require_signed)
-            for k, v in value.items()
-        }
+        return {k: _gate3_coerce_value(v, require_signed=require_signed) for k, v in value.items()}
     if isinstance(value, list):
-        return tuple(
-            _gate3_coerce_value(v, label=f"{label}[{i}]", require_signed=require_signed)
-            for i, v in enumerate(value)
-        )
+        return tuple(_gate3_coerce_value(v, require_signed=require_signed) for v in value)
     return value
 
 
@@ -48,36 +42,17 @@ def _gate3_reject_injected(params: Mapping[str, Any]) -> None:
         raise ClosedValidationError(f"params: worker-injected names forbidden: {clash}")
 
 
-def _gate3_bytes_param(params: Mapping[str, Any], name: str) -> bytes | None:
-    b64_val = params.get(f"{name}_b64")
-    utf8_val = params.get(f"{name}_utf8")
-    if b64_val is not None and utf8_val is not None:
-        raise ClosedValidationError(f"params: provide only one of {name}_b64 or {name}_utf8")
-    if b64_val is not None:
-        return _decode_b64_bytes(b64_val, label=f"params.{name}_b64")
-    if utf8_val is not None:
-        if type(utf8_val) is not str:
-            raise ClosedValidationError(f"params.{name}_utf8: expected str")
-        return utf8_val.encode("utf-8")
-    return None
-
-
 def _gate3_bind_parameter(
     name: str, param: inspect.Parameter, params: Mapping[str, Any], ctx: Mapping[str, Any]
 ) -> tuple[bool, object]:
     if name == "store":
         return True, ctx["ro_store"]
-    if name in ("signature_verifier", "step2_signature_verifier", "verifier"):
+    if name in ("signature_verifier", "step2_signature_verifier"):
         return True, ctx["verifier"]
     if name == "require_signed":
         return True, ctx["require_signed"]
-    raw_bytes = _gate3_bytes_param(params, name)
-    if raw_bytes is not None:
-        return True, raw_bytes
     if name in params:
-        return True, _gate3_coerce_value(
-            params[name], label=f"params.{name}", require_signed=ctx["require_signed"]
-        )
+        return True, _gate3_coerce_value(params[name], require_signed=ctx["require_signed"])
     if param.default is inspect.Parameter.empty:
         raise ClosedValidationError(f"params: missing required argument {name!r}")
     return False, None
@@ -92,12 +67,7 @@ def _gate3_bind_kwargs(
         for name, param in sig.parameters.items()
         if param.kind not in (param.VAR_POSITIONAL, param.VAR_KEYWORD)
     ]
-    known = {
-        key
-        for name, _ in bindable
-        if name not in _GATE3_INJECTED_NAMES
-        for key in (name, f"{name}_b64", f"{name}_utf8")
-    }
+    known = {name for name, _ in bindable if name not in _GATE3_INJECTED_NAMES}
     unknown = sorted(k for k in params if k not in known)
     if unknown:
         raise ClosedValidationError(f"params: unknown arguments for {fn.__name__}: {unknown}")
@@ -139,6 +109,8 @@ def _gate3_run_verifier(
     return {
         "status": "PASS",
         "verified": name,
+        "require_signed": ctx["require_signed"],
+        "pubkey_pinned": ctx["req"].get("pubkey_raw_base64") is not None,
         "result": _gate3_jsonable(result),
         "smart_ads_file": str(Path(smart_ads.__file__).resolve()),
     }

@@ -1,6 +1,7 @@
 """Closed Gate-3 freshness profile, evidence packet and selection receipt contracts (ADR-0001 §5.3).
 
-Pure contract layer: imports only stdlib and ``smart_ads.contracts.{effects,git_provenance,jcs,scalars}``.
+Pure contract layer: imports only stdlib and
+``smart_ads.contracts.{activation_reconciliation,effects,git_provenance,jcs,scalars}``.
 The certification fingerprint mirrors the wire shape of
 ``reconciliation/bundle_executions.py:Gate3CertificationFingerprint`` without importing it.
 """
@@ -10,6 +11,12 @@ from dataclasses import dataclass
 import re
 from typing import Any, ClassVar, Final
 
+from smart_ads.contracts.activation_reconciliation import (
+    RUN_CONTEXT_SCHEMA as _RUN_CONTEXT_SCHEMA,
+    require_prefixed_ref as _prefixed_ref,
+    require_sha256 as _sha256,
+    require_utc_micros,
+)
 from smart_ads.contracts.effects import (
     _P1EnvelopeBase,
     _loc_from,
@@ -24,20 +31,11 @@ from smart_ads.contracts.effects import (
 )
 from smart_ads.contracts.git_provenance import GitArtifactProvenance
 from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity, jcs_sha256
-from smart_ads.contracts.scalars import (
-    ClosedValidationError,
-    parse_timestamp_utc_micros,
-    require_exact_keys,
-    validate_envelope_timestamp_utc,
-    validate_opaque_ref,
-    validate_sha256_prefixed,
-    validate_timestamp_utc_seconds,
-)
+from smart_ads.contracts.scalars import ClosedValidationError, require_exact_keys
 
 FRESHNESS_PROFILE_SCHEMA: Final[str] = "smart_ads/gate3_freshness_profile/v1"
 EVIDENCE_PACKET_SCHEMA: Final[str] = "smart_ads/gate3_evidence_packet/v1"
 SELECTION_RECEIPT_SCHEMA: Final[str] = "smart_ads/gate3_selection_receipt/v1"
-_RUN_CONTEXT_SCHEMA: Final[str] = "smart_ads/migration_run_context/v1"
 _DRIVER_CONTRACT_SCHEMA: Final[str] = "smart_ads/pipeboard_phase1_contract/v1"
 _GIT_PROVENANCE_SCHEMA: Final[str] = GitArtifactProvenance.SCHEMA
 
@@ -67,16 +65,6 @@ _FINGERPRINT_DIGEST_MEMBERS: Final[tuple[str, ...]] = (
 # ---------------------------------------------------------------------------
 
 
-def _sha256(value: object, *, field_name: str) -> str:
-    return validate_sha256_prefixed(_strict_str(value, field_name=field_name), field_name=field_name)
-
-
-def _prefixed_ref(value: object, *, field_name: str, prefix: str) -> str:
-    return validate_opaque_ref(
-        _strict_str(value, field_name=field_name), field_name=field_name, expected_prefix=prefix
-    )
-
-
 def _api_version(value: object, *, field_name: str) -> str:
     checked = _strict_str(value, field_name=field_name)
     if _API_VERSION_RE.fullmatch(checked) is None:
@@ -90,14 +78,9 @@ def _exact_int(value: object, *, field_name: str, expected: int) -> int:
     return value
 
 
-def _whole_second_utc(value: object, *, field_name: str) -> int:
-    validate_timestamp_utc_seconds(_strict_str(value, field_name=field_name), field_name=field_name)
-    return parse_timestamp_utc_micros(value, field_name=field_name, allow_whole_seconds=True)
-
-
 def _require_validity_window(revalidated: object, valid_until: object, *, label: str) -> None:
-    start = _whole_second_utc(revalidated, field_name=f"{label}.revalidated_at_utc")
-    end = _whole_second_utc(valid_until, field_name=f"{label}.valid_until_utc")
+    start = require_utc_micros(revalidated, field_name=f"{label}.revalidated_at_utc", whole_seconds_only=True)
+    end = require_utc_micros(valid_until, field_name=f"{label}.valid_until_utc", whole_seconds_only=True)
     if end - start != _MAX_AGE_MICROS:
         raise ClosedValidationError(
             f"{label}.valid_until_utc: must equal revalidated_at_utc + {MAXIMUM_AGE_SECONDS}s"
@@ -256,11 +239,9 @@ class Gate3FreshnessProfile(_P1EnvelopeBase):
             field_name=f"{label}.maximum_provider_dispatch_deadline_seconds",
             expected=MAXIMUM_PROVIDER_DISPATCH_DEADLINE_SECONDS,
         )
-        issued = validate_envelope_timestamp_utc(self.issued_at_utc, field_name=f"{label}.issued_at_utc")
-        until = validate_envelope_timestamp_utc(self.valid_until_utc, field_name=f"{label}.valid_until_utc")
-        if parse_timestamp_utc_micros(issued, allow_whole_seconds=True) >= parse_timestamp_utc_micros(
-            until, allow_whole_seconds=True
-        ):
+        issued = require_utc_micros(self.issued_at_utc, field_name=f"{label}.issued_at_utc", whole_seconds_only=True)
+        until = require_utc_micros(self.valid_until_utc, field_name=f"{label}.valid_until_utc", whole_seconds_only=True)
+        if issued >= until:
             raise ClosedValidationError(f"{label}: issued_at_utc must precede valid_until_utc")
         _verify_p1_integrity(self.integrity, self.to_dict, label=label)
 

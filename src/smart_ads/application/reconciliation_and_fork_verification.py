@@ -6,22 +6,27 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final
 
+from smart_ads.application.gate3_verification import authenticate_clock_attestation
 from smart_ads.application.predecessor_validators import (
-    _DECOMP_HEAD_CORE_KEYS, _DECOMP_MANIFEST_CORE_KEYS, _load_verified_p1_dict, _load_verified_p1_model, _validate_decomposition_head_fields,
-    _validate_decomposition_manifest_fields,
+    _DECOMP_HEAD_CORE_KEYS, _DECOMP_MANIFEST_CORE_KEYS, _load_verified_p1_dict,
+    _load_verified_p1_model, _ts_us, _validate_decomposition_head_fields, _validate_decomposition_manifest_fields,
+    _verify_stored_wheel_build_provenance,
 )
 from smart_ads.contracts.activation_reconciliation import (
     QUARANTINED_STATUS, ReservationReconciliationRecord, SmartAdsLiveReadActivationReceipt,
 )
+from smart_ads.contracts.consumer import ConsumerFeatureFlagContract, IbviAdsDelegationContract
 from smart_ads.contracts.effects import (
-    AuthorizationReceipt, AuthorizationReservationRecord, _safe_int, _strict_id, _strict_str, _typed_locator,
+    AuthorizationReceipt, AuthorizationReservationRecord, _safe_int, _strict_str, _typed_locator,
 )
 from smart_ads.contracts.fork_adjudication import DecompositionForkAdjudication
+from smart_ads.contracts.gate3 import MAXIMUM_CLOCK_UNCERTAINTY_MS
 from smart_ads.contracts.jcs import ArtifactLocator, canonicalize_jcs, jcs_sha256
 from smart_ads.contracts.scalars import (
-    ClosedValidationError, parse_timestamp_utc_micros, require_exact_keys, require_mapping, validate_hex40,
+    ClosedValidationError, require_exact_keys, require_mapping, validate_envelope_timestamp_utc, validate_hex40,
     validate_sha256_prefixed,
 )
+from smart_ads.contracts.seam import LegacySeamRelease
 from smart_ads.ports.cell_runtime import ClockAttestation
 from smart_ads.ports.consumer import P1SignatureVerifierPort
 from smart_ads.ports.storage import CellObjectStorePort
@@ -60,7 +65,8 @@ _PATH_EVIDENCE_BASE_KEYS: Final[frozenset[str]] = frozenset(
 )
 _FORBIDDEN_RUN_KEYS: Final[frozenset[str]] = frozenset({"run", "run_context", "run_id"})
 _ALLOWED_RUN_KEYS: Final[frozenset[str]] = frozenset({"same_run"})
-_MAX_CLOCK_UNCERTAINTY_MS: Final[int] = 1000
+_ACTIVATION_LABEL: Final[str] = "smart_ads_live_read_activation_receipt"
+_FORK_LABEL: Final[str] = "decomposition_fork_adjudication"
 _HEAD_SHARED_FIELDS: Final[tuple[str, ...]] = (
     "repository", "commit_sha", "source_tree_oid", "scope_digest", "previous_head_locator", "head_epoch",
 )
@@ -97,10 +103,6 @@ class VerifiedForkAdjudication:
     observed_head: Mapping[str, Any]
     competing_tip_heads: tuple[Mapping[str, Any], ...]
     proposed_rebase_manifest_locator: ArtifactLocator | None
-
-
-def _utc_us(value: object, *, field_name: str) -> int:
-    return parse_timestamp_utc_micros(_strict_str(value, field_name=field_name), field_name=field_name, allow_whole_seconds=True)
 
 
 def _jcs_equal(left: object, right: object) -> bool:
@@ -173,32 +175,97 @@ def _validate_step2_fields(raw: Mapping[str, Any]) -> None:
     for field in _STEP2_PATH_EVIDENCE:
         _validate_step2_path_evidence(raw[field], field=field)
     _validate_step2_wave1(raw["wave1_protected_merges"])
-    _strict_id(raw["resolved_at_utc"], field_name=f"{label}.resolved_at_utc")
+    validate_envelope_timestamp_utc(raw["resolved_at_utc"], field_name=f"{label}.resolved_at_utc")
 
 
 def _verify_legacy_step2(
     store: CellObjectStorePort, activation: SmartAdsLiveReadActivationReceipt,
-    step2_signature_verifier: P1SignatureVerifierPort | None,
+    step2_verifier: P1SignatureVerifierPort | None, require_signed: bool,
 ) -> tuple[ArtifactLocator, dict[str, Any]]:
+    """Resolve Step-2 evidence; with ``require_signed`` it must carry a signature the effective verifier accepts."""
     loc = _typed_locator(activation.legacy_step2_evidence_locator, field_name=f"{_STEP2_LABEL}_locator", expected_type=_STEP2_SCHEMA)
     raw = _load_verified_p1_dict(
         store, loc, expected_schema=_STEP2_SCHEMA, core_keys=_STEP2_CORE_KEYS,
-        signature_verifier=step2_signature_verifier, require_signed=step2_signature_verifier is not None,
-        label=_STEP2_LABEL,
+        signature_verifier=step2_verifier, require_signed=require_signed, label=_STEP2_LABEL,
     )
     recomputed = ArtifactLocator.for_canonical_bytes(_STEP2_SCHEMA, canonicalize_jcs(raw)).content_digest
     if activation.legacy_step2_evidence_digest != recomputed or loc.content_digest != recomputed:
-        raise ClosedValidationError("smart_ads_live_read_activation_receipt.legacy_step2_evidence_digest: mismatch against resolved Step-2 bytes")
+        raise ClosedValidationError(f"{_ACTIVATION_LABEL}.legacy_step2_evidence_digest: mismatch against resolved Step-2 bytes")
     _validate_step2_fields(raw)
+    resolved_us = _ts_us(raw["resolved_at_utc"], field_name=f"{_STEP2_LABEL}.resolved_at_utc")
+    if resolved_us > _ts_us(activation.issued_at_utc, field_name="activation.issued_at_utc"):
+        raise ClosedValidationError(f"{_STEP2_LABEL}.resolved_at_utc: must not be later than activation issued_at_utc")
     return loc, raw
 
 
-def _verify_activation_clock(clock: object, activation: SmartAdsLiveReadActivationReceipt) -> tuple[int, int]:
-    if type(clock) is not ClockAttestation:
-        raise ClosedValidationError(f"clock: expected ClockAttestation, got {type(clock).__name__}")
-    lower_us, upper_us = clock.verify_freshness(configured_max_uncertainty_ms=_MAX_CLOCK_UNCERTAINTY_MS)
-    issued_us = _utc_us(activation.issued_at_utc, field_name="activation.issued_at_utc")
-    valid_until_us = _utc_us(activation.valid_until_utc, field_name="activation.valid_until_utc")
+def _require_same(label: str, pairs: tuple[tuple[str, object, object], ...]) -> None:
+    for name, actual, expected in pairs:
+        if actual != expected:
+            raise ClosedValidationError(f"{label}.{name}: mismatch against {_ACTIVATION_LABEL}")
+
+
+def _load_bound_model(
+    store: CellObjectStorePort, locator: ArtifactLocator, digest: str, cls: type, *, label: str, sig: Mapping[str, Any],
+) -> Any:
+    obj = _load_verified_p1_model(store, locator, cls, label=label, **sig)
+    if obj.locator() != locator or obj.locator().content_digest != digest:
+        raise ClosedValidationError(f"{label}: resolved digest mismatch against {_ACTIVATION_LABEL}")
+    return obj
+
+
+def _verify_consumer_contracts(
+    store: CellObjectStorePort, act: SmartAdsLiveReadActivationReceipt, sig: Mapping[str, Any]
+) -> None:
+    deleg = _load_bound_model(
+        store, act.ibvi_ads_delegation_contract_locator, act.ibvi_ads_delegation_contract_digest,
+        IbviAdsDelegationContract, label="ibvi_ads_delegation_contract", sig=sig,
+    )
+    flag = _load_bound_model(
+        store, act.consumer_feature_flag_contract_locator, act.consumer_feature_flag_contract_digest,
+        ConsumerFeatureFlagContract, label="consumer_feature_flag_contract", sig=sig,
+    )
+    for label, obj in (("ibvi_ads_delegation_contract", deleg), ("consumer_feature_flag_contract", flag)):
+        _require_same(label, (
+            ("migration_run_context_locator", obj.migration_run_context_locator, act.migration_run_context_locator),
+            ("consumer_repository", obj.consumer_repository, act.consumer_repository),
+            ("consumer_commit_sha", obj.consumer_commit_sha, act.consumer_commit_sha),
+        ))
+    _require_same("consumer_feature_flag_contract", (
+        ("ibvi_ads_delegation_contract_locator", flag.ibvi_ads_delegation_contract_locator, act.ibvi_ads_delegation_contract_locator),
+    ))
+    # The read plane is entered only through the flag's entrypoints, which must stay inside the delegated MCP allowlist.
+    if any(ep.mcp_method not in deleg.allowed_mcp_methods for ep in flag.read_entrypoints):
+        raise ClosedValidationError("consumer_feature_flag_contract.read_entrypoints: method outside delegated allowlist")
+
+
+def _verify_activation_bindings(
+    store: CellObjectStorePort, act: SmartAdsLiveReadActivationReceipt, sig: Mapping[str, Any]
+) -> None:
+    """Resolve and cross-check the run, build, seam, delegation and default-off feature-flag bindings."""
+    _verify_stored_wheel_build_provenance(
+        store, act.wheel_build_provenance_locator, expected_run_locator=act.migration_run_context_locator,
+        expected_wheel_digest=act.wheel_digest, **sig,
+    )
+    seam = _load_bound_model(
+        store, act.legacy_seam_release_locator, act.legacy_seam_release_digest, LegacySeamRelease,
+        label="legacy_seam_release", sig=sig,
+    )
+    _require_same("legacy_seam_release", (
+        ("migration_run_context_locator", seam.migration_run_context_locator, act.migration_run_context_locator),
+    ))
+    _verify_consumer_contracts(store, act, sig)
+
+
+def _verify_activation_clock(
+    clock: object, activation: SmartAdsLiveReadActivationReceipt, *, store: CellObjectStorePort,
+    signature_verifier: P1SignatureVerifierPort | None, require_signed: bool,
+) -> tuple[int, int]:
+    fresh = authenticate_clock_attestation(
+        clock, field_name="clock", store=store, signature_verifier=signature_verifier, require_signed=require_signed,
+    )
+    lower_us, upper_us = fresh.verify_freshness(configured_max_uncertainty_ms=MAXIMUM_CLOCK_UNCERTAINTY_MS)
+    issued_us = _ts_us(activation.issued_at_utc, field_name="activation.issued_at_utc")
+    valid_until_us = _ts_us(activation.valid_until_utc, field_name="activation.valid_until_utc")
     if lower_us < issued_us:
         raise ClosedValidationError("smart_ads_live_read_activation_receipt: clock lower bound precedes issued_at_utc")
     if upper_us > valid_until_us:
@@ -212,18 +279,24 @@ def verify_live_read_activation_receipt(
     signature_verifier: P1SignatureVerifierPort | None = None,
     step2_signature_verifier: P1SignatureVerifierPort | None = None, require_signed: bool = True,
 ) -> VerifiedLiveReadActivation:
-    """Verify a stored activation receipt and transitively its historical non-authorizing Step-2 evidence."""
+    """Verify a stored activation receipt, its run/build/seam/consumer bindings and its Step-2 evidence.
+
+    Step-2 evidence is authenticated with ``step2_signature_verifier`` (falling back to
+    ``signature_verifier``) and must be signed whenever ``require_signed`` is true.
+    """
     checked_loc = _typed_locator(activation_locator, field_name="activation_locator", expected_type=SmartAdsLiveReadActivationReceipt.SCHEMA)
+    sig: dict[str, Any] = {"signature_verifier": signature_verifier, "require_signed": require_signed}
     activation = _load_verified_p1_model(
-        store, checked_loc, SmartAdsLiveReadActivationReceipt,
-        signature_verifier=signature_verifier, require_signed=require_signed, label="smart_ads_live_read_activation_receipt",
+        store, checked_loc, SmartAdsLiveReadActivationReceipt, label=_ACTIVATION_LABEL, **sig,
     )
     if expected_run_context_locator is not None:
         expected_run = _typed_locator(expected_run_context_locator, field_name="expected_run_context_locator", expected_type=_RUN_CONTEXT_SCHEMA)
         if activation.migration_run_context_locator != expected_run:
-            raise ClosedValidationError("smart_ads_live_read_activation_receipt.migration_run_context_locator: run mismatch")
-    step2_loc, step2_raw = _verify_legacy_step2(store, activation, step2_signature_verifier)
-    lower_us, upper_us = (None, None) if clock is None else _verify_activation_clock(clock, activation)
+            raise ClosedValidationError(f"{_ACTIVATION_LABEL}.migration_run_context_locator: run mismatch")
+    step2_verifier = step2_signature_verifier if step2_signature_verifier is not None else signature_verifier
+    step2_loc, step2_raw = _verify_legacy_step2(store, activation, step2_verifier, require_signed)
+    _verify_activation_bindings(store, activation, sig)
+    lower_us, upper_us = (None, None) if clock is None else _verify_activation_clock(clock, activation, store=store, **sig)
     return VerifiedLiveReadActivation(
         activation=activation, activation_locator=checked_loc, legacy_step2_evidence_locator=step2_loc,
         legacy_step2_evidence=MappingProxyType(step2_raw), clock_lower_us=lower_us, clock_upper_us=upper_us,
@@ -247,7 +320,7 @@ def _check_reservation_binding(record: ReservationReconciliationRecord, reservat
         raise ClosedValidationError(f"{label}.migration_run_context_locator: mismatch against quarantined reservation")
     if reservation.locator() != record.quarantined_reservation_locator or record.quarantined_reservation_digest != reservation.locator().content_digest:
         raise ClosedValidationError(f"{label}.quarantined_reservation_digest: digest parity mismatch")
-    if _utc_us(record.reconciled_at_utc, field_name=f"{label}.reconciled_at_utc") < _utc_us(reservation.reserved_at_utc, field_name="reservation.reserved_at_utc"):
+    if _ts_us(record.reconciled_at_utc, field_name=f"{label}.reconciled_at_utc") < _ts_us(reservation.reserved_at_utc, field_name="reservation.reserved_at_utc"):
         raise ClosedValidationError(f"{label}.reconciled_at_utc: precedes quarantined reserved_at_utc")
 
 
@@ -256,8 +329,8 @@ def _check_replacement(
     reservation: AuthorizationReservationRecord, reconciliation_locator: ArtifactLocator,
 ) -> None:
     label = "replacement_authorization"
-    if _utc_us(replacement.issued_at_utc, field_name=f"{label}.issued_at_utc") < _utc_us(record.reconciled_at_utc, field_name="record.reconciled_at_utc"):
-        raise ClosedValidationError(f"{label}.issued_at_utc: must not precede reconciled_at_utc")
+    if _ts_us(replacement.issued_at_utc, field_name=f"{label}.issued_at_utc") <= _ts_us(record.reconciled_at_utc, field_name="record.reconciled_at_utc"):
+        raise ClosedValidationError(f"{label}.issued_at_utc: must be strictly after reconciled_at_utc")
     if replacement.locator().content_digest == reservation.authorization_receipt_digest:
         raise ClosedValidationError(f"{label}: must be distinct from the quarantined authorization receipt")
     if replacement.single_use_nonce == reservation.single_use_nonce:
@@ -310,14 +383,23 @@ def _load_head(
     store: CellObjectStorePort, locator: ArtifactLocator, *, label: str,
     signature_verifier: P1SignatureVerifierPort | None, require_signed: bool,
 ) -> dict[str, Any]:
+    """Load a head and its active `decomposition_manifest/v1`; the manifest digest comes from the resolved bytes."""
+    sig: dict[str, Any] = {"signature_verifier": signature_verifier, "require_signed": require_signed}
     head = _load_verified_p1_dict(
-        store, locator, expected_schema=_DECOMP_HEAD_SCHEMA, core_keys=_DECOMP_HEAD_CORE_KEYS,
-        signature_verifier=signature_verifier, require_signed=require_signed, label=label,
+        store, locator, expected_schema=_DECOMP_HEAD_SCHEMA, core_keys=_DECOMP_HEAD_CORE_KEYS, label=label, **sig,
     )
-    man_loc = ArtifactLocator.from_dict(head["active_manifest_locator"], expected_type=_DECOMP_MANIFEST_SCHEMA)
+    declared = ArtifactLocator.from_dict(head["active_manifest_locator"], expected_type=_DECOMP_MANIFEST_SCHEMA)
+    manifest = _load_verified_p1_dict(
+        store, declared, expected_schema=_DECOMP_MANIFEST_SCHEMA, core_keys=_DECOMP_MANIFEST_CORE_KEYS,
+        label=f"{label}.active_manifest", **sig,
+    )
+    resolved = ArtifactLocator.for_canonical_bytes(_DECOMP_MANIFEST_SCHEMA, canonicalize_jcs(manifest))
     _validate_decomposition_head_fields(
-        head, head_locator=locator, manifest_locator=man_loc, expected_manifest_digest=man_loc.content_digest,
+        head, head_locator=locator, manifest_locator=resolved, expected_manifest_digest=resolved.content_digest,
     )
+    _validate_decomposition_manifest_fields(manifest, manifest_locator=resolved, update_kind=head["update_kind"])
+    if head["scope_digest"] != jcs_sha256(manifest["source_inventory"]["inventory_scope"]):
+        raise ClosedValidationError(f"{label}.scope_digest: mismatch against active manifest inventory_scope")
     return head
 
 
@@ -326,7 +408,7 @@ def _head_identity(head: Mapping[str, Any]) -> bytes:
 
 
 def _check_tip_consistency(adjudication: DecompositionForkAdjudication, tips: tuple[dict[str, Any], ...], observed: Mapping[str, Any]) -> None:
-    label = "decomposition_fork_adjudication"
+    label = _FORK_LABEL
     if len({_head_identity(tip) for tip in tips}) != 1:
         raise ClosedValidationError(f"{label}.competing_tip_locators: tips must share repository/commit/tree/scope/previous head/epoch")
     expected = (adjudication.repository, adjudication.commit_sha, adjudication.source_tree_oid, adjudication.scope_digest)
@@ -335,8 +417,28 @@ def _check_tip_consistency(adjudication: DecompositionForkAdjudication, tips: tu
             raise ClosedValidationError(f"{label}: head source/scope identity mismatch against adjudication")
 
 
+def _check_observed_head_binding(
+    adjudication: DecompositionForkAdjudication, tips: tuple[dict[str, Any], ...], observed: Mapping[str, Any],
+) -> None:
+    """Bind the observed head to the fork: it is a competing tip or the tips' shared immediate predecessor."""
+    obs = adjudication.observed_head_locator
+    if obs in adjudication.competing_tip_locators:
+        # Same-epoch divergence: every tip shares head_epoch and previous_head_locator.
+        first = (tips[0]["head_epoch"], canonicalize_jcs(tips[0]["previous_head_locator"]))
+        if any((t["head_epoch"], canonicalize_jcs(t["previous_head_locator"])) != first for t in tips):
+            raise ClosedValidationError(f"{_FORK_LABEL}.competing_tip_locators: same-epoch divergence required")
+        return
+    if not _jcs_equal(obs.to_dict(), tips[0]["previous_head_locator"]):
+        raise ClosedValidationError(
+            f"{_FORK_LABEL}.observed_head_locator: must be a competing tip or the tips' shared previous head"
+        )
+    for tip in tips:
+        if not _jcs_equal(tip["previous_head_locator"], obs.to_dict()) or tip["head_epoch"] != observed["head_epoch"] + 1:
+            raise ClosedValidationError(f"{_FORK_LABEL}.competing_tip_locators: skipped tip or epoch gap from observed head")
+
+
 def _check_active_head(adjudication: DecompositionForkAdjudication, active_head_locator: ArtifactLocator) -> None:
-    label = "decomposition_fork_adjudication"
+    label = _FORK_LABEL
     if adjudication.observed_head_locator != active_head_locator:
         raise ClosedValidationError(f"{label}.observed_head_locator: must equal active_head_locator")
     if active_head_locator in adjudication.rejected_tip_locators:
@@ -362,7 +464,7 @@ def _verify_rebase_manifest(
         raise ClosedValidationError(f"{label}.source_inventory: must preserve the active manifest source inventory")
     if jcs_sha256(proposed["source_inventory"]["inventory_scope"]) != adjudication.scope_digest:
         raise ClosedValidationError(f"{label}.source_inventory.inventory_scope: scope digest mismatch against adjudication")
-    if _utc_us(proposed["generated_at"], field_name=f"{label}.generated_at") <= _utc_us(active_manifest["generated_at"], field_name="active_manifest.generated_at"):
+    if _ts_us(proposed["generated_at"], field_name=f"{label}.generated_at") <= _ts_us(active_manifest["generated_at"], field_name="active_manifest.generated_at"):
         raise ClosedValidationError(f"{label}.generated_at: must be strictly after the active manifest")
 
 
@@ -375,7 +477,7 @@ def verify_decomposition_fork_adjudication(
     checked_loc = _typed_locator(adjudication_locator, field_name="adjudication_locator", expected_type=DecompositionForkAdjudication.SCHEMA)
     adjudication = _load_verified_p1_model(
         store, checked_loc, DecompositionForkAdjudication,
-        signature_verifier=signature_verifier, require_signed=require_signed, label="decomposition_fork_adjudication",
+        signature_verifier=signature_verifier, require_signed=require_signed, label=_FORK_LABEL,
     )
     sig = {"signature_verifier": signature_verifier, "require_signed": require_signed}
     tips = tuple(
@@ -384,6 +486,7 @@ def verify_decomposition_fork_adjudication(
     )
     observed = _load_head(store, adjudication.observed_head_locator, label="observed_head", **sig)
     _check_tip_consistency(adjudication, tips, observed)
+    _check_observed_head_binding(adjudication, tips, observed)
     checked_active: ArtifactLocator | None = None
     if active_head_locator is not None:
         checked_active = _typed_locator(active_head_locator, field_name="active_head_locator", expected_type=_DECOMP_HEAD_SCHEMA)

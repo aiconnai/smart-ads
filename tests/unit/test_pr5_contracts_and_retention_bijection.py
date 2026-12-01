@@ -40,7 +40,12 @@ from smart_ads.transports.mcp import (
     handle_mcp_request_bytes, project_delegation_envelope_to_mcp_context, verify_mcp_delegation_context,
 )
 from tests.contract._s12_instances import S12_P1_TYPES
+from smart_ads.contracts.activation_reconciliation import ReservationReconciliationRecord
+from smart_ads.contracts.effects import AuthorizationReceipt, AuthorizationReservationRecord, ProviderCallTarget
+from smart_ads.contracts.fork_adjudication import DecompositionForkAdjudication
+from smart_ads.contracts.gate3 import Gate3SelectionReceipt
 from tests.contract.test_packaging_boundary import PURE_LAYER_ALLOWED_TOP_IMPORTS, scan_pure_layer_ast_violations
+from tests.unit.test_retention_graph_and_cas import RetentionWorld, _put_signed_model
 
 _KEY_ID = "key:ed25519:" + ("a" * 64)
 _SIG_B64 = base64.b64encode(b"\x33" * 64).decode("ascii")
@@ -449,3 +454,44 @@ def test_retention_schema_bijection_and_pr5_reachability_closure() -> None:
     store._blobs[info["c_loc"].object_ref] = canonicalize_jcs({**info["s_con"].to_dict(), "extra_field": 1})
     with pytest.raises(ClosedValidationError):
         compute_retention_reachability_graph((info["p_loc"],), store=store)
+
+
+def _put_recon_chain(rw: RetentionWorld, adm: ArtifactLocator) -> ArtifactLocator:
+    """Store authorization -> in-doubt reservation -> reconciliation record on top of the retention world."""
+    subj = ProviderCallTarget(rw.run_loc, adm, "operational", "provider-target:pipeboard", "sha256:" + ("6" * 64), rw.reg_loc, "tenant:ibvi", "binding:meta-primary", "account:ibvi-01", "scope:campaigns-active", rw.prereqs.delegation_context_locator)
+    action, slot, reason = "provider_operational_read", "operational_provider_read_effect_proof", "pre_dispatch_freshness_failure"
+    _, a_loc = _put_signed_model(rw.store, AuthorizationReceipt("auth:s12", rw.run_loc, action, slot, subj, "sha256:" + ("7" * 64), (adm,), "principal:op-01", "2026-11-11T03:00:00Z", "2026-11-11T04:00:00Z", "nonce-s12"), rw.key_reg_loc)
+    _, r_loc = _put_signed_model(rw.store, AuthorizationReservationRecord("res:s12", rw.run_loc, a_loc, a_loc.content_digest, "nonce-s12", action, slot, subj, "in_doubt", reason, "2026-11-11T03:01:00Z"), rw.key_reg_loc)
+    return _put_signed_model(rw.store, ReservationReconciliationRecord("recon:s12", rw.run_loc, r_loc, r_loc.content_digest, "res:s12", "nonce-s12", "in_doubt", reason, True, True, "principal:recon-01", "2026-11-11T04:00:00Z"), rw.key_reg_loc)[1]
+
+
+def _put_fork_adjudication(rw: RetentionWorld) -> ArtifactLocator:
+    dmh = "smart_ads/decomposition_manifest_head/v1"
+    genesis, tip1, tip2 = (rw.store.put_json_artifact(dmh, {"$schema": dmh, "v": n}) for n in (1, 2, 3))
+    competing = tuple(sorted((tip1, tip2), key=lambda loc: canonicalize_jcs(loc.to_dict())))
+    adj = DecompositionForkAdjudication("fork:s12", "mbras-tech/mbras-campaigns", "d26c73d8508c7c3d43161fe36a80c44a46bf0f2d", "68ff6d6dbd6d7ecaafa3bca7d5de85a54d705798", "sha256:" + ("4" * 64), genesis, genesis.content_digest, competing, tip1, tuple(t for t in competing if t != tip1), "principal:adjudicator-01", "concurrent-successors", True, "2026-11-12T00:00:00Z")
+    return _put_signed_model(rw.store, adj, rw.key_reg_loc)[1]
+
+
+def test_retention_walk_reaches_all_six_s12_schemas() -> None:
+    """A walk over the S12 targets reaches the locator ``object_ref`` of each of the 6 S12 schemas."""
+    rw = RetentionWorld()
+    base = compute_retention_reachability_graph((rw.rep2_loc,), store=rw.store, parquet_codec=rw.codec)
+    adm = next(loc for loc in base.reachable_artifact_locators if loc.artifact_type == "smart_ads/admitted_collection/v1")
+    gate3_loc = rw.prereqs.gate3_operational_renewal_locator
+    receipt = Gate3SelectionReceipt.from_dict(rw.store.get_json_artifact(gate3_loc))
+    by_schema = {
+        Gate3SelectionReceipt.SCHEMA: gate3_loc,
+        S12_P1_TYPES[0].SCHEMA: receipt.freshness_profile_locator,
+        S12_P1_TYPES[1].SCHEMA: receipt.evidence_packet_locator,
+        S12_P1_TYPES[3].SCHEMA: rw.prereqs.live_read_activation_receipt_locator,
+        S12_P1_TYPES[4].SCHEMA: _put_recon_chain(rw, adm),
+        S12_P1_TYPES[5].SCHEMA: _put_fork_adjudication(rw),
+    }
+    assert set(by_schema) == {t.SCHEMA for t in S12_P1_TYPES}
+    roots = tuple(by_schema[t.SCHEMA] for t in (S12_P1_TYPES[2], S12_P1_TYPES[3], S12_P1_TYPES[4], S12_P1_TYPES[5]))
+    closure = compute_retention_reachability_graph(roots, store=rw.store, parquet_codec=rw.codec)  # profile + packet only transitively
+    refs = set(closure.reachable_object_refs)
+    reached_types = {loc.artifact_type for loc in closure.reachable_artifact_locators}
+    for schema, loc in by_schema.items():
+        assert loc.artifact_type == schema and loc.object_ref in refs and schema in reached_types, schema

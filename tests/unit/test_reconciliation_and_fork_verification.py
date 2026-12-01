@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import ast
 import copy
+from dataclasses import replace
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -16,12 +17,14 @@ from smart_ads.application.reconciliation_and_fork_verification import (
     verify_decomposition_fork_adjudication, verify_live_read_activation_receipt, verify_reservation_reconciliation,
 )
 from smart_ads.contracts.activation_reconciliation import ReservationReconciliationRecord, SmartAdsLiveReadActivationReceipt
+from smart_ads.contracts.consumer import ConsumerFeatureFlagContract
 from smart_ads.contracts.effects import AuthorizationReceipt, AuthorizationReservationRecord, ProviderCallTarget
 from smart_ads.contracts.fork_adjudication import DecompositionForkAdjudication
 from smart_ads.contracts.jcs import ArtifactLocator, canonicalize_jcs
 from smart_ads.contracts.scalars import ClosedValidationError
 from smart_ads.ports.cell_runtime import ClockAttestation
-from tests.contract._s12_prereqs import build_step2_envelope
+from smart_ads.ports.storage import CellObjectStorePort
+from tests.contract._s12_prereqs import _consumer_contracts, _prov, _seam_release, build_activation, build_step2_envelope
 from tests.unit.test_seam_and_tripartite_verification import (
     _KEY_ID, FullDomainP1Verifier, _build_real_decomposition_artifacts, _put_signed_dict, _put_signed_model,
 )
@@ -56,20 +59,40 @@ class _World:
     def put_model(self, obj: Any) -> tuple[Any, ArtifactLocator]:
         return _put_signed_model(self.store, obj, self.key_reg)
 
+    def put_loc(self, obj: Any) -> ArtifactLocator:
+        return self.put_model(obj)[1]
+
+    def put_env(self, schema: str, body: Mapping[str, Any]) -> ArtifactLocator:
+        return self.put_signed({**dict(body), "$schema": schema})
+
+    def load(self, cls: Any, loc: ArtifactLocator) -> Any:
+        return cls.from_dict(self.store.get_json_artifact(loc), require_signed=True)
+
 
 # --- live-read activation -----------------------------------------------------------------------------------
 
 
-def _activation(w: _World, step2_loc: ArtifactLocator, *, run: ArtifactLocator | None = None) -> ArtifactLocator:
-    receipt = SmartAdsLiveReadActivationReceipt(
-        "activation-001", True, run or w.run, _loc("smart_ads/wheel_build_provenance/v1", "wheel"), _digest("wheel"),
-        _loc("smart_ads/legacy_seam_release/v1", "seam"), _digest("seam"), "limaronaldo/hermes-ronaldo", "3" * 40,
-        _loc("smart_ads/ibvi_ads_delegation_contract/v1", "deleg"), _digest("deleg"),
-        _loc("smart_ads/consumer_feature_flag_contract/v1", "flag"), _digest("flag"),
-        "scope:campaigns-active", "principal:ops-lead", step2_loc, step2_loc.content_digest,
-        "2026-11-10T00:00:00Z", "2026-11-12T00:00:00Z",
-    )
-    return w.put_model(receipt)[1]
+def _activation(w: _World, step2_loc: ArtifactLocator) -> ArtifactLocator:
+    """Real signed activation whose wheel/seam/delegation/flag bindings are all stored."""
+    return build_activation(w.run, step2_loc, w.put_loc, w.put_env, w.store.put_bytes)
+
+
+def _rebind(w: _World, act_loc: ArtifactLocator, **changes: Any) -> ArtifactLocator:
+    """Re-sign the stored activation with ``changes`` applied (locator/digest pairs must stay consistent)."""
+    return w.put_loc(replace(w.load(SmartAdsLiveReadActivationReceipt, act_loc), integrity=None, **changes))
+
+
+def _pair(field: str, loc: ArtifactLocator) -> dict[str, Any]:
+    return {f"{field}_locator": loc, f"{field}_digest": loc.content_digest}
+
+
+def _set_nested(path: tuple[str, ...], value: Any) -> Callable[[dict[str, Any]], None]:
+    def mutate(env: dict[str, Any]) -> None:
+        target = env
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value
+    return mutate
 
 
 def _step2(w: _World, mutate: Callable[[dict[str, Any]], None] | None = None, *, signed: bool = True) -> ArtifactLocator:
@@ -79,8 +102,17 @@ def _step2(w: _World, mutate: Callable[[dict[str, Any]], None] | None = None, *,
     return w.put_signed(env) if signed else w.store.put_json_artifact(_STEP2, env)
 
 
-def _clock(now: str = "2026-11-11T00:00:00.000000Z", unc: int = 500) -> ClockAttestation:
-    return ClockAttestation("clock:test-01", now, unc, "2026-11-10T23:59:00Z", "2026-11-11T00:05:00Z", 600)
+def _clock(w: _World | None, now: str = "2026-11-11T00:00:00.000000Z", unc: int = 500) -> ClockAttestation:
+    """Clock attestation, P1-signed under ``SMART-ADS:CLOCK:V1`` when a world is given."""
+    clock = ClockAttestation("clock:test-01", now, unc, "2026-11-10T23:59:00Z", "2026-11-11T00:05:00Z", 600)
+    return clock if w is None else w.put_model(clock)[0]
+
+
+class _RejectingVerifier(FullDomainP1Verifier):
+    def verify_p1_envelope_signature(
+        self, *, envelope: Mapping[str, Any], domain_prefix: str, store: CellObjectStorePort
+    ) -> None:
+        raise ClosedValidationError("rejecting verifier: untrusted key")
 
 
 def _verify_act(w: _World, act_loc: ArtifactLocator, **kw: Any) -> VerifiedLiveReadActivation:
@@ -92,32 +124,43 @@ def test_activation_happy_path_signed_step2_run_and_clock() -> None:
     w = _World()
     step2_loc = _step2(w)
     act_loc = _activation(w, step2_loc)
-    out = _verify_act(w, act_loc, expected_run_context_locator=w.run, clock=_clock())
+    out = _verify_act(w, act_loc, expected_run_context_locator=w.run, clock=_clock(w))
     assert out.activation_locator == act_loc
     assert out.legacy_step2_evidence_locator == step2_loc
     assert out.legacy_step2_evidence["required_state"] == "STEP2_IMPLEMENTATION_AUTHORIZED_RUNTIME_BLOCKED"
     assert out.clock_lower_us is not None and out.clock_upper_us is not None
-    assert {"smart_ads/smart_ads_live_read_activation_receipt/v1", _STEP2} <= set(w.verifier.verified_schemas)
+    expected = {
+        "smart_ads/smart_ads_live_read_activation_receipt/v1", _STEP2, ClockAttestation.SCHEMA,
+        "smart_ads/wheel_build_provenance/v1", "smart_ads/legacy_seam_release/v1",
+        "smart_ads/ibvi_ads_delegation_contract/v1", ConsumerFeatureFlagContract.SCHEMA,
+    }
+    assert expected <= set(w.verifier.verified_schemas)
     with pytest.raises(TypeError):
         out.legacy_step2_evidence["required_state"] = "x"  # type: ignore[index]
 
 
-def test_activation_unsigned_step2_needs_no_step2_verifier_but_rejects_with_one() -> None:
+def test_activation_step2_signature_required_and_falls_back_to_signature_verifier() -> None:
     w = _World()
-    act_loc = _activation(w, _step2(w, signed=False))
-    out = _verify_act(w, act_loc, step2_signature_verifier=None)
-    assert out.clock_lower_us is None
-    with pytest.raises(ClosedValidationError):
+    unsigned_act = _activation(w, _step2(w, signed=False))
+    for step2_verifier in (None, w.verifier):
+        with pytest.raises(ClosedValidationError, match=_STEP2.split("/")[1]):
+            _verify_act(w, unsigned_act, step2_signature_verifier=step2_verifier)
+    signed_act = _activation(w, _step2(w))
+    assert _verify_act(w, signed_act, step2_signature_verifier=None).clock_lower_us is None
+    assert w.verifier.verified_schemas.count(_STEP2) == 1
+    with pytest.raises(ClosedValidationError, match="untrusted key"):
+        _verify_act(w, signed_act, step2_signature_verifier=_RejectingVerifier())
+
+
+@pytest.mark.parametrize(("resolved_at", "match"), [
+    ("2026-11-10", "resolved_at_utc"),
+    ("2026-11-10T00:00:01Z", "must not be later than activation issued_at_utc"),
+])
+def test_activation_step2_resolved_at_validated_and_ordered(resolved_at: str, match: str) -> None:
+    w = _World()
+    act_loc = _activation(w, _step2(w, _set_nested(("resolved_at_utc",), resolved_at)))
+    with pytest.raises(ClosedValidationError, match=match):
         _verify_act(w, act_loc)
-
-
-def _set_nested(path: tuple[str, ...], value: Any) -> Callable[[dict[str, Any]], None]:
-    def mutate(env: dict[str, Any]) -> None:
-        target = env
-        for key in path[:-1]:
-            target = target[key]
-        target[path[-1]] = value
-    return mutate
 
 
 @pytest.mark.parametrize(("mutate", "match"), [
@@ -147,12 +190,18 @@ def test_activation_rejects_run_clock_missing_and_unsigned_inputs() -> None:
     with pytest.raises(ClosedValidationError, match="run mismatch"):
         _verify_act(w, act_loc, expected_run_context_locator=_loc(_RUN, "other-run"))
     with pytest.raises(ClosedValidationError, match="upper bound exceeds valid_until_utc"):
-        _verify_act(w, act_loc, clock=ClockAttestation(
-            "clock:late", "2026-11-12T00:00:01.000000Z", 0, "2026-11-11T23:59:00Z", "2026-11-12T00:05:00Z", 600))
+        _verify_act(w, act_loc, clock=w.put_model(ClockAttestation(
+            "clock:late", "2026-11-12T00:00:01.000000Z", 0, "2026-11-11T23:59:00Z", "2026-11-12T00:05:00Z", 600))[0])
     with pytest.raises(ClosedValidationError, match="uncertainty_ms"):
-        _verify_act(w, act_loc, clock=_clock(unc=1500))
+        _verify_act(w, act_loc, clock=_clock(w, unc=1500))
     with pytest.raises(ClosedValidationError, match="ClockAttestation"):
-        _verify_act(w, act_loc, clock=_clock().to_dict())
+        _verify_act(w, act_loc, clock=_clock(w).to_dict())
+    with pytest.raises(ClosedValidationError, match="clock_attestation"):
+        _verify_act(w, act_loc, clock=_clock(None))
+    signed_clock = _clock(w)
+    forged = replace(signed_clock, integrity=replace(signed_clock.integrity, signature_base64="A" * 86 + "=="))
+    with pytest.raises(ClosedValidationError, match="clock: .*signature mismatch"):
+        _verify_act(w, act_loc, clock=forged)
     with pytest.raises(ClosedValidationError, match="signature_verifier"):
         _verify_act(w, act_loc, signature_verifier=None)
     missing = _activation(w, _loc(_STEP2, "never-stored"))
@@ -165,6 +214,37 @@ def test_activation_rejects_run_clock_missing_and_unsigned_inputs() -> None:
     with pytest.raises(ClosedValidationError):
         _verify_act(w, unsigned_loc)
     assert _verify_act(w, unsigned_loc, signature_verifier=None, require_signed=False).activation.integrity is None
+
+
+def _binding_cases(w: _World, act_loc: ArtifactLocator) -> list[tuple[ArtifactLocator, str]]:
+    other_run = _loc(_RUN, "other-run")
+    prov = _prov(w.put_loc, "aiconnai/smart-ads", "src/smart_ads/contracts/seam.py")
+    other_seam = _seam_release(other_run, prov, w.put_loc, w.put_env, w.store.put_bytes)
+    other_deleg, other_flag = _consumer_contracts(other_run, w.put_loc, prov)
+    act = w.load(SmartAdsLiveReadActivationReceipt, act_loc)
+    flag = w.load(ConsumerFeatureFlagContract, act.consumer_feature_flag_contract_locator)
+    wrong_deleg_flag = w.put_loc(replace(flag, integrity=None, ibvi_ads_delegation_contract_locator=_loc(
+        "smart_ads/ibvi_ads_delegation_contract/v1", "elsewhere")))
+    return [
+        (_rebind(w, act_loc, wheel_digest=_digest("other-wheel")), "wheel_digest mismatch"),
+        (_rebind(w, act_loc, **_pair("legacy_seam_release", other_seam)), "legacy_seam_release.migration_run_context_locator"),
+        (_rebind(w, act_loc, **_pair("ibvi_ads_delegation_contract", other_deleg)), "ibvi_ads_delegation_contract.migration_run"),
+        (_rebind(w, act_loc, **_pair("consumer_feature_flag_contract", other_flag)), "consumer_feature_flag_contract.migration_run"),
+        (_rebind(w, act_loc, **_pair("consumer_feature_flag_contract", wrong_deleg_flag)),
+         "consumer_feature_flag_contract.ibvi_ads_delegation_contract_locator"),
+        (_rebind(w, act_loc, consumer_commit_sha="4" * 40), "ibvi_ads_delegation_contract.consumer_commit_sha"),
+        (_rebind(w, act_loc, **_pair("legacy_seam_release", _loc("smart_ads/legacy_seam_release/v1", "gone"))), "missing object"),
+    ]
+
+
+def test_activation_resolves_and_binds_wheel_seam_delegation_and_flag() -> None:
+    w = _World()
+    act_loc = _activation(w, _step2(w))
+    assert _verify_act(w, act_loc).activation.wheel_digest == w.load(
+        SmartAdsLiveReadActivationReceipt, act_loc).wheel_digest
+    for bad_loc, match in _binding_cases(w, act_loc):
+        with pytest.raises(ClosedValidationError, match=match):
+            _verify_act(w, bad_loc)
 
 
 # --- reservation reconciliation -------------------------------------------------------------------------------
@@ -206,7 +286,7 @@ class _ReconWorld(_World):
         ))
 
     def replacement(self, **kw: Any) -> AuthorizationReceipt:
-        base: dict[str, Any] = {"auth_id": "auth-002", "nonce": "nonce-002", "issued": "2026-11-11T01:00:00Z", "preds": (self.recon_loc,)}
+        base: dict[str, Any] = {"auth_id": "auth-002", "nonce": "nonce-002", "issued": "2026-11-11T01:00:01Z", "preds": (self.recon_loc,)}
         return self.put_model(_auth(kw.pop("run", self.run), **{**base, **kw}))[0]
 
     def verify(self, **kw: Any) -> VerifiedReservationReconciliation:
@@ -246,6 +326,7 @@ def test_reconciliation_rejects_bad_replacements() -> None:
     other_run = _loc(_RUN, "other-run")
     cases: list[tuple[AuthorizationReceipt, str]] = [
         (w.replacement(issued="2026-11-11T00:59:59Z"), "issued_at_utc"),
+        (w.replacement(issued="2026-11-11T01:00:00Z"), "strictly after reconciled_at_utc"),
         (w.replacement(nonce="nonce-001"), "single_use_nonce"),
         (w.replacement(subject=_subject(w.run, "provider-target:other")), "subject"),
         (w.replacement(run=other_run, subject=_subject(other_run)), "subject|run"),
@@ -288,9 +369,11 @@ class _ForkWorld(_World):
         self.t1 = self.tip("m1", self.g_loc, 2)
         self.t2 = self.tip("m2", self.g_loc, 2)
 
-    def tip(self, tag: str, prev: ArtifactLocator, epoch: int, *, scope: str | None = None) -> ArtifactLocator:
+    def tip(self, tag: str, prev: ArtifactLocator, epoch: int, *, scope: str | None = None,
+            man: ArtifactLocator | None = None) -> ArtifactLocator:
+        """Successor head whose active manifest is a real stored correction manifest (unless ``man``)."""
         head = {k: v for k, v in self.genesis.items() if k != "integrity"}
-        man = _loc(_DM, tag)
+        man = man or self.rebase(reason=tag)
         head.update({
             "head_epoch": epoch, "active_manifest_locator": man.to_dict(), "active_manifest_digest": man.content_digest,
             "previous_head_locator": prev.to_dict(), "previous_head_digest": prev.content_digest,
@@ -343,7 +426,7 @@ def test_fork_adjudication_rejects_divergent_tips_and_active_head() -> None:
     with pytest.raises(ClosedValidationError, match="must share"):
         w.verify(w.adjudicate((w.t1, t3), w.t1))
     t_scope = w.tip("m4", w.g_loc, 2, scope=_digest("other-scope"))
-    with pytest.raises(ClosedValidationError, match="must share"):
+    with pytest.raises(ClosedValidationError, match="scope_digest"):
         w.verify(w.adjudicate((w.t1, t_scope), w.t1))
     adj_loc = w.adjudicate((w.t1, w.t2), w.t1)
     with pytest.raises(ClosedValidationError, match="active_head_locator"):
@@ -354,6 +437,21 @@ def test_fork_adjudication_rejects_divergent_tips_and_active_head() -> None:
     missing = w.adjudicate((w.t1, _loc(_DMH, "never-stored")), w.t1)
     with pytest.raises(ClosedValidationError, match="missing object"):
         w.verify(missing)
+
+
+def test_fork_adjudication_binds_observed_head_to_the_fork() -> None:
+    w = _ForkWorld()
+    assert w.verify(w.adjudicate((w.t1, w.t2), w.t1, observed=w.t2)).observed_head["head_epoch"] == 2
+    t3, t4 = w.tip("m3", w.t1, 3), w.tip("m4", w.t1, 3)
+    assert len(w.verify(w.adjudicate((t3, t4), t3, observed=w.t1)).competing_tip_heads) == 2
+    with pytest.raises(ClosedValidationError, match="observed_head_locator: must be a competing tip"):
+        w.verify(w.adjudicate((t3, t4), t3))
+    t5, t6 = w.tip("m5", w.g_loc, 3), w.tip("m6", w.g_loc, 3)
+    with pytest.raises(ClosedValidationError, match="skipped tip or epoch gap"):
+        w.verify(w.adjudicate((t5, t6), t5))
+    ghost_manifest = w.tip("m7", w.g_loc, 2, man=_loc(_DM, "never-stored"))
+    with pytest.raises(ClosedValidationError, match="missing object"):
+        w.verify(w.adjudicate((w.t1, ghost_manifest), w.t1))
 
 
 def test_fork_adjudication_rejects_bad_rebase_manifests() -> None:

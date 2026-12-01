@@ -20,13 +20,13 @@ from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, P1I
 from smart_ads.contracts.scalars import (
     ClosedValidationError,
     parse_timestamp_utc_micros,
-    validate_envelope_timestamp_utc,
     validate_hex40,
     validate_opaque_ref,
     validate_sha256_prefixed,
+    validate_timestamp_utc_seconds,
 )
 
-_RUN_CONTEXT_SCHEMA: Final[str] = "smart_ads/migration_run_context/v1"
+RUN_CONTEXT_SCHEMA: Final[str] = "smart_ads/migration_run_context/v1"
 _WHEEL_PROVENANCE_SCHEMA: Final[str] = "smart_ads/wheel_build_provenance/v1"
 _LEGACY_SEAM_RELEASE_SCHEMA: Final[str] = "smart_ads/legacy_seam_release/v1"
 _DELEGATION_CONTRACT_SCHEMA: Final[str] = "smart_ads/ibvi_ads_delegation_contract/v1"
@@ -41,7 +41,8 @@ RECONCILABLE_IN_DOUBT_REASONS: Final[frozenset[str]] = frozenset(
 )
 
 
-def _require_literal_true(value: object, *, field_name: str) -> bool:
+def require_literal_true(value: object, *, field_name: str) -> bool:
+    """Accept only the JSON literal ``true`` (exact ``bool``, not ``1``/``"true"``)."""
     if type(value) is not bool or value is not True:
         raise ClosedValidationError(f"{field_name}: expected JSON literal true, got {value!r}")
     return value
@@ -53,25 +54,27 @@ def _require_strict_bool(value: object, *, field_name: str) -> bool:
     return value
 
 
-def _sha256_field(value: object, *, field_name: str) -> str:
+def require_sha256(value: object, *, field_name: str) -> str:
+    """Exact ``str`` holding a lowercase ``sha256:<64 hex>`` digest."""
     return validate_sha256_prefixed(_strict_str(value, field_name=field_name), field_name=field_name)
 
 
-def _prefixed_ref(value: object, *, field_name: str, prefix: str) -> str:
+def require_prefixed_ref(value: object, *, field_name: str, prefix: str) -> str:
+    """Exact ``str`` opaque reference of the form ``<prefix>:<id>``."""
     checked = _strict_str(value, field_name=field_name)
     return validate_opaque_ref(checked, field_name=field_name, expected_prefix=prefix)
 
 
-def _utc_micros(value: object, *, field_name: str) -> int:
-    checked = validate_envelope_timestamp_utc(_strict_str(value, field_name=field_name), field_name=field_name)
+def require_utc_micros(value: object, *, field_name: str, whole_seconds_only: bool = False) -> int:
+    """Exact ``str`` canonical UTC timestamp converted to epoch microseconds.
+
+    Accepts ``YYYY-MM-DDTHH:MM:SSZ`` and ``YYYY-MM-DDTHH:MM:SS.ffffffZ`` by default; with
+    ``whole_seconds_only=True`` only the whole-second form is accepted.
+    """
+    checked = _strict_str(value, field_name=field_name)
+    if whole_seconds_only:
+        validate_timestamp_utc_seconds(checked, field_name=field_name)
     return parse_timestamp_utc_micros(checked, field_name=field_name, allow_whole_seconds=True)
-
-
-def _locator_digest(locator: object, digest: object, *, label: str, loc_field: str, digest_field: str, expected_type: str) -> None:
-    checked = _typed_locator(locator, field_name=f"{label}.{loc_field}", expected_type=expected_type)
-    _sha256_field(digest, field_name=f"{label}.{digest_field}")
-    if checked.content_digest != digest:
-        raise ClosedValidationError(f"{label}.{digest_field}: mismatch against {loc_field}.content_digest")
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,7 +93,7 @@ class SmartAdsLiveReadActivationReceipt(_P1EnvelopeBase):
     KEYS: ClassVar[frozenset[str]] = CORE_KEYS | {"integrity"}
     _LABEL: ClassVar[str] = "smart_ads_live_read_activation_receipt"
     _LOCATOR_FIELDS: ClassVar[Mapping[str, str | None]] = MappingProxyType({
-        "migration_run_context_locator": _RUN_CONTEXT_SCHEMA,
+        "migration_run_context_locator": RUN_CONTEXT_SCHEMA,
         "wheel_build_provenance_locator": _WHEEL_PROVENANCE_SCHEMA,
         "legacy_seam_release_locator": _LEGACY_SEAM_RELEASE_SCHEMA,
         "ibvi_ads_delegation_contract_locator": _DELEGATION_CONTRACT_SCHEMA,
@@ -121,18 +124,18 @@ class SmartAdsLiveReadActivationReceipt(_P1EnvelopeBase):
     def __post_init__(self) -> None:
         label = self._LABEL
         _strict_id(self.activation_id, field_name=f"{label}.activation_id")
-        _require_literal_true(self.eligibility_only, field_name=f"{label}.eligibility_only")
-        _typed_locator(self.migration_run_context_locator, field_name=f"{label}.migration_run_context_locator", expected_type=_RUN_CONTEXT_SCHEMA)
+        require_literal_true(self.eligibility_only, field_name=f"{label}.eligibility_only")
+        _typed_locator(self.migration_run_context_locator, field_name=f"{label}.migration_run_context_locator", expected_type=RUN_CONTEXT_SCHEMA)
         _typed_locator(self.wheel_build_provenance_locator, field_name=f"{label}.wheel_build_provenance_locator", expected_type=_WHEEL_PROVENANCE_SCHEMA)
-        _sha256_field(self.wheel_digest, field_name=f"{label}.wheel_digest")
+        require_sha256(self.wheel_digest, field_name=f"{label}.wheel_digest")
         self._validate_locator_digest_pairs(label)
         if _strict_str(self.consumer_repository, field_name=f"{label}.consumer_repository") != CONSUMER_REPOSITORY:
             raise ClosedValidationError(f"{label}.consumer_repository: expected {CONSUMER_REPOSITORY!r}")
         validate_hex40(_strict_str(self.consumer_commit_sha, field_name=f"{label}.consumer_commit_sha"), field_name=f"{label}.consumer_commit_sha")
-        _prefixed_ref(self.read_plane_scope, field_name=f"{label}.read_plane_scope", prefix="scope")
-        _prefixed_ref(self.approving_principal_ref, field_name=f"{label}.approving_principal_ref", prefix="principal")
-        issued = _utc_micros(self.issued_at_utc, field_name=f"{label}.issued_at_utc")
-        valid_until = _utc_micros(self.valid_until_utc, field_name=f"{label}.valid_until_utc")
+        require_prefixed_ref(self.read_plane_scope, field_name=f"{label}.read_plane_scope", prefix="scope")
+        require_prefixed_ref(self.approving_principal_ref, field_name=f"{label}.approving_principal_ref", prefix="principal")
+        issued = require_utc_micros(self.issued_at_utc, field_name=f"{label}.issued_at_utc")
+        valid_until = require_utc_micros(self.valid_until_utc, field_name=f"{label}.valid_until_utc")
         if issued >= valid_until:
             raise ClosedValidationError(f"{label}: issued_at_utc must precede valid_until_utc")
         _verify_p1_integrity(self.integrity, self.to_dict, label=label)
@@ -145,9 +148,9 @@ class SmartAdsLiveReadActivationReceipt(_P1EnvelopeBase):
             ("legacy_step2_evidence_locator", "legacy_step2_evidence_digest", _LEGACY_STEP2_SCHEMA),
         )
         for loc_field, digest_field, expected_type in pairs:
-            _locator_digest(
-                getattr(self, loc_field), getattr(self, digest_field), label=label,
-                loc_field=loc_field, digest_field=digest_field, expected_type=expected_type,
+            _require_locator_digest_pair(
+                getattr(self, loc_field), getattr(self, digest_field), expected_type=expected_type,
+                loc_field=f"{label}.{loc_field}", digest_field=f"{label}.{digest_field}",
             )
 
 
@@ -165,7 +168,7 @@ class ReservationReconciliationRecord(_P1EnvelopeBase):
     KEYS: ClassVar[frozenset[str]] = CORE_KEYS | {"integrity"}
     _LABEL: ClassVar[str] = "reservation_reconciliation_record"
     _LOCATOR_FIELDS: ClassVar[Mapping[str, str | None]] = MappingProxyType({
-        "migration_run_context_locator": _RUN_CONTEXT_SCHEMA,
+        "migration_run_context_locator": RUN_CONTEXT_SCHEMA,
         "quarantined_reservation_locator": _RESERVATION_SCHEMA,
     })
     reconciliation_id: str
@@ -185,7 +188,7 @@ class ReservationReconciliationRecord(_P1EnvelopeBase):
     def __post_init__(self) -> None:
         label = self._LABEL
         _strict_id(self.reconciliation_id, field_name=f"{label}.reconciliation_id")
-        _typed_locator(self.migration_run_context_locator, field_name=f"{label}.migration_run_context_locator", expected_type=_RUN_CONTEXT_SCHEMA)
+        _typed_locator(self.migration_run_context_locator, field_name=f"{label}.migration_run_context_locator", expected_type=RUN_CONTEXT_SCHEMA)
         _require_locator_digest_pair(
             self.quarantined_reservation_locator, self.quarantined_reservation_digest, expected_type=_RESERVATION_SCHEMA,
             loc_field=f"{label}.quarantined_reservation_locator", digest_field=f"{label}.quarantined_reservation_digest",
@@ -195,8 +198,8 @@ class ReservationReconciliationRecord(_P1EnvelopeBase):
         if _strict_str(self.quarantined_status, field_name=f"{label}.quarantined_status") != QUARANTINED_STATUS:
             raise ClosedValidationError(f"{label}.quarantined_status: expected {QUARANTINED_STATUS!r}")
         self._validate_reason_and_flags(label)
-        _prefixed_ref(self.reconciliation_authority_ref, field_name=f"{label}.reconciliation_authority_ref", prefix="principal")
-        _utc_micros(self.reconciled_at_utc, field_name=f"{label}.reconciled_at_utc")
+        require_prefixed_ref(self.reconciliation_authority_ref, field_name=f"{label}.reconciliation_authority_ref", prefix="principal")
+        require_utc_micros(self.reconciled_at_utc, field_name=f"{label}.reconciled_at_utc")
         _verify_p1_integrity(self.integrity, self.to_dict, label=label)
 
     def _validate_reason_and_flags(self, label: str) -> None:
@@ -208,10 +211,11 @@ class ReservationReconciliationRecord(_P1EnvelopeBase):
             raise ClosedValidationError(
                 f"{label}.deterministic_pre_effect: must be true iff in_doubt_reason != {AMBIGUOUS_EXTERNAL_EFFECT!r}"
             )
-        _require_literal_true(self.never_reopened, field_name=f"{label}.never_reopened")
+        require_literal_true(self.never_reopened, field_name=f"{label}.never_reopened")
 
 
 __all__ = [
     "AMBIGUOUS_EXTERNAL_EFFECT", "CONSUMER_REPOSITORY", "QUARANTINED_STATUS", "RECONCILABLE_IN_DOUBT_REASONS",
-    "ReservationReconciliationRecord", "SmartAdsLiveReadActivationReceipt",
+    "RUN_CONTEXT_SCHEMA", "ReservationReconciliationRecord", "SmartAdsLiveReadActivationReceipt",
+    "require_literal_true", "require_prefixed_ref", "require_sha256", "require_utc_micros",
 ]

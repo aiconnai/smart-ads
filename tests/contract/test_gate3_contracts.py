@@ -397,7 +397,10 @@ def _module_tree() -> ast.Module:
 
 
 def test_gate3_module_imports_only_pure_layers() -> None:
-    allowed = {f"smart_ads.contracts.{name}" for name in ("effects", "git_provenance", "jcs", "scalars")}
+    allowed = {
+        f"smart_ads.contracts.{name}"
+        for name in ("activation_reconciliation", "effects", "git_provenance", "jcs", "scalars")
+    }
     for node in ast.walk(_module_tree()):
         if isinstance(node, ast.ImportFrom):
             module = node.module or ""

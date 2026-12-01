@@ -40,7 +40,11 @@ def register_gate3_subparsers(
         parser = sub.add_parser(name)
         _add_common_pr4_args(parser, with_verifier=True, out_required=False)
         parser.add_argument("--params", required=True)
-        parser.set_defaults(func=fn)
+        parser.add_argument(
+            "--allow-unsigned", action="store_false", dest="require_signed",
+            help="explicitly skip signature verification (default: signed-by-default)",
+        )
+        parser.set_defaults(func=fn, require_signed=True)
 
 
 def _build_gate3_dispatch(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
@@ -68,7 +72,7 @@ def run_gate3_command(args: argparse.Namespace) -> int:
         action=action,
         params=params,
         worker_timeout=worker_timeout,
-        require_signed=bool(getattr(args, "require_signed", False)),
+        require_signed=bool(getattr(args, "require_signed", True)),
         pubkey_raw_base64=getattr(args, "pubkey_raw_base64", None),
         ops_source=WORKER_GATE3_OPS_SOURCE,
     )
@@ -78,7 +82,10 @@ def run_gate3_command(args: argparse.Namespace) -> int:
 def _handle_gate3_command(args: argparse.Namespace) -> int:
     try:
         return run_gate3_command(args)
-    except (KeyError, OSError, TypeError, ValueError) as exc:
+    except KeyError as exc:
+        print(f"error: missing key {exc}", file=sys.stderr)
+        return 1
+    except (OSError, TypeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

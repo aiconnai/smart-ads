@@ -4,14 +4,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, ClassVar, Final
 
+from smart_ads.contracts.activation_reconciliation import (
+    require_literal_true,
+    require_prefixed_ref,
+    require_sha256,
+)
 from smart_ads.contracts.effects import (
     _P1EnvelopeBase, _require_json_list, _require_locator_digest_pair, _sorted_locator_tuple,
     _split_p1_envelope, _strict_id, _strict_str, _typed_locator, _verify_p1_integrity,
 )
 from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity
-from smart_ads.contracts.scalars import (
-    ClosedValidationError, validate_envelope_timestamp_utc, validate_opaque_ref, validate_sha256_prefixed,
-)
+from smart_ads.contracts.scalars import ClosedValidationError, validate_envelope_timestamp_utc
 
 _DECOMP_HEAD_SCHEMA: Final[str] = "smart_ads/decomposition_manifest_head/v1"
 _LEGACY_REPOSITORY: Final[str] = "mbras-tech/mbras-campaigns"
@@ -84,19 +87,15 @@ class DecompositionForkAdjudication(_P1EnvelopeBase):
         _require_literal(self.repository, _LEGACY_REPOSITORY, field_name=f"{label}.repository")
         _require_literal(self.commit_sha, _LEGACY_BASELINE_COMMIT, field_name=f"{label}.commit_sha")
         _require_literal(self.source_tree_oid, _LEGACY_BASELINE_TREE, field_name=f"{label}.source_tree_oid")
-        validate_sha256_prefixed(_strict_str(self.scope_digest, field_name=f"{label}.scope_digest"), field_name=f"{label}.scope_digest")
+        require_sha256(self.scope_digest, field_name=f"{label}.scope_digest")
         _require_locator_digest_pair(
             self.observed_head_locator, self.observed_head_digest, expected_type=_DECOMP_HEAD_SCHEMA,
             loc_field=f"{label}.observed_head_locator", digest_field=f"{label}.observed_head_digest",
         )
         self._validate_tips()
-        validate_opaque_ref(
-            _strict_str(self.adjudicated_by_ref, field_name=f"{label}.adjudicated_by_ref"),
-            field_name=f"{label}.adjudicated_by_ref", expected_prefix="principal",
-        )
+        require_prefixed_ref(self.adjudicated_by_ref, field_name=f"{label}.adjudicated_by_ref", prefix="principal")
         _strict_id(self.adjudication_reason, field_name=f"{label}.adjudication_reason")
-        if type(self.rebase_required) is not bool or self.rebase_required is not True:
-            raise ClosedValidationError(f"{label}.rebase_required: must be literal bool True")
+        require_literal_true(self.rebase_required, field_name=f"{label}.rebase_required")
         validate_envelope_timestamp_utc(self.adjudicated_at_utc, field_name=f"{label}.adjudicated_at_utc")
         _verify_p1_integrity(self.integrity, self.to_dict, label=label)
 

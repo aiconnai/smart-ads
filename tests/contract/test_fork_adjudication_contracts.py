@@ -263,7 +263,12 @@ def test_module_budgets_and_layering() -> None:
                 assert node.end_lineno - node.lineno + 1 <= 49, (path, node.name)
     tree = ast.parse(MODULE.read_text(encoding="utf-8"))
     assert not any(isinstance(node, ast.Assert) for node in ast.walk(tree))
-    allowed = {"smart_ads.contracts.effects", "smart_ads.contracts.jcs", "smart_ads.contracts.scalars"}
+    allowed = {
+        "smart_ads.contracts.activation_reconciliation",
+        "smart_ads.contracts.effects",
+        "smart_ads.contracts.jcs",
+        "smart_ads.contracts.scalars",
+    }
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("smart_ads"):
             assert node.module in allowed, node.module

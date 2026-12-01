@@ -8,10 +8,17 @@ cross-artifact consistency rules before projecting a ``ResolvedGate3SelectionSta
 """
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Final
+from types import MappingProxyType
+from typing import Final, TypeVar
 
-from smart_ads.application.predecessor_validators import _check_store_and_verifier, _load_verified_p1_model
+from smart_ads.application.predecessor_validators import (
+    _check_store_and_verifier,
+    _invoke_sig_verifier,
+    _load_verified_p1_model,
+    _ts_us,
+)
 from smart_ads.contracts.effects import _typed_locator
 from smart_ads.contracts.gate3 import (
     MAXIMUM_CLOCK_UNCERTAINTY_MS,
@@ -23,7 +30,7 @@ from smart_ads.contracts.gate3 import (
     Gate3SelectionReceipt,
 )
 from smart_ads.contracts.git_provenance import GitArtifactProvenance
-from smart_ads.contracts.jcs import ArtifactLocator
+from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator
 from smart_ads.contracts.scalars import (
     ClosedValidationError,
     parse_timestamp_utc_micros,
@@ -44,6 +51,24 @@ PINNED_UPSTREAM_COMMIT_SHA: Final[str] = "2ef198e266ca6a37b6dc2c42335f0a08850027
 PINNED_UPSTREAM_PATH: Final[str] = "meta_ads_mcp/core/insights.py"
 
 _LABEL: Final[str] = "gate3_selection_chain"
+_CLOCK_DOMAIN_PREFIX: Final[str] = ADR_P1_DOMAIN_PREFIXES[ClockAttestation.SCHEMA]
+# Official client package names whose canonical source repository is not ``<owner>/<client_name>``.
+_KNOWN_CLIENT_REPOSITORIES: Final[Mapping[str, str]] = MappingProxyType({
+    "facebook-business": "facebook/facebook-python-business-sdk",
+})
+
+
+_R = TypeVar("_R")
+
+
+def _labelled(label: str, action: Callable[[], _R]) -> _R:
+    """Run ``action``; re-raise ``ClosedValidationError`` prefixed with ``label`` unless it already carries it."""
+    try:
+        return action()
+    except ClosedValidationError as exc:
+        if str(exc).startswith(label):
+            raise
+        raise ClosedValidationError(f"{label}: {exc}") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,15 +100,9 @@ class _Loader:
     require_signed: bool
 
     def load(self, locator: ArtifactLocator, cls: type, *, label: str) -> object:
-        try:
-            return _load_verified_p1_model(
-                self.store, locator, cls,
-                signature_verifier=self.verifier, require_signed=self.require_signed, label=label,
-            )
-        except ClosedValidationError as exc:
-            if str(exc).startswith(label):
-                raise
-            raise ClosedValidationError(f"{label}: {exc}") from exc
+        return _labelled(label, lambda: _load_verified_p1_model(
+            self.store, locator, cls, signature_verifier=self.verifier, require_signed=self.require_signed, label=label,
+        ))
 
 
 # ---------------------------------------------------------------------------
@@ -91,17 +110,46 @@ class _Loader:
 # ---------------------------------------------------------------------------
 
 
-def _fresh_clock(value: object, *, field_name: str) -> ClockAttestation:
+def _fresh_clock(value: object, *, field_name: str, require_signed: bool = False) -> ClockAttestation:
+    """Structurally re-parse an in-memory ``ClockAttestation`` (no signature check)."""
     if type(value) is not ClockAttestation:
         raise ClosedValidationError(f"{field_name}: expected ClockAttestation, got {type(value).__name__}")
     try:
-        fresh = ClockAttestation.from_dict(value.to_dict())
+        fresh = _labelled(field_name, lambda: ClockAttestation.from_dict(value.to_dict(), require_signed=require_signed))
     except ClosedValidationError:
         raise
     except Exception as exc:
         raise ClosedValidationError(f"{field_name}: corrupted ClockAttestation: {exc}") from None
     if fresh != value:
         raise ClosedValidationError(f"{field_name}: corrupted in-memory ClockAttestation")
+    return fresh
+
+
+def authenticate_clock_attestation(
+    clock: object,
+    *,
+    field_name: str,
+    store: CellObjectStorePort,
+    signature_verifier: P1SignatureVerifierPort | None,
+    require_signed: bool,
+) -> ClockAttestation:
+    """Re-parse ``clock`` and authenticate its P1 Ed25519 signature (``SMART-ADS:CLOCK:V1``).
+
+    The signature is verified through ``signature_verifier`` whenever ``require_signed`` is true or
+    the attestation carries a signed ``integrity`` block; a signed clock that cannot be verified
+    (no verifier) is rejected. Every rejection raises ``ClosedValidationError``.
+    """
+    if type(require_signed) is not bool:
+        raise ClosedValidationError("require_signed: expected bool")
+    fresh = _fresh_clock(clock, field_name=field_name, require_signed=require_signed)
+    signed = fresh.integrity is not None and fresh.integrity.is_signed
+    if not (require_signed or signed):
+        return fresh
+    if signature_verifier is None:
+        raise ClosedValidationError(f"{field_name}: signature_verifier required to authenticate ClockAttestation")
+    _labelled(field_name, lambda: _invoke_sig_verifier(
+        signature_verifier, envelope=fresh.to_dict(), domain_prefix=_CLOCK_DOMAIN_PREFIX, store=store
+    ))
     return fresh
 
 
@@ -114,10 +162,13 @@ def _clock_point_us(clock: ClockAttestation, *, field_name: str) -> tuple[int, i
 
 
 def verify_clock_monotonicity(previous: ClockAttestation, current: ClockAttestation) -> None:
-    """Reject an authenticated clock that regresses relative to a previously accepted attestation.
+    """Reject a clock attestation that regresses relative to a previously accepted attestation.
 
-    ``current`` must be a distinct attestation whose ``now_utc``, uncertainty lower bound and
-    ``issued_at_utc`` are each not earlier than those of ``previous``.
+    Replaying the identical attestation (same ``attestation_id`` and identical content) is permitted.
+    Reusing an ``attestation_id`` with different content is rejected, as is any ``current`` whose
+    ``now_utc``, uncertainty lower bound (``now_utc - uncertainty_ms``) or ``issued_at_utc`` is earlier
+    than that of ``previous``. Both inputs are re-parsed structurally only; callers that need
+    authenticated clocks must first pass each through :func:`authenticate_clock_attestation`.
     """
     prev = _fresh_clock(previous, field_name="previous_clock")
     cur = _fresh_clock(current, field_name="clock")
@@ -172,12 +223,7 @@ def _verify_freshness(
 
 
 def _required_locator(value: object, *, field_name: str, expected_type: str) -> ArtifactLocator:
-    try:
-        return _typed_locator(value, field_name=field_name, expected_type=expected_type)
-    except ClosedValidationError as exc:
-        if str(exc).startswith(field_name):
-            raise
-        raise ClosedValidationError(f"{field_name}: {exc}") from exc
+    return _labelled(field_name, lambda: _typed_locator(value, field_name=field_name, expected_type=expected_type))
 
 
 def _optional_locator(value: object, *, field_name: str, expected_type: str) -> ArtifactLocator | None:
@@ -189,6 +235,10 @@ def _optional_locator(value: object, *, field_name: str, expected_type: str) -> 
 def _optional_sha256(value: object, *, field_name: str) -> str | None:
     if value is None:
         return None
+    return _required_sha256(value, field_name=field_name)
+
+
+def _required_sha256(value: object, *, field_name: str) -> str:
     if type(value) is not str:
         raise ClosedValidationError(f"{field_name}: expected str, got {type(value).__name__}")
     return validate_sha256_prefixed(value, field_name=field_name)
@@ -220,7 +270,7 @@ def _build_expectations(
 
 
 def _check_clocks(
-    clock: object, previous_clock: object, pre_dispatch_check: object
+    clock: object, previous_clock: object, pre_dispatch_check: object, loader: _Loader
 ) -> ClockAttestation | None:
     if type(pre_dispatch_check) is not bool:
         raise ClosedValidationError("pre_dispatch_check: expected bool")
@@ -228,9 +278,11 @@ def _check_clocks(
         if previous_clock is not None:
             raise ClosedValidationError("previous_clock: requires clock")
         return None
-    fresh = _fresh_clock(clock, field_name="clock")
+    auth = {"store": loader.store, "signature_verifier": loader.verifier, "require_signed": loader.require_signed}
+    fresh = authenticate_clock_attestation(clock, field_name="clock", **auth)
     if previous_clock is not None:
-        verify_clock_monotonicity(previous_clock, fresh)  # type: ignore[arg-type]
+        previous = authenticate_clock_attestation(previous_clock, field_name="previous_clock", **auth)
+        verify_clock_monotonicity(previous, fresh)
     return fresh
 
 
@@ -270,10 +322,6 @@ def _check_packet_against_receipt(receipt: Gate3SelectionReceipt, packet: Gate3E
         )
 
 
-def _ts_us(value: str, *, field_name: str) -> int:
-    return parse_timestamp_utc_micros(value, field_name=field_name, allow_whole_seconds=True)
-
-
 def _check_profile_window(profile: Gate3FreshnessProfile, receipt: Gate3SelectionReceipt) -> None:
     issued = _ts_us(profile.issued_at_utc, field_name="freshness_profile.issued_at_utc")
     until = _ts_us(profile.valid_until_utc, field_name="freshness_profile.valid_until_utc")
@@ -296,16 +344,28 @@ def _is_pinned_upstream(source: GitArtifactProvenance) -> bool:
 
 
 def _matches_client(source: GitArtifactProvenance, client: Gate3ReferenceClientIdentity) -> bool:
-    """Client source: repository name equals ``client_name`` and content digest equals the package digest."""
-    return (
-        source.repository.split("/", 1)[1] == client.client_name
-        and source.file_content_sha256 == client.package_or_binary_digest
-    )
+    """Client source repository binds ``client_name`` by exact ``owner/repo`` identity.
+
+    A ``client_name`` containing ``/`` must equal the repository exactly (owner included). A bare
+    package name must equal the repository segment of a non-empty-owner ``owner/repo`` slug, or the
+    pinned canonical repository for that official package. The whole-package digest is never compared
+    against a single source file's content digest.
+    """
+    owner, _, repo = source.repository.partition("/")
+    if not owner or not repo or "/" in repo:
+        return False
+    name = client.client_name
+    if "/" in name:
+        return source.repository == name
+    return repo == name or _KNOWN_CLIENT_REPOSITORIES.get(name) == source.repository
 
 
 def _check_official_sources(
     sources: tuple[GitArtifactProvenance, ...], client: Gate3ReferenceClientIdentity
 ) -> None:
+    _required_sha256(
+        client.package_or_binary_digest, field_name=f"{_LABEL}.reference_client_identity.package_or_binary_digest"
+    )
     if not any(_is_pinned_upstream(s) for s in sources):
         raise ClosedValidationError(
             f"{_LABEL}.official_source_locators: missing pinned upstream "
@@ -355,6 +415,11 @@ def _load_certification(loader: _Loader, receipt: Gate3SelectionReceipt) -> Gate
         raise ClosedValidationError(f"{_LABEL}.certification_selection: unresolved receipt")
     if cert.selection_role != "certification":
         raise ClosedValidationError(f"{_LABEL}.certification_selection.selection_role: expected 'certification'")
+    _require_equal(
+        cert.migration_run_context_locator, receipt.migration_run_context_locator,
+        field_name="certification_selection.migration_run_context_locator",
+    )
+    _load_dependencies(loader, cert, prefix="certification_selection.")
     pairs = (
         ("certification_fingerprint", cert.certification_fingerprint, receipt.certification_fingerprint),
         ("selected_meta_api_version", cert.selected_meta_api_version, receipt.selected_meta_api_version),
@@ -376,16 +441,29 @@ def _load_certification(loader: _Loader, receipt: Gate3SelectionReceipt) -> Gate
     return cert
 
 
+def _load_dependencies(
+    loader: _Loader, receipt: Gate3SelectionReceipt, *, prefix: str = ""
+) -> tuple[Gate3FreshnessProfile, Gate3EvidencePacket]:
+    """Resolve the receipt's freshness profile and evidence packet and enforce their binding rules."""
+    profile = loader.load(
+        receipt.freshness_profile_locator, Gate3FreshnessProfile, label=f"{prefix}gate3_freshness_profile"
+    )
+    packet = loader.load(receipt.evidence_packet_locator, Gate3EvidencePacket, label=f"{prefix}gate3_evidence_packet")
+    if type(profile) is not Gate3FreshnessProfile or type(packet) is not Gate3EvidencePacket:
+        raise ClosedValidationError(f"{_LABEL}: unresolved {prefix}freshness profile or evidence packet")
+    _labelled(f"{_LABEL}.{prefix.rstrip('.')}" if prefix else _LABEL, lambda: (
+        _check_packet_against_receipt(receipt, packet), _check_profile_window(profile, receipt),
+    ))
+    return profile, packet
+
+
 def _load_receipt_and_dependencies(
     loader: _Loader, selection_locator: ArtifactLocator
 ) -> tuple[Gate3SelectionReceipt, Gate3FreshnessProfile, Gate3EvidencePacket]:
     receipt = loader.load(selection_locator, Gate3SelectionReceipt, label="gate3_selection_receipt")
     if type(receipt) is not Gate3SelectionReceipt or receipt.locator() != selection_locator:
         raise ClosedValidationError(f"{_LABEL}: selection_locator does not resolve the receipt")
-    profile = loader.load(receipt.freshness_profile_locator, Gate3FreshnessProfile, label="gate3_freshness_profile")
-    packet = loader.load(receipt.evidence_packet_locator, Gate3EvidencePacket, label="gate3_evidence_packet")
-    if type(profile) is not Gate3FreshnessProfile or type(packet) is not Gate3EvidencePacket:
-        raise ClosedValidationError(f"{_LABEL}: unresolved freshness profile or evidence packet")
+    profile, packet = _load_dependencies(loader, receipt)
     return receipt, profile, packet
 
 
@@ -407,8 +485,9 @@ def verify_gate3_selection_chain(
 ) -> VerifiedGate3SelectionChain:
     """Resolve and verify the full Gate-3 selection chain addressed by ``selection_locator``.
 
-    Freshness is evaluated only when ``clock`` is supplied; ``previous_clock`` additionally enforces
-    :func:`verify_clock_monotonicity`. Every rejection raises ``ClosedValidationError``.
+    Freshness is evaluated only when ``clock`` is supplied; ``clock`` and ``previous_clock`` are
+    authenticated via :func:`authenticate_clock_attestation` and ``previous_clock`` additionally
+    enforces :func:`verify_clock_monotonicity`. Every rejection raises ``ClosedValidationError``.
     """
     checked_store, checked_ver, checked_req = _check_store_and_verifier(store, signature_verifier, require_signed)
     sel_loc = _required_locator(selection_locator, field_name="selection_locator", expected_type=SELECTION_RECEIPT_SCHEMA)
@@ -416,11 +495,9 @@ def verify_gate3_selection_chain(
         expected_run_context_locator, expected_driver_contract_locator, expected_canonical_query_digest,
         expected_scope_ref, expected_schema_bundle_digest, expected_resource_mapping_digest,
     )
-    fresh_clock = _check_clocks(clock, previous_clock, pre_dispatch_check)
     loader = _Loader(checked_store, checked_ver, checked_req)
+    fresh_clock = _check_clocks(clock, previous_clock, pre_dispatch_check, loader)
     receipt, profile, packet = _load_receipt_and_dependencies(loader, sel_loc)
-    _check_packet_against_receipt(receipt, packet)
-    _check_profile_window(profile, receipt)
     sources = _load_official_sources(loader, packet)
     _check_official_sources(sources, receipt.reference_client_identity)
     _check_expectations(receipt, expectations)
@@ -443,6 +520,7 @@ __all__ = [
     "PINNED_UPSTREAM_PATH",
     "PINNED_UPSTREAM_REPOSITORY",
     "VerifiedGate3SelectionChain",
+    "authenticate_clock_attestation",
     "verify_clock_monotonicity",
     "verify_gate3_selection_chain",
 ]

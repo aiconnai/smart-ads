@@ -12,8 +12,13 @@ from typing import Any
 import pytest
 
 from smart_ads.contracts.activation_reconciliation import (
+    RUN_CONTEXT_SCHEMA,
     ReservationReconciliationRecord,
     SmartAdsLiveReadActivationReceipt,
+    require_literal_true,
+    require_prefixed_ref,
+    require_sha256,
+    require_utc_micros,
 )
 from smart_ads.contracts.jcs import (
     ADR_P1_DOMAIN_PREFIXES,
@@ -104,6 +109,7 @@ CASES = [
 
 # --- class surface and pure-layer rule -------------------------------------------------
 
+
 def test_schema_and_prefix_constants() -> None:
     assert SmartAdsLiveReadActivationReceipt.SCHEMA == "smart_ads/smart_ads_live_read_activation_receipt/v1"
     assert SmartAdsLiveReadActivationReceipt.P1_DOMAIN_PREFIX == "SMART-ADS:LIVE-READ-ACTIVATION:V1\n"
@@ -142,6 +148,7 @@ def test_module_line_budgets() -> None:
 
 
 # --- round trips, locator, signatures --------------------------------------------------
+
 
 @pytest.mark.parametrize(("cls", "factory"), CASES)
 def test_unsigned_round_trip_and_locator(cls: Any, factory: Any) -> None:
@@ -241,6 +248,7 @@ def test_timestamps_require_canonical_utc(cls: Any, factory: Any) -> None:
 
 # --- activation receipt invariants -----------------------------------------------------
 
+
 @pytest.mark.parametrize("bad", [False, 1, "true", None])
 def test_activation_eligibility_only_literal_true(bad: object) -> None:
     with pytest.raises(ClosedValidationError, match="eligibility_only"):
@@ -298,7 +306,47 @@ def test_activation_id_strict(bad: str) -> None:
         SmartAdsLiveReadActivationReceipt.from_dict({**_activation_core(), "activation_id": bad})
 
 
+@pytest.mark.parametrize(
+    "key",
+    [
+        "legacy_seam_release_digest", "ibvi_ads_delegation_contract_digest",
+        "consumer_feature_flag_contract_digest", "legacy_step2_evidence_digest",
+    ],
+)
+def test_activation_digest_must_match_locator(key: str) -> None:
+    with pytest.raises(ClosedValidationError, match=rf"{key}: must equal .*content_digest"):
+        SmartAdsLiveReadActivationReceipt.from_dict({**_activation_core(), key: _digest("other")})
+
+
+# --- shared pure helpers ---------------------------------------------------------------
+
+
+def test_require_utc_micros_whole_seconds_only() -> None:
+    assert require_utc_micros("1970-01-01T00:00:01Z", field_name="t") == 1_000_000
+    assert require_utc_micros("1970-01-01T00:00:01.000002Z", field_name="t") == 1_000_002
+    assert require_utc_micros("1970-01-01T00:00:01Z", field_name="t", whole_seconds_only=True) == 1_000_000
+    with pytest.raises(ClosedValidationError, match="t: expected YYYY-MM-DDTHH:MM:SSZ"):
+        require_utc_micros("1970-01-01T00:00:01.000002Z", field_name="t", whole_seconds_only=True)
+    with pytest.raises(ClosedValidationError, match="t: expected str"):
+        require_utc_micros(_StrSub("1970-01-01T00:00:01Z"), field_name="t")
+
+
+def test_shared_scalar_helpers() -> None:
+    assert RUN_CONTEXT_SCHEMA == "smart_ads/migration_run_context/v1"
+    assert require_sha256(_digest("x"), field_name="d") == _digest("x")
+    assert require_prefixed_ref("scope:a", field_name="r", prefix="scope") == "scope:a"
+    assert require_literal_true(True, field_name="b") is True
+    for bad in (1, "true", False):
+        with pytest.raises(ClosedValidationError, match="b: expected JSON literal true"):
+            require_literal_true(bad, field_name="b")
+    with pytest.raises(ClosedValidationError, match="r"):
+        require_prefixed_ref("principal:a", field_name="r", prefix="scope")
+    with pytest.raises(ClosedValidationError, match="d"):
+        require_sha256(_StrSub(_digest("x")), field_name="d")
+
+
 # --- reservation reconciliation invariants ---------------------------------------------
+
 
 @pytest.mark.parametrize("reason", REASONS)
 def test_reconciliation_accepts_each_reason_with_matching_determinism(reason: str) -> None:

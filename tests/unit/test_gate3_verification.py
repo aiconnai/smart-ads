@@ -14,29 +14,16 @@ import pytest
 
 from smart_ads.adapters.storage import InMemoryCellObjectStore
 from smart_ads.application.gate3_verification import (
-    PINNED_UPSTREAM_COMMIT_SHA,
-    PINNED_UPSTREAM_PATH,
-    PINNED_UPSTREAM_REPOSITORY,
-    VerifiedGate3SelectionChain,
-    verify_clock_monotonicity,
-    verify_gate3_selection_chain,
+    PINNED_UPSTREAM_COMMIT_SHA, PINNED_UPSTREAM_PATH, PINNED_UPSTREAM_REPOSITORY, VerifiedGate3SelectionChain,
+    authenticate_clock_attestation, verify_clock_monotonicity, verify_gate3_selection_chain,
 )
 from smart_ads.contracts.gate3 import (
-    EVIDENCE_PACKET_SCHEMA,
-    FRESHNESS_PROFILE_SCHEMA,
-    SELECTION_RECEIPT_SCHEMA,
-    Gate3ReferenceClientIdentity,
-    official_source_locators_digest,
-    supported_versions_observed_digest,
+    EVIDENCE_PACKET_SCHEMA, FRESHNESS_PROFILE_SCHEMA, SELECTION_RECEIPT_SCHEMA, Gate3ReferenceClientIdentity,
+    official_source_locators_digest, supported_versions_observed_digest,
 )
 from smart_ads.contracts.git_provenance import GitArtifactProvenance
 from smart_ads.contracts.jcs import (
-    ADR_P1_DOMAIN_PREFIXES,
-    ArtifactLocator,
-    P1Integrity,
-    canonicalize_jcs,
-    jcs_sha256,
-    p1_content_digest,
+    ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity, canonicalize_jcs, jcs_sha256, p1_content_digest,
     p1_signing_message,
 )
 from smart_ads.contracts.scalars import ClosedValidationError
@@ -46,6 +33,9 @@ from smart_ads.ports.storage import CellObjectStorePort
 _KEY_ID = "key:ed25519:" + ("7" * 64)
 _SECRET = b"gate3-verification-test-secret"
 _KEY_REG_SCHEMA = "smart_ads/key_authorization_registry/v1"
+_KEY_REG_BODY = {"$schema": _KEY_REG_SCHEMA, "keys": [_KEY_ID]}
+_KEY_REG_LOC = ArtifactLocator.for_canonical_bytes(_KEY_REG_SCHEMA, canonicalize_jcs(_KEY_REG_BODY))
+_CLOCK_PREFIX = ADR_P1_DOMAIN_PREFIXES[ClockAttestation.SCHEMA]
 _RUN_SCHEMA = "smart_ads/migration_run_context/v1"
 _DRIVER_SCHEMA = "smart_ads/pipeboard_phase1_contract/v1"
 _GIT_SCHEMA = GitArtifactProvenance.SCHEMA
@@ -112,7 +102,8 @@ class _World:
 
 def _new_world() -> _World:
     store = InMemoryCellObjectStore()
-    key_reg = store.put_json_artifact(_KEY_REG_SCHEMA, {"$schema": _KEY_REG_SCHEMA, "keys": [_KEY_ID]})
+    key_reg = store.put_json_artifact(_KEY_REG_SCHEMA, _KEY_REG_BODY)
+    _expect(key_reg == _KEY_REG_LOC, "key registry locator must be deterministic")
     return _World(store, key_reg, _HmacVerifier())
 
 
@@ -160,9 +151,11 @@ def _packet(profile_loc: ArtifactLocator, l_off: list[ArtifactLocator], at: str,
     }
 
 
-def _fingerprint(l_off_digest: str, version: str = "v22.0") -> dict[str, str]:
+def _fingerprint(
+    l_off_digest: str, version: str = "v22.0", client: Gate3ReferenceClientIdentity = _CLIENT
+) -> dict[str, str]:
     return {
-        "selected_meta_api_version": version, "reference_client_identity_digest": _CLIENT.digest(),
+        "selected_meta_api_version": version, "reference_client_identity_digest": client.digest(),
         "official_source_locators_digest": l_off_digest, "candidate_driver_contract_digest": _DRIVER_LOC.content_digest,
         "canonical_query_digest": _QUERY_DIGEST, "parser_code_digest": "sha256:" + "6" * 64,
         "adapter_code_digest": "sha256:" + "7" * 64, "mapping_rules_digest": "sha256:" + "8" * 64,
@@ -171,13 +164,15 @@ def _fingerprint(l_off_digest: str, version: str = "v22.0") -> dict[str, str]:
     }
 
 
-def _receipt(packet: dict[str, Any], packet_loc: ArtifactLocator, **over: Any) -> dict[str, Any]:
+def _receipt(
+    packet: dict[str, Any], packet_loc: ArtifactLocator, client: Gate3ReferenceClientIdentity = _CLIENT, **over: Any
+) -> dict[str, Any]:
     out = {
         "$schema": SELECTION_RECEIPT_SCHEMA, "migration_run_context_locator": _RUN_LOC.to_dict(),
         "selected_meta_api_version": "v22.0", "implementation_kind": "official_sdk",
-        "reference_client_identity": _CLIENT.to_dict(), "selection_status": "selected",
+        "reference_client_identity": client.to_dict(), "selection_status": "selected",
         "selection_role": "certification", "certification_selection_locator": None,
-        "certification_fingerprint": _fingerprint(packet["official_source_locators_digest"]),
+        "certification_fingerprint": _fingerprint(packet["official_source_locators_digest"], client=client),
         "revalidated_at_utc": packet["revalidated_at_utc"], "maximum_age_seconds": 900,
         "valid_until_utc": packet["valid_until_utc"], "freshness_profile_locator": packet["freshness_profile_locator"],
         "candidate_driver_contract_locator": _DRIVER_LOC.to_dict(),
@@ -191,13 +186,14 @@ def _receipt(packet: dict[str, Any], packet_loc: ArtifactLocator, **over: Any) -
 def _chain(
     world: _World, *, sources: list[dict[str, Any]] | None = None, at: str = _CERT_AT, until: str = _CERT_UNTIL,
     packet_over: Mapping[str, Any] | None = None, receipt_over: Mapping[str, Any] | None = None,
+    client: Gate3ReferenceClientIdentity = _CLIENT,
 ) -> tuple[ArtifactLocator, dict[str, Any]]:
     raw_sources = [_upstream_git(), _client_git()] if sources is None else sources
     l_off = _sorted_locs([world.put(s) for s in raw_sources])
     profile_loc = world.put(_profile())
     packet = {**_packet(profile_loc, l_off, at, until), **(packet_over or {})}
     packet_loc = world.put(packet)
-    receipt = _receipt(packet, packet_loc, **(receipt_over or {}))
+    receipt = _receipt(packet, packet_loc, client, **(receipt_over or {}))
     return world.put(receipt), receipt
 
 
@@ -208,13 +204,26 @@ def _renewal(world: _World, **receipt_over: Any) -> ArtifactLocator:
     return loc
 
 
-def _clock(now: str = "2026-11-20T10:05:00.000000Z", unc: int = 500, cid: str = "clock:a") -> ClockAttestation:
-    return ClockAttestation(cid, now, unc, "2026-11-20T09:50:00Z", "2026-11-20T11:00:00Z", 3600)
+def _clock(
+    now: str = "2026-11-20T10:05:00.000000Z", unc: int = 500, cid: str = "clock:a", *,
+    issued: str = "2026-11-20T09:50:00Z", signed: bool = True, bad_sig: bool = False,
+) -> ClockAttestation:
+    """Clock attestation signed under ``SMART-ADS:CLOCK:V1`` by the test key (unless ``signed=False``)."""
+    clock = ClockAttestation(cid, now, unc, issued, "2026-11-20T11:00:00Z", 3600)
+    if not signed:
+        return clock
+    base = replace(clock, integrity=P1Integrity(_KEY_ID, _KEY_REG_LOC)).to_dict()
+    sig = base64.b64encode(b"\x00" * 64).decode("ascii") if bad_sig else _mac(base, _CLOCK_PREFIX)
+    return replace(clock, integrity=P1Integrity(_KEY_ID, _KEY_REG_LOC, p1_content_digest(base), sig))
 
 
 def _verify(world: _World, loc: ArtifactLocator, **kwargs: Any) -> VerifiedGate3SelectionChain:
     return verify_gate3_selection_chain(store=world.store, selection_locator=loc, signature_verifier=world.verifier, **kwargs)
 
+
+def _rejects(world: _World, loc: ArtifactLocator, match: str | None, **kwargs: Any) -> None:
+    with pytest.raises(ClosedValidationError, match=match):
+        _verify(world, loc, **kwargs)
 
 
 def test_certification_chain_verifies_and_projects_resolved_state() -> None:
@@ -255,57 +264,49 @@ def test_unsigned_chain_accepted_when_signatures_not_required() -> None:
     _expect(result.selection_receipt.integrity is None)
 
 
-
-def test_unresolved_official_source_locator_rejects() -> None:
+@pytest.mark.parametrize("tamper,match", [("ghost", "official_source_locators"), ("bad_sig", "signature")])
+def test_unresolved_or_tampered_official_source_rejects(tamper: str, match: str) -> None:
     world = _new_world()
     ghost = ArtifactLocator.for_canonical_bytes(_GIT_SCHEMA, b'{"ghost":true}')
-    l_off = _sorted_locs([world.put(_upstream_git()), world.put(_client_git()), ghost])
+    locs = [world.put(_upstream_git(), bad_sig=tamper == "bad_sig"), world.put(_client_git())]
+    l_off = _sorted_locs(locs + ([ghost] if tamper == "ghost" else []))
     packet = _packet(world.put(_profile()), l_off, _CERT_AT, _CERT_UNTIL)
-    loc = world.put(_receipt(packet, world.put(packet)))
-    with pytest.raises(ClosedValidationError, match="official_source_locators"):
-        _verify(world, loc)
-
-
-def test_tampered_official_source_signature_rejects() -> None:
-    world = _new_world()
-    l_off = _sorted_locs([world.put(_upstream_git(), bad_sig=True), world.put(_client_git())])
-    packet = _packet(world.put(_profile()), l_off, _CERT_AT, _CERT_UNTIL)
-    loc = world.put(_receipt(packet, world.put(packet)))
-    with pytest.raises(ClosedValidationError, match="signature"):
-        _verify(world, loc)
+    _rejects(world, world.put(_receipt(packet, world.put(packet))), match)
 
 
 @pytest.mark.parametrize(
-    "field,value",
-    [("repository", "pipeboard-co/other"), ("commit_sha", "c" * 40), ("path", "meta_ads_mcp/core/ads.py")],
+    "field,value", [("repository", "pipeboard-co/other"), ("commit_sha", "c" * 40), ("path", "meta_ads_mcp/core/ads.py")]
 )
 def test_missing_pinned_upstream_rejects(field: str, value: str) -> None:
     world = _new_world()
     loc, _ = _chain(world, sources=[{**_upstream_git(), field: value}, _client_git()])
-    with pytest.raises(ClosedValidationError, match="pinned upstream"):
-        _verify(world, loc)
+    _rejects(world, loc, "pinned upstream")
 
 
-@pytest.mark.parametrize(
-    "source",
-    [
-        {**_client_git(), "repository": "facebook/other-sdk"},
-        {**_client_git(), "file_content_sha256": "sha256:" + "9" * 64},
-    ],
-)
-def test_client_source_must_match_reference_identity(source: dict[str, Any]) -> None:
+@pytest.mark.parametrize("name,repo,ok", [
+    ("facebook-python-business-sdk", "facebook/other-sdk", False),
+    ("facebook/facebook-python-business-sdk", "evil/facebook-python-business-sdk", False),
+    ("facebook/facebook-python-business-sdk", "facebook/facebook-python-business-sdk", True),
+    ("facebook-business", "facebook/facebook-python-business-sdk", True),
+    ("facebook-business", "facebook/facebook-business", True),
+    ("facebook-business", "other/unrelated-sdk", False),
+])
+def test_client_source_binds_reference_identity_by_repository(name: str, repo: str, ok: bool) -> None:
+    """The package digest is never compared to a single file digest; the repository identity is."""
     world = _new_world()
-    loc, _ = _chain(world, sources=[_upstream_git(), source])
-    with pytest.raises(ClosedValidationError, match="reference_client_identity"):
-        _verify(world, loc)
+    client = Gate3ReferenceClientIdentity(name, "21.0.0", "sha256:" + "4" * 64)
+    source = {**_client_git(), "repository": repo, "file_content_sha256": "sha256:" + "9" * 64}
+    loc, _ = _chain(world, sources=[_upstream_git(), source], client=client)
+    if ok:
+        _expect(_verify(world, loc).selection_receipt.reference_client_identity == client)
+        return
+    _rejects(world, loc, "reference_client_identity")
 
 
 def test_upstream_alone_does_not_satisfy_client_identity() -> None:
     world = _new_world()
     loc, _ = _chain(world, sources=[_upstream_git()])
-    with pytest.raises(ClosedValidationError, match="reference_client_identity"):
-        _verify(world, loc)
-
+    _rejects(world, loc, "reference_client_identity")
 
 
 def test_selected_version_must_be_supported() -> None:
@@ -316,80 +317,48 @@ def test_selected_version_must_be_supported() -> None:
     )
     over["certification_fingerprint"] = _fingerprint(l_off_digest, "v23.0")
     loc, _ = _chain(world, receipt_over=over)
-    with pytest.raises(ClosedValidationError, match="supported_versions"):
-        _verify(world, loc)
+    _rejects(world, loc, "supported_versions")
 
 
-@pytest.mark.parametrize(
-    "packet_over,match",
-    [
-        ({"canonical_query_digest": "sha256:" + "e" * 64}, "canonical_query_digest"),
-        ({"authorized_certification_scope": "scope:other"}, "authorized_certification_scope"),
-        (
-            {"migration_run_context_locator": ArtifactLocator.for_canonical_bytes(_RUN_SCHEMA, b"{}").to_dict()},
-            "migration_run_context_locator",
-        ),
-    ],
-)
-def test_packet_receipt_mismatch_rejects(packet_over: dict[str, Any], match: str) -> None:
+@pytest.mark.parametrize("chain_kw,match", [
+    ({"packet_over": {"canonical_query_digest": "sha256:" + "e" * 64}}, "canonical_query_digest"),
+    ({"packet_over": {"authorized_certification_scope": "scope:other"}}, "authorized_certification_scope"),
+    ({"packet_over": {"migration_run_context_locator": ArtifactLocator.for_canonical_bytes(_RUN_SCHEMA, b"{}").to_dict()}},
+     "migration_run_context_locator"),
+    ({"receipt_over": {"revalidated_at_utc": "2026-11-20T10:01:00Z", "valid_until_utc": "2026-11-20T10:16:00Z"}},
+     "revalidated_at_utc"),
+    ({"receipt_over": {"certification_fingerprint": _fingerprint("sha256:" + "f" * 64)}}, "official_source_locators_digest"),
+    ({"at": "2026-10-31T23:50:00Z", "until": "2026-11-01T00:05:00Z"}, "freshness_profile.issued_at_utc"),
+])
+def test_packet_receipt_profile_mismatch_rejects(chain_kw: dict[str, Any], match: str) -> None:
     world = _new_world()
-    loc, _ = _chain(world, packet_over=packet_over)
-    with pytest.raises(ClosedValidationError, match=match):
-        _verify(world, loc)
-
-
-def test_receipt_window_must_equal_packet_window() -> None:
-    world = _new_world()
-    over = {"revalidated_at_utc": "2026-11-20T10:01:00Z", "valid_until_utc": "2026-11-20T10:16:00Z"}
-    loc, _ = _chain(world, receipt_over=over)
-    with pytest.raises(ClosedValidationError, match="revalidated_at_utc"):
-        _verify(world, loc)
-
-
-def test_fingerprint_official_sources_digest_must_match_packet() -> None:
-    world = _new_world()
-    loc, _ = _chain(world, receipt_over={"certification_fingerprint": _fingerprint("sha256:" + "f" * 64)})
-    with pytest.raises(ClosedValidationError, match="official_source_locators_digest"):
-        _verify(world, loc)
-
-
-def test_receipt_window_outside_freshness_profile_rejects() -> None:
-    world = _new_world()
-    loc, _ = _chain(world, at="2026-10-31T23:50:00Z", until="2026-11-01T00:05:00Z")
-    with pytest.raises(ClosedValidationError, match="freshness_profile.issued_at_utc"):
-        _verify(world, loc)
+    _rejects(world, _chain(world, **chain_kw)[0], match)
 
 
 def test_tampered_selection_receipt_signature_rejects() -> None:
     world = _new_world()
     _, receipt = _chain(world)
-    with pytest.raises(ClosedValidationError, match="signature"):
-        _verify(world, world.put(receipt, bad_sig=True))
+    _rejects(world, world.put(receipt, bad_sig=True), "signature")
 
 
 def test_unresolved_selection_locator_rejects() -> None:
     world = _new_world()
     ghost = ArtifactLocator.for_canonical_bytes(SELECTION_RECEIPT_SCHEMA, b"{}")
-    with pytest.raises(ClosedValidationError):
-        _verify(world, ghost)
+    _rejects(world, ghost, None)
 
 
-@pytest.mark.parametrize(
-    "kwarg,value",
-    [
-        ("expected_run_context_locator", ArtifactLocator.for_canonical_bytes(_RUN_SCHEMA, b"{}")),
-        ("expected_driver_contract_locator", ArtifactLocator.for_canonical_bytes(_DRIVER_SCHEMA, b"{}")),
-        ("expected_canonical_query_digest", "sha256:" + "0" * 64),
-        ("expected_scope_ref", "scope:other"),
-        ("expected_schema_bundle_digest", "sha256:" + "0" * 64),
-        ("expected_resource_mapping_digest", "sha256:" + "0" * 64),
-    ],
-)
+@pytest.mark.parametrize("kwarg,value", [
+    ("expected_run_context_locator", ArtifactLocator.for_canonical_bytes(_RUN_SCHEMA, b"{}")),
+    ("expected_driver_contract_locator", ArtifactLocator.for_canonical_bytes(_DRIVER_SCHEMA, b"{}")),
+    ("expected_canonical_query_digest", "sha256:" + "0" * 64),
+    ("expected_scope_ref", "scope:other"),
+    ("expected_schema_bundle_digest", "sha256:" + "0" * 64),
+    ("expected_resource_mapping_digest", "sha256:" + "0" * 64),
+])
 def test_expected_binding_mismatch_rejects(kwarg: str, value: object) -> None:
     world = _new_world()
     loc, _ = _chain(world)
-    with pytest.raises(ClosedValidationError, match="expected"):
-        _verify(world, loc, **{kwarg: value})
+    _rejects(world, loc, "expected", **{kwarg: value})
 
 
 def test_invalid_arguments_reject() -> None:
@@ -397,15 +366,10 @@ def test_invalid_arguments_reject() -> None:
     loc, _ = _chain(world)
     with pytest.raises(ClosedValidationError, match="signature_verifier"):
         verify_gate3_selection_chain(store=world.store, selection_locator=loc)
-    with pytest.raises(ClosedValidationError, match="selection_locator"):
-        _verify(world, _RUN_LOC)
-    with pytest.raises(ClosedValidationError, match="expected_scope_ref"):
-        _verify(world, loc, expected_scope_ref="principal:x")
-    with pytest.raises(ClosedValidationError, match="pre_dispatch_check"):
-        _verify(world, loc, pre_dispatch_check=1)
-    with pytest.raises(ClosedValidationError, match="previous_clock"):
-        _verify(world, loc, previous_clock=_clock())
-
+    _rejects(world, _RUN_LOC, "selection_locator")
+    _rejects(world, loc, "expected_scope_ref", expected_scope_ref="principal:x")
+    _rejects(world, loc, "pre_dispatch_check", pre_dispatch_check=1)
+    _rejects(world, loc, "previous_clock", previous_clock=_clock())
 
 
 def test_renewal_with_non_certification_predecessor_rejects() -> None:
@@ -413,8 +377,7 @@ def test_renewal_with_non_certification_predecessor_rejects() -> None:
     renewal = _renewal(world)
     over = {"selection_role": "operational_renewal", "certification_selection_locator": renewal.to_dict()}
     loc, _ = _chain(world, at="2026-11-20T11:00:00Z", until="2026-11-20T11:15:00Z", receipt_over=over)
-    with pytest.raises(ClosedValidationError, match="expected 'certification'"):
-        _verify(world, loc)
+    _rejects(world, loc, "expected 'certification'")
 
 
 def test_renewal_must_postdate_certification() -> None:
@@ -422,14 +385,12 @@ def test_renewal_must_postdate_certification() -> None:
     cert_loc, _ = _chain(world)
     over = {"selection_role": "operational_renewal", "certification_selection_locator": cert_loc.to_dict()}
     loc, _ = _chain(world, receipt_over=over)
-    with pytest.raises(ClosedValidationError, match="later than certification"):
-        _verify(world, loc)
+    _rejects(world, loc, "later than certification")
 
 
 def test_renewal_implementation_kind_must_match() -> None:
     world = _new_world()
-    with pytest.raises(ClosedValidationError, match="implementation_kind"):
-        _verify(world, _renewal(world, implementation_kind="direct_rest"))
+    _rejects(world, _renewal(world, implementation_kind="direct_rest"), "implementation_kind")
 
 
 def test_renewal_fingerprint_must_match() -> None:
@@ -441,8 +402,7 @@ def test_renewal_fingerprint_must_match() -> None:
         "certification_fingerprint": fp,
     }
     loc, _ = _chain(world, at=_RENEW_AT, until=_RENEW_UNTIL, receipt_over=over)
-    with pytest.raises(ClosedValidationError, match="certification_fingerprint"):
-        _verify(world, loc)
+    _rejects(world, loc, "certification_fingerprint")
 
 
 def test_renewal_with_unresolved_certification_rejects() -> None:
@@ -450,25 +410,33 @@ def test_renewal_with_unresolved_certification_rejects() -> None:
     ghost = ArtifactLocator.for_canonical_bytes(SELECTION_RECEIPT_SCHEMA, b'{"ghost":1}')
     over = {"selection_role": "operational_renewal", "certification_selection_locator": ghost.to_dict()}
     loc, _ = _chain(world, at=_RENEW_AT, until=_RENEW_UNTIL, receipt_over=over)
-    with pytest.raises(ClosedValidationError, match="certification_selection"):
-        _verify(world, loc)
+    _rejects(world, loc, "certification_selection")
 
 
+@pytest.mark.parametrize("cert_over,match", [
+    ({"migration_run_context_locator": ArtifactLocator.for_canonical_bytes(_RUN_SCHEMA, b"{}").to_dict()},
+     "certification_selection.migration_run_context_locator"),
+    ({"canonical_query_digest": "sha256:" + "e" * 64}, "certification_selection: .*canonical_query_digest"),
+])
+def test_renewal_certification_run_and_own_evidence_checked(cert_over: dict[str, Any], match: str) -> None:
+    world = _new_world()
+    run_only = "migration_run_context_locator" in cert_over
+    cert_loc, _ = _chain(world, packet_over=cert_over, receipt_over=cert_over if run_only else None)
+    over = {"selection_role": "operational_renewal", "certification_selection_locator": cert_loc.to_dict()}
+    loc, _ = _chain(world, at=_RENEW_AT, until=_RENEW_UNTIL, receipt_over=over)
+    _rejects(world, loc, match)
 
-@pytest.mark.parametrize(
-    "clock,match",
-    [
-        (_clock(unc=1001), "gate3_clock_uncertainty_exceeded"),
-        (_clock("2026-11-20T10:00:00.400000Z"), "gate3_selection_not_yet_valid"),
-        (_clock("2026-11-20T10:14:59.800000Z"), "expired_gate3_selection"),
-        (_clock("2026-11-20T10:14:30.000000Z"), "gate3_dispatch_deadline_exceeds_validity"),
-    ],
-)
+
+@pytest.mark.parametrize("clock,match", [
+    (_clock(unc=1001), "gate3_clock_uncertainty_exceeded"),
+    (_clock("2026-11-20T10:00:00.400000Z"), "gate3_selection_not_yet_valid"),
+    (_clock("2026-11-20T10:14:59.800000Z"), "expired_gate3_selection"),
+    (_clock("2026-11-20T10:14:30.000000Z"), "gate3_dispatch_deadline_exceeds_validity"),
+])
 def test_freshness_rejections(clock: ClockAttestation, match: str) -> None:
     world = _new_world()
     loc, _ = _chain(world)
-    with pytest.raises(ClosedValidationError, match=match):
-        _verify(world, loc, clock=clock)
+    _rejects(world, loc, match, clock=clock)
 
 
 def test_dispatch_deadline_only_enforced_pre_dispatch() -> None:
@@ -492,9 +460,7 @@ def test_corrupted_in_memory_clock_rejects() -> None:
     loc, _ = _chain(world)
     clock = _clock()
     object.__setattr__(clock, "uncertainty_ms", True)
-    with pytest.raises(ClosedValidationError):
-        _verify(world, loc, clock=clock)
-
+    _rejects(world, loc, None, clock=clock)
 
 
 def test_clock_monotonicity_accepts_forward_progress() -> None:
@@ -507,18 +473,13 @@ def test_clock_monotonicity_accepts_forward_progress() -> None:
     _verify(world, loc, clock=current, previous_clock=previous)
 
 
-@pytest.mark.parametrize(
-    "previous,current,match",
-    [
-        (_clock("2026-11-20T10:02:00.000000Z"), _clock("2026-11-20T10:01:00.000000Z", cid="clock:b"), "now_utc"),
-        (_clock(unc=10), _clock(unc=20, cid="clock:b"), "lower bound"),
-        (_clock(), replace(_clock(cid="clock:b"), issued_at_utc="2026-11-20T09:49:00Z"), "issued_at_utc"),
-        (_clock(), _clock("2026-11-20T10:06:00.000000Z"), "attestation_id reused"),
-    ],
-)
-def test_clock_monotonicity_rejects_regression(
-    previous: ClockAttestation, current: ClockAttestation, match: str
-) -> None:
+@pytest.mark.parametrize("previous,current,match", [
+    (_clock("2026-11-20T10:02:00.000000Z"), _clock("2026-11-20T10:01:00.000000Z", cid="clock:b"), "now_utc"),
+    (_clock(unc=10), _clock(unc=20, cid="clock:b"), "lower bound"),
+    (_clock(), _clock(cid="clock:b", issued="2026-11-20T09:49:00Z"), "issued_at_utc"),
+    (_clock(), _clock("2026-11-20T10:06:00.000000Z"), "attestation_id reused"),
+])
+def test_clock_monotonicity_rejects_regression(previous: ClockAttestation, current: ClockAttestation, match: str) -> None:
     with pytest.raises(ClosedValidationError, match=match):
         verify_clock_monotonicity(previous, current)
 
@@ -529,15 +490,36 @@ def test_clock_monotonicity_rejects_non_clock_and_chain_regression() -> None:
     world = _new_world()
     loc, _ = _chain(world)
     previous = _clock("2026-11-20T10:06:00.000000Z", cid="clock:z")
-    with pytest.raises(ClosedValidationError, match="regresses"):
-        _verify(world, loc, clock=_clock(), previous_clock=previous)
+    _rejects(world, loc, "regresses", clock=_clock(), previous_clock=previous)
 
+
+@pytest.mark.parametrize("kw,match", [
+    ({"clock": _clock(signed=False)}, "clock"),
+    ({"clock": _clock(bad_sig=True)}, "clock: verifier: signature mismatch"),
+    ({"clock": _clock(), "previous_clock": _clock("2026-11-20T10:01:00.000000Z", cid="clock:p", bad_sig=True)},
+     "previous_clock: verifier: signature mismatch"),
+])
+def test_clock_signature_is_authenticated(kw: dict[str, Any], match: str) -> None:
+    world = _new_world()
+    loc, _ = _chain(world)
+    _rejects(world, loc, match, **kw)
+
+
+def test_authenticate_clock_unsigned_mode_and_signed_without_verifier() -> None:
+    world = _new_world()
+    auth = {"field_name": "clock", "store": world.store, "signature_verifier": None, "require_signed": False}
+    _expect(authenticate_clock_attestation(_clock(signed=False), **auth).integrity is None)
+    with pytest.raises(ClosedValidationError, match="signature_verifier required"):
+        authenticate_clock_attestation(_clock(), **auth)
+    signed = authenticate_clock_attestation(_clock(), **{**auth, "signature_verifier": world.verifier})
+    _expect(world.verifier.verified == [ClockAttestation.SCHEMA] and signed == _clock())
 
 
 def test_module_structural_constraints() -> None:
     for path in (_MODULE_PATH, Path(__file__).resolve()):
         source = path.read_text(encoding="utf-8")
         _expect(len(source.splitlines()) <= 550, f"{path.name}: exceeds 550 lines")
+        _expect("\n\n\n\n" not in source, f"{path.name}: triple blank lines")
         tree = ast.parse(source)
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
