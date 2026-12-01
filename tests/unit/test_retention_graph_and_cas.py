@@ -53,6 +53,7 @@ from smart_ads.domain import (
 )
 from smart_ads.ports.cell_runtime import ClockAttestation
 from smart_ads.ports.storage import CellObjectStorePort
+from tests.contract._s12_prereqs import build_s12_prereqs
 from tests.unit.test_curation_and_catalog import _CAMP_A, _METRICS_3, _clean_transport, _make_facts
 from tests.unit.test_duckdb_replay_and_reporting import DeterministicInMemoryDuckDbEngine, _LIVE_METRICS_WINDOW_SQL, _METRIC_ORDER, _METRIC_UKEY
 
@@ -92,6 +93,27 @@ def _put_prereq_effect_chain(store: InMemoryCellObjectStore, run_loc: ArtifactLo
     return pf_loc
 
 
+def _stored_prereq_locs(
+    store: InMemoryCellObjectStore, run_loc: ArtifactLocator, key_reg_loc: ArtifactLocator, driver_loc: ArtifactLocator
+) -> dict[str, ArtifactLocator]:
+    """Real Gate-3 / activation / step2 artifacts plus placeholder slots for the remaining prerequisites."""
+    real = build_s12_prereqs(
+        run_loc, key_reg_loc, driver_loc,
+        put_model=lambda obj: _put_signed_model(store, obj, key_reg_loc)[1],
+        put_env=lambda sch, body: _put_signed_envelope(store, sch, body, key_reg_loc)[1],
+        put_bytes=store.put_bytes,
+    )
+    slots = {
+        k: _put_signed_envelope(store, sch, {"migration_run_context_locator": run_loc.to_dict(), "slot": k}, key_reg_loc)[1]
+        for k, sch in (
+            ("head", "smart_ads/live_certification_head/v1"),
+            ("trans", "smart_ads/live_certification_transition/v1"),
+            ("cert", "smart_ads/live_certification_certificate/v1"),
+        )
+    }
+    return {**real, **slots}
+
+
 def _build_prereqs_and_registry(
     store: InMemoryCellObjectStore, run_loc: ArtifactLocator, key_reg_loc: ArtifactLocator
 ) -> tuple[PurposePrerequisiteLocators, ArtifactLocator, PipeboardPhase1Contract, ArtifactLocator, ArtifactLocator]:
@@ -116,17 +138,7 @@ def _build_prereqs_and_registry(
     )
     _, reg_loc = _put_signed_model(store, raw_reg, key_reg_loc)
     _, clock_loc = _put_signed_model(store, ClockAttestation("clock:att-001", "2026-11-11T03:00:00.000000Z", 250, "2026-11-11T02:59:50Z", "2026-11-11T03:00:30Z", 30), key_reg_loc)
-    prereq_locs = {
-        k: _put_signed_envelope(store, sch, {"migration_run_context_locator": run_loc.to_dict(), "slot": k}, key_reg_loc)[1]
-        for k, sch in (
-            ("step2", "smart_ads/legacy_step2_implementation_evidence/v1"),
-            ("act", "smart_ads/smart_ads_live_read_activation_receipt/v1"),
-            ("head", "smart_ads/live_certification_head/v1"),
-            ("trans", "smart_ads/live_certification_transition/v1"),
-            ("cert", "smart_ads/live_certification_certificate/v1"),
-            ("gate3", "smart_ads/gate3_selection_receipt/v1"),
-        )
-    }
+    prereq_locs = _stored_prereq_locs(store, run_loc, key_reg_loc, contract_loc)
     _, deleg_loc = _put_signed_model(store, IbviAdsDelegationContext("/ibvi-ads", "conductor:hermes", "front:pinna", "profile:pinna", "tenant:ibvi", "binding:meta-primary", "scope:campaigns-active", "smart_ads.queries.get_campaign_performance_v1", "sha256:" + ("8" * 64), "2026-11-11T02:55:00Z", "2026-11-11T04:00:00Z", "nonce-ret-deleg-001"), key_reg_loc)
     prereq_locs["deleg"] = deleg_loc
     wi_pf = _put_prereq_effect_chain(store, run_loc, key_reg_loc, action="workload_identity_provision", slot="workload_identity_effect_proof", subject_kind="workload_identity_target", result_schema="smart_ads/workload_identity_execution_result/v1", tag="wi")

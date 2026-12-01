@@ -721,6 +721,10 @@ ADR_P1_DOMAIN_PREFIXES: Mapping[str, str] = MappingProxyType(
         "smart_ads/ibvi_ads_delegation_contract/v1": "SMART-ADS:IBVI-ADS-DELEGATION-CONTRACT:V1\n",
         "smart_ads/consumer_feature_flag_contract/v1": "SMART-ADS:CONSUMER-FEATURE-FLAG:V1\n",
         "smart_ads/consumer_deployment_readback/v1": "SMART-ADS:CONSUMER-DEPLOYMENT-READBACK:V1\n",
+        "smart_ads/gate3_freshness_profile/v1": "SMART-ADS:GATE3-FRESHNESS:V1\n",
+        "smart_ads/gate3_evidence_packet/v1": "SMART-ADS:GATE3-EVIDENCE:V1\n",
+        "smart_ads/reservation_reconciliation_record/v1": "SMART-ADS:RESERVATION-RECONCILIATION:V1\n",
+        "smart_ads/decomposition_fork_adjudication/v1": "SMART-ADS:DECOMPOSITION-FORK:V1\n",
     }
 )
 
