@@ -93,6 +93,13 @@ PR45_CLI_P1_DOMAIN_PREFIXES: Final[Mapping[str, str]] = MappingProxyType(
         "smart_ads/gate3_evidence_packet/v1": "SMART-ADS:GATE3-EVIDENCE:V1\n",
         "smart_ads/reservation_reconciliation_record/v1": "SMART-ADS:RESERVATION-RECONCILIATION:V1\n",
         "smart_ads/decomposition_fork_adjudication/v1": "SMART-ADS:DECOMPOSITION-FORK:V1\n",
+        "smart_ads/business_calendar/v1": "SMART-ADS:BUSINESS-CALENDAR:V1\n",
+        "smart_ads/acceptance_profile/v1": "SMART-ADS:ACCEPTANCE-PROFILE:V1\n",
+        "smart_ads/daily_acceptance_token/v1": "SMART-ADS:DAILY-ACCEPTANCE:V1\n",
+        "smart_ads/weekly_acceptance_token/v1": "SMART-ADS:WEEKLY-ACCEPTANCE:V1\n",
+        "smart_ads/shadow_mode_activation_result/v1": "SMART-ADS:SHADOW-ACTIVATION-RESULT:V1\n",
+        "smart_ads/operational_read_proof_set/v1": "SMART-ADS:OPERATIONAL-READ-PROOF-SET:V1\n",
+        "smart_ads/shadow_acceptance_record/v1": "SMART-ADS:SHADOW-ACCEPTANCE:V1\n",
     }
 )
 

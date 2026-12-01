@@ -116,9 +116,9 @@ def _validate_optional_integrity(value: object, *, label: str, require_signed: b
 _OTHER_ADR_STANDALONE_SCHEMAS: Final[frozenset[str]] = frozenset(
     f"smart_ads/{n}/v1"
     for n in (
-        "acceptance_profile artifact_contract_inventory business_calendar "
+        "artifact_contract_inventory "
         "current_key_state current_key_state_head "
-        "cutover_execution_result daily_acceptance_token decomposition_manifest "
+        "cutover_execution_result decomposition_manifest "
         "decomposition_manifest_head delivery_mode_decision_receipt deployment_config_execution_result "
         "feature_flag_ack_record feature_flag_readback_record gate2_approval_receipt gate2_authority_policy "
         "gate4_freshness_profile gate4_verification_record gov1_convergence_record "
@@ -127,14 +127,14 @@ _OTHER_ADR_STANDALONE_SCHEMAS: Final[frozenset[str]] = frozenset(
         "legacy_read_endpoint_inventory legacy_step2_implementation_evidence "
         "legacy_surface_enumeration_contract live_certification_certificate live_certification_head "
         "live_certification_transition manifest_validation_record mcp_rejection_matrix_report "
-        "migration_completion_record migration_manifest migration_run_context operational_read_proof_set "
+        "migration_completion_record migration_manifest migration_run_context "
         "protected_merge_evidence readiness_attestation readiness_attestation_payload "
         "retirement_execution_result retirement_hour_bucket "
         "retirement_verification_record rollback_drain_record rollback_prestate_record rollback_query_log "
         "rollback_test_protocol rollback_test_receipt rollback_toggle_event rollback_toggle_result "
-        "sealed_sandbox_profile shadow_acceptance_record shadow_mode_activation_result "
+        "sealed_sandbox_profile "
         "stabilization_hour_bucket stabilization_period_completion_record "
-        "weekly_acceptance_token wheel_boundary_report wheel_build_provenance workload_identity_execution_result"
+        "wheel_boundary_report wheel_build_provenance workload_identity_execution_result"
     ).split()
 )
 
@@ -223,6 +223,10 @@ def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
         DecompositionForkAdjudication, Gate3EvidencePacket, Gate3FreshnessProfile,
         Gate3SelectionReceipt, ReservationReconciliationRecord, SmartAdsLiveReadActivationReceipt,
     )
+    from smart_ads.contracts import (
+        AcceptanceProfile, BusinessCalendar, DailyAcceptanceToken, OperationalReadProofSet,
+        ShadowAcceptanceRecord, ShadowModeActivationResult, WeeklyAcceptanceToken,
+    )
     from smart_ads.reconciliation import Certification7ARecord, Certification7BRecord, NativeRequestProjection, ToleranceProfile
     p1_classes: tuple[type[Any], ...] = (
         AdmittedCollection, CollectionResult, BaseMetricDefinition, GitArtifactProvenance, NegativeSecurityTestReport,
@@ -239,6 +243,8 @@ def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
         ConsumerFeatureFlagContract, ConsumerDeploymentReadback,
         Gate3FreshnessProfile, Gate3EvidencePacket, Gate3SelectionReceipt,
         SmartAdsLiveReadActivationReceipt, ReservationReconciliationRecord, DecompositionForkAdjudication,
+        BusinessCalendar, AcceptanceProfile, DailyAcceptanceToken, WeeklyAcceptanceToken,
+        ShadowModeActivationResult, OperationalReadProofSet, ShadowAcceptanceRecord,
     )
     effects = (AuthorizationReceipt, AuthorizationReservationRecord, ExecutionReceipt, AuthorizationConsumptionRecord, EffectProof)
     out: dict[str, Callable[[Mapping[str, Any], bool], Any]] = {c.SCHEMA: (lambda d, req, _c=c: _c.from_dict(d, require_signed=req)) for c in p1_classes}

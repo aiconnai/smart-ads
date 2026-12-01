@@ -191,10 +191,24 @@ from smart_ads.contracts.gate3 import (
     Gate3ReferenceClientIdentity,
     Gate3SelectionReceipt,
 )
+from smart_ads.contracts.shadow_acceptance import (
+    DailyAcceptanceToken,
+    WeeklyAcceptanceToken,
+)
+from smart_ads.contracts.shadow_calendar import (
+    AcceptanceProfile,
+    BusinessCalendar,
+)
+from smart_ads.contracts.shadow_proof_set import (
+    OperationalReadProofSet,
+    ShadowAcceptanceRecord,
+    ShadowModeActivationResult,
+)
 
 __all__ = [
     "ADR_DATA_DOMAIN_PREFIXES",
     "ADR_P1_DOMAIN_PREFIXES",
+    "AcceptanceProfile",
     "AdmittedCollection",
     "AggregationSemantics",
     "AlgorithmProvenanceIdentity",
@@ -204,6 +218,7 @@ __all__ = [
     "AuthorizationReceipt",
     "AuthorizationReservationRecord",
     "BaseMetricDefinition",
+    "BusinessCalendar",
     "CANONICAL_RESOURCE_REF_RE",
     "CORE_SCHEMA_DESCRIPTORS",
     "CalculationStatus",
@@ -217,6 +232,7 @@ __all__ = [
     "ConsumerDeploymentReadback",
     "ConsumerFeatureFlagContract",
     "CurrencyRule",
+    "DailyAcceptanceToken",
     "DateRange",
     "DecompositionForkAdjudication",
     "EFFECT_ACTION_MATRIX",
@@ -252,6 +268,7 @@ __all__ = [
     "NormalizedProviderError",
     "NumericStateRow",
     "OperationalReadEvidence",
+    "OperationalReadProofSet",
     "P1Integrity",
     "PHASE1_BASE_METRICS",
     "PHASE1_DIMENSIONS",
@@ -292,6 +309,8 @@ __all__ = [
     "SeamGitArtifactRef",
     "SeamParityRecord",
     "SemanticObservationProjection",
+    "ShadowAcceptanceRecord",
+    "ShadowModeActivationResult",
     "SmartAdsLiveReadActivationReceipt",
     "SurfaceParityComparison",
     "TransportOutcome",
@@ -304,6 +323,7 @@ __all__ = [
     "UnknownReason",
     "UnsupportedDerivedCollectionFactError",
     "ValueType",
+    "WeeklyAcceptanceToken",
     "WheelObjectLocator",
     "canonicalize_jcs",
     "compute_capture_replay_digest",
