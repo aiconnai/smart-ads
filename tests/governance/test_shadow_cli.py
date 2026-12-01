@@ -3,28 +3,17 @@ from __future__ import annotations
 
 import argparse
 import ast
-from dataclasses import replace
+import base64
 import os
 from pathlib import Path
-import shutil
-import subprocess
 from typing import Any
 
 import pytest
 
-from smart_ads.adapters.storage.object_store import FilesystemCellObjectStore
-from smart_ads.contracts.effects import (
-    AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt,
-)
-from smart_ads.contracts.jcs import ArtifactLocator
-from smart_ads.contracts.shadow_proof_set import ShadowModeActivationResult
-from smart_ads.ports.cell_runtime import ClockAttestation
+from smart_ads.contracts.jcs import ArtifactLocator, canonicalize_jcs
 from smart_ads.reconciliation.certification_7a import _EXPECTED_PACKAGED_MODULES
-from tests.governance._pr45_fixtures import REPO_ROOT, make_ed25519_signer
-from tests.governance._pr45_pr4_fixtures import store_model, store_p1_env
-from tests.governance._pr45_pr5_seam_fixtures import sign_model
-from tests.unit import test_pr5_contracts_and_retention_bijection as pr5
-from tests.unit import test_shadow_acceptance_verification as sav
+from tests.governance import _s13_cli_fixtures as fx
+from tests.governance._pr45_fixtures import REPO_ROOT, build_clean_wheel
 from tools.governance import cli as gov_cli, gov1_wheel, pr45_worker_shadow_ops, shadow_cli
 from tools.governance.jcs import canonicalize, loads_strict
 
@@ -38,6 +27,11 @@ _EXPECTED_ACTIONS = {
     "verify-operational-read-proof-set": "verify_operational_read_proof_set",
     "verify-shadow-acceptance": "verify_shadow_acceptance",
 }
+_VERIFIED = {
+    "verify-shadow-activation": "shadow_mode_activation", "verify-daily-acceptance-chain": "daily_acceptance_chain",
+    "verify-weekly-acceptance-chain": "weekly_acceptance_chain", "verify-operational-read-proof-set": "operational_read_proof_set",
+    "verify-shadow-acceptance": "shadow_acceptance_record",
+}
 _NEW_MODULES = tuple(
     f"smart_ads.{m}" for m in (
         "application.non_pr4_effect_verification", "application.shadow_acceptance_verification",
@@ -45,32 +39,16 @@ _NEW_MODULES = tuple(
         "contracts.shadow_proof_set",
     )
 )
-_GIT_ENV = {f"GIT_{r}_{f}": v for r in ("AUTHOR", "COMMITTER") for f, v in (("NAME", "snapshot"), ("EMAIL", "s@example.invalid"))}
-
-
-def _build_snapshot_wheel(tmp_dir: Path) -> Path:
-    """Build the wheel from a throwaway commit of the working tree (the real repo index and HEAD stay untouched)."""
-    listing = subprocess.run(
-        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-        cwd=REPO_ROOT, check=True, capture_output=True,
-    ).stdout
-    names = [n for n in listing.decode("utf-8").split("\0") if n]
-    repo = tmp_dir / "snapshot_repo"
-    for name in names:
-        src = REPO_ROOT / name
-        if src.is_file() and not src.is_symlink():
-            (repo / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, repo / name)
-    env = {**os.environ, **_GIT_ENV}
-    for step in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "snapshot"]):
-        subprocess.run(["git", *step], cwd=repo, env=env, check=True, capture_output=True)
-    wheel, _ = gov1_wheel.build_reproducible_wheel(repo, tmp_dir / "whl")
-    return wheel
 
 
 @pytest.fixture(scope="module")
 def built_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return _build_snapshot_wheel(tmp_path_factory.mktemp("shadow_whl"))
+    return build_clean_wheel(tmp_path_factory.mktemp("shadow_whl"))
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory: pytest.TempPathFactory) -> fx.S13World:
+    return fx.seed_s13_world(tmp_path_factory.mktemp("shadow_world"))
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -119,9 +97,10 @@ def test_ast_invariants_shadow_files_and_worker_source() -> None:
         src = path.read_text(encoding="utf-8")
         assert len(src.splitlines()) <= 550, f"{name} exceeds 550 lines"
         _check_ast_budget(ast.parse(src, filename=str(path)), label=name, forbidden_roots=("smart_ads",), forbid_assert=True)
-    tsrc = (_TESTS_GOV / "test_shadow_cli.py").read_text(encoding="utf-8")
-    assert len(tsrc.splitlines()) <= 550
-    _check_ast_budget(ast.parse(tsrc), label="test_shadow_cli.py", forbidden_roots=(), forbid_assert=False)
+    for name in ("test_shadow_cli.py", "_s13_cli_fixtures.py"):
+        tsrc = (_TESTS_GOV / name).read_text(encoding="utf-8")
+        assert len(tsrc.splitlines()) <= 550, f"{name} exceeds 550 lines"
+        _check_ast_budget(ast.parse(tsrc), label=name, forbidden_roots=(), forbid_assert=False)
     _check_ast_budget(
         ast.parse(pr45_worker_shadow_ops.WORKER_SHADOW_OPS_SOURCE), label="WORKER_SHADOW_OPS_SOURCE",
         forbidden_roots=("tools.governance", "tools"), forbid_assert=True,
@@ -130,7 +109,7 @@ def test_ast_invariants_shadow_files_and_worker_source() -> None:
 
 def test_no_ai_attribution_in_owned_files() -> None:
     needles = ("co-authored" + "-by", "generated" + " with", "claude" + " code")
-    for path in (_TOOLS_GOV / "shadow_cli.py", _TOOLS_GOV / "pr45_worker_shadow_ops.py", _TESTS_GOV / "test_shadow_cli.py"):
+    for path in (_TOOLS_GOV / "shadow_cli.py", _TOOLS_GOV / "pr45_worker_shadow_ops.py", _TESTS_GOV / "test_shadow_cli.py", _TESTS_GOV / "_s13_cli_fixtures.py"):
         assert not any(n in path.read_text(encoding="utf-8").lower() for n in needles), path.name
 
 
@@ -260,11 +239,12 @@ def test_out_written_atomically_via_stubbed_worker(tmp_path: Path, monkeypatch: 
     assert loads_strict(out.read_text(encoding="utf-8"))["verified"] == "stub"
 
 
+
 # --- Real-wheel worker behaviour that needs no seeded world ---
 
 
 def _loc_dict(schema: str, tag: str) -> dict[str, Any]:
-    return sav._loc(schema, tag).to_dict()
+    return fx.dummy_locator(schema, tag).to_dict()
 
 
 @pytest.mark.parametrize("cmd", sorted(_EXPECTED_ACTIONS))
@@ -300,117 +280,7 @@ def test_wheel_worker_coercion_errors_fail_closed(
     assert needle in capsys.readouterr().err
 
 
-# --- Real-wheel E2E with a signed Ed25519 store holding a real shadow-mode activation chain ---
-
-_EXPIRES = "2026-11-12T00:00:00.000000Z"
-_RESOLVED_TENANT, _RESOLVED_BINDING = "tenant:ibvi", "binding:meta-primary"
-
-
-def _put(store: FilesystemCellObjectStore, signer: dict[str, Any], obj: Any) -> ArtifactLocator:
-    return sign_model(store, signer, obj)[1]
-
-
-def _seed_consumer_artifacts(store: FilesystemCellObjectStore, signer: dict[str, Any]) -> dict[str, ArtifactLocator]:
-    ctx, contract, flag, readback = pr5._build_consumer_stack()
-    _, release, parity = pr5._build_seam_stack()
-    ctx_loc, dc_loc = _put(store, signer, ctx), _put(store, signer, contract)
-    ff_loc = _put(store, signer, replace(flag, ibvi_ads_delegation_contract_locator=dc_loc))
-    rb_loc = _put(store, signer, replace(
-        readback, capture_replay_digest="", feature_flag_contract_locator=ff_loc, feature_flag_contract_digest=ff_loc.content_digest,
-        ibvi_ads_delegation_contract_locator=dc_loc, ibvi_ads_delegation_contract_digest=dc_loc.content_digest,
-    ))
-    rel_loc = _put(store, signer, release)
-    par_loc = _put(store, signer, replace(parity, legacy_seam_release_locator=rel_loc, legacy_seam_release_digest=rel_loc.content_digest))
-    return {"ctx": ctx_loc, "flag": ff_loc, "readback": rb_loc, "release": rel_loc, "parity": par_loc}
-
-
-def _activation_for(locs: dict[str, ArtifactLocator]) -> ShadowModeActivationResult:
-    fields = {
-        **sav._activation_fields(), "migration_run_context_locator": pr5._RUN_LOC, "tenant_ref": _RESOLVED_TENANT,
-        "binding_ref": _RESOLVED_BINDING, "consumer_deployment_readback_locator": locs["readback"],
-        "consumer_feature_flag_contract_locator": locs["flag"], "consumer_feature_flag_contract_digest": locs["flag"].content_digest,
-        "ibvi_ads_delegation_context_locator": locs["ctx"], "ibvi_ads_delegation_context_digest": locs["ctx"].content_digest,
-        "legacy_seam_release_locator": locs["release"], "seam_parity_record_locator": locs["parity"],
-        "consumer_commit_sha": "3" * 40, "flag_key": "ibvi_ads.smart_ads_read_v1",
-        "activated_at_utc": "2026-11-10T00:02:30.000000Z", "shadow_authorization_expires_at_utc": _EXPIRES,
-    }
-    return ShadowModeActivationResult(**fields, integrity=pr5._UNSIGNED)
-
-
-def _shadow_subject(a: ShadowModeActivationResult) -> dict[str, Any]:
-    subject: dict[str, Any] = {"subject_kind": "shadow_target"}
-    for name in ("consumer_repository", "consumer_commit_sha", "tenant_ref", "binding_ref"):
-        subject[name] = getattr(a, name)
-    for name in ("migration_run_context_locator", "seam_parity_record_locator", "live_certification_certificate_locator",
-                 "legacy_seam_release_locator", "consumer_feature_flag_contract_locator", "ibvi_ads_delegation_context_locator"):
-        subject[name] = getattr(a, name).to_dict()
-    return subject
-
-
-def _seed_effect_chain(
-    store: FilesystemCellObjectStore, signer: dict[str, Any], subject: dict[str, Any], res_loc: ArtifactLocator
-) -> ArtifactLocator:
-    run, nonce = pr5._RUN_LOC.to_dict(), "nonce-shadow-001"
-    base = {"migration_run_context_locator": run, "action": "shadow_mode_enable", "dag_slot": "shadow_mode_effect_proof"}
-
-    def put(schema: str, body: dict[str, Any]) -> ArtifactLocator:
-        return store_p1_env(store, signer, schema, {"$schema": schema, **base, **body}, signed=True)[1]
-
-    a = put(AuthorizationReceipt.SCHEMA, {
-        "authorization_id": "auth:shadow", "subject": subject, "parameters_digest": "sha256:" + "1" * 64,
-        "predecessor_locators": [], "approving_principal_ref": "principal:ops-01", "issued_at_utc": "2026-11-10T00:00:00Z",
-        "valid_until_utc": _EXPIRES, "single_use_nonce": nonce,
-    })
-    link = {"authorization_locator": a.to_dict()}
-    rv = put(AuthorizationReservationRecord.SCHEMA, {
-        "reservation_id": "rv:shadow", **link, "authorization_receipt_digest": a.content_digest, "single_use_nonce": nonce,
-        "subject": subject, "reservation_status": "consumed", "in_doubt_reason": None, "reserved_at_utc": "2026-11-10T00:01:00Z",
-    })
-    ex = put(ExecutionReceipt.SCHEMA, {
-        "execution_id": "ex:shadow", **link, "reservation_locator": rv.to_dict(), "single_use_nonce": nonce, "subject": subject,
-        "execution_status": "succeeded", "action_result_locator": res_loc.to_dict(), "executed_at_utc": "2026-11-10T00:02:00Z",
-    })
-    cn = put(AuthorizationConsumptionRecord.SCHEMA, {
-        "consumption_id": "cn:shadow", **link, "authorization_receipt_digest": a.content_digest, "reservation_locator": rv.to_dict(),
-        "execution_locator": ex.to_dict(), "single_use_nonce": nonce, "consumption_status": "consumed", "consumed_at_utc": "2026-11-10T00:02:00Z",
-    })
-    return put(EffectProof.SCHEMA, {
-        "effect_proof_id": "pf:shadow", **link, "reservation_locator": rv.to_dict(), "execution_locator": ex.to_dict(),
-        "consumption_locator": cn.to_dict(), "action_result_locator": res_loc.to_dict(), "verified_at_utc": "2026-11-10T00:03:00Z",
-    })
-
-
-def _resolved_state(a: ShadowModeActivationResult) -> dict[str, Any]:
-    return {
-        "head_locator": a.live_certification_head_locator.to_dict(), "transition_locator": _loc_dict("smart_ads/live_certification_transition/v1", "tr"),
-        "certificate_locator": a.live_certification_certificate_locator.to_dict(), "tenant_ref": a.tenant_ref, "binding_ref": a.binding_ref,
-        "resource_scope_ref": "scope:s1", "driver_id": "pipeboard", "driver_contract_digest": sav._SHA, "canonical_query_digest": sav._SHA,
-        "schema_bundle_digest": sav._SHA, "resource_mapping_contract_digest": sav._SHA, "certificate_issued_at_utc": "2026-11-01T00:00:00Z",
-        "certificate_valid_until_utc": "2027-01-31T00:00:00Z", "certified_fingerprint_digest": a.certified_fingerprint_digest,
-        "renewal_selection_role": "operational_renewal", "renewal_fingerprint_digest": sav._SHA,
-    }
-
-
-def _seed_world(tmp: Path, wheel: Path) -> dict[str, Any]:
-    root = tmp / "store"
-    store = FilesystemCellObjectStore(root)
-    signer = make_ed25519_signer(tmp / "keys", store, issued_at_utc="2026-09-01T00:00:00Z")
-    other = make_ed25519_signer(tmp / "other_keys", FilesystemCellObjectStore(tmp / "other_store"), name="other")
-    activation = _activation_for(_seed_consumer_artifacts(store, signer))
-    act_loc = _put(store, signer, activation)
-    proof = _seed_effect_chain(store, signer, _shadow_subject(activation), act_loc)
-    clock = store_model(store, signer, ClockAttestation(
-        "clock:sh-01", "2026-11-10T00:06:00.000000Z", 250, "2026-11-10T00:05:50Z", "2026-11-10T00:06:30Z", 30), signed=True)[0].to_dict()
-    params = {
-        "activation_locator": act_loc.to_dict(), "effect_proof_locator": proof.to_dict(), "clock": clock,
-        "resolved_live_certification": _resolved_state(activation),
-    }
-    return {"wheel": wheel, "root": root, "signer": signer, "other_pub": other["pubkey_b64"], "act_loc": act_loc, "params": params}
-
-
-@pytest.fixture(scope="module")
-def world(built_wheel: Path, tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
-    return _seed_world(tmp_path_factory.mktemp("shadow_world"), built_wheel)
+# --- Real-wheel E2E: signed Ed25519 store holding a complete shadow-mode acceptance world ---
 
 
 def _store_names(root: Path) -> dict[str, bytes]:
@@ -418,69 +288,106 @@ def _store_names(root: Path) -> dict[str, bytes]:
 
 
 def _run(
-    w: dict[str, Any], params: dict[str, Any], tmp: Path, *, pub: str | None = None, root: Path | None = None,
-    cmd: str = "verify-shadow-activation",
+    w: fx.S13World, wheel: Path, params: dict[str, Any], tmp: Path, *, cmd: str = "verify-shadow-activation",
+    pub: str | None = None, root: Path | None = None,
 ) -> tuple[int, Path]:
     params_path = _write_json(tmp / "params.json", params)
     out = tmp / "result.json"
     argv = [
-        cmd, "--wheel", str(w["wheel"]), "--store-root", str(root or w["root"]), "--params", str(params_path),
-        "--require-signed", "--pubkey-raw-base64", pub or w["signer"]["pubkey_b64"], "--out", str(out),
+        cmd, "--wheel", str(wheel), "--store-root", str(root or w.root), "--params", str(params_path),
+        "--require-signed", "--pubkey-raw-base64", pub or w.pubkey, "--out", str(out),
     ]
     return _invoke(argv), out
 
 
-def test_real_wheel_signed_store_activation_pass_is_read_only(world: dict[str, Any], tmp_path: Path) -> None:
-    before = _store_names(world["root"])
-    rc, out = _run(world, world["params"], tmp_path)
+def _pass_data(w: fx.S13World, wheel: Path, cmd: str, tmp: Path) -> dict[str, Any]:
+    rc, out = _run(w, wheel, w.params_for(cmd), tmp, cmd=cmd)
     assert rc == 0
-    data = loads_strict(out.read_text(encoding="utf-8"))
-    assert data["status"] == "PASS" and data["verified"] == "shadow_mode_activation"
-    assert data["require_signed"] is True and data["pubkey_pinned"] is True
-    assert data["pinned_key_id"] == world["signer"]["key_id"]
-    result = data["result"]
-    assert result["activation_locator"] == world["act_loc"].to_dict()
-    assert result["authorization_valid_until_utc"] == _EXPIRES
-    assert result["live_certification_semantics_verified"] is True
-    assert isinstance(result["clock_lower_us"], int) and isinstance(result["clock_upper_us"], int)
-    assert _store_names(world["root"]) == before
+    data: dict[str, Any] = loads_strict(out.read_text(encoding="utf-8"))
+    return data
 
 
-def test_real_wheel_without_resolved_state_fails_closed_by_default(world: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    params = {k: v for k, v in world["params"].items() if k != "resolved_live_certification"}
-    rc, out = _run(world, params, tmp_path)
+@pytest.mark.parametrize("cmd", sorted(_EXPECTED_ACTIONS))
+def test_real_wheel_signed_pass_for_every_command_is_read_only(cmd: str, world: fx.S13World, built_wheel: Path, tmp_path: Path) -> None:
+    before = _store_names(world.root)
+    data = _pass_data(world, built_wheel, cmd, tmp_path)
+    assert data["status"] == "PASS" and data["verified"] == _VERIFIED[cmd]
+    assert data["require_signed"] is True and data["pubkey_pinned"] is True and data["live_certification_required"] is True
+    assert data["pinned_key_id"] == world.key_id
+    assert data["result"]["live_certification_semantics_verified"] is True
+    assert _store_names(world.root) == before
+
+
+def test_real_wheel_activation_and_chain_results_bind_the_seeded_world(world: fx.S13World, built_wheel: Path, tmp_path: Path) -> None:
+    act = _pass_data(world, built_wheel, "verify-shadow-activation", tmp_path / "act")["result"]
+    assert act["activation_locator"] == world.activation_loc.to_dict() and act["authorization_valid_until_utc"] == fx.EXPIRES
+    assert isinstance(act["clock_lower_us"], int) and isinstance(act["clock_upper_us"], int)
+    for cmd, count in (("verify-daily-acceptance-chain", 5), ("verify-weekly-acceptance-chain", 4)):
+        chain = _pass_data(world, built_wheel, cmd, tmp_path / cmd)["result"]
+        assert len(chain["tokens"]) == count and len(chain["operational_read_evidence_locators"]) == count
+        assert chain["head_locator"] == world.head_loc.to_dict() and chain["head_epoch"] == 1
+
+
+def test_real_wheel_proof_set_and_acceptance_results_bind_nine_token_union(world: fx.S13World, built_wheel: Path, tmp_path: Path) -> None:
+    proof_set = _pass_data(world, built_wheel, "verify-operational-read-proof-set", tmp_path / "ps")["result"]
+    assert len(proof_set["operational_read_evidence_locators"]) == 9 == len(proof_set["operational_read_effect_proof_locators"])
+    assert proof_set["proof_set_locator"] == world.proof_set_loc.to_dict()
+    record = _pass_data(world, built_wheel, "verify-shadow-acceptance", tmp_path / "rec")["result"]
+    assert record["record_locator"] == world.record_loc.to_dict() and record["head_continuity_verified"] is True
+    assert record["activation"]["activation_locator"] == world.activation_loc.to_dict()
+
+
+def test_real_wheel_without_resolved_state_fails_closed_by_default(world: fx.S13World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    params = {k: v for k, v in world.params_for("verify-shadow-activation").items() if k != "resolved_live_certification"}
+    rc, out = _run(world, built_wheel, params, tmp_path)
     assert rc == 1 and not out.exists()
     assert "resolved_live_certification: required" in capsys.readouterr().err
-    relaxed = {**params, "require_live_certification_state": False}
-    rc, out = _run(world, relaxed, tmp_path / "relaxed")
-    assert rc == 0
-    assert loads_strict(out.read_text(encoding="utf-8"))["result"]["live_certification_semantics_verified"] is False
+    rc, out = _run(world, built_wheel, {**params, "require_live_certification_state": False}, tmp_path / "relaxed")
+    data = loads_strict(out.read_text(encoding="utf-8"))
+    assert rc == 0 and data["result"]["live_certification_semantics_verified"] is False
+    assert data["live_certification_required"] is False
 
 
-def test_real_wheel_rejects_mismatched_resolved_state(world: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    resolved = {**world["params"]["resolved_live_certification"], "tenant_ref": "tenant:other"}
-    rc, out = _run(world, {**world["params"], "resolved_live_certification": resolved}, tmp_path)
+def test_real_wheel_rejects_mismatched_resolved_state(world: fx.S13World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    params = world.params_for("verify-shadow-activation")
+    params["resolved_live_certification"] = {**world.resolved, "tenant_ref": "tenant:other"}
+    rc, out = _run(world, built_wheel, params, tmp_path)
     assert rc == 1 and not out.exists()
     assert "resolved_live_certification.tenant_ref" in capsys.readouterr().err
 
 
-def test_real_wheel_rejects_wrong_pubkey(world: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    rc, out = _run(world, world["params"], tmp_path, pub=world["other_pub"])
+def test_real_wheel_rejects_wrong_pubkey(world: fx.S13World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rc, out = _run(world, built_wheel, world.params_for("verify-shadow-activation"), tmp_path, pub=world.other_pub)
     assert rc == 1 and not out.exists()
     assert "key_id mismatch against pubkey" in capsys.readouterr().err
 
 
-def test_real_wheel_rejects_tampered_store_object(world: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    copy_root = tmp_path / "store_copy"
-    shutil.copytree(world["root"], copy_root)
-    target = copy_root / "sha256" / world["act_loc"].content_digest.split(":", 1)[1]
+def _tamper_copy(world: fx.S13World, dest: Path) -> Path:
+    root = fx.copy_store(world, dest)
+    target = root / "sha256" / world.activation_loc.content_digest.split(":", 1)[1]
     raw = bytearray(target.read_bytes())
     raw[-2] ^= 0x01
     os.chmod(target, 0o644)
     target.write_bytes(bytes(raw))
-    rc, out = _run(world, world["params"], tmp_path, root=copy_root)
+    return root
+
+
+def test_real_wheel_rejects_tampered_store_object(world: fx.S13World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = _tamper_copy(world, tmp_path / "store_copy")
+    rc, out = _run(world, built_wheel, world.params_for("verify-shadow-activation"), tmp_path, root=root)
     assert rc == 1 and not out.exists()
     assert "SHA-256 mismatch" in capsys.readouterr().err
+
+
+def test_real_wheel_allow_unsigned_still_rejects_tampered_store_object(world: fx.S13World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = _tamper_copy(world, tmp_path / "store_copy")
+    params = {k: v for k, v in world.params_for("verify-shadow-activation").items() if k != "clock"}
+    out = tmp_path / "result.json"
+    argv = ["verify-shadow-activation", "--wheel", str(built_wheel), "--store-root", str(root),
+            "--params", str(_write_json(tmp_path / "params.json", params)), "--allow-unsigned", "--out", str(out)]
+    assert _invoke(argv) == 1 and not out.exists()
+    err = capsys.readouterr().err
+    assert "SHA-256 mismatch" in err and "Ed25519" not in err
 
 
 def _bad_sig_clock(clock: dict[str, Any]) -> dict[str, Any]:
@@ -494,57 +401,96 @@ def _bad_sig_clock(clock: dict[str, Any]) -> dict[str, Any]:
     "mutate,needle",
     [
         (lambda c: {k: v for k, v in c.items() if k != "integrity"}, "missing=['integrity']"),
-        (lambda c: {**c, "now_utc": "2026-11-10T00:06:30.000000Z"}, "clock_attestation.integrity.content_digest"),
+        (lambda c: {**c, "now_utc": "2026-11-30T01:00:30.000000Z"}, "clock_attestation.integrity.content_digest"),
         (_bad_sig_clock, "Ed25519 signature verification failed"),
     ],
     ids=["unsigned", "forged_digest", "bad_signature"],
 )
 def test_real_wheel_rejects_unsigned_or_forged_clock(
-    mutate: Any, needle: str, world: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    mutate: Any, needle: str, world: fx.S13World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    rc, out = _run(world, {**world["params"], "clock": mutate(world["params"]["clock"])}, tmp_path)
+    params = {**world.params_for("verify-shadow-activation"), "clock": mutate(world.clock)}
+    rc, out = _run(world, built_wheel, params, tmp_path)
     assert rc == 1 and not out.exists()
     assert needle in capsys.readouterr().err
 
 
-def test_real_wheel_allow_unsigned_and_allow_unpinned_reported(world: dict[str, Any], tmp_path: Path) -> None:
-    unsigned_params = {k: v for k, v in world["params"].items() if k != "clock"}  # a clock always needs a verifier
-    for idx, (flag, expected_signed, payload) in enumerate([("--allow-unsigned", False, unsigned_params), ("--allow-unpinned", True, world["params"])]):
+def test_real_wheel_allow_unsigned_and_allow_unpinned_pass_and_report_downgrade(world: fx.S13World, built_wheel: Path, tmp_path: Path) -> None:
+    full = world.params_for("verify-shadow-activation")
+    no_pins = {k: v for k, v in full.items() if k != "expected_key_ids"}
+    no_clock = {k: v for k, v in no_pins.items() if k != "clock"}  # a clock always needs a verifier
+    for idx, (flag, expected_signed, payload) in enumerate([("--allow-unsigned", False, no_clock), ("--allow-unpinned", True, no_pins)]):
         out = tmp_path / f"result_{idx}.json"
         params = _write_json(tmp_path / f"params_{idx}.json", payload)
-        argv = ["verify-shadow-activation", "--wheel", str(world["wheel"]), "--store-root", str(world["root"]),
+        argv = ["verify-shadow-activation", "--wheel", str(built_wheel), "--store-root", str(world.root),
                 "--params", str(params), flag, "--out", str(out)]
         rc = _invoke(argv)
         data = loads_strict(out.read_text(encoding="utf-8"))
-        assert rc == 0 and data["require_signed"] is expected_signed
-        assert data["pubkey_pinned"] is False and data["pinned_key_id"] is None
+        assert rc == 0 and data["status"] == "PASS" and data["require_signed"] is expected_signed
+        assert data["pubkey_pinned"] is False and data["pinned_key_id"] is None and data["live_certification_required"] is True
+
+
+def test_real_wheel_explicit_allow_unpinned_false_and_pinned_missing_key_ids_fail_closed(
+    world: fx.S13World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    no_pins = {k: v for k, v in world.params_for("verify-shadow-activation").items() if k != "expected_key_ids"}
+    rc, out = _run(world, built_wheel, no_pins, tmp_path / "pinned")  # --pubkey-raw-base64 pins the key: allow_unpinned stays False
+    assert rc == 1 and not out.exists() and "expected_key_ids: required for signed chains" in capsys.readouterr().err
+    explicit = _write_json(tmp_path / "explicit.json", {**no_pins, "allow_unpinned": False})
+    argv = ["verify-shadow-activation", "--wheel", str(built_wheel), "--store-root", str(world.root), "--params", str(explicit), "--allow-unpinned"]
+    assert _invoke(argv) == 1
+    assert "expected_key_ids: required for signed chains" in capsys.readouterr().err
+
+
+def test_real_wheel_acceptance_requires_head_bytes_and_head_schema(world: fx.S13World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    cmd, full = "verify-shadow-acceptance", world.params_for("verify-shadow-acceptance")
+    missing = {k: v for k, v in full.items() if not k.startswith("current_live_certification_head")}
+    rc, out = _run(world, built_wheel, missing, tmp_path / "missing", cmd=cmd)
+    assert rc == 1 and not out.exists() and "required when require_live_certification_state=True" in capsys.readouterr().err
+    wrong = canonicalize_jcs({"$schema": "smart_ads/other_document/v1"})
+    wrong_loc = ArtifactLocator.for_canonical_bytes("smart_ads/live_certification_head/v1", wrong)
+    params = {**full, "current_live_certification_head_bytes": base64.b64encode(wrong).decode("ascii"),
+              "current_live_certification_head_locator": wrong_loc.to_dict()}
+    rc, out = _run(world, built_wheel, params, tmp_path / "wrong", cmd=cmd)
+    assert rc == 1 and not out.exists() and "expected a JSON object with $schema" in capsys.readouterr().err
+
+
+def test_real_wheel_rejects_duplicate_daily_report(world: fx.S13World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = fx.copy_store(world, tmp_path / "store_forged")
+    forged = fx.forge_duplicate_report_daily_tokens(world, root)
+    cmd = "verify-daily-acceptance-chain"
+    rc, out = _run(world, built_wheel, {**world.params_for(cmd), "token_locators": forged}, tmp_path / "run", cmd=cmd, root=root)
+    assert rc == 1 and not out.exists()
+    assert "duplicate report_execution_locator" in capsys.readouterr().err
+
+
+def _ghost_params(world: fx.S13World, cmd: str) -> dict[str, Any]:
+    ghost = lambda schema, tag: _loc_dict(f"smart_ads/{schema}/v1", tag)  # noqa: E731
+    swap = {
+        "verify-daily-acceptance-chain": {"token_locators": [ghost("daily_acceptance_token", f"t{i}") for i in range(5)]},
+        "verify-weekly-acceptance-chain": {"token_locators": [ghost("weekly_acceptance_token", f"t{i}") for i in range(4)]},
+        "verify-operational-read-proof-set": {"proof_set_locator": ghost("operational_read_proof_set", "ps")},
+        "verify-shadow-acceptance": {"record_locator": ghost("shadow_acceptance_record", "r")},
+    }[cmd]
+    return {**world.params_for(cmd), **swap}
 
 
 @pytest.mark.parametrize("cmd", sorted(set(_EXPECTED_ACTIONS) - {"verify-shadow-activation"}))
-def test_real_wheel_unresolvable_locators_fail_closed(cmd: str, world: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    ghost = {
-        "verify-daily-acceptance-chain": {"token_locators": [_loc_dict("smart_ads/daily_acceptance_token/v1", "t")],
-                                          "acceptance_profile_locator": _loc_dict("smart_ads/acceptance_profile/v1", "p")},
-        "verify-weekly-acceptance-chain": {"token_locators": [_loc_dict("smart_ads/weekly_acceptance_token/v1", "t")],
-                                           "acceptance_profile_locator": _loc_dict("smart_ads/acceptance_profile/v1", "p")},
-        "verify-operational-read-proof-set": {"proof_set_locator": _loc_dict("smart_ads/operational_read_proof_set/v1", "ps"),
-                                              "daily_token_locators": [], "weekly_token_locators": [], "clock": world["params"]["clock"]},
-        "verify-shadow-acceptance": {"record_locator": _loc_dict("smart_ads/shadow_acceptance_record/v1", "r"), "clock": world["params"]["clock"]},
-    }[cmd]
-    before = _store_names(world["root"])
-    rc, out = _run(world, ghost, tmp_path, cmd=cmd)
+def test_real_wheel_unresolvable_locators_fail_closed(cmd: str, world: fx.S13World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    before = _store_names(world.root)
+    rc, out = _run(world, built_wheel, _ghost_params(world, cmd), tmp_path, cmd=cmd)
     assert rc == 1 and not out.exists()
     assert "error:" in capsys.readouterr().err
-    assert _store_names(world["root"]) == before
+    assert _store_names(world.root) == before
 
 
-def test_symlinked_store_root_and_params_rejected(world: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    params = _write_json(tmp_path / "params.json", world["params"])
+def test_symlinked_store_root_and_params_rejected(world: fx.S13World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    params = _write_json(tmp_path / "params.json", world.params_for("verify-shadow-activation"))
     root_link, params_link = tmp_path / "root_link", tmp_path / "params_link.json"
-    root_link.symlink_to(world["root"], target_is_directory=True)
+    root_link.symlink_to(world.root, target_is_directory=True)
     params_link.symlink_to(params)
-    rc, out = _run(world, world["params"], tmp_path / "a", root=root_link)
+    rc, out = _run(world, built_wheel, world.params_for("verify-shadow-activation"), tmp_path / "a", root=root_link)
     assert rc == 1 and not out.exists() and "error:" in capsys.readouterr().err
-    argv = ["verify-shadow-activation", "--wheel", str(world["wheel"]), "--store-root", str(world["root"]), "--params", str(params_link)]
+    argv = ["verify-shadow-activation", "--wheel", str(built_wheel), "--store-root", str(world.root), "--params", str(params_link)]
     assert _invoke(argv) == 1
     assert "error:" in capsys.readouterr().err

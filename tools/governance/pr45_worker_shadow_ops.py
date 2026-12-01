@@ -69,9 +69,15 @@ def _shadow_reject_injected(params: Mapping[str, Any]) -> None:
         raise ClosedValidationError(f"params: worker-injected names forbidden: {clash}")
 
 
+def _shadow_pinned(ctx: Mapping[str, Any]) -> bool:
+    return bool(ctx["require_signed"] and ctx["req"].get("pubkey_raw_base64") is not None)
+
+
 def _shadow_bind_parameter(
     name: str, param: inspect.Parameter, params: Mapping[str, Any], ctx: Mapping[str, Any]
 ) -> tuple[bool, object]:
+    if name == "allow_unpinned" and name not in params and not _shadow_pinned(ctx):
+        return True, True
     if name == "store":
         return True, ctx["ro_store"]
     if name in ("signature_verifier", "step2_signature_verifier"):
@@ -133,13 +139,14 @@ def _shadow_run_verifier(
     )
     bound_ctx = {**ctx, "ro_store": ro_store}
     result = fn(**_shadow_bind_kwargs(fn, params, bound_ctx))
-    pinned = bool(ctx["require_signed"] and ctx["req"].get("pubkey_raw_base64") is not None)
+    pinned = _shadow_pinned(ctx)
     return {
         "status": "PASS",
         "verified": name,
         "require_signed": ctx["require_signed"],
         "pubkey_pinned": pinned,
         "pinned_key_id": getattr(ctx["verifier"], "_expected_key_id", None) if pinned else None,
+        "live_certification_required": params.get("require_live_certification_state", True),
         "result": _shadow_jsonable(result),
         "smart_ads_file": str(Path(smart_ads.__file__).resolve()),
     }
