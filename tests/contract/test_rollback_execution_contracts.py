@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import ast
-import base64
 import dataclasses
-import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +11,7 @@ import pytest
 from smart_ads.contracts import rollback_execution as rx
 from smart_ads.contracts import rollback_protocol as rp
 from smart_ads.contracts.effects import EffectProof
-from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, canonicalize_jcs, jcs_sha256, p1_content_digest
+from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, canonicalize_jcs, jcs_sha256
 from smart_ads.contracts.rollback_execution import (
     RollbackQueryEntry,
     RollbackQueryLog,
@@ -22,33 +20,23 @@ from smart_ads.contracts.rollback_execution import (
     validate_rollback_target_subject,
 )
 from smart_ads.contracts.scalars import ClosedValidationError
+from tests.contract._s14_instances import (
+    _digest,
+    _expect,
+    _loc,
+    _sign,
+    expect_line_budgets,
+    expect_no_asserts,
+    expect_pure_contract_module,
+)
 
 MODULE_PATH = Path(__file__).resolve().parents[2] / "src/smart_ads/contracts/rollback_execution.py"
-ALLOWED_STDLIB_IMPORTS = {"__future__", "collections.abc", "dataclasses", "types", "typing"}
 _RUN = "smart_ads/migration_run_context/v1"
 _CLOCK = "smart_ads/clock_attestation/v1"
 _READBACK = "smart_ads/consumer_deployment_readback/v1"
 _FLAG_CONTRACT = "smart_ads/consumer_feature_flag_contract/v1"
 _DELEG = "smart_ads/ibvi_ads_delegation_contract/v1"
 _SHA = "c" * 40
-
-
-def _digest(tag: str) -> str:
-    return "sha256:" + hashlib.sha256(tag.encode()).hexdigest()
-
-
-def _loc(schema: str, tag: str) -> dict[str, Any]:
-    return ArtifactLocator.from_digest(schema, _digest(tag)).to_dict()
-
-
-def _sign(core: dict[str, Any]) -> dict[str, Any]:
-    integrity: dict[str, Any] = {
-        "key_id": "key:ed25519:" + "ab" * 32,
-        "key_registry_snapshot_locator": _loc("smart_ads/key_authorization_registry/v1", "registry"),
-    }
-    integrity["content_digest"] = p1_content_digest({**core, "integrity": dict(integrity)})
-    integrity["signature_base64"] = base64.b64encode(b"\x01" * 64).decode("ascii")
-    return {**core, "integrity": integrity}
 
 
 def _entry(query_id: str, dispatch: int, **over: Any) -> dict[str, Any]:
@@ -111,7 +99,8 @@ def _receipt_core() -> dict[str, Any]:
     return {
         "$schema": RollbackTestReceipt.SCHEMA, **locs, **digests,
         "gateway_success_count": 200, "legacy_success_count": 400, "transition_probe_count": 3,
-        "active_dispatch_duration_ms": 60_000, "transition_duration_ms": 250, "final_flag_enabled": False,
+        "active_dispatch_duration_ms": 60_000, "dispatch_rate_per_second": 10, "transition_duration_ms": 250,
+        "final_flag_enabled": False,
         "missing_count": 0, "duplicate_count": 0, "disallowed_route_count": 0, "error_count": 0,
         "completed_at_utc": "2026-12-01T10:03:00Z",
     }
@@ -137,7 +126,7 @@ def _subject() -> dict[str, Any]:
 CASES = [
     pytest.param(RollbackQueryLog, _log_core, 7, "SMART-ADS:ROLLBACK-QUERY-LOG:V1\n", id="query-log"),
     pytest.param(RollbackToggleResult, _toggle_core, 16, "SMART-ADS:ROLLBACK-TOGGLE-RESULT:V1\n", id="toggle-result"),
-    pytest.param(RollbackTestReceipt, _receipt_core, 28, "SMART-ADS:ROLLBACK-RECEIPT:V1\n", id="receipt"),
+    pytest.param(RollbackTestReceipt, _receipt_core, 29, "SMART-ADS:ROLLBACK-RECEIPT:V1\n", id="receipt"),
 ]
 CLS_CASES = [pytest.param(p.values[0], p.values[1], id=p.id) for p in CASES]
 
@@ -147,54 +136,40 @@ CLS_CASES = [pytest.param(p.values[0], p.values[1], id=p.id) for p in CASES]
 
 @pytest.mark.parametrize(("cls", "factory", "count", "prefix"), CASES)
 def test_core_keys_closed_and_prefixes(cls: Any, factory: Any, count: int, prefix: str) -> None:
-    assert cls.CORE_KEYS == frozenset(factory())
-    assert len(cls.CORE_KEYS) - 1 == count and cls.KEYS == cls.CORE_KEYS | {"integrity"}
-    assert cls.P1_DOMAIN_PREFIX == prefix == ADR_P1_DOMAIN_PREFIXES[cls.SCHEMA]
-    assert cls.__dataclass_params__.frozen and hasattr(cls, "__slots__")
-    assert {f.name for f in dataclasses.fields(cls)} == (cls.KEYS - {"$schema"})
+    _expect(cls.CORE_KEYS == frozenset(factory()))
+    _expect(len(cls.CORE_KEYS) - 1 == count and cls.KEYS == cls.CORE_KEYS | {"integrity"})
+    _expect(cls.P1_DOMAIN_PREFIX == prefix == ADR_P1_DOMAIN_PREFIXES[cls.SCHEMA])
+    _expect(cls.__dataclass_params__.frozen and hasattr(cls, "__slots__"))
+    _expect({f.name for f in dataclasses.fields(cls)} == (cls.KEYS - {"$schema"}))
 
 
 def test_entry_and_subject_keys_closed() -> None:
-    assert RollbackQueryEntry.KEYS == frozenset(_entry("q", 0)) and len(RollbackQueryEntry.KEYS) == 8
-    assert {f.name for f in dataclasses.fields(RollbackQueryEntry)} == RollbackQueryEntry.KEYS
-    assert rx.ROLLBACK_TARGET_SUBJECT_KEYS == frozenset(_subject()) and len(rx.ROLLBACK_TARGET_SUBJECT_KEYS) == 12
-    assert rx.ROLLBACK_TARGET_SUBJECT_KIND == "rollback_target"
+    _expect(RollbackQueryEntry.KEYS == frozenset(_entry("q", 0)) and len(RollbackQueryEntry.KEYS) == 8)
+    _expect({f.name for f in dataclasses.fields(RollbackQueryEntry)} == RollbackQueryEntry.KEYS)
+    _expect(rx.ROLLBACK_TARGET_SUBJECT_KEYS == frozenset(_subject()) and len(rx.ROLLBACK_TARGET_SUBJECT_KEYS) == 12)
+    _expect(rx.ROLLBACK_TARGET_SUBJECT_KIND == "rollback_target")
 
 
 def test_schemas_reused_from_protocol_module() -> None:
-    assert RollbackQueryLog.SCHEMA is rp.ROLLBACK_QUERY_LOG_SCHEMA
-    assert RollbackToggleResult.SCHEMA is rp.ROLLBACK_TOGGLE_RESULT_SCHEMA
-    assert RollbackTestReceipt.SCHEMA is rp.ROLLBACK_TEST_RECEIPT_SCHEMA
-    assert RollbackTestReceipt._LOCATOR_FIELDS["rollback_test_effect_proof_locator"] is EffectProof.SCHEMA
+    _expect(RollbackQueryLog.SCHEMA is rp.ROLLBACK_QUERY_LOG_SCHEMA)
+    _expect(RollbackToggleResult.SCHEMA is rp.ROLLBACK_TOGGLE_RESULT_SCHEMA)
+    _expect(RollbackTestReceipt.SCHEMA is rp.ROLLBACK_TEST_RECEIPT_SCHEMA)
+    _expect(RollbackTestReceipt._LOCATOR_FIELDS["rollback_test_effect_proof_locator"] is EffectProof.SCHEMA)
     tree = ast.parse(MODULE_PATH.read_text(encoding="utf-8"))
     docstrings = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
     consts = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and id(n) not in docstrings]
     strings = {value for value in consts if type(value) is str}
-    assert not any(s.startswith("smart_ads/") or "ibvi-ads" in s or "/" in s for s in strings)
-    assert {value for value in consts if type(value) is int} <= {0, 1}
+    _expect(not any(s.startswith("smart_ads/") or "ibvi-ads" in s or "/" in s for s in strings))
+    _expect({value for value in consts if type(value) is int} <= {0, 1})
 
 
 def test_module_imports_only_pure_layers() -> None:
-    tree = ast.parse(MODULE_PATH.read_text(encoding="utf-8"))
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            imported.add(node.module)
-        elif isinstance(node, ast.Import):
-            imported.update(alias.name for alias in node.names)
-    smart = {name for name in imported if name.split(".")[0] == "smart_ads"}
-    assert all(name.startswith("smart_ads.contracts.") for name in smart)
-    assert imported - smart <= ALLOWED_STDLIB_IMPORTS
-    assert sum(isinstance(node, ast.Assert) for node in ast.walk(tree)) == 0
+    expect_pure_contract_module(MODULE_PATH)
 
 
-def test_module_line_budgets() -> None:
-    for path in (MODULE_PATH, Path(__file__)):
-        source = path.read_text(encoding="utf-8")
-        assert len(source.splitlines()) <= 550
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                assert node.end_lineno - node.lineno + 1 <= 49, node.name
+def test_module_line_budgets_and_no_plain_asserts() -> None:
+    expect_line_budgets(MODULE_PATH, Path(__file__))
+    expect_no_asserts(Path(__file__))
 
 
 # --- round trips, signatures, closed envelopes ----------------------------------------
@@ -204,15 +179,15 @@ def test_module_line_budgets() -> None:
 def test_unsigned_round_trip_and_locator(cls: Any, factory: Any) -> None:
     core = factory()
     obj = cls.from_dict(core)
-    assert obj.to_dict() == core and cls.from_dict(obj.to_dict()) == obj
-    assert obj.locator() == ArtifactLocator.for_canonical_bytes(cls.SCHEMA, canonicalize_jcs(core))
+    _expect(obj.to_dict() == core and cls.from_dict(obj.to_dict()) == obj)
+    _expect(obj.locator() == ArtifactLocator.for_canonical_bytes(cls.SCHEMA, canonicalize_jcs(core)))
 
 
 @pytest.mark.parametrize(("cls", "factory"), CLS_CASES)
 def test_signed_round_trip_and_tamper(cls: Any, factory: Any) -> None:
     signed = _sign(factory())
     obj = cls.from_dict(signed, require_signed=True)
-    assert obj.to_dict() == signed and obj.integrity.is_signed
+    _expect(obj.to_dict() == signed and obj.integrity.is_signed)
     with pytest.raises(ClosedValidationError):
         cls.from_dict(factory(), require_signed=True)
     tampered = {**signed, "integrity": {**signed["integrity"], "content_digest": _digest("other")}}
@@ -239,8 +214,8 @@ def test_extra_missing_and_schema_keys_rejected(cls: Any, factory: Any) -> None:
 def test_duplicate_query_id_admitted_when_non_decreasing() -> None:
     entries = [_entry("gw-0000", 1_000), _entry("gw-0000", 1_000), _entry("gw-0000", 1_500), _entry("gw-0001", 900)]
     log = RollbackQueryLog.from_dict(_log_core(entries))
-    assert [e.query_id for e in log.entries] == ["gw-0000", "gw-0000", "gw-0000", "gw-0001"]
-    assert all(type(e) is RollbackQueryEntry for e in log.entries) and type(log.entries) is tuple
+    _expect([e.query_id for e in log.entries] == ["gw-0000", "gw-0000", "gw-0000", "gw-0001"])
+    _expect(all(type(e) is RollbackQueryEntry for e in log.entries) and type(log.entries) is tuple)
 
 
 @pytest.mark.parametrize(
@@ -260,7 +235,7 @@ def test_entry_count_bounds() -> None:
     with pytest.raises(ClosedValidationError, match="1..1000"):
         RollbackQueryLog.from_dict(_log_core([]))
     at_cap = [_entry(f"q-{i:04d}", i) for i in range(1000)]
-    assert len(RollbackQueryLog.from_dict(_log_core(at_cap)).entries) == 1000
+    _expect(len(RollbackQueryLog.from_dict(_log_core(at_cap)).entries) == 1000)
     with pytest.raises(ClosedValidationError, match="1..1000"):
         RollbackQueryLog.from_dict(_log_core(at_cap + [_entry("q-9999", 0)]))
 
@@ -286,7 +261,7 @@ def test_entry_booleans_must_be_exact_bool(key: str, value: Any) -> None:
     with pytest.raises(ClosedValidationError, match=key):
         RollbackQueryEntry.from_dict(_entry("q", 0, **{key: value}))
     for ok in (True, False):
-        assert getattr(RollbackQueryEntry.from_dict(_entry("q", 0, **{key: ok})), key) is ok
+        _expect(getattr(RollbackQueryEntry.from_dict(_entry("q", 0, **{key: ok})), key) is ok)
 
 
 @pytest.mark.parametrize(
@@ -301,6 +276,10 @@ def test_entry_booleans_must_be_exact_bool(key: str, value: Any) -> None:
         pytest.param({"route": "shadow"}, "route", id="route"),
         pytest.param({"route": "GATEWAY"}, "route", id="route-case"),
         pytest.param({"latency_ms": 19}, "latency_ms", id="latency-short"),
+        pytest.param({"latency_ms": 21}, "latency_ms", id="latency-inflated"),
+        pytest.param({"latency_ms": 99}, "latency_ms", id="latency-far-inflated"),
+        pytest.param({"latency_ms": 0}, "latency_ms", id="latency-zero"),
+        pytest.param({"completion_epoch_ms": 150}, "latency_ms", id="completion-moved-latency-stale"),
         pytest.param({"latency_ms": 20.0}, "latency_ms", id="latency-float"),
         pytest.param({"status": "failed"}, "status", id="status"),
         pytest.param({"status": None}, "status", id="status-none"),
@@ -314,9 +293,9 @@ def test_entry_field_violations_rejected(over: dict[str, Any], match: str) -> No
 def test_entry_accepted_values_and_closed_keys() -> None:
     for route in ("gateway", "legacy"):
         for status in ("ok", "error", "timeout"):
-            assert RollbackQueryEntry.from_dict(_entry("q", 0, route=route, status=status)).route == route
-    assert RollbackQueryEntry.from_dict(_entry("q", 0, completion_epoch_ms=0, latency_ms=0)).latency_ms == 0
-    assert RollbackQueryEntry.from_dict(_entry("q", 0, latency_ms=99)).latency_ms == 99
+            _expect(RollbackQueryEntry.from_dict(_entry("q", 0, route=route, status=status)).route == route)
+    _expect(RollbackQueryEntry.from_dict(_entry("q", 0, completion_epoch_ms=0, latency_ms=0)).latency_ms == 0)
+    _expect(RollbackQueryEntry.from_dict(_entry("q", 0, completion_epoch_ms=99, latency_ms=99)).latency_ms == 99)
     with pytest.raises(ClosedValidationError):
         RollbackQueryEntry.from_dict({**_entry("q", 0), "extra": 1})
     with pytest.raises(ClosedValidationError, match=r"entries\[1\]"):
@@ -341,10 +320,10 @@ def test_log_field_violations_rejected(key: str, value: Any) -> None:
 
 
 def test_log_incident_mode_and_direct_construction() -> None:
-    assert RollbackQueryLog.from_dict({**_log_core(), "rollback_mode": "incident_rollback"}).rollback_mode == "incident_rollback"
+    _expect(RollbackQueryLog.from_dict({**_log_core(), "rollback_mode": "incident_rollback"}).rollback_mode == "incident_rollback")
     obj = RollbackQueryLog.from_dict(_log_core())
     kwargs = {f.name: getattr(obj, f.name) for f in dataclasses.fields(obj)}
-    assert RollbackQueryLog(**{**kwargs, "entries": list(obj.entries)}) == obj
+    _expect(RollbackQueryLog(**{**kwargs, "entries": list(obj.entries)}) == obj)
     corrupt = RollbackQueryEntry.from_dict(_entry("zz", 0))
     object.__setattr__(corrupt, "boundary_member", 1)
     with pytest.raises(ClosedValidationError, match="boundary_member"):
@@ -385,6 +364,13 @@ def test_toggle_field_violations_rejected(key: str, value: Any) -> None:
         pytest.param("gateway_success_count", 200.0, id="gateway-float"),
         pytest.param("legacy_success_count", 401, id="legacy-401"),
         pytest.param("active_dispatch_duration_ms", 60_001, id="dispatch"),
+        pytest.param("dispatch_rate_per_second", 11, id="rate-11"),
+        pytest.param("dispatch_rate_per_second", 9, id="rate-9"),
+        pytest.param("dispatch_rate_per_second", 0, id="rate-zero"),
+        pytest.param("dispatch_rate_per_second", True, id="rate-bool"),
+        pytest.param("dispatch_rate_per_second", 10.0, id="rate-float"),
+        pytest.param("dispatch_rate_per_second", "10", id="rate-str"),
+        pytest.param("dispatch_rate_per_second", None, id="rate-none"),
         pytest.param("transition_probe_count", 0, id="probes-zero"),
         pytest.param("transition_probe_count", True, id="probes-bool"),
         pytest.param("transition_duration_ms", 501, id="transition-501"),
@@ -405,10 +391,22 @@ def test_receipt_field_violations_rejected(key: str, value: Any) -> None:
         RollbackTestReceipt.from_dict({**_receipt_core(), key: value})
 
 
+def test_receipt_dispatch_rate_is_core_key_and_exact() -> None:
+    _expect("dispatch_rate_per_second" in RollbackTestReceipt.CORE_KEYS and len(RollbackTestReceipt.CORE_KEYS) == 30)
+    obj = RollbackTestReceipt.from_dict(_receipt_core())
+    _expect(obj.dispatch_rate_per_second == rp.DISPATCH_RATE_RPS == 10)
+    _expect(obj.to_dict()["dispatch_rate_per_second"] == 10)
+    missing = {k: v for k, v in _receipt_core().items() if k != "dispatch_rate_per_second"}
+    with pytest.raises(ClosedValidationError):
+        RollbackTestReceipt.from_dict(missing)
+    with pytest.raises(ClosedValidationError, match="dispatch_rate_per_second"):
+        dataclasses.replace(obj, dispatch_rate_per_second=True)
+
+
 def test_receipt_transition_bounds_and_probe_minimum() -> None:
     for value in (0, 500):
-        assert RollbackTestReceipt.from_dict({**_receipt_core(), "transition_duration_ms": value}).transition_duration_ms == value
-    assert RollbackTestReceipt.from_dict({**_receipt_core(), "transition_probe_count": 1}).transition_probe_count == 1
+        _expect(RollbackTestReceipt.from_dict({**_receipt_core(), "transition_duration_ms": value}).transition_duration_ms == value)
+    _expect(RollbackTestReceipt.from_dict({**_receipt_core(), "transition_probe_count": 1}).transition_probe_count == 1)
 
 
 # --- rollback_target subject ----------------------------------------------------------

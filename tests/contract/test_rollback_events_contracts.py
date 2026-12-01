@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import ast
-import base64
 import dataclasses
-import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -13,12 +11,7 @@ import pytest
 from smart_ads.contracts import rollback_events as rev
 from smart_ads.contracts import rollback_protocol as rp
 from smart_ads.contracts.effects import AuthorizationReceipt
-from smart_ads.contracts.jcs import (
-    ADR_P1_DOMAIN_PREFIXES,
-    ArtifactLocator,
-    canonicalize_jcs,
-    p1_content_digest,
-)
+from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, canonicalize_jcs
 from smart_ads.contracts.rollback_events import (
     FeatureFlagAckRecord,
     FeatureFlagReadbackRecord,
@@ -26,9 +19,18 @@ from smart_ads.contracts.rollback_events import (
     RollbackToggleEvent,
 )
 from smart_ads.contracts.scalars import ClosedValidationError
+from tests.contract._s14_instances import (
+    _digest,
+    _expect,
+    _integrity,
+    _loc,
+    _sign,
+    expect_line_budgets,
+    expect_no_asserts,
+    expect_pure_contract_module,
+)
 
 MODULE_PATH = Path(__file__).resolve().parents[2] / "src/smart_ads/contracts/rollback_events.py"
-ALLOWED_STDLIB_IMPORTS = {"__future__", "collections.abc", "dataclasses", "types", "typing"}
 _RUN = "smart_ads/migration_run_context/v1"
 _CLOCK = "smart_ads/clock_attestation/v1"
 _FLAG = "ibvi_ads_gateway"
@@ -36,29 +38,6 @@ _ROUTE = "/ibvi-ads"
 _IDS = ["bp-0000", "bp-0001", "bp-0002"]
 _TS = "2026-12-01T10:00:00.250000Z"
 _EPOCH_MS = 1_796_119_200_250
-
-
-def _digest(tag: str) -> str:
-    return "sha256:" + hashlib.sha256(tag.encode()).hexdigest()
-
-
-def _loc(schema: str, tag: str) -> dict[str, Any]:
-    return ArtifactLocator.from_digest(schema, _digest(tag)).to_dict()
-
-
-def _integrity(*, signed: bool, envelope: dict[str, Any] | None = None) -> dict[str, Any]:
-    out: dict[str, Any] = {
-        "key_id": "key:ed25519:" + "ab" * 32,
-        "key_registry_snapshot_locator": _loc("smart_ads/key_authorization_registry/v1", "registry"),
-    }
-    if signed and envelope is not None:
-        out["content_digest"] = p1_content_digest({**envelope, "integrity": dict(out)})
-        out["signature_base64"] = base64.b64encode(b"\x01" * 64).decode("ascii")
-    return out
-
-
-def _sign(core: dict[str, Any]) -> dict[str, Any]:
-    return {**core, "integrity": _integrity(signed=True, envelope=core)}
 
 
 def _common(schema: str) -> dict[str, Any]:
@@ -152,18 +131,18 @@ LOCATOR_CASES = [
 
 
 def test_fixture_epoch_is_exact_conversion() -> None:
-    assert rp.utc_iso_to_epoch_ms(_TS, field_name="t") == _EPOCH_MS
+    _expect(rp.utc_iso_to_epoch_ms(_TS, field_name="t") == _EPOCH_MS)
 
 
 @pytest.mark.parametrize(("cls", "factory", "count", "time_pair", "id_field"), CASES)
 def test_core_keys_are_closed(cls: Any, factory: Any, count: int, time_pair: Any, id_field: Any) -> None:
-    assert cls.CORE_KEYS == frozenset(factory())
-    assert len(cls.CORE_KEYS) == count
-    assert cls.KEYS == cls.CORE_KEYS | {"integrity"}
-    assert cls.__dataclass_params__.frozen and hasattr(cls, "__slots__")
-    assert {f.name for f in dataclasses.fields(cls)} == (cls.KEYS - {"$schema"})
-    assert set(time_pair) <= cls.CORE_KEYS
-    assert "evidence_digest" not in cls.CORE_KEYS
+    _expect(cls.CORE_KEYS == frozenset(factory()))
+    _expect(len(cls.CORE_KEYS) == count)
+    _expect(cls.KEYS == cls.CORE_KEYS | {"integrity"})
+    _expect(cls.__dataclass_params__.frozen and hasattr(cls, "__slots__"))
+    _expect({f.name for f in dataclasses.fields(cls)} == (cls.KEYS - {"$schema"}))
+    _expect(set(time_pair) <= cls.CORE_KEYS)
+    _expect("evidence_digest" not in cls.CORE_KEYS)
 
 
 def test_schemas_and_prefixes_reuse_rollback_protocol_constants() -> None:
@@ -174,9 +153,9 @@ def test_schemas_and_prefixes_reuse_rollback_protocol_constants() -> None:
         (FeatureFlagReadbackRecord, rp.FEATURE_FLAG_READBACK_RECORD_SCHEMA, "SMART-ADS:ROLLBACK-FLAG-READBACK:V1\n"),
     )
     for cls, schema, prefix in expected:
-        assert cls.SCHEMA is schema and schema in rp.ROLLBACK_SCHEMAS
-        assert cls.P1_DOMAIN_PREFIX == prefix == ADR_P1_DOMAIN_PREFIXES[schema]
-    assert rev.ROLLBACK_EVENT_CLASSES == tuple(cls for cls, _, _ in expected)
+        _expect(cls.SCHEMA is schema and schema in rp.ROLLBACK_SCHEMAS)
+        _expect(cls.P1_DOMAIN_PREFIX == prefix == ADR_P1_DOMAIN_PREFIXES[schema])
+    _expect(rev.ROLLBACK_EVENT_CLASSES == tuple(cls for cls, _, _ in expected))
 
 
 def test_module_reuses_protocol_helpers_without_duplicating_literals() -> None:
@@ -191,35 +170,21 @@ def test_module_reuses_protocol_helpers_without_duplicating_literals() -> None:
         if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docstrings
     ]
     for literal in ("smart_ads/", "/ibvi-ads", "rollback_test", "incident_rollback", "SMART-ADS:"):
-        assert not any(literal in s for s in code_strings), literal
+        _expect(not any(literal in s for s in code_strings), literal)
     defined = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
     for helper in ("require_rollback_mode", "require_literal_false", "require_literal_true",
                    "utc_iso_to_epoch_ms", "sorted_unique_ids", "_require_exact_int", "_require_exact_str"):
-        assert helper not in defined
-        assert getattr(rev, helper) is getattr(rp, helper)
+        _expect(helper not in defined)
+        _expect(getattr(rev, helper) is getattr(rp, helper))
 
 
 def test_module_imports_only_pure_layers() -> None:
-    tree = ast.parse(MODULE_PATH.read_text(encoding="utf-8"))
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            imported.add(node.module)
-        elif isinstance(node, ast.Import):
-            imported.update(alias.name for alias in node.names)
-    smart = {name for name in imported if name.split(".")[0] == "smart_ads"}
-    assert all(name.startswith("smart_ads.contracts.") for name in smart)
-    assert imported - smart <= ALLOWED_STDLIB_IMPORTS
-    assert sum(isinstance(node, ast.Assert) for node in ast.walk(tree)) == 0
+    expect_pure_contract_module(MODULE_PATH)
 
 
-def test_module_line_budgets() -> None:
-    for path in (MODULE_PATH, Path(__file__)):
-        source = path.read_text(encoding="utf-8")
-        assert len(source.splitlines()) <= 550
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                assert node.end_lineno - node.lineno + 1 <= 49, node.name
+def test_module_line_budgets_and_no_plain_asserts() -> None:
+    expect_line_budgets(MODULE_PATH, Path(__file__))
+    expect_no_asserts(Path(__file__))
 
 
 # --- happy path, round trips, signatures ----------------------------------------------
@@ -229,21 +194,21 @@ def test_module_line_budgets() -> None:
 def test_unsigned_round_trip_and_locator(cls: Any, factory: Any) -> None:
     core = factory()
     obj = cls.from_dict(core)
-    assert obj.to_dict() == core
-    assert obj.integrity is None
-    assert obj.locator() == ArtifactLocator.for_canonical_bytes(cls.SCHEMA, canonicalize_jcs(core))
-    assert obj.locator().artifact_type == cls.SCHEMA
-    assert cls.from_dict(obj.to_dict()) == obj
-    assert hash(obj) == hash(cls.from_dict(core))
+    _expect(obj.to_dict() == core)
+    _expect(obj.integrity is None)
+    _expect(obj.locator() == ArtifactLocator.for_canonical_bytes(cls.SCHEMA, canonicalize_jcs(core)))
+    _expect(obj.locator().artifact_type == cls.SCHEMA)
+    _expect(cls.from_dict(obj.to_dict()) == obj)
+    _expect(hash(obj) == hash(cls.from_dict(core)))
     with_unsigned = {**core, "integrity": _integrity(signed=False)}
-    assert cls.from_dict(with_unsigned).to_dict() == with_unsigned
+    _expect(cls.from_dict(with_unsigned).to_dict() == with_unsigned)
 
 
 @pytest.mark.parametrize(("cls", "factory"), CLS_CASES)
 def test_signed_round_trip_and_tamper(cls: Any, factory: Any) -> None:
     signed = _sign(factory())
     obj = cls.from_dict(signed, require_signed=True)
-    assert obj.to_dict() == signed and obj.integrity.is_signed
+    _expect(obj.to_dict() == signed and obj.integrity.is_signed)
     with pytest.raises(ClosedValidationError):
         cls.from_dict(factory(), require_signed=True)
     with pytest.raises(ClosedValidationError):
@@ -267,8 +232,8 @@ def test_signed_body_mutation_breaks_digest(cls: Any, factory: Any) -> None:
 @pytest.mark.parametrize("mode", ["rollback_test", "incident_rollback"])
 def test_both_rollback_modes_accepted(cls: Any, factory: Any, mode: str) -> None:
     core = {**factory(), "rollback_mode": mode}
-    assert cls.from_dict(core).rollback_mode == mode
-    assert mode in rp.ROLLBACK_MODES
+    _expect(cls.from_dict(core).rollback_mode == mode)
+    _expect(mode in rp.ROLLBACK_MODES)
 
 
 @pytest.mark.parametrize(("cls", "factory"), CLS_CASES)
@@ -303,7 +268,7 @@ def test_extra_missing_and_schema_keys_rejected(cls: Any, factory: Any) -> None:
 
 @pytest.mark.parametrize(("cls", "factory", "field", "literal"), BOOL_CASES)
 def test_literal_booleans_reject_int_string_and_opposite(cls: Any, factory: Any, field: str, literal: bool) -> None:
-    assert getattr(cls.from_dict(factory()), field) is literal
+    _expect(getattr(cls.from_dict(factory()), field) is literal)
     for bad in (not literal, int(literal), str(literal).lower(), None, float(literal)):
         with pytest.raises(ClosedValidationError, match=f"{field}.*literal {str(literal).lower()}"):
             cls.from_dict({**factory(), field: bad})
@@ -317,7 +282,7 @@ def test_flag_key_and_routing_target_strict(cls: Any, factory: Any) -> None:
     for bad in ("/legacy", "/ibvi-ads/", "", None, 1):
         with pytest.raises(ClosedValidationError, match="routing_target"):
             cls.from_dict({**factory(), "routing_target": bad})
-    assert cls.from_dict(factory()).routing_target == rp.SHADOW_ROUTING_TARGET
+    _expect(cls.from_dict(factory()).routing_target == rp.SHADOW_ROUTING_TARGET)
 
 
 # --- locators -------------------------------------------------------------------------
@@ -326,7 +291,7 @@ def test_flag_key_and_routing_target_strict(cls: Any, factory: Any) -> None:
 @pytest.mark.parametrize(("cls", "factory", "field", "schema"), LOCATOR_CASES)
 def test_typed_predecessor_locator(cls: Any, factory: Any, field: str, schema: str) -> None:
     obj = cls.from_dict(factory())
-    assert getattr(obj, field).artifact_type == schema
+    _expect(getattr(obj, field).artifact_type == schema)
     with pytest.raises(ClosedValidationError):
         cls.from_dict({**factory(), field: _loc(rp.ROLLBACK_TEST_RECEIPT_SCHEMA, "wrong")})
     with pytest.raises(ClosedValidationError):
@@ -366,7 +331,7 @@ def test_epoch_ms_type_strict(cls: Any, factory: Any, time_pair: Any, bad: Any) 
 def test_epoch_tracks_other_timestamps(cls: Any, factory: Any, time_pair: Any) -> None:
     utc_field, epoch_field = time_pair
     obj = cls.from_dict({**factory(), utc_field: "1970-01-01T00:00:01Z", epoch_field: 1000})
-    assert getattr(obj, epoch_field) == 1000
+    _expect(getattr(obj, epoch_field) == 1000)
 
 
 @pytest.mark.parametrize(("cls", "factory", "time_pair"), TIME_CASES)
@@ -406,10 +371,10 @@ def test_id_lists_must_be_json_arrays_and_normalize_to_tuple(cls: Any, factory: 
         with pytest.raises(ClosedValidationError, match=id_field):
             cls.from_dict({**factory(), id_field: bad})
     obj = cls.from_dict(factory())
-    assert getattr(obj, id_field) == tuple(_IDS)
+    _expect(getattr(obj, id_field) == tuple(_IDS))
     direct = dataclasses.replace(obj, **{id_field: list(_IDS)})
-    assert getattr(direct, id_field) == tuple(_IDS) and direct == obj
-    assert cls.from_dict({**factory(), id_field: ["A", "a"]}).to_dict()[id_field] == ["A", "a"]
+    _expect(getattr(direct, id_field) == tuple(_IDS) and direct == obj)
+    _expect(cls.from_dict({**factory(), id_field: ["A", "a"]}).to_dict()[id_field] == ["A", "a"])
 
 
 # --- direct construction and immutability ---------------------------------------------
@@ -425,4 +390,4 @@ def test_direct_construction_validates_and_is_frozen(cls: Any, factory: Any) -> 
     with pytest.raises(ClosedValidationError, match="rollback_mode"):
         dataclasses.replace(obj, rollback_mode="bogus")
     swapped = dataclasses.replace(obj, rollback_mode="incident_rollback")
-    assert swapped.locator() != obj.locator()
+    _expect(swapped.locator() != obj.locator())

@@ -3890,6 +3890,7 @@ _RAW_CORE_SCHEMAS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "completed_at_utc",
             "completed_id_set_digest",
             "disallowed_route_count",
+            "dispatch_rate_per_second",
             "duplicate_count",
             "error_count",
             "feature_flag_ack_locator",

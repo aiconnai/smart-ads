@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, ClassVar, Final, TypeVar
+from typing import Any, ClassVar, Final, Protocol, Self, TypeVar
 
 from smart_ads.contracts.activation_reconciliation import (
     CONSUMER_REPOSITORY,
@@ -42,6 +42,7 @@ from smart_ads.contracts.shadow_proof_set import _require_literal_false as requi
 
 _E = TypeVar("_E", bound="_RollbackEnvelopeBase")
 _P = TypeVar("_P", bound="_ProbeBase")
+_R = TypeVar("_R", bound="_ClosedRecord")
 
 # --- schema constants (must match ADR_P1_DOMAIN_PREFIXES) ---------------------------------
 ROLLBACK_PRESTATE_RECORD_SCHEMA: Final[str] = "smart_ads/rollback_prestate_record/v1"
@@ -79,6 +80,11 @@ MAX_DISPATCH_GAP_MS: Final[int] = 150
 
 
 # --- shared pure helpers ------------------------------------------------------------------
+def sort_key_utf8(item: str) -> bytes:
+    """Raw UTF-8 byte sort key shared by every rollback id ordering rule."""
+    return item.encode("utf-8")
+
+
 def require_rollback_mode(value: object, *, field_name: str) -> str:
     """Exact ``str`` member of `ROLLBACK_MODES`."""
     checked = _strict_str(value, field_name=field_name)
@@ -103,7 +109,7 @@ def sorted_unique_ids(
         raise ClosedValidationError(f"{field_name}: expected list or tuple of ids, got {type(values).__name__}")
     ids = tuple(_strict_id(item, field_name=f"{field_name}[{idx}]") for idx, item in enumerate(values))
     for idx in range(1, len(ids)):
-        if ids[idx - 1].encode("utf-8") >= ids[idx].encode("utf-8"):
+        if sort_key_utf8(ids[idx - 1]) >= sort_key_utf8(ids[idx]):
             raise ClosedValidationError(
                 f"{field_name}[{idx}]: ids must be unique and strictly ascending by raw UTF-8 bytes"
             )
@@ -131,8 +137,19 @@ def _require_exact_str(value: object, *, expected: str, field_name: str) -> str:
     return expected
 
 
-def _sort_key(item: str) -> bytes:
-    return item.encode("utf-8")
+def _require_json_array(value: object, *, field_name: str) -> list[Any]:
+    if type(value) is not list:
+        raise ClosedValidationError(f"{field_name}: expected JSON array")
+    return value
+
+
+class _ClosedRecord(Protocol):
+    """Closed nested record: exact-key ``from_dict(data, label=...)`` and ``to_dict()``."""
+
+    def to_dict(self) -> dict[str, Any]: ...
+
+    @classmethod
+    def from_dict(cls, data: object, *, label: str | None = None) -> Self: ...
 
 
 # --- closed nested probes -----------------------------------------------------------------
@@ -206,8 +223,9 @@ class PrestateHealthProbe(_ProbeBase):
         self._validate_probe_clock()
 
 
-def _reparse_probe(value: object, cls: type[_P], *, field_name: str) -> _P:
-    if type(value) is not cls:
+def _reparse_record(value: object, cls: type[_R], *, field_name: str) -> _R:
+    """Exact-type closed record re-validated from its own ``to_dict()`` (rejects subclasses and look-alikes)."""
+    if not isinstance(value, cls) or type(value) is not cls:
         raise ClosedValidationError(f"{field_name}: expected {cls.__name__}, got {type(value).__name__}")
     return cls.from_dict(value.to_dict(), label=field_name)
 
@@ -218,6 +236,7 @@ class _RollbackEnvelopeBase(_P1EnvelopeBase):
     __slots__ = ()
     _NESTED_FIELDS: ClassVar[Mapping[str, type[_ProbeBase]]] = MappingProxyType({})
     _ID_LIST_FIELDS: ClassVar[frozenset[str]] = frozenset()
+    _RECORD_LIST_FIELDS: ClassVar[Mapping[str, type[_ClosedRecord]]] = MappingProxyType({})
 
     @classmethod
     def from_dict(cls: type[_E], data: object, *, require_signed: bool = False) -> _E:
@@ -225,20 +244,23 @@ class _RollbackEnvelopeBase(_P1EnvelopeBase):
         m, integrity = _split_p1_envelope(
             data, core_keys=cls.CORE_KEYS, schema=cls.SCHEMA, label=label, require_signed=require_signed
         )
-        kwargs: dict[str, Any] = {}
-        for key in cls.CORE_KEYS - {"$schema"}:
-            raw, field_name = m[key], f"{label}.{key}"
-            if key in cls._LOCATOR_FIELDS:
-                kwargs[key] = _parse_locator(raw, field_name=field_name, expected_type=cls._LOCATOR_FIELDS[key])
-            elif key in cls._NESTED_FIELDS:
-                kwargs[key] = cls._NESTED_FIELDS[key].from_dict(raw, label=field_name)
-            elif key in cls._ID_LIST_FIELDS:
-                if type(raw) is not list:
-                    raise ClosedValidationError(f"{field_name}: expected JSON array")
-                kwargs[key] = tuple(raw)
-            else:
-                kwargs[key] = raw
+        kwargs = {key: cls._parse_core_field(key, m[key]) for key in sorted(cls.CORE_KEYS - {"$schema"})}
         return cls(**kwargs, integrity=integrity)
+
+    @classmethod
+    def _parse_core_field(cls, key: str, raw: object) -> object:
+        field_name = f"{cls._LABEL}.{key}"
+        if key in cls._LOCATOR_FIELDS:
+            return _parse_locator(raw, field_name=field_name, expected_type=cls._LOCATOR_FIELDS[key])
+        if key in cls._NESTED_FIELDS:
+            return cls._NESTED_FIELDS[key].from_dict(raw, label=field_name)
+        if key in cls._ID_LIST_FIELDS:
+            return tuple(_require_json_array(raw, field_name=field_name))
+        if key in cls._RECORD_LIST_FIELDS:
+            record_cls = cls._RECORD_LIST_FIELDS[key]
+            items = _require_json_array(raw, field_name=field_name)
+            return tuple(record_cls.from_dict(item, label=f"{field_name}[{idx}]") for idx, item in enumerate(items))
+        return raw
 
     def _validate_locators(self) -> None:
         for name, expected in self._LOCATOR_FIELDS.items():
@@ -300,8 +322,8 @@ class RollbackPrestateRecord(_RollbackEnvelopeBase):
         _verify_p1_integrity(self.integrity, self.to_dict, label=label)
 
     def _validate_probes(self, label: str, recorded: int) -> None:
-        flag = _reparse_probe(self.flag_readback_probe, PrestateFlagProbe, field_name=f"{label}.flag_readback_probe")
-        health = _reparse_probe(self.fallback_health_probe, PrestateHealthProbe, field_name=f"{label}.fallback_health_probe")
+        flag = _reparse_record(self.flag_readback_probe, PrestateFlagProbe, field_name=f"{label}.flag_readback_probe")
+        health = _reparse_record(self.fallback_health_probe, PrestateHealthProbe, field_name=f"{label}.fallback_health_probe")
         if flag.routing_target != self.routing_target:
             raise ClosedValidationError(f"{label}.flag_readback_probe.routing_target: must equal routing_target")
         for name, probe in (("flag_readback_probe", flag), ("fallback_health_probe", health)):
@@ -388,7 +410,7 @@ class RollbackTestProtocol(_RollbackEnvelopeBase):
             raise ClosedValidationError(
                 f"{label}: gateway_query_ids, boundary_probe_ids and legacy_query_ids must be pairwise disjoint"
             )
-        if precommitted != tuple(sorted(gw_set | bp_set | lg_set, key=_sort_key)):
+        if precommitted != tuple(sorted(gw_set | bp_set | lg_set, key=sort_key_utf8)):
             raise ClosedValidationError(
                 f"{label}.precommitted_query_ids: must equal the sorted union of gateway, boundary and legacy ids"
             )
@@ -410,5 +432,6 @@ __all__ = [
     "ROLLBACK_TEST_PROTOCOL_SCHEMA", "ROLLBACK_TEST_RECEIPT_SCHEMA", "ROLLBACK_TOGGLE_EVENT_SCHEMA",
     "ROLLBACK_TOGGLE_RESULT_SCHEMA", "RUN_CONTEXT_SCHEMA", "RollbackPrestateRecord", "RollbackTestProtocol",
     "SHADOW_ACCEPTANCE_RECORD_SCHEMA", "SHADOW_ROUTING_TARGET", "jcs_id_set_digest", "require_literal_false",
-    "require_rollback_mode", "require_utc_micros", "sorted_unique_ids", "utc_iso_to_epoch_ms",
+    "require_literal_true", "require_rollback_mode", "require_sha256", "require_utc_micros", "sort_key_utf8",
+    "sorted_unique_ids", "utc_iso_to_epoch_ms",
 ]

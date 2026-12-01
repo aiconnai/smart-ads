@@ -20,19 +20,20 @@ from smart_ads.application import rollback_verification as rv
 from smart_ads.application.predecessor_validators import _domain_for_schema
 from smart_ads.application.rollback_drill_checks import ROLLBACK_ROLE_KEYS
 from smart_ads.contracts.activation_reconciliation import CONSUMER_REPOSITORY
-from smart_ads.contracts.effects import (
-    AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, sort_artifact_locators,
-)
-from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs
-from smart_ads.contracts.rollback_events import FeatureFlagAckRecord, FeatureFlagReadbackRecord, RollbackDrainRecord, RollbackToggleEvent
+from smart_ads.contracts.effects import AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord
+from smart_ads.contracts.effects import EffectProof, ExecutionReceipt, sort_artifact_locators
+from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs, jcs_sha256
+from smart_ads.contracts.rollback_events import FeatureFlagAckRecord, FeatureFlagReadbackRecord
+from smart_ads.contracts.rollback_events import RollbackDrainRecord, RollbackToggleEvent
 from smart_ads.contracts.rollback_execution import RollbackQueryEntry, RollbackQueryLog, RollbackTestReceipt, RollbackToggleResult
-from smart_ads.contracts.rollback_protocol import PrestateFlagProbe, PrestateHealthProbe, RollbackPrestateRecord, RollbackTestProtocol, jcs_id_set_digest
-from smart_ads.contracts.jcs import jcs_sha256
+from smart_ads.contracts.rollback_protocol import PrestateFlagProbe, PrestateHealthProbe, RollbackPrestateRecord
+from smart_ads.contracts.rollback_protocol import RollbackTestProtocol, jcs_id_set_digest
 from smart_ads.contracts.scalars import ClosedValidationError
 from smart_ads.contracts.seam import LegacySeamRelease, SeamParityRecord
 from smart_ads.contracts.shadow_acceptance import DailyAcceptanceToken, WeeklyAcceptanceToken
 from smart_ads.contracts.shadow_calendar import LIVE_CERTIFICATION_HEAD_SCHEMA, AcceptanceProfile, BusinessCalendar
-from smart_ads.contracts.shadow_proof_set import LIVE_CERTIFICATION_CERTIFICATE_SCHEMA, OperationalReadProofSet, ShadowAcceptanceRecord
+from smart_ads.contracts.shadow_proof_set import LIVE_CERTIFICATION_CERTIFICATE_SCHEMA as CERT_SCHEMA
+from smart_ads.contracts.shadow_proof_set import OperationalReadProofSet, ShadowAcceptanceRecord
 from smart_ads.ports.cell_runtime import ClockAttestation
 from tests.contract.test_packaging_boundary import scan_pure_layer_ast_violations
 from tests.governance import _s13_cli_fixtures as s13
@@ -45,8 +46,9 @@ T0 = int((datetime.datetime(2026, 12, 1, 12, tzinfo=datetime.timezone.utc) - _EP
 TIMES = {"proto": T0 - 60_000, "auth": T0 - 50_000, "res": T0 - 45_000, "probe": T0 - 41_000, "pre": T0 - 40_000,
          "pre_start": T0 - 30_000, "tog": T0, "ack": T0 + 100, "drn": T0 + 200, "exec": T0 + 250, "rbk": T0 + 300,
          "cons": T0 + 400, "done": T0 + 500, "verified": T0 + 600, "post_start": T0 + 1_000, "capture": T0 + 60_000,
-         "receipt": T0 + 61_000, "until": T0 + 600_000}
-RUN, MODE, ROUTE, FLAG, SHA40, SHA = pr5._RUN_LOC, "rollback_test", "/ibvi-ads", "ibvi_ads.smart_ads_read_v1", "3" * 40, "sha256:" + "a" * 64
+         "receipt": T0 + 61_000, "until": T0 + 600_000, "auth_until": T0 + 600_000}
+RUN, MODE, ROUTE, FLAG = pr5._RUN_LOC, "rollback_test", "/ibvi-ads", "ibvi_ads.smart_ads_read_v1"
+SHA40, SHA = "3" * 40, "sha256:" + "a" * 64
 GW, BP, LG = tuple(f"g-{i:03d}" for i in range(200)), ("b-000", "b-001"), tuple(f"l-{i:03d}" for i in range(400))
 PRECOMMITTED = tuple(sorted(GW + BP + LG))
 REG_SCHEMA, NONCE = "smart_ads/key_authorization_registry/v1", "nonce-rollback-0001"
@@ -128,7 +130,8 @@ def _put(w: _World, doc: Mapping[str, Any], name: str, role: str) -> ArtifactLoc
     schema = str(doc["$schema"])
     body = {k: v for k, v in {**doc, **w.c.over.get(name, {})}.items() if k != "integrity"}
     key = w.keys[w.c.signer.get(name, role)]
-    signed = gov_p1.sign_envelope({**body, "integrity": P1Integrity(key.key_id, w.reg).to_dict()}, _domain_for_schema(schema), key.pem)
+    integrity = P1Integrity(key.key_id, w.reg).to_dict()
+    signed = gov_p1.sign_envelope({**body, "integrity": integrity}, _domain_for_schema(schema), key.pem)
     if w.c.badsig == name:
         signed["integrity"]["signature_base64"] = base64.b64encode(b"\x01" * 64).decode("ascii")
     w.locs[name] = w.store.put_json_artifact(schema, signed)
@@ -159,7 +162,7 @@ def _seed_consumer(w: _World) -> None:
     locs = {"readback": rb_loc, "flag": ff_loc, "ctx": ctx_loc, "release": _dummy(LegacySeamRelease.SCHEMA, "rel"),
             "parity": _dummy(SeamParityRecord.SCHEMA, "par")}
     head = _dummy(LIVE_CERTIFICATION_HEAD_SCHEMA, "head")
-    prereqs = SimpleNamespace(live_certification_certificate_locator=_dummy(LIVE_CERTIFICATION_CERTIFICATE_SCHEMA, "cert"),
+    prereqs = SimpleNamespace(live_certification_certificate_locator=_dummy(CERT_SCHEMA, "cert"),
                               live_certification_head_locator=head)
     act_loc = _put(w, s13._activation(locs, prereqs).to_dict(), "activation", "clock")
     daily = sort_artifact_locators([_dummy(DailyAcceptanceToken.SCHEMA, f"d{i}") for i in range(5)], field_name="daily")
@@ -191,10 +194,11 @@ def _seed_target(w: _World) -> None:
 
 def _subject(w: _World) -> dict[str, Any]:
     rb = w.locs["readback"]
+    lc = {k: w.locs[k].to_dict() for k in ("acceptance", "protocol", "prestate", "flag")}
     return {"subject_kind": "rollback_target", "migration_run_context_locator": RUN.to_dict(),
-            "shadow_acceptance_locator": w.locs["acceptance"].to_dict(), "rollback_test_protocol_locator": w.locs["protocol"].to_dict(),
-            "rollback_prestate_locator": w.locs["prestate"].to_dict(), "consumer_deployment_readback_locator": rb.to_dict(),
-            "consumer_deployment_readback_digest": rb.content_digest, "consumer_feature_flag_contract_locator": w.locs["flag"].to_dict(),
+            "shadow_acceptance_locator": lc["acceptance"], "rollback_test_protocol_locator": lc["protocol"],
+            "rollback_prestate_locator": lc["prestate"], "consumer_deployment_readback_locator": rb.to_dict(),
+            "consumer_deployment_readback_digest": rb.content_digest, "consumer_feature_flag_contract_locator": lc["flag"],
             "ibvi_ads_delegation_contract_locator": w.locs["delegation"].to_dict(), "consumer_repository": CONSUMER_REPOSITORY,
             "consumer_commit_sha": SHA40, "routing_target": ROUTE}
 
@@ -210,11 +214,12 @@ def _seed_auth(w: _World) -> None:
     auth = _put(w, _effect_doc(
         AuthorizationReceipt.SCHEMA, authorization_id=f"auth:{tag}", subject=_subject(w), parameters_digest=SHA,
         predecessor_locators=[loc.to_dict() for loc in preds], approving_principal_ref="principal:ops-01",
-        issued_at_utc=_iso(t["auth"]), valid_until_utc=_iso(t["until"]), single_use_nonce=NONCE), "auth", "authorizer")
+        issued_at_utc=_iso(t["auth"]), valid_until_utc=_iso(t["auth_until"]), single_use_nonce=NONCE), "auth", "authorizer")
     _put(w, _effect_doc(
         AuthorizationReservationRecord.SCHEMA, reservation_id=f"rv:{tag}", authorization_locator=auth.to_dict(),
-        authorization_receipt_digest=auth.content_digest, single_use_nonce=NONCE, subject=_subject(w), reservation_status="consumed",
-        in_doubt_reason=None, reserved_at_utc=_iso(t["res"])), "reservation", "reservation_service")
+        authorization_receipt_digest=auth.content_digest, single_use_nonce=NONCE, subject=_subject(w),
+        reservation_status="consumed", in_doubt_reason=None, reserved_at_utc=_iso(t["res"])),
+        "reservation", "reservation_service")
 
 
 def _seed_events(w: _World) -> None:
@@ -241,18 +246,20 @@ def _seed_result(w: _World) -> None:
     t, tag, lc = w.c.t, w.c.tag, w.locs
     res = _put(w, RollbackToggleResult(
         migration_run_context_locator=RUN, rollback_protocol_locator=lc["protocol"], toggle_event_locator=lc["toggle"],
-        feature_flag_ack_locator=lc["ack"], rollback_drain_locator=lc["drain"], feature_flag_readback_locator=lc["readback_event"],
-        consumer_repository=CONSUMER_REPOSITORY, consumer_commit_sha=SHA40, consumer_deployment_readback_locator=lc["readback"],
+        feature_flag_ack_locator=lc["ack"], rollback_drain_locator=lc["drain"],
+        feature_flag_readback_locator=lc["readback_event"], consumer_repository=CONSUMER_REPOSITORY,
+        consumer_commit_sha=SHA40, consumer_deployment_readback_locator=lc["readback"],
         consumer_feature_flag_contract_locator=lc["flag"], ibvi_ads_delegation_contract_locator=lc["delegation"], flag_key=FLAG,
         routing_target=ROUTE, final_flag_enabled=False, completed_at_utc=_iso(t["done"]),
         clock_attestation_locator=_clk(w, "result", t["done"])).to_dict(), "result", "consumer_routing_verifier")
-    link = {"authorization_locator": lc["auth"].to_dict(), "single_use_nonce": NONCE}
+    link = {"authorization_locator": lc["auth"].to_dict(), "single_use_nonce": NONCE,
+            "reservation_locator": lc["reservation"].to_dict()}
     ex = _put(w, _effect_doc(
-        ExecutionReceipt.SCHEMA, execution_id=f"ex:{tag}", **link, reservation_locator=lc["reservation"].to_dict(), subject=_subject(w),
-        execution_status="succeeded", action_result_locator=res.to_dict(), executed_at_utc=_iso(t["exec"])), "execution", "toggle_executor")
+        ExecutionReceipt.SCHEMA, execution_id=f"ex:{tag}", **link, subject=_subject(w), execution_status="succeeded",
+        action_result_locator=res.to_dict(), executed_at_utc=_iso(t["exec"])), "execution", "toggle_executor")
     cn = _put(w, _effect_doc(
-        AuthorizationConsumptionRecord.SCHEMA, consumption_id=f"cn:{tag}", **link, authorization_receipt_digest=lc["auth"].content_digest,
-        reservation_locator=lc["reservation"].to_dict(), execution_locator=ex.to_dict(), consumption_status="consumed",
+        AuthorizationConsumptionRecord.SCHEMA, consumption_id=f"cn:{tag}", **link,
+        authorization_receipt_digest=lc["auth"].content_digest, execution_locator=ex.to_dict(), consumption_status="consumed",
         consumed_at_utc=_iso(t["cons"])), "consumption", "consumption_ledger")
     _put(w, _effect_doc(
         EffectProof.SCHEMA, effect_proof_id=f"pf:{tag}", authorization_locator=lc["auth"].to_dict(),
@@ -261,8 +268,8 @@ def _seed_result(w: _World) -> None:
 
 
 def _e(qid: str, dispatch: int, done: int, route: str, flag: bool) -> dict[str, Any]:
-    return {"query_id": qid, "dispatch_epoch_ms": dispatch, "completion_epoch_ms": done, "route": route, "latency_ms": done - dispatch,
-            "status": "ok", "observed_flag_enabled": flag, "boundary_member": qid in BP}
+    return {"query_id": qid, "dispatch_epoch_ms": dispatch, "completion_epoch_ms": done, "route": route,
+            "latency_ms": done - dispatch, "status": "ok", "observed_flag_enabled": flag, "boundary_member": qid in BP}
 
 
 def _seed_log(w: _World) -> None:
@@ -283,9 +290,10 @@ def _seed_log(w: _World) -> None:
 def _seed_receipt(w: _World) -> None:
     t, lc = w.c.t, w.locs
     _put(w, RollbackTestReceipt(
-        migration_run_context_locator=RUN, shadow_acceptance_locator=lc["acceptance"], rollback_test_protocol_locator=lc["protocol"],
-        rollback_prestate_locator=lc["prestate"], rollback_toggle_event_locator=lc["toggle"], feature_flag_ack_locator=lc["ack"],
-        rollback_drain_locator=lc["drain"], feature_flag_readback_locator=lc["readback_event"], rollback_query_log_locator=lc["log"],
+        migration_run_context_locator=RUN, shadow_acceptance_locator=lc["acceptance"],
+        rollback_test_protocol_locator=lc["protocol"], rollback_prestate_locator=lc["prestate"],
+        rollback_toggle_event_locator=lc["toggle"], feature_flag_ack_locator=lc["ack"], rollback_drain_locator=lc["drain"],
+        feature_flag_readback_locator=lc["readback_event"], rollback_query_log_locator=lc["log"],
         rollback_toggle_result_locator=lc["result"], rollback_test_effect_proof_locator=lc["proof"],
         gateway_id_set_digest=jcs_id_set_digest(GW), transition_probe_id_set_digest=jcs_id_set_digest(BP),
         legacy_id_set_digest=jcs_id_set_digest(LG), injected_id_set_digest=jcs_id_set_digest(PRECOMMITTED),
@@ -296,8 +304,9 @@ def _seed_receipt(w: _World) -> None:
 
 
 def _build(keys: dict[str, _Key], store: InMemoryCellObjectStore | None = None, **kw: Any) -> _World:
-    c = SimpleNamespace(t={**TIMES, **kw.pop("t", {})}, unc=kw.pop("unc", {}), over=kw.pop("over", {}), signer=kw.pop("signer", {}),
-                        entries=kw.pop("entries", ()), badsig=kw.pop("badsig", None), tag=kw.pop("tag", "proto-1"))
+    c = SimpleNamespace(t={**TIMES, **kw.pop("t", {})}, unc=kw.pop("unc", {}), over=kw.pop("over", {}),
+                        signer=kw.pop("signer", {}), entries=kw.pop("entries", ()), badsig=kw.pop("badsig", None),
+                        tag=kw.pop("tag", "proto-1"))
     w = _World(store or InMemoryCellObjectStore(), keys, c)
     w.reg = w.store.put_json_artifact(REG_SCHEMA, {"$schema": REG_SCHEMA, "keys": sorted(k.key_id for k in keys.values())})
     for seed in (_seed_consumer, _seed_target, _seed_auth, _seed_events, _seed_result, _seed_log, _seed_receipt):
@@ -317,13 +326,15 @@ def _kw(w: _World, over: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _toggle(w: _World, **over: Any) -> rv.VerifiedRollbackToggleResult:
-    return rv.verify_rollback_toggle_result(**{"toggle_result_locator": w.locs["result"], "effect_proof_locator": w.locs["proof"], **_kw(w, over)})
+    locs = {"toggle_result_locator": w.locs["result"], "effect_proof_locator": w.locs["proof"]}
+    return rv.verify_rollback_toggle_result(**{**locs, **_kw(w, over)})
 
 
 def _qlog(w: _World, **over: Any) -> rv.VerifiedRollbackQueryLog:
     lc = w.locs
     events = {"query_log_locator": lc["log"], "toggle_event_locator": lc["toggle"], "feature_flag_ack_locator": lc["ack"],
-              "rollback_drain_locator": lc["drain"], "feature_flag_readback_locator": lc["readback_event"]}
+              "rollback_drain_locator": lc["drain"], "feature_flag_readback_locator": lc["readback_event"],
+              "effect_proof_locator": lc["proof"]}
     return rv.verify_rollback_query_log(**{**events, **_kw(w, over)})
 
 
@@ -350,10 +361,14 @@ def test_real_signed_end_to_end_store(base: _World) -> None:
                 rollback_toggle_result_locator=base.locs["result"], rollback_protocol_locator=base.locs["protocol"])
     _expect(log.query_log_locator == base.locs["log"] and log.stats.gateway_success_count == 200)
     _expect(_qlog(base).stats.injected_id_set_digest == jcs_id_set_digest(PRECOMMITTED))
+    unsigned = _qlog(base, effect_proof_locator=None, require_signed=False, clock=None)
+    _expect(unsigned.stats.injected_id_set_digest == jcs_id_set_digest(PRECOMMITTED) and unsigned.clock_upper_us is None)
     rec = _receipt(base, previous_clock=base.prev)
-    _expect(rec.receipt_locator == base.locs["receipt"] and rec.toggle_result_verified.toggle_result_locator == base.locs["result"])
+    _expect(rec.receipt_locator == base.locs["receipt"])
+    _expect(rec.toggle_result_verified.toggle_result_locator == base.locs["result"])
     _expect(rec.query_log_verified.stats.legacy_id_set_digest == jcs_id_set_digest(LG) and rec.role_key_ids_verified)
     _expect(rec.receipt.transition_duration_ms == rec.query_log_verified.stats.transition_duration_ms == 200)
+    _expect(rec.receipt.dispatch_rate_per_second == rec.query_log_verified.stats.dispatch_rate_per_second == 10)
 
 
 def test_clock_and_pin_requirements(base: _World) -> None:
@@ -365,11 +380,13 @@ def test_clock_and_pin_requirements(base: _World) -> None:
     _all(base, "regresses relative to previous_clock", clock=base.prev, previous_clock=base.clock)
     _all(base, "clock.integrity.key_id: does not match expected_clock_key_id", expected_clock_key_id=base.roles["authorizer"])
     _raises("expected_clock_key_id", lambda: _receipt(base, expected_clock_key_id="key:rsa:1"))
+    _raises("effect_proof_locator: required when require_signed=True", lambda: _qlog(base, effect_proof_locator=None))
 
 
 def test_non_distinct_role_keys_rejected(base: _World) -> None:
     _all(base, "pairwise distinct", expected_role_key_ids={**base.roles, "rollback_verifier": base.roles["hermes_runtime"]})
-    _all(base, "must pin exactly the 10 roles", expected_role_key_ids={k: v for k, v in base.roles.items() if k != "policy_owner"})
+    partial = {k: v for k, v in base.roles.items() if k != "policy_owner"}
+    _all(base, "must pin exactly the 10 roles", expected_role_key_ids=partial)
 
 
 def test_outer_clock_upper_bounds(keys: dict[str, _Key], base: _World) -> None:
@@ -377,19 +394,21 @@ def test_outer_clock_upper_bounds(keys: dict[str, _Key], base: _World) -> None:
     _raises("rollback_test_receipt.completed_at_utc: later than clock upper bound", lambda: _receipt(base, clock=early))
     _raises("rollback_query_log.log_captured_at_utc: later than clock upper bound", lambda: _qlog(base, clock=early))
     _raises("later than max_verified_at_utc_us", lambda: _toggle(base, clock=_outer(base, T0 + 300, 100, "pre-proof")))
-    w = _build(keys, t={"verified": T0 + 450})
-    _raises("rollback_toggle_result.completed_at_utc: later than clock upper bound", lambda: _toggle(w, clock=_outer(w, T0 + 350, 100, "mid")))
+    mid = _outer(base, T0 + 350, 100, "mid")
+    _raises("rollback_toggle_result.completed_at_utc: later than clock upper bound", lambda: _qlog(
+        base, clock=mid, effect_proof_locator=None, require_signed=False, rollback_toggle_result_locator=base.locs["result"]))
 
 
 def test_effect_proof_substitution_and_cross_run_contamination(keys: dict[str, _Key]) -> None:
     other = _build(keys, tag="proto-2")
-    swapped = _build(keys, store=other.store, over={"receipt": {"rollback_test_effect_proof_locator": other.locs["proof"].to_dict()}})
-    _raises("does not match expected_result_locator", lambda: _toggle(swapped, effect_proof_locator=other.locs["proof"]))
+    o_proof, o_result = other.locs["proof"], other.locs["result"]
+    swapped = _build(keys, store=other.store, over={"receipt": {"rollback_test_effect_proof_locator": o_proof.to_dict()}})
+    _raises("does not match expected_result_locator", lambda: _toggle(swapped, effect_proof_locator=o_proof))
     _raises("does not match expected_result_locator", lambda: _receipt(swapped))
     _raises("does not match expected_result_locator",
-            lambda: _qlog(swapped, effect_proof_locator=other.locs["proof"], rollback_toggle_result_locator=swapped.locs["result"]))
-    _raises("authorization_locator: does not match the verified chain", lambda: _qlog(swapped, effect_proof_locator=other.locs["proof"]))
-    foreign = {"rollback_toggle_result_locator": other.locs["result"].to_dict(), "rollback_test_effect_proof_locator": other.locs["proof"].to_dict()}
+            lambda: _qlog(swapped, effect_proof_locator=o_proof, rollback_toggle_result_locator=swapped.locs["result"]))
+    _raises("authorization_locator: does not match the verified chain", lambda: _qlog(swapped, effect_proof_locator=o_proof))
+    foreign = {"rollback_toggle_result_locator": o_result.to_dict(), "rollback_test_effect_proof_locator": o_proof.to_dict()}
     mixed = _build(keys, store=other.store, over={"receipt": foreign})
     _raises("rollback_target.rollback_test_protocol_locator: receipt does not match subject", lambda: _receipt(mixed))
     log_mix = _build(keys, store=other.store, over={"receipt": {"rollback_query_log_locator": other.locs["log"].to_dict()}})
@@ -406,6 +425,7 @@ def test_effect_proof_substitution_and_cross_run_contamination(keys: dict[str, _
     ("transition_probe_id_set_digest", jcs_id_set_digest(("b-000",)), "rollback_test_receipt.transition_probe_id_set_digest"),
     ("transition_probe_count", 3, "rollback_test_receipt.transition_probe_count"),
     ("transition_duration_ms", 300, "rollback_test_receipt.transition_duration_ms"),
+    ("dispatch_rate_per_second", 11, "rollback_test_receipt.dispatch_rate_per_second"),
 ])
 def test_tampered_id_digests_and_counts(keys: dict[str, _Key], field_name: str, value: Any, fragment: str) -> None:
     w = _build(keys, over={"receipt": {field_name: value}})
@@ -428,14 +448,28 @@ def test_missing_predecessors_rejected(keys: dict[str, _Key]) -> None:
     w = _build(keys)
     partial = sort_artifact_locators([w.locs["acceptance"], w.locs["protocol"]], field_name="p")
     w = _build(keys, over={"auth": {"predecessor_locators": [loc.to_dict() for loc in partial]}})
-    _raises("missing required predecessor types", lambda: _toggle(w))
-    _raises("missing required predecessor types", lambda: _receipt(w))
-    _raises("missing required predecessor types", lambda: _qlog(w, effect_proof_locator=w.locs["proof"]))
+    _all(w, "predecessor_locators: missing")
+
+
+@pytest.mark.parametrize(("name", "schema", "subject_key"), [
+    ("acceptance", ShadowAcceptanceRecord.SCHEMA, "shadow_acceptance_locator"),
+    ("protocol", RollbackTestProtocol.SCHEMA, "rollback_test_protocol_locator"),
+    ("prestate", RollbackPrestateRecord.SCHEMA, "rollback_prestate_locator"),
+])
+def test_substituted_predecessor_locator_rejected(keys: dict[str, _Key], base: _World, name: str, schema: str,
+                                                  subject_key: str) -> None:
+    stale = [_dummy(schema, "stale") if n == name else base.locs[n] for n in ("acceptance", "protocol", "prestate")]
+    preds = sort_artifact_locators(stale, field_name="preds")
+    w = _build(keys, over={"auth": {"predecessor_locators": [loc.to_dict() for loc in preds]}})
+    _all(w, f"rollback_toggle_authorization.predecessor_locators: missing exact subject {subject_key}")
 
 
 @pytest.mark.parametrize(("times", "verifier", "fragment"), [
     ({"done": T0 + 280, "exec": T0 + 260}, "toggle", "completed_at_utc: outside [readback_at_utc"),
-    ({"exec": T0 + 350}, "toggle", "executed_at_utc: later than feature_flag_readback.readback_at_utc"),
+    ({"exec": T0 + 350}, "toggle", "executed_at_utc: outside [toggle_epoch_ms, feature_flag_readback.readback_at_utc]"),
+    ({"exec": T0 - 1}, "toggle", "executed_at_utc: outside [toggle_epoch_ms"),
+    ({"auth_until": T0 - 100, "exec": T0 - 200}, "toggle", "toggle_epoch_ms: later than rollback_toggle_authorization"),
+    ({"verified": T0 + 450}, "toggle", "effect_proof.verified_at_utc: precedes rollback_toggle_result.completed_at_utc"),
     ({"done": T0 + 610_000, "verified": T0 + 610_000}, "toggle", "completed_at_utc: outside"),
     ({"receipt": T0 + 59_500}, "receipt", "completed_at_utc: precedes rollback_query_log.log_captured_at_utc"),
     ({"receipt": T0 + 700_000}, "receipt", "completed_at_utc: later than protocol.valid_until_utc"),
@@ -443,9 +477,10 @@ def test_missing_predecessors_rejected(keys: dict[str, _Key]) -> None:
 ])
 def test_causal_time_ordering(keys: dict[str, _Key], times: dict[str, int], verifier: str, fragment: str) -> None:
     w = _build(keys, t=times)
-    fn = _toggle if verifier == "toggle" else _receipt
     clock = _outer(w, max(times.values()) + 5_000, 250, "late") if max(times.values()) > T0 + 70_000 else w.clock
-    _raises(fragment, lambda: fn(w, clock=clock))
+    _raises(fragment, lambda: (_toggle if verifier == "toggle" else _receipt)(w, clock=clock))
+    if verifier == "toggle":
+        _raises(fragment, lambda: _qlog(w, clock=clock, rollback_toggle_result_locator=w.locs["result"]))
 
 
 @pytest.mark.parametrize(("kw", "verifier", "fragment"), [
@@ -493,11 +528,12 @@ def test_module_structural_budgets_pure_layer_and_exports() -> None:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 span = node.end_lineno - node.lineno + 1  # type: ignore[operator]
                 _expect(span <= 49, f"{path.name}:{node.name} spans {span} lines")
+            _expect(not isinstance(node, ast.Assert), f"{path.name}: plain assert")
     module_source = _MODULE_PATH.read_text(encoding="utf-8")
-    _expect(not any(isinstance(n, ast.Assert) for n in ast.walk(ast.parse(module_source))), "ast.Assert in module")
+    _expect(all(len(line) <= 130 for line in module_source.splitlines()), "module line exceeds 130 chars")
     _expect(scan_pure_layer_ast_violations(module_source, filename=str(_MODULE_PATH)) == [], "pure-layer violations")
-    names = {"VerifiedRollbackToggleResult", "verify_rollback_toggle_result", "VerifiedRollbackQueryLog", "verify_rollback_query_log",
-             "VerifiedRollbackTestReceipt", "verify_rollback_test_receipt"}
+    names = {"VerifiedRollbackToggleResult", "verify_rollback_toggle_result", "VerifiedRollbackQueryLog",
+             "verify_rollback_query_log", "VerifiedRollbackTestReceipt", "verify_rollback_test_receipt"}
     _expect(names == set(rv.__all__) and names <= set(app_pkg.__all__), "exports")
     _expect(list(app_pkg.__all__) == sorted(app_pkg.__all__), "application __all__ not sorted")
     _expect(all(getattr(app_pkg, n) is getattr(rv, n) for n in names), "re-export identity")

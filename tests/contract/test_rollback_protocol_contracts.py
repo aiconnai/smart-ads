@@ -1,10 +1,7 @@
 """Contract tests for rollback pre-state records, rollback test protocols, and shared rollback helpers."""
 from __future__ import annotations
 
-import ast
-import base64
 import dataclasses
-import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -12,13 +9,7 @@ import pytest
 
 from smart_ads.contracts import activation_reconciliation, consumer, shadow_proof_set
 from smart_ads.contracts import rollback_protocol as rp
-from smart_ads.contracts.jcs import (
-    ADR_P1_DOMAIN_PREFIXES,
-    ArtifactLocator,
-    canonicalize_jcs,
-    jcs_sha256,
-    p1_content_digest,
-)
+from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, canonicalize_jcs, jcs_sha256
 from smart_ads.contracts.rollback_protocol import (
     PrestateFlagProbe,
     PrestateHealthProbe,
@@ -26,37 +17,23 @@ from smart_ads.contracts.rollback_protocol import (
     RollbackTestProtocol,
 )
 from smart_ads.contracts.scalars import ClosedValidationError
+from tests.contract._s14_instances import (
+    _digest,
+    _expect,
+    _integrity,
+    _loc,
+    _sign,
+    expect_line_budgets,
+    expect_no_asserts,
+    expect_pure_contract_module,
+)
 
 MODULE_PATH = Path(__file__).resolve().parents[2] / "src/smart_ads/contracts/rollback_protocol.py"
-ALLOWED_STDLIB_IMPORTS = {"__future__", "collections.abc", "dataclasses", "types", "typing"}
 _RUN = "smart_ads/migration_run_context/v1"
 _CLOCK = "smart_ads/clock_attestation/v1"
 _GATEWAY_IDS = [f"gw-{i:04d}" for i in range(200)]
 _BOUNDARY_IDS = [f"bp-{i:04d}" for i in range(10)]
 _LEGACY_IDS = [f"lg-{i:04d}" for i in range(400)]
-
-
-def _digest(tag: str) -> str:
-    return "sha256:" + hashlib.sha256(tag.encode()).hexdigest()
-
-
-def _loc(schema: str, tag: str) -> dict[str, Any]:
-    return ArtifactLocator.from_digest(schema, _digest(tag)).to_dict()
-
-
-def _integrity(*, signed: bool, envelope: dict[str, Any] | None = None) -> dict[str, Any]:
-    out: dict[str, Any] = {
-        "key_id": "key:ed25519:" + "ab" * 32,
-        "key_registry_snapshot_locator": _loc("smart_ads/key_authorization_registry/v1", "registry"),
-    }
-    if signed and envelope is not None:
-        out["content_digest"] = p1_content_digest({**envelope, "integrity": dict(out)})
-        out["signature_base64"] = base64.b64encode(b"\x01" * 64).decode("ascii")
-    return out
-
-
-def _sign(core: dict[str, Any]) -> dict[str, Any]:
-    return {**core, "integrity": _integrity(signed=True, envelope=core)}
 
 
 def _flag_probe() -> dict[str, Any]:
@@ -132,75 +109,64 @@ CLS_CASES = [pytest.param(p.values[0], p.values[1], id=p.id) for p in CASES]
 
 
 def test_schema_constants_match_adr_prefixes() -> None:
-    assert len(rp.ROLLBACK_SCHEMAS) == len(set(rp.ROLLBACK_SCHEMAS)) == 9
+    _expect(len(rp.ROLLBACK_SCHEMAS) == len(set(rp.ROLLBACK_SCHEMAS)) == 9)
     for schema in rp.ROLLBACK_SCHEMAS:
-        assert schema in ADR_P1_DOMAIN_PREFIXES
-    assert rp.ROLLBACK_TOGGLE_EVENT_SCHEMA == "smart_ads/rollback_toggle_event/v1"
-    assert rp.ROLLBACK_TEST_RECEIPT_SCHEMA == "smart_ads/rollback_test_receipt/v1"
+        _expect(schema in ADR_P1_DOMAIN_PREFIXES)
+    _expect(rp.ROLLBACK_TOGGLE_EVENT_SCHEMA == "smart_ads/rollback_toggle_event/v1")
+    _expect(rp.ROLLBACK_TEST_RECEIPT_SCHEMA == "smart_ads/rollback_test_receipt/v1")
     for cls, prefix in (
         (RollbackPrestateRecord, "SMART-ADS:ROLLBACK-PRESTATE:V1\n"),
         (RollbackTestProtocol, "SMART-ADS:ROLLBACK-PROTOCOL:V1\n"),
     ):
-        assert cls.P1_DOMAIN_PREFIX == prefix == ADR_P1_DOMAIN_PREFIXES[cls.SCHEMA]
+        _expect(cls.P1_DOMAIN_PREFIX == prefix == ADR_P1_DOMAIN_PREFIXES[cls.SCHEMA])
 
 
 def test_cross_schema_constants_are_reexported_not_duplicated() -> None:
-    assert rp.CLOCK_ATTESTATION_SCHEMA is consumer._CLOCK_ATTESTATION_SCHEMA
-    assert rp.IBVI_ADS_DELEGATION_CONTRACT_SCHEMA is consumer.IbviAdsDelegationContract.SCHEMA
-    assert rp.CONSUMER_DEPLOYMENT_READBACK_SCHEMA is shadow_proof_set.CONSUMER_DEPLOYMENT_READBACK_SCHEMA
-    assert rp.CONSUMER_FEATURE_FLAG_CONTRACT_SCHEMA is shadow_proof_set.CONSUMER_FEATURE_FLAG_CONTRACT_SCHEMA
-    assert rp.SHADOW_ACCEPTANCE_RECORD_SCHEMA is shadow_proof_set.ShadowAcceptanceRecord.SCHEMA
-    assert rp.SHADOW_ROUTING_TARGET == "/ibvi-ads"
-    assert rp.CONSUMER_REPOSITORY is activation_reconciliation.CONSUMER_REPOSITORY
-    assert rp.IBVI_ADS_DELEGATION_CONTRACT_SCHEMA == "smart_ads/ibvi_ads_delegation_contract/v1"
-    assert rp.CLOCK_ATTESTATION_SCHEMA == _CLOCK
+    _expect(rp.CLOCK_ATTESTATION_SCHEMA is consumer._CLOCK_ATTESTATION_SCHEMA)
+    _expect(rp.IBVI_ADS_DELEGATION_CONTRACT_SCHEMA is consumer.IbviAdsDelegationContract.SCHEMA)
+    _expect(rp.CONSUMER_DEPLOYMENT_READBACK_SCHEMA is shadow_proof_set.CONSUMER_DEPLOYMENT_READBACK_SCHEMA)
+    _expect(rp.CONSUMER_FEATURE_FLAG_CONTRACT_SCHEMA is shadow_proof_set.CONSUMER_FEATURE_FLAG_CONTRACT_SCHEMA)
+    _expect(rp.SHADOW_ACCEPTANCE_RECORD_SCHEMA is shadow_proof_set.ShadowAcceptanceRecord.SCHEMA)
+    _expect(rp.SHADOW_ROUTING_TARGET == "/ibvi-ads")
+    _expect(rp.CONSUMER_REPOSITORY is activation_reconciliation.CONSUMER_REPOSITORY)
+    _expect(rp.IBVI_ADS_DELEGATION_CONTRACT_SCHEMA == "smart_ads/ibvi_ads_delegation_contract/v1")
+    _expect(rp.CLOCK_ATTESTATION_SCHEMA == _CLOCK)
 
 
 def test_protocol_constants() -> None:
-    assert rp.ROLLBACK_MODES == frozenset({"rollback_test", "incident_rollback"})
-    assert (rp.GATEWAY_QUERY_COUNT, rp.LEGACY_QUERY_COUNT) == (200, 400)
-    assert (rp.ACTIVE_DISPATCH_MS, rp.DISPATCH_RATE_RPS, rp.MAX_TRANSITION_DURATION_MS) == (60_000, 10, 500)
-    assert (rp.MAX_LOG_ENTRIES, rp.MIN_DISPATCH_GAP_MS, rp.MAX_DISPATCH_GAP_MS) == (1000, 50, 150)
+    _expect(rp.ROLLBACK_MODES == frozenset({"rollback_test", "incident_rollback"}))
+    _expect((rp.GATEWAY_QUERY_COUNT, rp.LEGACY_QUERY_COUNT) == (200, 400))
+    _expect((rp.ACTIVE_DISPATCH_MS, rp.DISPATCH_RATE_RPS, rp.MAX_TRANSITION_DURATION_MS) == (60_000, 10, 500))
+    _expect((rp.MAX_LOG_ENTRIES, rp.MIN_DISPATCH_GAP_MS, rp.MAX_DISPATCH_GAP_MS) == (1000, 50, 150))
 
 
 @pytest.mark.parametrize(("cls", "factory", "count"), CASES)
 def test_core_keys_are_closed(cls: Any, factory: Any, count: int) -> None:
-    assert cls.CORE_KEYS == frozenset(factory())
-    assert cls.KEYS == cls.CORE_KEYS | {"integrity"}
-    assert len(cls.CORE_KEYS) - 1 == count
-    assert cls.__dataclass_params__.frozen and hasattr(cls, "__slots__")
-    assert {f.name for f in dataclasses.fields(cls)} == (cls.KEYS - {"$schema"})
+    _expect(cls.CORE_KEYS == frozenset(factory()))
+    _expect(cls.KEYS == cls.CORE_KEYS | {"integrity"})
+    _expect(len(cls.CORE_KEYS) - 1 == count)
+    _expect(cls.__dataclass_params__.frozen and hasattr(cls, "__slots__"))
+    _expect({f.name for f in dataclasses.fields(cls)} == (cls.KEYS - {"$schema"}))
 
 
 def test_probe_keys_are_closed() -> None:
-    assert PrestateFlagProbe.KEYS == frozenset(_flag_probe()) and len(PrestateFlagProbe.KEYS) == 5
-    assert PrestateHealthProbe.KEYS == frozenset(_health_probe()) and len(PrestateHealthProbe.KEYS) == 6
+    _expect(PrestateFlagProbe.KEYS == frozenset(_flag_probe()) and len(PrestateFlagProbe.KEYS) == 5)
+    _expect(PrestateHealthProbe.KEYS == frozenset(_health_probe()) and len(PrestateHealthProbe.KEYS) == 6)
     for cls in (PrestateFlagProbe, PrestateHealthProbe):
-        assert "evidence_digest" not in cls.KEYS
-        assert {f.name for f in dataclasses.fields(cls)} == cls.KEYS
+        _expect("evidence_digest" not in cls.KEYS)
+        _expect({f.name for f in dataclasses.fields(cls)} == cls.KEYS)
 
 
 def test_module_imports_only_pure_layers() -> None:
-    tree = ast.parse(MODULE_PATH.read_text(encoding="utf-8"))
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            imported.add(node.module)
-        elif isinstance(node, ast.Import):
-            imported.update(alias.name for alias in node.names)
-    smart = {name for name in imported if name.split(".")[0] == "smart_ads"}
-    assert all(name.startswith("smart_ads.contracts.") for name in smart)
-    assert imported - smart <= ALLOWED_STDLIB_IMPORTS
-    assert sum(isinstance(node, ast.Assert) for node in ast.walk(tree)) == 0
+    expect_pure_contract_module(MODULE_PATH)
 
 
-def test_module_line_budgets() -> None:
-    for path in (MODULE_PATH, Path(__file__)):
-        source = path.read_text(encoding="utf-8")
-        assert len(source.splitlines()) <= 550
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                assert node.end_lineno - node.lineno + 1 <= 49, node.name
+def test_module_line_budgets_and_no_plain_asserts() -> None:
+    expect_line_budgets(MODULE_PATH, Path(__file__))
+    expect_no_asserts(Path(__file__))
+    shared = Path(__file__).with_name("_s14_instances.py")
+    expect_line_budgets(shared, max_lines=160)
+    expect_no_asserts(shared)
 
 
 # --- shared helpers -------------------------------------------------------------------
@@ -208,22 +174,22 @@ def test_module_line_budgets() -> None:
 
 def test_require_rollback_mode() -> None:
     for mode in ("rollback_test", "incident_rollback"):
-        assert rp.require_rollback_mode(mode, field_name="m") == mode
+        _expect(rp.require_rollback_mode(mode, field_name="m") == mode)
     for bad in ("rollback", "", None, 1, b"rollback_test"):
         with pytest.raises(ClosedValidationError, match="m"):
             rp.require_rollback_mode(bad, field_name="m")
 
 
 def test_require_literal_false() -> None:
-    assert rp.require_literal_false(False, field_name="f") is False
+    _expect(rp.require_literal_false(False, field_name="f") is False)
     for bad in (True, 0, "false", None, 0.0):
         with pytest.raises(ClosedValidationError, match="literal false"):
             rp.require_literal_false(bad, field_name="f")
 
 
 def test_utc_iso_to_epoch_ms() -> None:
-    assert rp.utc_iso_to_epoch_ms("1970-01-01T00:00:01Z", field_name="t") == 1000
-    assert rp.utc_iso_to_epoch_ms("1970-01-01T00:00:00.250000Z", field_name="t") == 250
+    _expect(rp.utc_iso_to_epoch_ms("1970-01-01T00:00:01Z", field_name="t") == 1000)
+    _expect(rp.utc_iso_to_epoch_ms("1970-01-01T00:00:00.250000Z", field_name="t") == 250)
     with pytest.raises(ClosedValidationError, match="whole-millisecond"):
         rp.utc_iso_to_epoch_ms("1970-01-01T00:00:00.000001Z", field_name="t")
     for bad in ("1970-01-01 00:00:00Z", 0, None):
@@ -232,9 +198,9 @@ def test_utc_iso_to_epoch_ms() -> None:
 
 
 def test_sorted_unique_ids_accepts_sorted_tuple_or_list() -> None:
-    assert rp.sorted_unique_ids(["a", "b", "c"], field_name="ids") == ("a", "b", "c")
-    assert rp.sorted_unique_ids(("A", "a"), field_name="ids", exact_len=2) == ("A", "a")
-    assert rp.sorted_unique_ids([], field_name="ids", min_len=0) == ()
+    _expect(rp.sorted_unique_ids(["a", "b", "c"], field_name="ids") == ("a", "b", "c"))
+    _expect(rp.sorted_unique_ids(("A", "a"), field_name="ids", exact_len=2) == ("A", "a"))
+    _expect(rp.sorted_unique_ids([], field_name="ids", min_len=0) == ())
 
 
 @pytest.mark.parametrize(
@@ -257,10 +223,26 @@ def test_sorted_unique_ids_rejects(values: Any, kwargs: dict[str, Any], match: s
         rp.sorted_unique_ids(values, field_name="ids", **kwargs)
 
 
+def test_shared_helpers_exported_from_single_source() -> None:
+    for name in ("ROLLBACK_MODES", "require_literal_true", "require_sha256", "sort_key_utf8"):
+        _expect(name in rp.__all__, f"{name} missing from rollback_protocol.__all__")
+    _expect(rp.require_literal_true is activation_reconciliation.require_literal_true)
+    _expect(rp.require_sha256 is activation_reconciliation.require_sha256)
+    _expect(rp.sort_key_utf8("\u00e9") == b"\xc3\xa9")
+    _expect(sorted(["\u00e9", "a", "B"], key=rp.sort_key_utf8) == ["B", "a", "\u00e9"])
+
+
+def test_first_parse_error_is_deterministic() -> None:
+    bad = {**_prestate_core(), "migration_run_context_locator": "x", "clock_attestation_locator": "y"}
+    with pytest.raises(ClosedValidationError, match="clock_attestation_locator") as excinfo:
+        RollbackPrestateRecord.from_dict(bad)
+    _expect("migration_run_context_locator" not in str(excinfo.value), "keys must be parsed in sorted order")
+
+
 def test_jcs_id_set_digest() -> None:
     ids = ("a", "b")
-    assert rp.jcs_id_set_digest(ids) == jcs_sha256(["a", "b"])
-    assert rp.jcs_id_set_digest(ids) != rp.jcs_id_set_digest(("b", "a"))
+    _expect(rp.jcs_id_set_digest(ids) == jcs_sha256(["a", "b"]))
+    _expect(rp.jcs_id_set_digest(ids) != rp.jcs_id_set_digest(("b", "a")))
 
 
 # --- round trips, locator, signatures, closed keys ------------------------------------
@@ -270,18 +252,18 @@ def test_jcs_id_set_digest() -> None:
 def test_unsigned_round_trip_and_locator(cls: Any, factory: Any) -> None:
     core = factory()
     obj = cls.from_dict(core)
-    assert obj.to_dict() == core
-    assert obj.locator() == ArtifactLocator.for_canonical_bytes(cls.SCHEMA, canonicalize_jcs(core))
-    assert cls.from_dict(obj.to_dict()) == obj
+    _expect(obj.to_dict() == core)
+    _expect(obj.locator() == ArtifactLocator.for_canonical_bytes(cls.SCHEMA, canonicalize_jcs(core)))
+    _expect(cls.from_dict(obj.to_dict()) == obj)
     with_unsigned = {**core, "integrity": _integrity(signed=False)}
-    assert cls.from_dict(with_unsigned).to_dict() == with_unsigned
+    _expect(cls.from_dict(with_unsigned).to_dict() == with_unsigned)
 
 
 @pytest.mark.parametrize(("cls", "factory"), CLS_CASES)
 def test_signed_round_trip_and_tamper(cls: Any, factory: Any) -> None:
     signed = _sign(factory())
     obj = cls.from_dict(signed, require_signed=True)
-    assert obj.to_dict() == signed and obj.integrity.is_signed
+    _expect(obj.to_dict() == signed and obj.integrity.is_signed)
     with pytest.raises(ClosedValidationError):
         cls.from_dict(factory(), require_signed=True)
     with pytest.raises(ClosedValidationError):
@@ -387,7 +369,7 @@ def test_prestate_field_violations_rejected(key: str, value: Any) -> None:
 
 def test_prestate_incident_mode_accepted() -> None:
     obj = RollbackPrestateRecord.from_dict({**_prestate_core(), "rollback_mode": "incident_rollback"})
-    assert obj.rollback_mode == "incident_rollback"
+    _expect(obj.rollback_mode == "incident_rollback")
 
 
 @pytest.mark.parametrize("probe", ["flag_readback_probe", "fallback_health_probe"])
@@ -397,7 +379,7 @@ def test_prestate_probe_after_record_rejected(probe: str) -> None:
     with pytest.raises(ClosedValidationError, match="must not be after recorded_at_utc"):
         RollbackPrestateRecord.from_dict({**core, probe: late})
     same = {**core[probe], "probed_at_utc": core["recorded_at_utc"]}
-    assert RollbackPrestateRecord.from_dict({**core, probe: same}).to_dict()[probe] == same
+    _expect(RollbackPrestateRecord.from_dict({**core, probe: same}).to_dict()[probe] == same)
 
 
 def test_prestate_direct_construction_requires_typed_probes() -> None:
@@ -418,7 +400,7 @@ def test_prestate_direct_construction_requires_typed_probes() -> None:
 def test_probes_round_trip_standalone() -> None:
     for cls, factory in ((PrestateFlagProbe, _flag_probe), (PrestateHealthProbe, _health_probe)):
         probe = cls.from_dict(factory())
-        assert probe.to_dict() == factory()
+        _expect(probe.to_dict() == factory())
         with pytest.raises(ClosedValidationError):
             cls.from_dict({**factory(), "evidence_digest": _digest("e")})
 
@@ -506,7 +488,7 @@ def test_protocol_log_entry_ceiling() -> None:
         **_protocol_core(), "boundary_probe_ids": at_cap,
         "precommitted_query_ids": sorted(_GATEWAY_IDS + at_cap + _LEGACY_IDS),
     }
-    assert len(RollbackTestProtocol.from_dict(core).precommitted_query_ids) == 1000
+    _expect(len(RollbackTestProtocol.from_dict(core).precommitted_query_ids) == 1000)
     over = [f"bp-{i:04d}" for i in range(401)]
     core = {**core, "boundary_probe_ids": over, "precommitted_query_ids": sorted(_GATEWAY_IDS + over + _LEGACY_IDS)}
     with pytest.raises(ClosedValidationError, match="at most 1000"):
@@ -516,8 +498,8 @@ def test_protocol_log_entry_ceiling() -> None:
 def test_protocol_id_tuples_normalised_and_digestible() -> None:
     obj = RollbackTestProtocol.from_dict(_protocol_core())
     for name in ("gateway_query_ids", "boundary_probe_ids", "legacy_query_ids", "precommitted_query_ids"):
-        assert type(getattr(obj, name)) is tuple
-    assert rp.jcs_id_set_digest(obj.precommitted_query_ids) == jcs_sha256(_protocol_core()["precommitted_query_ids"])
+        _expect(type(getattr(obj, name)) is tuple)
+    _expect(rp.jcs_id_set_digest(obj.precommitted_query_ids) == jcs_sha256(_protocol_core()["precommitted_query_ids"]))
     kwargs = {f.name: getattr(obj, f.name) for f in dataclasses.fields(obj)}
     rebuilt = RollbackTestProtocol(**{**kwargs, "gateway_query_ids": list(obj.gateway_query_ids)})
-    assert type(rebuilt.gateway_query_ids) is tuple and rebuilt == obj
+    _expect(type(rebuilt.gateway_query_ids) is tuple and rebuilt == obj)

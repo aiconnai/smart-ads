@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, ClassVar, Final
 
-from smart_ads.contracts.activation_reconciliation import _require_strict_bool, require_sha256
+from smart_ads.contracts.activation_reconciliation import _require_strict_bool
 from smart_ads.contracts.effects import (
     EffectProof,
     _require_locator_digest_pair,
@@ -30,6 +30,7 @@ from smart_ads.contracts.rollback_protocol import (
     CONSUMER_DEPLOYMENT_READBACK_SCHEMA,
     CONSUMER_FEATURE_FLAG_CONTRACT_SCHEMA,
     CONSUMER_REPOSITORY,
+    DISPATCH_RATE_RPS,
     FEATURE_FLAG_ACK_RECORD_SCHEMA,
     FEATURE_FLAG_READBACK_RECORD_SCHEMA,
     GATEWAY_QUERY_COUNT,
@@ -49,11 +50,12 @@ from smart_ads.contracts.rollback_protocol import (
     SHADOW_ROUTING_TARGET,
     _require_exact_int,
     _require_exact_str,
-    _reparse_probe,
+    _reparse_record,
     _RollbackEnvelopeBase,
-    _sort_key,
     require_literal_false,
     require_rollback_mode,
+    require_sha256,
+    sort_key_utf8,
     utc_iso_to_epoch_ms,
 )
 from smart_ads.contracts.scalars import ClosedValidationError, require_exact_keys, require_mapping, validate_hex40
@@ -110,6 +112,16 @@ def _same_locator(left: ArtifactLocator, right: ArtifactLocator) -> bool:
     return canonicalize_jcs(left.to_dict()) == canonicalize_jcs(right.to_dict())
 
 
+def _require_same_identity(mine: object, theirs: object, *, message: str) -> None:
+    """Locators compare by canonical JCS bytes; every other identity member by exact equality."""
+    if isinstance(mine, ArtifactLocator) and isinstance(theirs, ArtifactLocator):
+        same = _same_locator(mine, theirs)
+    else:
+        same = type(mine) is type(theirs) and mine == theirs
+    if not same:
+        raise ClosedValidationError(message)
+
+
 # --- closed nested query-log entry --------------------------------------------------------
 @dataclass(frozen=True, slots=True)
 class RollbackQueryEntry(_SubjectBase):
@@ -141,15 +153,18 @@ class RollbackQueryEntry(_SubjectBase):
             raise ClosedValidationError(f"{label}.completion_epoch_ms: must not precede dispatch_epoch_ms")
         _require_member(self.route, ROLLBACK_QUERY_ROUTES, field_name=f"{label}.route")
         latency = _safe_int(self.latency_ms, field_name=f"{label}.latency_ms", minimum=0)
-        if latency < completion - dispatch:
-            raise ClosedValidationError(f"{label}.latency_ms: must be >= completion_epoch_ms - dispatch_epoch_ms")
+        if latency != completion - dispatch:
+            raise ClosedValidationError(
+                f"{label}.latency_ms: must equal completion_epoch_ms - dispatch_epoch_ms ({completion - dispatch}),"
+                f" got {latency}"
+            )
         _require_member(self.status, ROLLBACK_QUERY_STATUSES, field_name=f"{label}.status")
         _require_strict_bool(self.observed_flag_enabled, field_name=f"{label}.observed_flag_enabled")
         _require_strict_bool(self.boundary_member, field_name=f"{label}.boundary_member")
 
 
 def _entry_sort_key(entry: RollbackQueryEntry) -> tuple[bytes, int]:
-    return (_sort_key(entry.query_id), entry.dispatch_epoch_ms)
+    return (sort_key_utf8(entry.query_id), entry.dispatch_epoch_ms)
 
 
 # --- P1 envelopes -------------------------------------------------------------------------
@@ -173,7 +188,9 @@ class RollbackQueryLog(_RollbackEnvelopeBase):
         "toggle_event_locator": ROLLBACK_TOGGLE_EVENT_SCHEMA,
         "clock_attestation_locator": CLOCK_ATTESTATION_SCHEMA,
     })
-    _ID_LIST_FIELDS: ClassVar[frozenset[str]] = frozenset({"entries"})
+    _RECORD_LIST_FIELDS: ClassVar[Mapping[str, type[RollbackQueryEntry]]] = MappingProxyType(
+        {"entries": RollbackQueryEntry}
+    )
     migration_run_context_locator: ArtifactLocator
     rollback_mode: str
     toggle_event_locator: ArtifactLocator
@@ -214,10 +231,10 @@ class RollbackQueryLog(_RollbackEnvelopeBase):
 
 
 def _coerce_entry(item: object, *, field_name: str) -> RollbackQueryEntry:
-    """Raw JSON mappings (from `from_dict`) are parsed; typed entries are re-validated from their `to_dict()`."""
+    """Raw mappings (direct construction) are parsed; typed entries are re-validated from their `to_dict()`."""
     if isinstance(item, Mapping):
         return RollbackQueryEntry.from_dict(item, label=field_name)
-    return _reparse_probe(item, RollbackQueryEntry, field_name=field_name)  # type: ignore[type-var]
+    return _reparse_record(item, RollbackQueryEntry, field_name=field_name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,7 +293,11 @@ class RollbackToggleResult(_RollbackEnvelopeBase):
 
 @dataclass(frozen=True, slots=True)
 class RollbackTestReceipt(_RollbackEnvelopeBase):
-    """Closed P1 `smart_ads/rollback_test_receipt/v1` envelope (29 core keys + `integrity`)."""
+    """Closed P1 `smart_ads/rollback_test_receipt/v1` envelope (30 core keys + `integrity`).
+
+    ``dispatch_rate_per_second`` must be exactly `DISPATCH_RATE_RPS`; it defaults to that value only so
+    direct constructors predating the field stay valid (the parser still requires the key).
+    """
     SCHEMA: ClassVar[str] = ROLLBACK_TEST_RECEIPT_SCHEMA
     P1_DOMAIN_PREFIX: ClassVar[str] = ADR_P1_DOMAIN_PREFIXES[SCHEMA]
     CORE_KEYS: ClassVar[frozenset[str]] = frozenset(
@@ -287,7 +308,7 @@ class RollbackTestReceipt(_RollbackEnvelopeBase):
         " legacy_id_set_digest injected_id_set_digest completed_id_set_digest gateway_success_count"
         " legacy_success_count transition_probe_count active_dispatch_duration_ms transition_duration_ms"
         " final_flag_enabled missing_count duplicate_count disallowed_route_count error_count completed_at_utc"
-        " clock_attestation_locator".split()
+        " clock_attestation_locator dispatch_rate_per_second".split()
     )
     KEYS: ClassVar[frozenset[str]] = CORE_KEYS | {"integrity"}
     _LABEL: ClassVar[str] = "rollback_test_receipt"
@@ -313,6 +334,7 @@ class RollbackTestReceipt(_RollbackEnvelopeBase):
         "gateway_success_count": GATEWAY_QUERY_COUNT,
         "legacy_success_count": LEGACY_QUERY_COUNT,
         "active_dispatch_duration_ms": ACTIVE_DISPATCH_MS,
+        "dispatch_rate_per_second": DISPATCH_RATE_RPS,
         "missing_count": 0,
         "duplicate_count": 0,
         "disallowed_route_count": 0,
@@ -346,6 +368,7 @@ class RollbackTestReceipt(_RollbackEnvelopeBase):
     error_count: int
     completed_at_utc: str
     clock_attestation_locator: ArtifactLocator
+    dispatch_rate_per_second: int = DISPATCH_RATE_RPS
     integrity: P1Integrity | None = None
 
     def __post_init__(self) -> None:
@@ -407,16 +430,18 @@ def validate_rollback_target_subject(
     parsed = _parse_rollback_target_subject(subject, label)
     if expected_run_loc is not None:
         run_loc = _typed_locator(expected_run_loc, field_name=f"{label}.expected_run_loc", expected_type=RUN_CONTEXT_SCHEMA)
-        if not _same_locator(parsed["migration_run_context_locator"], run_loc):
-            raise ClosedValidationError(f"{label}.migration_run_context_locator: does not match expected_run_loc")
+        _require_same_identity(
+            parsed["migration_run_context_locator"], run_loc,
+            message=f"{label}.migration_run_context_locator: does not match expected_run_loc",
+        )
     if toggle_result is None:
         return
     checked = _reparse_p1(toggle_result, RollbackToggleResult, label=f"{label}.toggle_result")
     for name, toggle_field in _SUBJECT_TOGGLE_PARITY.items():
-        mine, theirs = parsed[name], getattr(checked, toggle_field)
-        same = _same_locator(mine, theirs) if name in _SUBJECT_LOCATOR_TYPES else mine == theirs
-        if not same:
-            raise ClosedValidationError(f"{label}.{name}: does not match rollback_toggle_result.{toggle_field}")
+        _require_same_identity(
+            parsed[name], getattr(checked, toggle_field),
+            message=f"{label}.{name}: does not match rollback_toggle_result.{toggle_field}",
+        )
 
 
 __all__ = [

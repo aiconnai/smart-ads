@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -39,24 +40,24 @@ from smart_ads.contracts.rollback_protocol import (
     RUN_CONTEXT_SCHEMA,
     SHADOW_ACCEPTANCE_RECORD_SCHEMA,
 )
-from tests.contract._s14_instances import S14_P1_TYPES, s14_cores, s14_instances
+from tests.contract._s14_instances import (
+    S14_P1_TYPES,
+    _expect,
+    expect_line_budgets,
+    expect_no_asserts,
+    s14_cores,
+    s14_instances,
+)
 from tests.unit.test_retention_graph_and_cas import _put_signed_envelope
 from tests.unit.test_s13_retention_closure import _S13World
 
 _S14_SCHEMAS = tuple(cls.SCHEMA for cls in S14_P1_TYPES)
 _ACTION, _SLOT, _NONCE = "rollback_toggle", "rollback_test_effect_proof", "nonce-rollback-s14"
-_PRESTATE_PROBES = ("flag_readback_probe", "fallback_health_probe")
 _PROBE_LOCATOR = "probe_clock_attestation_locator"
 _BUILD_ORDER = (
     RollbackToggleEvent, FeatureFlagAckRecord, RollbackDrainRecord,
     FeatureFlagReadbackRecord, RollbackQueryLog, RollbackToggleResult,
 )
-
-
-def _expect(condition: bool, message: str) -> None:
-    """Explicit check that still fails under ``python -O`` (plain ``assert`` is stripped there)."""
-    if not condition:
-        raise AssertionError(message)
 
 
 # ------------------------------------------------------------------ parser registration / closed keys
@@ -68,8 +69,7 @@ def test_s14_schemas_are_typed_parsers_not_standalone_stand_ins() -> None:
     for cls in S14_P1_TYPES:
         _expect(cls.SCHEMA in parsers, f"{cls.SCHEMA} has no typed parser")
         _expect(cls.SCHEMA not in retention_service._OTHER_ADR_STANDALONE_SCHEMAS, f"{cls.SCHEMA} is a standalone stand-in")
-    _expect(len(retention_service._OTHER_ADR_STANDALONE_SCHEMAS) == 42, "standalone stand-in count must be 42")
-    _expect(len(parsers) == 117, "typed parser count must be 117")
+    # Absolute registry sizes are pinned once, by the PR5 retention bijection test; not duplicated here.
 
 
 @pytest.mark.parametrize("cls", S14_P1_TYPES, ids=lambda c: c.__name__)
@@ -79,6 +79,20 @@ def test_retention_parser_accepts_valid_and_rejects_extra_key(cls: type[Any]) ->
     _expect(type(parser(doc, False)) is cls, "parser must return the typed class")
     with pytest.raises(ClosedValidationError):
         parser({**doc, "extra_field": 1}, False)
+
+
+def test_retention_closure_module_hygiene() -> None:
+    expect_no_asserts(Path(__file__))
+    expect_line_budgets(Path(__file__))
+
+
+@pytest.mark.parametrize("bad", [11, 9, True, 10.0, "10"])
+def test_retention_receipt_parser_requires_exact_dispatch_rate(bad: Any) -> None:
+    parser = retention_service._schema_parsers()[RollbackTestReceipt.SCHEMA]
+    doc = s14_instances()[RollbackTestReceipt.SCHEMA].to_dict()
+    _expect(doc["dispatch_rate_per_second"] == 10, "receipt fixture must carry the 10 rps dispatch rate")
+    with pytest.raises(ClosedValidationError, match="dispatch_rate_per_second"):
+        parser({**doc, "dispatch_rate_per_second": bad}, False)
 
 
 @pytest.mark.parametrize("cls", S14_P1_TYPES, ids=lambda c: c.__name__)
