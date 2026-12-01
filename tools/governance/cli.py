@@ -29,6 +29,7 @@ from tools.governance import (
     decomposition_b2_cli,
     decomposition_d4_builders,
     decomposition_fs,
+    gate3_cli,
     gov1_cli_7a,
     gov1_cli_oci,
     gov1_convergence,
@@ -1752,6 +1753,7 @@ def build_parser() -> argparse.ArgumentParser:
     pr4_cli.register_pr4_subparsers(sub)
     pr5_cli.register_pr5_subparsers(sub)
     decomposition_b2_cli.register_b2_subparsers(sub)
+    gate3_cli.register_gate3_subparsers(sub)
     return parser
 
 
