@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 import datetime
-import re
 from types import MappingProxyType
 from typing import Any, ClassVar, Final
 
@@ -36,16 +35,20 @@ from smart_ads.contracts.jcs import (
 )
 from smart_ads.contracts.operational_evidence import OperationalReadEvidence
 from smart_ads.contracts.scalars import ClosedValidationError
+from smart_ads.contracts.seam import SeamParityRecord
+from smart_ads.contracts.shadow_calendar import (
+    LIVE_CERTIFICATION_HEAD_SCHEMA,
+    AcceptanceProfile,
+    BusinessCalendar,
+    require_iso_date,
+)
 
-ACCEPTANCE_PROFILE_SCHEMA: Final[str] = "smart_ads/acceptance_profile/v1"
-BUSINESS_CALENDAR_SCHEMA: Final[str] = "smart_ads/business_calendar/v1"
-LIVE_CERTIFICATION_HEAD_SCHEMA: Final[str] = "smart_ads/live_certification_head/v1"
+ACCEPTANCE_PROFILE_SCHEMA: Final[str] = AcceptanceProfile.SCHEMA
+BUSINESS_CALENDAR_SCHEMA: Final[str] = BusinessCalendar.SCHEMA
+# Sole contracts-layer declaration: the ReportExecution class lives in the (non-pure) analytics layer.
 REPORT_EXECUTION_SCHEMA: Final[str] = "smart_ads/report_execution/v1"
-SEAM_PARITY_RECORD_SCHEMA: Final[str] = "smart_ads/seam_parity_record/v1"
-DAILY_ACCEPTANCE_TOKEN_SCHEMA: Final[str] = "smart_ads/daily_acceptance_token/v1"
-WEEKLY_ACCEPTANCE_TOKEN_SCHEMA: Final[str] = "smart_ads/weekly_acceptance_token/v1"
+SEAM_PARITY_RECORD_SCHEMA: Final[str] = SeamParityRecord.SCHEMA
 ACCEPTANCE_DECISIONS: Final[frozenset[str]] = frozenset({"accepted", "rejected"})
-_ISO_DATE_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 
 _COMMON_CORE_KEYS: Final[frozenset[str]] = frozenset(
     "$schema token_id migration_run_context_locator acceptance_profile_locator business_calendar_locator"
@@ -63,17 +66,6 @@ _LIST_LOCATOR_FIELDS: Final[Mapping[str, str]] = MappingProxyType({
     "operational_read_evidence_locators": OperationalReadEvidence.SCHEMA,
     "operational_read_effect_proof_locators": EffectProof.SCHEMA,
 })
-
-
-def require_iso_date(value: object, *, field_name: str) -> datetime.date:
-    """Exact ``str`` calendar date in strict ``YYYY-MM-DD`` form (ASCII digits, real date)."""
-    checked = _strict_str(value, field_name=field_name)
-    if _ISO_DATE_RE.fullmatch(checked) is None:
-        raise ClosedValidationError(f"{field_name}: expected YYYY-MM-DD, got {checked!r}")
-    try:
-        return datetime.date.fromisoformat(checked)
-    except ValueError:
-        raise ClosedValidationError(f"{field_name}: invalid calendar date {checked!r}") from None
 
 
 def require_acceptance_decision(value: object, *, field_name: str) -> str:
@@ -144,7 +136,7 @@ def _parse_token(cls: Any, data: object, *, require_signed: bool) -> Any:
 @dataclass(frozen=True, slots=True)
 class DailyAcceptanceToken(_P1EnvelopeBase):
     """Closed P1 `smart_ads/daily_acceptance_token/v1` envelope (one business day)."""
-    SCHEMA: ClassVar[str] = DAILY_ACCEPTANCE_TOKEN_SCHEMA
+    SCHEMA: ClassVar[str] = "smart_ads/daily_acceptance_token/v1"
     P1_DOMAIN_PREFIX: ClassVar[str] = ADR_P1_DOMAIN_PREFIXES[SCHEMA]
     CORE_KEYS: ClassVar[frozenset[str]] = _COMMON_CORE_KEYS | frozenset(
         "business_date report_execution_locator reconciliation_locator operator_decision"
@@ -202,7 +194,7 @@ class DailyAcceptanceToken(_P1EnvelopeBase):
 @dataclass(frozen=True, slots=True)
 class WeeklyAcceptanceToken(_P1EnvelopeBase):
     """Closed P1 `smart_ads/weekly_acceptance_token/v1` envelope (one Monday-Sunday week)."""
-    SCHEMA: ClassVar[str] = WEEKLY_ACCEPTANCE_TOKEN_SCHEMA
+    SCHEMA: ClassVar[str] = "smart_ads/weekly_acceptance_token/v1"
     P1_DOMAIN_PREFIX: ClassVar[str] = ADR_P1_DOMAIN_PREFIXES[SCHEMA]
     CORE_KEYS: ClassVar[frozenset[str]] = _COMMON_CORE_KEYS | frozenset(
         "week_start_date week_end_date draft_report_evidence_locator operational_decision"
@@ -264,6 +256,9 @@ class WeeklyAcceptanceToken(_P1EnvelopeBase):
     def locator(self) -> ArtifactLocator:
         return ArtifactLocator.for_canonical_bytes(self.SCHEMA, canonicalize_jcs(self.to_dict()))
 
+
+DAILY_ACCEPTANCE_TOKEN_SCHEMA: Final[str] = DailyAcceptanceToken.SCHEMA
+WEEKLY_ACCEPTANCE_TOKEN_SCHEMA: Final[str] = WeeklyAcceptanceToken.SCHEMA
 
 __all__ = [
     "ACCEPTANCE_DECISIONS", "ACCEPTANCE_PROFILE_SCHEMA", "BUSINESS_CALENDAR_SCHEMA", "DAILY_ACCEPTANCE_TOKEN_SCHEMA",

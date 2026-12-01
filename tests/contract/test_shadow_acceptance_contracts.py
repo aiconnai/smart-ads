@@ -32,6 +32,7 @@ MODULE_PATH = Path(__file__).resolve().parents[2] / "src/smart_ads/contracts/sha
 ALLOWED_SMART_ADS_IMPORTS = {
     "smart_ads.contracts.activation_reconciliation", "smart_ads.contracts.effects", "smart_ads.contracts.jcs",
     "smart_ads.contracts.operational_evidence", "smart_ads.contracts.scalars",
+    "smart_ads.contracts.shadow_calendar", "smart_ads.contracts.seam",
 }
 EVIDENCE = "smart_ads/operational_read_evidence/v1"
 EFFECT_PROOF = "smart_ads/effect_proof/v1"

@@ -16,7 +16,7 @@ from smart_ads.contracts.effects import (
 )
 from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity
 from smart_ads.contracts.numerics import PHASE1_BASE_METRICS
-from smart_ads.contracts.scalars import ClosedValidationError, parse_iso_date
+from smart_ads.contracts.scalars import _ISO_DATE_RE, ClosedValidationError
 
 REPORTING_TIMEZONE: Final[str] = "America/Sao_Paulo"
 BUSINESS_CALENDAR_SCHEMA: Final[str] = "smart_ads/business_calendar/v1"
@@ -27,8 +27,14 @@ _ONE_DAY: Final[datetime.timedelta] = datetime.timedelta(days=1)
 
 
 def require_iso_date(value: object, *, field_name: str) -> datetime.date:
-    """Exact ``str`` holding a proleptic Gregorian ``YYYY-MM-DD`` date; returns the parsed date."""
-    return parse_iso_date(_strict_str(value, field_name=field_name), field_name=field_name)
+    """Exact ``str`` holding a proleptic Gregorian ``YYYY-MM-DD`` date (ASCII digits); returns the parsed date."""
+    checked = _strict_str(value, field_name=field_name)
+    if _ISO_DATE_RE.fullmatch(checked) is None:
+        raise ClosedValidationError(f"{field_name}: expected YYYY-MM-DD, got {checked!r}")
+    try:
+        return datetime.date.fromisoformat(checked)
+    except ValueError:
+        raise ClosedValidationError(f"{field_name}: invalid calendar date {checked!r}") from None
 
 
 def _require_timezone(value: object, *, field_name: str) -> str:
@@ -55,8 +61,7 @@ def _ascending_dates(values: object, *, field_name: str, allow_empty: bool) -> t
 
 
 def _require_exact_partition(
-    start: datetime.date, end: datetime.date, business: tuple[datetime.date, ...],
-    non_business: tuple[datetime.date, ...], *, label: str,
+    start: datetime.date, end: datetime.date, business: tuple[datetime.date, ...], non_business: tuple[datetime.date, ...], *, label: str,
 ) -> None:
     span = (end - start).days + 1
     if len(business) + len(non_business) != span:
@@ -137,9 +142,7 @@ class BusinessCalendar(_P1EnvelopeBase):
 
     @classmethod
     def from_dict(cls, data: object, *, require_signed: bool = False) -> BusinessCalendar:
-        m, integrity = _split_p1_envelope(
-            data, core_keys=cls.CORE_KEYS, schema=cls.SCHEMA, label=cls._LABEL, require_signed=require_signed
-        )
+        m, integrity = _split_p1_envelope(data, core_keys=cls.CORE_KEYS, schema=cls.SCHEMA, label=cls._LABEL, require_signed=require_signed)
         return cls(
             calendar_id=m["calendar_id"],
             timezone=m["timezone"],
@@ -205,9 +208,7 @@ class AcceptanceProfile(_P1EnvelopeBase):
 
     @classmethod
     def from_dict(cls, data: object, *, require_signed: bool = False) -> AcceptanceProfile:
-        m, integrity = _split_p1_envelope(
-            data, core_keys=cls.CORE_KEYS, schema=cls.SCHEMA, label=cls._LABEL, require_signed=require_signed
-        )
+        m, integrity = _split_p1_envelope(data, core_keys=cls.CORE_KEYS, schema=cls.SCHEMA, label=cls._LABEL, require_signed=require_signed)
         locators = {name: _loc_from(m, name, expected) for name, expected in cls._LOCATOR_FIELDS.items()}
         lists = {name: tuple(_require_json_list(m, name, label=cls._LABEL)) for name in ("metric_set", "operator_roles")}
         scalars = {

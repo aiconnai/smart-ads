@@ -10,12 +10,14 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+import json
 from typing import Any, Final, TypeVar
 
 from smart_ads.application.predecessor_validators import _load_verified_p1_dict, _ts_us
 from smart_ads.application.shadow_acceptance_verification import (
     VerifiedAcceptanceChain,
     VerifiedShadowModeActivation,
+    _check_resolved_state,
     _Loader,
     _make_loader,
     _require_bool,
@@ -132,18 +134,10 @@ def _require_not_after_clock(instant_us: int, bounds: tuple[int | None, int | No
 def _check_resolved(
     resolved: object, *, required: bool, head: ArtifactLocator, fingerprint: str, not_before_us: int, anchor: str,
 ) -> ResolvedLiveCertificationState | None:
-    if resolved is None:
-        if required:
-            raise ClosedValidationError(f"{_RESOLVED}: required when require_live_certification_state=True")
-        return None
-    if type(resolved) is not ResolvedLiveCertificationState:
-        raise ClosedValidationError(f"{_RESOLVED}: expected ResolvedLiveCertificationState")
-    _require_equal(resolved.head_locator, head, field_name=f"{_RESOLVED}.head_locator")
-    _require_equal(resolved.certified_fingerprint_digest, fingerprint, field_name=f"{_RESOLVED}.certified_fingerprint_digest")
-    valid_until = _ts_us(resolved.certificate_valid_until_utc, field_name=f"{_RESOLVED}.certificate_valid_until_utc")
-    if valid_until < not_before_us:
-        raise ClosedValidationError(f"{_RESOLVED}.certificate_valid_until_utc: precedes {anchor}")
-    return resolved
+    return _check_resolved_state(
+        resolved, required=required, expect={"head_locator": head, "certified_fingerprint_digest": fingerprint},
+        not_before_us=not_before_us, anchor=anchor,
+    )
 
 
 def _certificate_for_chains(
@@ -158,11 +152,12 @@ def _certificate_for_chains(
 
 def _run_chains(
     loader: _Loader, ps: OperationalReadProofSet, req: _ProofSetRequest, cert_loc: ArtifactLocator | None,
-    require_cert: bool,
+    require_cert: bool, resolved: ResolvedLiveCertificationState | None,
 ) -> tuple[VerifiedAcceptanceChain, VerifiedAcceptanceChain]:
     common: dict[str, Any] = {
         "store": loader.store, "acceptance_profile_locator": ps.acceptance_profile_locator,
         "expected_certificate_locator": cert_loc, "require_live_certification_state": require_cert,
+        "resolved_live_certification": resolved,
         "shadow_window_start_utc": req.shadow_window_start_utc, "shadow_window_end_utc": req.shadow_window_end_utc,
         "expected_operator_key_ids": req.expected_operator_key_ids, "signature_verifier": loader.verifier,
         "require_signed": loader.require_signed,
@@ -222,6 +217,11 @@ def _verify_union(
     return evidence, proofs
 
 
+def _require_within_profile(instant_us: int, chain: VerifiedAcceptanceChain, *, field_name: str) -> None:
+    if instant_us > _ts_us(chain.profile.valid_until_utc, field_name="acceptance_profile.valid_until_utc"):
+        raise ClosedValidationError(f"{field_name}: later than acceptance_profile.valid_until_utc")
+
+
 def _verify_assembly_time(
     ps: OperationalReadProofSet, chains: tuple[VerifiedAcceptanceChain, ...], bounds: tuple[int | None, int | None],
 ) -> int:
@@ -233,6 +233,7 @@ def _verify_assembly_time(
     ]
     if assembled < max(decided):
         raise ClosedValidationError(f"{field}: precedes the last acceptance decision")
+    _require_within_profile(assembled, chains[0], field_name=field)
     _require_not_after_clock(assembled, bounds, field_name=field)
     return assembled
 
@@ -248,7 +249,7 @@ def _proof_set_core(
         fingerprint=ps.certified_fingerprint_digest, not_before_us=assembled, anchor=f"{_PS}.assembled_at_utc",
     )
     cert_loc = _certificate_for_chains(checked, req.expected_certificate_locator)
-    daily, weekly = _run_chains(loader, ps, req, cert_loc, require_cert)
+    daily, weekly = _run_chains(loader, ps, req, cert_loc, require_cert, checked)
     _verify_chain_identity(ps, daily, weekly)
     evidence, proofs = _verify_union(ps, daily, weekly)
     _verify_assembly_time(ps, (daily, weekly), bounds)
@@ -286,8 +287,13 @@ def verify_operational_read_proof_set(
     return _proof_set_core(loader, req, resolved_live_certification, require_cert, bounds)
 
 
-def _check_head_inputs(raw_bytes: object, raw_locator: object) -> tuple[bytes, ArtifactLocator] | None:
+def _check_head_inputs(raw_bytes: object, raw_locator: object, *, required: bool) -> tuple[bytes, ArtifactLocator] | None:
     if raw_bytes is None and raw_locator is None:
+        if required:
+            raise ClosedValidationError(
+                f"{_HEAD_INPUT}_bytes/_locator: required when require_live_certification_state=True "
+                "(pass allow_unverified_head_continuity=True to opt out)"
+            )
         return None
     if raw_bytes is None or raw_locator is None:
         raise ClosedValidationError(f"{_HEAD_INPUT}: bytes and locator must be supplied together")
@@ -296,18 +302,30 @@ def _check_head_inputs(raw_bytes: object, raw_locator: object) -> tuple[bytes, A
     locator = _checked_locator(raw_locator, field_name=f"{_HEAD_INPUT}_locator", expected_type=LIVE_CERTIFICATION_HEAD_SCHEMA)
     if _key(ArtifactLocator.for_canonical_bytes(LIVE_CERTIFICATION_HEAD_SCHEMA, raw_bytes)) != _key(locator):
         raise ClosedValidationError(f"{_HEAD_INPUT}_bytes: SHA-256 does not match locator content_digest")
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ClosedValidationError(f"{_HEAD_INPUT}_bytes: not a UTF-8 JSON document: {exc}") from None
+    if type(parsed) is not dict or parsed.get("$schema") != LIVE_CERTIFICATION_HEAD_SCHEMA:
+        raise ClosedValidationError(f"{_HEAD_INPUT}_bytes: expected a JSON object with $schema {LIVE_CERTIFICATION_HEAD_SCHEMA!r}")
     return raw_bytes, locator
 
 
 def _verify_head_continuity(
     store: CellObjectStorePort, bound_head: ArtifactLocator, current: tuple[bytes, ArtifactLocator] | None,
+    resolved: ResolvedLiveCertificationState | None,
 ) -> bool:
     if current is None:
         return False
     raw_bytes, locator = current
     if _key(locator) != _key(bound_head):
         raise ClosedValidationError(f"{_HEAD_INPUT}_locator: re-resolved head differs from the acceptance head")
-    stored = store.get_bytes(bound_head.object_ref)
+    if resolved is not None and _key(locator) != _key(resolved.head_locator):
+        raise ClosedValidationError(f"{_HEAD_INPUT}_locator: differs from {_RESOLVED}.head_locator")
+    try:
+        stored = store.get_bytes(bound_head.object_ref)
+    except Exception as exc:
+        raise ClosedValidationError(f"{_HEAD_INPUT}: stored acceptance head unreadable: {exc}") from exc
     if type(stored) is not bytes or stored != raw_bytes:
         raise ClosedValidationError(f"{_HEAD_INPUT}_bytes: not byte-identical to the stored acceptance head")
     return True
@@ -348,6 +366,7 @@ def _verify_record_proof_set(rec: ShadowAcceptanceRecord, verified: VerifiedOper
         _require_equal(observed, expected, field_name=f"{_REC}.{name}")
     if accepted_us < require_utc_micros(ps.assembled_at_utc, field_name=f"{_PS}.assembled_at_utc"):
         raise ClosedValidationError(f"{_REC}.accepted_at_utc: precedes {_PS}.assembled_at_utc")
+    _require_within_profile(accepted_us, verified.daily_chain, field_name=f"{_REC}.accepted_at_utc")
 
 
 def _record_request(
@@ -374,12 +393,20 @@ def verify_shadow_acceptance_record(
     expected_effect_key_ids: Mapping[str, str] | None = None,
     signature_verifier: P1SignatureVerifierPort | None = None,
     require_signed: bool = True,
+    allow_unpinned: bool = False,
+    allow_unverified_head_continuity: bool = False,
 ) -> VerifiedShadowAcceptanceRecord:
-    """Verify a `shadow_acceptance_record/v1`: activation, proof set, 5+4 chains, unions and head continuity."""
+    """Verify a `shadow_acceptance_record/v1`: activation, proof set, 5+4 chains, unions and head continuity.
+
+    Re-resolved head bytes/locator are mandatory when live certification state is required, unless opted out.
+    """
     loader = _make_loader(store, signature_verifier, require_signed)
     require_cert = _require_bool(require_live_certification_state, field_name="require_live_certification_state")
+    skip_head = _require_bool(allow_unverified_head_continuity, field_name="allow_unverified_head_continuity")
     bounds = _verify_clocks(clock, previous_clock, loader=loader)
-    head_input = _check_head_inputs(current_live_certification_head_bytes, current_live_certification_head_locator)
+    head_input = _check_head_inputs(
+        current_live_certification_head_bytes, current_live_certification_head_locator, required=require_cert and not skip_head,
+    )
     rec, rec_loc = _load_envelope(loader, record_locator, ShadowAcceptanceRecord, label=_REC)
     accepted = require_utc_micros(rec.accepted_at_utc, field_name=f"{_REC}.accepted_at_utc")
     _require_not_after_clock(accepted, bounds, field_name=f"{_REC}.accepted_at_utc")
@@ -388,6 +415,7 @@ def verify_shadow_acceptance_record(
         effect_proof_locator=rec.shadow_mode_effect_proof_locator, clock=clock, previous_clock=previous_clock,
         resolved_live_certification=resolved_live_certification, require_live_certification_state=require_cert,
         signature_verifier=loader.verifier, require_signed=loader.require_signed, expected_key_ids=expected_effect_key_ids,
+        allow_unpinned=allow_unpinned,
     )
     _verify_record_activation(rec, activation.activation, accepted)
     req = _record_request(rec, activation.activation, expected_operator_key_ids)
@@ -397,7 +425,7 @@ def verify_shadow_acceptance_record(
         resolved_live_certification, required=require_cert, head=rec.live_certification_head_locator,
         fingerprint=rec.certified_fingerprint_digest, not_before_us=accepted, anchor=f"{_REC}.accepted_at_utc",
     )
-    continuity = _verify_head_continuity(loader.store, rec.live_certification_head_locator, head_input)
+    continuity = _verify_head_continuity(loader.store, rec.live_certification_head_locator, head_input, checked)
     semantics = checked is not None and activation.live_certification_semantics_verified and proof_set.live_certification_semantics_verified
     return VerifiedShadowAcceptanceRecord(rec, rec_loc, activation, proof_set, semantics, continuity, *bounds)
 

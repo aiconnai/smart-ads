@@ -31,6 +31,14 @@ from smart_ads.contracts.effects import (
 from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity, canonicalize_jcs, jcs_sha256
 from smart_ads.contracts.operational_evidence import OperationalReadEvidence
 from smart_ads.contracts.scalars import ClosedValidationError, require_exact_keys, require_mapping, validate_hex40
+from smart_ads.contracts.shadow_acceptance import (
+    ACCEPTANCE_PROFILE_SCHEMA,
+    BUSINESS_CALENDAR_SCHEMA,
+    DAILY_ACCEPTANCE_TOKEN_SCHEMA,
+    LIVE_CERTIFICATION_HEAD_SCHEMA,
+    SEAM_PARITY_RECORD_SCHEMA,
+    WEEKLY_ACCEPTANCE_TOKEN_SCHEMA,
+)
 
 _E = TypeVar("_E", bound="_ShadowEnvelopeBase")
 
@@ -38,13 +46,7 @@ CONSUMER_DEPLOYMENT_READBACK_SCHEMA: Final[str] = "smart_ads/consumer_deployment
 CONSUMER_FEATURE_FLAG_CONTRACT_SCHEMA: Final[str] = "smart_ads/consumer_feature_flag_contract/v1"
 IBVI_ADS_DELEGATION_CONTEXT_SCHEMA: Final[str] = "smart_ads/ibvi_ads_delegation_context/v1"
 LIVE_CERTIFICATION_CERTIFICATE_SCHEMA: Final[str] = "smart_ads/live_certification_certificate/v1"
-LIVE_CERTIFICATION_HEAD_SCHEMA: Final[str] = "smart_ads/live_certification_head/v1"
 LEGACY_SEAM_RELEASE_SCHEMA: Final[str] = "smart_ads/legacy_seam_release/v1"
-SEAM_PARITY_RECORD_SCHEMA: Final[str] = "smart_ads/seam_parity_record/v1"
-ACCEPTANCE_PROFILE_SCHEMA: Final[str] = "smart_ads/acceptance_profile/v1"
-BUSINESS_CALENDAR_SCHEMA: Final[str] = "smart_ads/business_calendar/v1"
-DAILY_ACCEPTANCE_TOKEN_SCHEMA: Final[str] = "smart_ads/daily_acceptance_token/v1"
-WEEKLY_ACCEPTANCE_TOKEN_SCHEMA: Final[str] = "smart_ads/weekly_acceptance_token/v1"
 SHADOW_ROUTING_TARGET: Final[str] = "/ibvi-ads"
 DAILY_TOKEN_COUNT: Final[int] = 5
 WEEKLY_TOKEN_COUNT: Final[int] = 4

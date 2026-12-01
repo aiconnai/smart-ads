@@ -6,6 +6,7 @@ import base64
 from collections.abc import Mapping
 import copy
 from dataclasses import dataclass
+import datetime
 from pathlib import Path
 import subprocess
 from typing import Any
@@ -13,12 +14,18 @@ from typing import Any
 import pytest
 
 from smart_ads.adapters.storage import InMemoryCellObjectStore
-from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
+from smart_ads.analytics.reporting import ReportExecution
+from smart_ads.application.non_pr4_effect_verification import (
+    derive_report_lineage_read_locators, verify_non_pr4_four_record_effect_proof,
+)
 from smart_ads.contracts.effects import (
-    AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt,
+    AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, sort_artifact_locators,
 )
 from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity
+from smart_ads.contracts.operational_evidence import OperationalReadEvidence
 from smart_ads.contracts.scalars import ClosedValidationError
+from smart_ads.domain.catalog import ActivePartitionHead, DatasetCatalog, DatasetCatalogCutReceipt, DatasetSnapshot, GenerationManifest, ParquetObjectLocator
+from smart_ads.domain.curation import CurationExecution
 from smart_ads.ports.storage import CellObjectStorePort
 from tools.governance import p1 as gov_p1
 
@@ -206,10 +213,14 @@ def _build(
     return put("effect_proof", _proof_doc(w, locs))
 
 
+def _pins(key: _Key, **overrides: _Key) -> dict[str, str]:
+    return {role: overrides.get(role, key).key_id for role in _ROLES}
+
+
 def _verify(w: _World, proof_loc: ArtifactLocator, **overrides: Any) -> tuple[dict[str, Any], dict[str, Any], ArtifactLocator]:
     kwargs: dict[str, Any] = {
         "store": w.store, "effect_proof_locator": proof_loc, "expected_action": _ACTION, "expected_dag_slot": _SLOT,
-        "expected_result_schema": _RESULT_SCHEMA, "signature_verifier": w.verifier,
+        "expected_result_schema": _RESULT_SCHEMA, "signature_verifier": w.verifier, "expected_key_ids": _pins(w.key_a),
     }
     return verify_non_pr4_four_record_effect_proof(**{**kwargs, **overrides})
 
@@ -236,11 +247,11 @@ def test_consumed_reservation_status_is_accepted(world: _World) -> None:
 
 def test_unsigned_chain_accepted_only_when_require_signed_false(world: _World) -> None:
     proof_loc = _build(world, signers={role: None for role in _ROLES})
-    _expect(_verify(world, proof_loc, signature_verifier=None, require_signed=False)[2] == _result_loc())
+    _expect(_verify(world, proof_loc, signature_verifier=None, require_signed=False, expected_key_ids=None)[2] == _result_loc())
     with pytest.raises(ClosedValidationError):
         _verify(world, proof_loc)
-    with pytest.raises(ClosedValidationError, match="key_id"):
-        _verify(world, proof_loc, signature_verifier=None, require_signed=False, expected_key_ids={"execution": world.key_a.key_id})
+    with pytest.raises(ClosedValidationError, match="authorization.integrity.key_id"):
+        _verify(world, proof_loc, signature_verifier=None, require_signed=False)
 
 
 def test_missing_verifier_rejected_when_require_signed(world: _World) -> None:
@@ -289,12 +300,24 @@ def test_extra_or_missing_core_keys_rejected(world: _World, role: str, patch: Ma
 
 def test_wrong_key_id_rejected_and_pinned_alternate_key_accepted(world: _World) -> None:
     proof_loc = _build(world, signers={"execution": world.key_b})
-    _expect(_verify(world, proof_loc)[2] == _result_loc(), "both keys trusted without pinning")
-    pinned = {role: world.key_a.key_id for role in _ROLES}
+    unpinned = _verify(world, proof_loc, expected_key_ids=None, allow_unpinned=True)
+    _expect(unpinned[2] == _result_loc(), "both keys trusted only with explicit allow_unpinned")
     with pytest.raises(ClosedValidationError, match="execution.integrity.key_id"):
-        _verify(world, proof_loc, expected_key_ids=pinned)
-    ok = _verify(world, proof_loc, expected_key_ids={**pinned, "execution": world.key_b.key_id})
-    _expect(ok[2] == _result_loc())
+        _verify(world, proof_loc)
+    _expect(_verify(world, proof_loc, expected_key_ids=_pins(world.key_a, execution=world.key_b))[2] == _result_loc())
+
+
+@pytest.mark.parametrize("allow_unpinned", [False, True])
+def test_missing_or_partial_key_pins_rejected(world: _World, allow_unpinned: bool) -> None:
+    proof_loc = _build(world)
+    partial = {"execution": world.key_a.key_id}
+    with pytest.raises(ClosedValidationError, match="partial role map"):
+        _verify(world, proof_loc, expected_key_ids=partial, allow_unpinned=allow_unpinned)
+    if not allow_unpinned:
+        with pytest.raises(ClosedValidationError, match="expected_key_ids: required"):
+            _verify(world, proof_loc, expected_key_ids=None)
+    with pytest.raises(ClosedValidationError, match="allow_unpinned"):
+        _verify(world, proof_loc, allow_unpinned=1)
 
 
 @pytest.mark.parametrize("bad", [{"bogus_role": "key:ed25519:" + "a" * 64}, {"execution": "key:rsa:abc"}, ["execution"]])
@@ -418,6 +441,92 @@ def test_bad_inputs_rejected(world: _World) -> None:
         _verify(world, proof_loc, expected_action=" shadow_mode_enable")
 
 
+_PRED = ArtifactLocator.for_canonical_bytes(_RUN_SCHEMA, b'{"pred":1}').to_dict()
+
+
+@pytest.mark.parametrize(("patch", "match"), [
+    ({"approving_principal_ref": "operator"}, "approving_principal_ref"),
+    ({"approving_principal_ref": "tenant:ops"}, "approving_principal_ref"),
+    ({"parameters_digest": "sha256:XYZ"}, "parameters_digest"),
+    ({"predecessor_locators": [_PRED, _PRED]}, "predecessor_locators"),
+    ({"predecessor_locators": [{"bogus": 1}]}, "predecessor_locators"),
+    ({"predecessor_locators": {"not": "a list"}}, "predecessor_locators"),
+])
+def test_authorization_receipt_semantics_enforced(world: _World, patch: Mapping[str, Any], match: str) -> None:
+    with pytest.raises(ClosedValidationError, match=match):
+        _verify(world, _build(world, patches={"authorization": patch}))
+
+
+def test_required_predecessor_types_enforced(world: _World) -> None:
+    proof_loc = _build(world, patches={"authorization": {"predecessor_locators": [_PRED]}})
+    _expect(_verify(world, proof_loc, required_predecessor_types=[_RUN_SCHEMA])[2] == _result_loc())
+    with pytest.raises(ClosedValidationError, match="missing required predecessor types"):
+        _verify(world, proof_loc, required_predecessor_types=[_RUN_SCHEMA, _KEY_REG_SCHEMA])
+    with pytest.raises(ClosedValidationError, match="missing required predecessor types"):
+        _verify(world, _build(world), required_predecessor_types=frozenset({_RUN_SCHEMA}))
+    with pytest.raises(ClosedValidationError, match="required_predecessor_types"):
+        _verify(world, proof_loc, required_predecessor_types=_RUN_SCHEMA)
+
+
+def test_max_verified_at_utc_us_bound(world: _World) -> None:
+    verified_us = int(datetime.datetime(2026, 11, 20, 10, 4, tzinfo=datetime.timezone.utc).timestamp()) * 1_000_000
+    proof_loc = _build(world)
+    _expect(_verify(world, proof_loc, max_verified_at_utc_us=verified_us)[2] == _result_loc())
+    with pytest.raises(ClosedValidationError, match="later than max_verified_at_utc_us"):
+        _verify(world, proof_loc, max_verified_at_utc_us=verified_us - 1)
+    with pytest.raises(ClosedValidationError, match="max_verified_at_utc_us"):
+        _verify(world, proof_loc, max_verified_at_utc_us="2026-11-20T10:04:00Z")
+
+
+def _ev(tag: str) -> ArtifactLocator:
+    return ArtifactLocator.for_canonical_bytes(OperationalReadEvidence.SCHEMA, f'{{"ev":"{tag}"}}'.encode())
+
+
+def _gen(w: _World, pk: str, gid: str, parent: ArtifactLocator | None, evs: tuple[str, ...], *, bad_sig: bool = False) -> ArtifactLocator:
+    dummy = {s: ArtifactLocator.for_canonical_bytes(s, b"{}") for s in ("smart_ads/private_registry_snapshot/v1", CurationExecution.SCHEMA, DatasetCatalog.SCHEMA)}
+    gm = GenerationManifest(w.run_loc, gid, pk, parent, "2026-11-20T10:00:00Z", 0, "sha256:" + "3" * 64, *dummy.values(), tuple(_ev(t) for t in evs), (ParquetObjectLocator(pk, "sha256:" + "4" * 64, 8),))
+    return w.put(gm.to_dict(), key=w.key_a, bad_sig=bad_sig)
+
+
+def _report(w: _World, heads: tuple[tuple[str, int, ArtifactLocator], ...], evs: tuple[str, ...]) -> ReportExecution:
+    snap = DatasetSnapshot(
+        "snapshot:s1", 1, ArtifactLocator.for_canonical_bytes(DatasetCatalog.SCHEMA, b"{}"),
+        ArtifactLocator.for_canonical_bytes(DatasetCatalogCutReceipt.SCHEMA, b"{}"), "2026-11-20T10:00:00Z",
+        tuple(ActivePartitionHead(pk, seq, loc) for pk, seq, loc in heads),
+    )
+    report = object.__new__(ReportExecution)  # only the lineage-bound fields; full construction is covered in reporting tests
+    snap_loc, ev_locs = w.put(snap.to_dict(), key=w.key_a), sort_artifact_locators(_ev(t) for t in evs)
+    for name, value in (("migration_run_context_locator", w.run_loc), ("dataset_snapshot_locator", snap_loc), ("operational_read_evidence_locators", ev_locs)):
+        object.__setattr__(report, name, value)
+    return report
+
+
+def _derive(w: _World, report: ReportExecution, **overrides: Any) -> tuple[ArtifactLocator, ...]:
+    kwargs: dict[str, Any] = {"store": w.store, "report": report, "expected_run_loc": w.run_loc, "signature_verifier": w.verifier, "require_signed": True}
+    return derive_report_lineage_read_locators(**{**kwargs, **overrides})
+
+
+def test_derive_report_lineage_read_locators(world: _World) -> None:
+    nov, dec = "year=2026/month=11", "year=2026/month=12"
+    g1 = _gen(world, nov, "gen-1", None, ("e1",))
+    g2, g3 = _gen(world, nov, "gen-2", g1, ("e1", "e2")), _gen(world, dec, "gen-3", None, ("e3",))  # e1 shared across the chain
+    heads = ((nov, 2, g2), (dec, 1, g3))
+    good = _report(world, heads, ("e1", "e2", "e3"))
+    _expect(_derive(world, good) == good.operational_read_evidence_locators)
+    cases = [
+        (_report(world, heads, ("e1", "e3")), {}, "lineage union"),
+        (_report(world, ((nov, 2, g1),), ("e1",)), {}, "missing parent"),
+        (_report(world, ((nov, 1, g2),), ("e1", "e2")), {}, "parent=None"),
+        (_report(world, ((dec, 1, g1),), ("e1",)), {}, "partition or migration run mismatch"),
+        (_report(world, ((nov, 1, _gen(world, nov, "gen-x", None, ("e1",), bad_sig=True)),), ("e1",)), {}, "verifier"),
+        (good, {"expected_run_loc": ArtifactLocator.for_canonical_bytes(_RUN_SCHEMA, b'{"run":"other"}')}, "run mismatch"),
+        (good, {"signature_verifier": None}, "signature_verifier"),
+    ]
+    for report, overrides, match in cases:
+        with pytest.raises(ClosedValidationError, match=match):
+            _derive(world, report, **overrides)
+
+
 def _function_spans(tree: ast.AST) -> list[tuple[str, int]]:
     return [
         (node.name, (node.end_lineno or node.lineno) - node.lineno + 1)
@@ -438,4 +547,4 @@ def test_module_has_no_assert_and_exports_single_entrypoint() -> None:
     _expect(not any(isinstance(node, ast.Assert) for node in ast.walk(tree)), "module must not use assert")
     import smart_ads.application.non_pr4_effect_verification as mod
 
-    _expect(mod.__all__ == ["verify_non_pr4_four_record_effect_proof"])
+    _expect(mod.__all__ == ["derive_report_lineage_read_locators", "verify_non_pr4_four_record_effect_proof"])

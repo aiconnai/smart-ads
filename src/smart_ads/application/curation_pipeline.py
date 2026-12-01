@@ -18,6 +18,7 @@ from smart_ads.domain.catalog import ActivePartitionHead, CatalogCasOperation, C
 from smart_ads.domain.curation import CurationExecution, partition_key_for_metric_date, validate_partition_key
 from smart_ads.domain.pipeboard_contract import PipeboardPhase1Contract
 from smart_ads.domain.registry import ExpectedResourceInventory
+from smart_ads.ports.consumer import P1SignatureVerifierPort
 from smart_ads.ports.storage import CellObjectStorePort, ParquetLandingCodecPort
 
 _T = TypeVar("_T")
@@ -61,6 +62,29 @@ def _load_p1(
     if canonicalize_jcs(parsed.to_dict()) != raw_bytes:  # type: ignore[attr-defined]
         raise ClosedValidationError(f"{field_name}: parsed canonical bytes diverged")
     return parsed
+
+
+def _load_chain_p1(
+    store: CellObjectStorePort, locator: ArtifactLocator, cls: type[_T], *, field_name: str,
+    require_signed: bool, signature_verifier: P1SignatureVerifierPort | None,
+) -> _T:
+    """`_load_p1`, upgraded to Ed25519 envelope verification when a ``signature_verifier`` is supplied."""
+    if signature_verifier is None:
+        return _load_p1(store, locator, cls, field_name=field_name, require_signed=require_signed)
+    # Local import: predecessor_validators imports this module at load time.
+    from smart_ads.application.predecessor_validators import _load_verified_p1_model
+    return _load_verified_p1_model(
+        store, locator, cls, signature_verifier=signature_verifier, require_signed=require_signed, label=field_name
+    )
+
+
+def _check_optional_verifier(
+    store: CellObjectStorePort, signature_verifier: object, require_signed: bool
+) -> P1SignatureVerifierPort | None:
+    if signature_verifier is None:
+        return None
+    from smart_ads.application.predecessor_validators import _check_store_and_verifier
+    return _check_store_and_verifier(store, signature_verifier, require_signed)[1]
 
 
 def _partition_year_month(partition_key: str) -> str:
@@ -120,13 +144,16 @@ def _verify_operational_evidence_alignment(
 
 
 def _verify_operational_effect_chain(
-    ev: OperationalReadEvidence, admitted: AdmittedCollection, *, store: CellObjectStorePort, require_signed: bool
+    ev: OperationalReadEvidence, admitted: AdmittedCollection, *, store: CellObjectStorePort, require_signed: bool,
+    signature_verifier: P1SignatureVerifierPort | None = None,
 ) -> None:
-    auth = _load_p1(store, ev.authorization_locator, AuthorizationReceipt, field_name="evidence.authorization_locator", require_signed=require_signed)
-    resv = _load_p1(store, ev.reservation_locator, AuthorizationReservationRecord, field_name="evidence.reservation_locator", require_signed=require_signed)
-    exec_rec = _load_p1(store, ev.execution_locator, ExecutionReceipt, field_name="evidence.execution_locator", require_signed=require_signed)
-    cons = _load_p1(store, ev.consumption_locator, AuthorizationConsumptionRecord, field_name="evidence.consumption_locator", require_signed=require_signed)
-    proof = _load_p1(store, ev.effect_proof_locator, EffectProof, field_name="evidence.effect_proof_locator", require_signed=require_signed)
+    sig = {"require_signed": require_signed, "signature_verifier": signature_verifier}
+    auth = _load_chain_p1(store, ev.authorization_locator, AuthorizationReceipt, field_name="evidence.authorization_locator", **sig)
+    resv = _load_chain_p1(store, ev.reservation_locator, AuthorizationReservationRecord, field_name="evidence.reservation_locator", **sig)
+    exec_rec = _load_chain_p1(store, ev.execution_locator, ExecutionReceipt, field_name="evidence.execution_locator", **sig)
+    cons = _load_chain_p1(store, ev.consumption_locator, AuthorizationConsumptionRecord, field_name="evidence.consumption_locator", **sig)
+    proof = _load_chain_p1(store, ev.effect_proof_locator, EffectProof, field_name="evidence.effect_proof_locator", **sig)
+    # Envelope signatures were checked at load time above (verify_four_record_effect_proof re-parses only).
     verified_proof = verify_four_record_effect_proof(
         effect_proof=proof, authorization=auth, reservation=resv, execution=exec_rec, consumption=cons,
         expected_action="provider_operational_read", expected_dag_slot="operational_provider_read_effect_proof",
@@ -142,15 +169,23 @@ def _verify_operational_effect_chain(
 
 
 def verify_operational_read_evidence(
-    evidence: OperationalReadEvidence, *, store: CellObjectStorePort, require_signed: bool = False
+    evidence: OperationalReadEvidence, *, store: CellObjectStorePort, require_signed: bool = False,
+    signature_verifier: P1SignatureVerifierPort | None = None,
 ) -> tuple[AdmittedCollection, CollectionResult]:
-    """Verify `OperationalReadEvidence`, `complete` U x M evaluation, and 5-record effect chain."""
+    """Verify `OperationalReadEvidence`, `complete` U x M evaluation, and 5-record effect chain.
+
+    When ``signature_verifier`` is supplied, every loaded P1 envelope (admitted collection, driver contract,
+    inventory, collection result, and the 5 effect records) is Ed25519-verified; ``None`` keeps the
+    integrity-only behaviour for existing callers.
+    """
     checked_store = _require_store_and_bool(store, require_signed)
+    verifier = _check_optional_verifier(checked_store, signature_verifier, require_signed)
+    sig = {"require_signed": require_signed, "signature_verifier": verifier}
     fresh_ev = _reparse_exact(evidence, OperationalReadEvidence, label="evidence", require_signed=require_signed)
-    admitted = _load_p1(checked_store, fresh_ev.admitted_collection_locator, AdmittedCollection, field_name="evidence.admitted_collection_locator", require_signed=require_signed)
-    driver_contract = _load_p1(checked_store, admitted.driver_contract_locator, PipeboardPhase1Contract, field_name="admitted.driver_contract_locator", require_signed=require_signed)
-    inventory = _load_p1(checked_store, fresh_ev.expected_resource_inventory_locator, ExpectedResourceInventory, field_name="evidence.expected_resource_inventory_locator", require_signed=require_signed)
-    result = _load_p1(checked_store, fresh_ev.collection_result_locator, CollectionResult, field_name="evidence.collection_result_locator", require_signed=require_signed)
+    admitted = _load_chain_p1(checked_store, fresh_ev.admitted_collection_locator, AdmittedCollection, field_name="evidence.admitted_collection_locator", **sig)
+    driver_contract = _load_chain_p1(checked_store, admitted.driver_contract_locator, PipeboardPhase1Contract, field_name="admitted.driver_contract_locator", **sig)
+    inventory = _load_chain_p1(checked_store, fresh_ev.expected_resource_inventory_locator, ExpectedResourceInventory, field_name="evidence.expected_resource_inventory_locator", **sig)
+    result = _load_chain_p1(checked_store, fresh_ev.collection_result_locator, CollectionResult, field_name="evidence.collection_result_locator", **sig)
     _verify_operational_evidence_alignment(fresh_ev, admitted, driver_contract, inventory, result)
     completeness = recompute_collection_completeness(
         admission_succeeded=True, inventory=inventory, required_metrics=admitted.canonical_query_contract.metric_semantic_refs,
@@ -164,7 +199,7 @@ def verify_operational_read_evidence(
     projected = tuple(sorted((project_collection_fact_to_landing_row(f, result.retrieval_context, query_currency=admitted.currency) for f in result.normalized_fact_set), key=lambda r: r.candidate_sort_key_jcs()))
     if projected != result.candidates:
         raise ClosedValidationError("operational_read_evidence: candidate projection mismatch")
-    _verify_operational_effect_chain(fresh_ev, admitted, store=checked_store, require_signed=require_signed)
+    _verify_operational_effect_chain(fresh_ev, admitted, store=checked_store, **sig)
     return admitted, result
 
 
