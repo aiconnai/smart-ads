@@ -177,6 +177,20 @@ from smart_ads.contracts.seam import (
     SurfaceParityComparison,
     WheelObjectLocator,
 )
+from smart_ads.contracts.activation_reconciliation import (
+    ReservationReconciliationRecord,
+    SmartAdsLiveReadActivationReceipt,
+)
+from smart_ads.contracts.fork_adjudication import (
+    DecompositionForkAdjudication,
+)
+from smart_ads.contracts.gate3 import (
+    Gate3CertificationFingerprintContract,
+    Gate3EvidencePacket,
+    Gate3FreshnessProfile,
+    Gate3ReferenceClientIdentity,
+    Gate3SelectionReceipt,
+)
 
 __all__ = [
     "ADR_DATA_DOMAIN_PREFIXES",
@@ -204,6 +218,7 @@ __all__ = [
     "ConsumerFeatureFlagContract",
     "CurrencyRule",
     "DateRange",
+    "DecompositionForkAdjudication",
     "EFFECT_ACTION_MATRIX",
     "EffectActionSpec",
     "EffectProof",
@@ -211,6 +226,11 @@ __all__ = [
     "EffectSubject",
     "ExecutionReceipt",
     "FactKey",
+    "Gate3CertificationFingerprintContract",
+    "Gate3EvidencePacket",
+    "Gate3FreshnessProfile",
+    "Gate3ReferenceClientIdentity",
+    "Gate3SelectionReceipt",
     "GitArtifactProvenance",
     "GitParentEdge",
     "GitReleaseIdentity",
@@ -247,6 +267,7 @@ __all__ = [
     "PurposePrerequisiteLocators",
     "ReadEntrypointSelector",
     "ReconciliationRowKey",
+    "ReservationReconciliationRecord",
     "ReservationStatus",
     "RetentionCasOperation",
     "RetentionReleaseProof",
@@ -271,6 +292,7 @@ __all__ = [
     "SeamGitArtifactRef",
     "SeamParityRecord",
     "SemanticObservationProjection",
+    "SmartAdsLiveReadActivationReceipt",
     "SurfaceParityComparison",
     "TransportOutcome",
     "TripartiteCanonicalSide",

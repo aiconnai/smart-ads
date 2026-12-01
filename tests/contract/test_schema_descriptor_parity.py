@@ -33,6 +33,7 @@ import smart_ads.contracts.schemas as schemas_module
 from smart_ads.domain import catalog, curation
 from smart_ads.reconciliation import bundle_7b, tolerance
 import smart_ads.reconciliation.certification_7a as certification_7a
+from tests.contract._s12_instances import S12_P1_TYPES, s12_instances
 from tests.unit._bundle_7b_builders import CLICKS, native_dict, profile_dict
 from tests.unit._bundle_7b_world import build_world
 from tests.unit.test_certification_7a_record import build_valid_7a_world
@@ -96,6 +97,7 @@ EMBEDDED_SCHEMA_TYPES: dict[str, type] = {
     "smart_ads/duckdb_extension_binary_locator/v1": replay_bundle.DuckDbExtensionBinaryLocator,
     "smart_ads/wheel_object_locator/v1": seam.WheelObjectLocator,
 }
+P1_SCHEMA_TYPES.update({cls.SCHEMA: cls for cls in S12_P1_TYPES})
 PR2_SCHEMA_TYPES: dict[str, type] = {**P1_SCHEMA_TYPES, **EMBEDDED_SCHEMA_TYPES}
 # Embedded value objects of ADR section 5.4 L1133-1146 and section 6.3 L1788-1799 carry no `$schema` member on the wire.
 SCHEMALESS_EMBEDDED = frozenset(
@@ -482,6 +484,7 @@ def instances() -> dict[str, Any]:
         **_pr3_7a_instances(),
         **_pr4_instances(),
         **_pr5_instances(),
+        **s12_instances(),
     }
     assert set(built) == set(PR2_SCHEMA_TYPES)
     for schema_id, obj in built.items():
@@ -492,13 +495,13 @@ def instances() -> dict[str, Any]:
 # ---------------------------------------------------------------- descriptor registry shape
 
 
-def test_registry_has_66_unique_descriptors_sorted_by_utf8_schema_id() -> None:
+def test_registry_has_72_unique_descriptors_sorted_by_utf8_schema_id() -> None:
     schema_ids = [d["schema_id"] for d in CORE_SCHEMA_DESCRIPTORS]
-    assert len(CORE_SCHEMA_DESCRIPTORS) == 66
+    assert len(CORE_SCHEMA_DESCRIPTORS) == 72
     assert len(set(schema_ids)) == len(schema_ids)
     assert schema_ids == _utf8_sorted(schema_ids)
     assert set(schema_ids) == PRE_PR2_SCHEMA_IDS | set(PR2_SCHEMA_TYPES)
-    assert len(PRE_PR2_SCHEMA_IDS | set(PR2_SCHEMA_TYPES)) == 13 + 53
+    assert len(PRE_PR2_SCHEMA_IDS | set(PR2_SCHEMA_TYPES)) == 13 + 59
 
 
 def test_every_descriptor_is_immutable_with_sorted_unique_fields() -> None:
@@ -591,6 +594,7 @@ def _declared_key_constants() -> list[tuple[str, frozenset[str], frozenset[str] 
         seam.LegacySeamContract, seam.LegacySeamRelease, seam.SeamParityRecord,
         consumer.IbviAdsDelegationContext, consumer.IbviAdsDelegationContract,
         consumer.ConsumerFeatureFlagContract, consumer.ConsumerDeploymentReadback,
+        *S12_P1_TYPES,
     )
     embedded_with_keys: tuple[type[Any], ...] = (
         catalog.ParquetObjectLocator, catalog.ActivePartitionHead,
@@ -617,7 +621,10 @@ _PR3_AND_PR4_P1_SCHEMA_IDS = frozenset(
         "dataset_catalog_genesis_record dataset_catalog_genesis_consumption_record dataset_catalog "
         "dataset_catalog_cut_receipt dataset_snapshot analysis_replay_input_bundle report_execution "
         "legacy_seam_contract legacy_seam_release seam_parity_record ibvi_ads_delegation_context "
-        "ibvi_ads_delegation_contract consumer_feature_flag_contract consumer_deployment_readback"
+        "ibvi_ads_delegation_contract consumer_feature_flag_contract consumer_deployment_readback "
+        "gate3_freshness_profile gate3_evidence_packet gate3_selection_receipt "
+        "smart_ads_live_read_activation_receipt reservation_reconciliation_record "
+        "decomposition_fork_adjudication"
     ).split()
 )
 

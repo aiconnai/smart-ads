@@ -44,6 +44,7 @@ from smart_ads.domain import (
     PipeboardTransportLimits, PrivateRegistrySnapshot, RegistryBinding, compute_curation_window,
 )
 from smart_ads.ports.cell_runtime import ClockAttestation
+from tests.contract._s12_prereqs import build_s12_prereqs
 from tests.governance._pr45_fixtures import make_ed25519_signer, sign_and_store_envelope
 
 CAMP_A = "resource:" + ("a" * 52)
@@ -222,21 +223,33 @@ def _store_driver_and_registry(
     return reg_loc, driver_loc, clock_loc
 
 
+def _stored_prereq_locs(
+    store: FilesystemCellObjectStore, signer: Mapping[str, Any], run_loc: ArtifactLocator,
+    driver_loc: ArtifactLocator, *, signed: bool,
+) -> dict[str, ArtifactLocator]:
+    """Real Gate-3 / activation / step2 artifacts plus placeholder slots for the remaining prerequisites."""
+    real = build_s12_prereqs(
+        run_loc, signer["reg_locator"], driver_loc,
+        put_model=lambda obj: store_model(store, signer, obj, signed=signed)[1],
+        put_env=lambda sch, body: store_p1_env(store, signer, sch, {"$schema": sch, **body}, signed=signed)[1],
+        put_bytes=store.put_bytes,
+    )
+    slots = {
+        k: store_p1_env(store, signer, sch, {"$schema": sch, "migration_run_context_locator": run_loc.to_dict(), "slot": k}, signed=signed)[1]
+        for k, sch in (
+            ("head", "smart_ads/live_certification_head/v1"),
+            ("trans", "smart_ads/live_certification_transition/v1"),
+            ("cert", "smart_ads/live_certification_certificate/v1"),
+        )
+    }
+    return {**real, **slots}
+
+
 def _build_prereqs_and_registry(
     store: FilesystemCellObjectStore, signer: Mapping[str, Any], run_loc: ArtifactLocator, *, signed: bool
 ) -> tuple[PurposePrerequisiteLocators, ArtifactLocator, ArtifactLocator, ArtifactLocator]:
     reg_loc, driver_loc, clock_loc = _store_driver_and_registry(store, signer, signed=signed)
-    p_locs = {
-        k: store_p1_env(store, signer, sch, {"$schema": sch, "migration_run_context_locator": run_loc.to_dict(), "slot": k}, signed=signed)[1]
-        for k, sch in (
-            ("step2", "smart_ads/legacy_step2_implementation_evidence/v1"),
-            ("act", "smart_ads/smart_ads_live_read_activation_receipt/v1"),
-            ("head", "smart_ads/live_certification_head/v1"),
-            ("trans", "smart_ads/live_certification_transition/v1"),
-            ("cert", "smart_ads/live_certification_certificate/v1"),
-            ("gate3", "smart_ads/gate3_selection_receipt/v1"),
-        )
-    }
+    p_locs = _stored_prereq_locs(store, signer, run_loc, driver_loc, signed=signed)
     _, deleg_loc = store_model(store, signer, IbviAdsDelegationContext(
         "/ibvi-ads", "conductor:hermes", "front:pinna", "profile:pinna", "tenant:ibvi",
         "binding:meta-primary", "scope:campaigns-active", "smart_ads.queries.get_campaign_performance_v1",

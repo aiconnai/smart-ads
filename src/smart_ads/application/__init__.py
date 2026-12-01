@@ -50,6 +50,11 @@ from smart_ads.application.duckdb_execution import (
     execute_analysis_replay_bundle,
     execute_certified_report,
 )
+from smart_ads.application.gate3_verification import (
+    VerifiedGate3SelectionChain,
+    verify_clock_monotonicity,
+    verify_gate3_selection_chain,
+)
 from smart_ads.application.mcp_read_handler import (
     McpVerifiedReadIndex,
     VerifiedStoreMcpReadHandler,
@@ -63,6 +68,14 @@ from smart_ads.application.predecessor_validators import (
     verify_stored_deployment_config_result,
     verify_stored_legacy_merge_evidence,
     verify_stored_migration_run_context,
+)
+from smart_ads.application.reconciliation_and_fork_verification import (
+    VerifiedForkAdjudication,
+    VerifiedLiveReadActivation,
+    VerifiedReservationReconciliation,
+    verify_decomposition_fork_adjudication,
+    verify_live_read_activation_receipt,
+    verify_reservation_reconciliation,
 )
 from smart_ads.application.retention_service import (
     ReachabilityClosure,
@@ -98,6 +111,10 @@ __all__ = [
     "PurposeEntrypointMismatchError",
     "ReachabilityClosure",
     "RetentionRootSetService",
+    "VerifiedForkAdjudication",
+    "VerifiedGate3SelectionChain",
+    "VerifiedLiveReadActivation",
+    "VerifiedReservationReconciliation",
     "VerifiedStoreMcpReadHandler",
     "WheelObjectLocator",
     "admit_collection",
@@ -119,17 +136,22 @@ __all__ = [
     "recompute_collection_completeness",
     "replay_curated_partition_rows",
     "verify_algorithm_provenance_identity",
+    "verify_clock_monotonicity",
     "verify_consumer_deployment_readback",
     "verify_consumer_feature_flag_contract",
     "verify_curation_execution",
     "verify_dataset_catalog_cut_receipt",
     "verify_dataset_snapshot",
+    "verify_decomposition_fork_adjudication",
+    "verify_gate3_selection_chain",
     "verify_generation_manifest",
     "verify_git_commit_parent_chain",
     "verify_ibvi_ads_delegation_contract",
     "verify_legacy_seam_contract",
     "verify_legacy_seam_release",
+    "verify_live_read_activation_receipt",
     "verify_operational_read_evidence",
+    "verify_reservation_reconciliation",
     "verify_retention_release_proof",
     "verify_retention_root",
     "verify_retention_root_admission_proof",
