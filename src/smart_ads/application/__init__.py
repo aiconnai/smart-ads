@@ -91,6 +91,14 @@ from smart_ads.application.retention_service import (
     verify_retention_root,
     verify_retention_root_admission_proof,
 )
+from smart_ads.application.rollback_verification import (
+    VerifiedRollbackQueryLog,
+    VerifiedRollbackTestReceipt,
+    VerifiedRollbackToggleResult,
+    verify_rollback_query_log,
+    verify_rollback_test_receipt,
+    verify_rollback_toggle_result,
+)
 from smart_ads.application.seam_parity import (
     build_seam_parity_record,
     verify_legacy_seam_contract,
@@ -133,6 +141,9 @@ __all__ = [
     "VerifiedLiveReadActivation",
     "VerifiedOperationalReadProofSet",
     "VerifiedReservationReconciliation",
+    "VerifiedRollbackQueryLog",
+    "VerifiedRollbackTestReceipt",
+    "VerifiedRollbackToggleResult",
     "VerifiedShadowAcceptanceRecord",
     "VerifiedShadowModeActivation",
     "VerifiedStoreMcpReadHandler",
@@ -178,6 +189,9 @@ __all__ = [
     "verify_retention_release_proof",
     "verify_retention_root",
     "verify_retention_root_admission_proof",
+    "verify_rollback_query_log",
+    "verify_rollback_test_receipt",
+    "verify_rollback_toggle_result",
     "verify_sanitized_candidate_fact_set",
     "verify_seam_parity_record",
     "verify_shadow_acceptance_record",

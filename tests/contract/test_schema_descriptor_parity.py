@@ -35,6 +35,7 @@ from smart_ads.reconciliation import bundle_7b, tolerance
 import smart_ads.reconciliation.certification_7a as certification_7a
 from tests.contract._s12_instances import S12_P1_TYPES, s12_instances
 from tests.contract._s13_instances import S13_P1_TYPES, s13_instances
+from tests.contract._s14_instances import S14_P1_TYPES, s14_instances
 from tests.unit._bundle_7b_builders import CLICKS, native_dict, profile_dict
 from tests.unit._bundle_7b_world import build_world
 from tests.unit.test_certification_7a_record import build_valid_7a_world
@@ -100,6 +101,7 @@ EMBEDDED_SCHEMA_TYPES: dict[str, type] = {
 }
 P1_SCHEMA_TYPES.update({cls.SCHEMA: cls for cls in S12_P1_TYPES})
 P1_SCHEMA_TYPES.update({cls.SCHEMA: cls for cls in S13_P1_TYPES})
+P1_SCHEMA_TYPES.update({cls.SCHEMA: cls for cls in S14_P1_TYPES})
 PR2_SCHEMA_TYPES: dict[str, type] = {**P1_SCHEMA_TYPES, **EMBEDDED_SCHEMA_TYPES}
 # Embedded value objects of ADR section 5.4 L1133-1146 and section 6.3 L1788-1799 carry no `$schema` member on the wire.
 SCHEMALESS_EMBEDDED = frozenset(
@@ -488,6 +490,7 @@ def instances() -> dict[str, Any]:
         **_pr5_instances(),
         **s12_instances(),
         **s13_instances(),
+        **s14_instances(),
     }
     assert set(built) == set(PR2_SCHEMA_TYPES)
     for schema_id, obj in built.items():
@@ -498,13 +501,13 @@ def instances() -> dict[str, Any]:
 # ---------------------------------------------------------------- descriptor registry shape
 
 
-def test_registry_has_79_unique_descriptors_sorted_by_utf8_schema_id() -> None:
+def test_registry_has_88_unique_descriptors_sorted_by_utf8_schema_id() -> None:
     schema_ids = [d["schema_id"] for d in CORE_SCHEMA_DESCRIPTORS]
-    assert len(CORE_SCHEMA_DESCRIPTORS) == 79
+    assert len(CORE_SCHEMA_DESCRIPTORS) == 88
     assert len(set(schema_ids)) == len(schema_ids)
     assert schema_ids == _utf8_sorted(schema_ids)
     assert set(schema_ids) == PRE_PR2_SCHEMA_IDS | set(PR2_SCHEMA_TYPES)
-    assert len(PRE_PR2_SCHEMA_IDS | set(PR2_SCHEMA_TYPES)) == 13 + 66
+    assert len(PRE_PR2_SCHEMA_IDS | set(PR2_SCHEMA_TYPES)) == 13 + 75
 
 
 def test_every_descriptor_is_immutable_with_sorted_unique_fields() -> None:
@@ -599,6 +602,7 @@ def _declared_key_constants() -> list[tuple[str, frozenset[str], frozenset[str] 
         consumer.ConsumerFeatureFlagContract, consumer.ConsumerDeploymentReadback,
         *S12_P1_TYPES,
         *S13_P1_TYPES,
+        *S14_P1_TYPES,
     )
     embedded_with_keys: tuple[type[Any], ...] = (
         catalog.ParquetObjectLocator, catalog.ActivePartitionHead,

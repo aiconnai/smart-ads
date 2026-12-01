@@ -40,6 +40,7 @@ from tools.governance import (
     p1,
     pr4_cli,
     pr5_cli,
+    rollback_cli,
     shadow_cli,
 )
 from tools.governance.decomposition_governance import inspect_governance
@@ -1756,6 +1757,7 @@ def build_parser() -> argparse.ArgumentParser:
     decomposition_b2_cli.register_b2_subparsers(sub)
     gate3_cli.register_gate3_subparsers(sub)
     shadow_cli.register_shadow_subparsers(sub)
+    rollback_cli.register_rollback_subparsers(sub)
     return parser
 
 
