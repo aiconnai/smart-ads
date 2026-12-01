@@ -120,7 +120,7 @@ _OTHER_ADR_STANDALONE_SCHEMAS: Final[frozenset[str]] = frozenset(
         "current_key_state current_key_state_head "
         "cutover_execution_result decomposition_manifest "
         "decomposition_manifest_head delivery_mode_decision_receipt deployment_config_execution_result "
-        "feature_flag_ack_record feature_flag_readback_record gate2_approval_receipt gate2_authority_policy "
+        "gate2_approval_receipt gate2_authority_policy "
         "gate4_freshness_profile gate4_verification_record gov1_convergence_record "
         "incident_rollback_receipt incident_rollback_result key_authorization_registry "
         "key_state_anti_rollback_checkpoint legacy_deployment_readback legacy_deployment_state_snapshot "
@@ -130,9 +130,7 @@ _OTHER_ADR_STANDALONE_SCHEMAS: Final[frozenset[str]] = frozenset(
         "migration_completion_record migration_manifest migration_run_context "
         "protected_merge_evidence readiness_attestation readiness_attestation_payload "
         "retirement_execution_result retirement_hour_bucket "
-        "retirement_verification_record rollback_drain_record rollback_prestate_record rollback_query_log "
-        "rollback_test_protocol rollback_test_receipt rollback_toggle_event rollback_toggle_result "
-        "sealed_sandbox_profile "
+        "retirement_verification_record sealed_sandbox_profile "
         "stabilization_hour_bucket stabilization_period_completion_record "
         "wheel_boundary_report wheel_build_provenance workload_identity_execution_result"
     ).split()
@@ -227,6 +225,10 @@ def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
         AcceptanceProfile, BusinessCalendar, DailyAcceptanceToken, OperationalReadProofSet,
         ShadowAcceptanceRecord, ShadowModeActivationResult, WeeklyAcceptanceToken,
     )
+    from smart_ads.contracts import (
+        FeatureFlagAckRecord, FeatureFlagReadbackRecord, RollbackDrainRecord, RollbackPrestateRecord,
+        RollbackQueryLog, RollbackTestProtocol, RollbackTestReceipt, RollbackToggleEvent, RollbackToggleResult,
+    )
     from smart_ads.reconciliation import Certification7ARecord, Certification7BRecord, NativeRequestProjection, ToleranceProfile
     p1_classes: tuple[type[Any], ...] = (
         AdmittedCollection, CollectionResult, BaseMetricDefinition, GitArtifactProvenance, NegativeSecurityTestReport,
@@ -245,6 +247,9 @@ def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
         SmartAdsLiveReadActivationReceipt, ReservationReconciliationRecord, DecompositionForkAdjudication,
         BusinessCalendar, AcceptanceProfile, DailyAcceptanceToken, WeeklyAcceptanceToken,
         ShadowModeActivationResult, OperationalReadProofSet, ShadowAcceptanceRecord,
+        RollbackPrestateRecord, RollbackTestProtocol, RollbackToggleEvent, FeatureFlagAckRecord,
+        RollbackDrainRecord, FeatureFlagReadbackRecord, RollbackQueryLog, RollbackToggleResult,
+        RollbackTestReceipt,
     )
     effects = (AuthorizationReceipt, AuthorizationReservationRecord, ExecutionReceipt, AuthorizationConsumptionRecord, EffectProof)
     out: dict[str, Callable[[Mapping[str, Any], bool], Any]] = {c.SCHEMA: (lambda d, req, _c=c: _c.from_dict(d, require_signed=req)) for c in p1_classes}

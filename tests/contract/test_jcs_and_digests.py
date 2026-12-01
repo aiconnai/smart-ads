@@ -644,7 +644,7 @@ def test_domain_prefix_tables_immutable_and_pairwise_disjoint() -> None:
         ADR_DATA_DOMAIN_PREFIXES,
         SUPPLEMENTAL_DOMAIN_PREFIXES,
     )
-    assert len(ADR_P1_DOMAIN_PREFIXES) == 74
+    assert len(ADR_P1_DOMAIN_PREFIXES) == 83
     assert len(ADR_DATA_DOMAIN_PREFIXES) == 9
     assert len(SUPPLEMENTAL_DOMAIN_PREFIXES) == 2
 
@@ -658,9 +658,9 @@ def test_domain_prefix_tables_immutable_and_pairwise_disjoint() -> None:
             assert prefix.startswith("SMART-ADS:") and prefix.endswith(":V1\n")
             all_values.append(prefix)
 
-    # All 85 prefix values across the 3 tables are pairwise disjoint
-    assert len(all_values) == 85
-    assert len(set(all_values)) == 85
+    # All 94 prefix values across the 3 tables are pairwise disjoint
+    assert len(all_values) == 94
+    assert len(set(all_values)) == 94
 
 
 _EXPECTED_ADR_PREFIX_GROUPS = (
@@ -731,6 +731,17 @@ _EXPECTED_ADR_PREFIX_GROUPS = (
         "smart_ads/shadow_mode_activation_result/v1": "SMART-ADS:SHADOW-ACTIVATION-RESULT:V1\n",
         "smart_ads/operational_read_proof_set/v1": "SMART-ADS:OPERATIONAL-READ-PROOF-SET:V1\n",
         "smart_ads/shadow_acceptance_record/v1": "SMART-ADS:SHADOW-ACCEPTANCE:V1\n",
+    },
+    {
+        "smart_ads/rollback_prestate_record/v1": "SMART-ADS:ROLLBACK-PRESTATE:V1\n",
+        "smart_ads/rollback_test_protocol/v1": "SMART-ADS:ROLLBACK-PROTOCOL:V1\n",
+        "smart_ads/rollback_toggle_event/v1": "SMART-ADS:ROLLBACK-TOGGLE:V1\n",
+        "smart_ads/feature_flag_ack_record/v1": "SMART-ADS:ROLLBACK-FLAG-ACK:V1\n",
+        "smart_ads/rollback_drain_record/v1": "SMART-ADS:ROLLBACK-DRAIN:V1\n",
+        "smart_ads/feature_flag_readback_record/v1": "SMART-ADS:ROLLBACK-FLAG-READBACK:V1\n",
+        "smart_ads/rollback_query_log/v1": "SMART-ADS:ROLLBACK-QUERY-LOG:V1\n",
+        "smart_ads/rollback_toggle_result/v1": "SMART-ADS:ROLLBACK-TOGGLE-RESULT:V1\n",
+        "smart_ads/rollback_test_receipt/v1": "SMART-ADS:ROLLBACK-RECEIPT:V1\n",
     },
 )
 
