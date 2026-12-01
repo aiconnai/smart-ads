@@ -337,10 +337,8 @@ def _load_chain_context(spec: _ChainSpec, loader: _Loader, req: _ChainRequest) -
     profile = loader.model(profile_loc, AcceptanceProfile, label=f"{spec.label}.acceptance_profile")
     calendar = loader.model(profile.business_calendar_locator, BusinessCalendar, label=f"{spec.label}.business_calendar")
     _verify_profile(profile, calendar, label=spec.label)
-    resolved = _check_resolved_state(req.resolved_live_certification, required=False, expect={
-        "head_locator": profile.live_certification_head_locator, "certificate_locator": cert_loc,
-        "certified_fingerprint_digest": profile.certified_fingerprint_digest,
-    }, not_before_us=None, anchor="")
+    expect = {"head_locator": profile.live_certification_head_locator, "certificate_locator": cert_loc, "certified_fingerprint_digest": profile.certified_fingerprint_digest}
+    resolved = _check_resolved_state(req.resolved_live_certification, required=require_cert, expect=expect, not_before_us=None, anchor="")
     tokens = tuple(loader.model(loc, spec.cls, label=f"{spec.label}.tokens[{i}]") for i, loc in enumerate(locs))
     return _ChainContext(loader, spec, profile, profile_loc, calendar, cert_loc, window, key_ids, resolved), tokens
 
@@ -426,14 +424,20 @@ def _verify_evidence(ctx: _ChainContext, locator: ArtifactLocator, cache: dict[b
     return evidence.effect_proof_locator
 
 
+def _check_shadow_ts(ctx: _ChainContext, ts_us: int, *, decided_us: int, field: str) -> None:
+    if ctx.window[0] is not None and ts_us < ctx.window[0]:
+        raise ClosedValidationError(f"{field}: precedes shadow window start")
+    if ts_us > decided_us:
+        raise ClosedValidationError(f"{field}: later than decided_at_utc")
+
+
 def _verify_report_time(ctx: _ChainContext, token: Any, report: ReportExecution, *, label: str) -> None:
     field = f"{label}.report_execution.executed_at_utc"
     executed = _ts_us(report.executed_at_utc, field_name=field)
     start, end = _period(ctx.spec, token)
     if not start <= _date_of_us(executed) <= end:
         raise ClosedValidationError(f"{field}: local date outside the accepted period")
-    if executed > _ts_us(token.decided_at_utc, field_name=f"{label}.decided_at_utc"):
-        raise ClosedValidationError(f"{field}: later than decided_at_utc")
+    _check_shadow_ts(ctx, executed, decided_us=_ts_us(token.decided_at_utc, field_name=f"{label}.decided_at_utc"), field=field)
 
 
 def _verify_token_reads(ctx: _ChainContext, token: Any, cache: dict[bytes, ArtifactLocator], *, label: str) -> None:
@@ -443,8 +447,7 @@ def _verify_token_reads(ctx: _ChainContext, token: Any, cache: dict[bytes, Artif
     for name in _READ_FIELDS:
         _require_equal(getattr(token, name), getattr(report, name), field_name=f"{label}.{name}")
     _verify_report_time(ctx, token, report, label=label)
-    derived = derive_report_lineage_read_locators(store=loader.store, report=report, expected_run_loc=run_loc,
-                                                  signature_verifier=loader.verifier, require_signed=loader.require_signed)
+    derived = derive_report_lineage_read_locators(store=loader.store, report=report, expected_run_loc=run_loc, signature_verifier=loader.verifier, require_signed=loader.require_signed)
     if tuple(token.operational_read_evidence_locators) != tuple(derived):
         raise ClosedValidationError(f"{label}.operational_read_evidence_locators: differ from the report lineage union")
     proofs = {_key(_verify_evidence(ctx, loc, cache, label=f"{label}.operational_read_evidence[{i}]")) for i, loc in enumerate(derived)}
@@ -497,8 +500,7 @@ def _verify_daily_parity(ctx: _ChainContext, tokens: tuple[DailyAcceptanceToken,
         evaluated = _ts_us(parity.evaluated_at_utc, field_name=f"{field}.evaluated_at_utc")
         if _date_of_us(evaluated) != datetime.date.fromisoformat(token.business_date):
             raise ClosedValidationError(f"{field}.evaluated_at_utc: local date differs from business_date {token.business_date}")
-        if evaluated > _ts_us(token.decided_at_utc, field_name=f"{label}.tokens[{idx}].decided_at_utc"):
-            raise ClosedValidationError(f"{field}.evaluated_at_utc: later than decided_at_utc")
+        _check_shadow_ts(ctx, evaluated, decided_us=_ts_us(token.decided_at_utc, field_name=f"{label}.tokens[{idx}].decided_at_utc"), field=f"{field}.evaluated_at_utc")
 
 
 def _verify_weekly_weeks(ctx: _ChainContext, tokens: tuple[WeeklyAcceptanceToken, ...]) -> None:
@@ -543,7 +545,4 @@ def verify_weekly_acceptance_chain(
     return _finish_chain(ctx, tokens)
 
 
-__all__ = [
-    "VerifiedAcceptanceChain", "VerifiedShadowModeActivation", "verify_daily_acceptance_chain", "verify_shadow_mode_activation_result",
-    "verify_weekly_acceptance_chain",
-]
+__all__ = ["VerifiedAcceptanceChain", "VerifiedShadowModeActivation", "verify_daily_acceptance_chain", "verify_shadow_mode_activation_result", "verify_weekly_acceptance_chain"]

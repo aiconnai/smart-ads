@@ -386,7 +386,7 @@ def test_daily_chain_happy_path(world: _World) -> None:
 def test_weekly_chain_happy_path_and_standalone_live_certification(world: _World) -> None:
     locs = _install_weekly(world)
     _expect(len(_weekly(locs).tokens) == 4 and _weekly(locs).live_certification_semantics_verified is True)
-    _expect(_weekly(locs, resolved_live_certification=None).live_certification_semantics_verified is False)
+    _raises("resolved_live_certification: required when require_live_certification_state=True", lambda: _weekly(locs, resolved_live_certification=None))
     relaxed = _weekly(locs, expected_certificate_locator=None, require_live_certification_state=False, resolved_live_certification=None)
     _expect(relaxed.live_certification_semantics_verified is False)
     _raises("expected_certificate_locator: required", lambda: _weekly(locs, expected_certificate_locator=None))
@@ -460,23 +460,23 @@ def test_chain_decision_time_rules(world: _World) -> None:
     _raises("later than decided_at_utc", lambda: _daily(_install_daily(world, _at(0, decided_at_utc="2026-11-02T22:30:00.000000Z"))))
     locs = _install_daily(world)
     _raises("shadow window", lambda: _daily(locs, shadow_window_end_utc="2026-11-05T00:00:00.000000Z"))
-    _raises("outside shadow window", lambda: _daily(locs, shadow_window_start_utc="2026-11-03T00:00:00.000000Z"))
+    _raises("precedes shadow window start", lambda: _daily(locs, shadow_window_start_utc="2026-11-03T00:00:00.000000Z"))
     _raises("must not be after", lambda: _daily(locs, shadow_window_start_utc=_EXPIRES, shadow_window_end_utc="2026-11-01T00:00:00.000000Z"))
     _install_profile(world, valid_until_utc="2026-11-04T00:00:00.000000Z")
     _raises("outside acceptance profile validity", lambda: _daily(locs))
     locs = _install_daily(world)
     report = world.registry[_key(world.registry[_key(locs[1])].report_execution_locator)]
-    _mut(report, executed_at_utc="2026-11-03T02:00:00Z")
-    _raises("report_execution.executed_at_utc: local date outside the accepted period", lambda: _daily(locs))
-    _mut(report, executed_at_utc="2026-11-03T23:45:00Z")
-    _raises("report_execution.executed_at_utc: later than decided_at_utc", lambda: _daily(locs))
+    _mut(report, executed_at_utc="2026-11-03T02:00:00Z"); _raises("report_execution.executed_at_utc: local date outside the accepted period", lambda: _daily(locs))
+    _mut(report, executed_at_utc="2026-11-03T23:45:00Z"); _raises("report_execution.executed_at_utc: later than decided_at_utc", lambda: _daily(locs))
     weekly = _install_weekly(world)
     _mut(world.registry[_key(world.registry[_key(weekly[2])].draft_report_evidence_locator)], executed_at_utc="2026-11-16T02:00:00Z")
     _raises("local date outside the accepted period", lambda: _weekly(weekly))
-    late_start = "2026-11-03T12:00:00.000000Z"  # local business day 2026-11-03 > first daily business_date / week start
-    _raises("accepted period precedes the shadow window start", lambda: _daily(_install_daily(world), shadow_window_start_utc=late_start))
-    _raises("accepted period precedes the shadow window start", lambda: _weekly(_install_weekly(world), shadow_window_start_utc=late_start))
+    _raises("evaluated_at_utc: precedes shadow window start", lambda: _daily(_install_daily(world), shadow_window_start_utc="2026-11-03T12:00:00.000000Z"))
+    _raises("accepted period precedes the shadow window start", lambda: _weekly(_install_weekly(world), shadow_window_start_utc="2026-11-03T12:00:00.000000Z"))
     _raises("ends after the shadow window end", lambda: _weekly(_install_weekly(world), shadow_window_end_utc="2026-11-29T02:00:00.000000Z"))
+    _mut(world.registry[_key(world.registry[_key(locs[0])].reconciliation_locator)], evaluated_at_utc="2026-11-02T23:10:00Z")
+    _raises("report_execution.executed_at_utc: precedes shadow window start", lambda: _daily(locs, shadow_window_start_utc="2026-11-02T23:05:00Z"))
+    _raises("reconciliation_locator.evaluated_at_utc: precedes shadow window start", lambda: _daily(locs, shadow_window_start_utc="2026-11-02T23:15:00Z"))
 
 
 def test_chain_operator_keys_profile_and_calendar_rules(world: _World) -> None:

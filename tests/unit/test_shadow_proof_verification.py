@@ -274,9 +274,9 @@ def test_record_rejects_activation_parity_reused_as_daily_reconciliation(world: 
 
 def test_record_tokens_must_fall_inside_authorization_window(world: base._World) -> None:
     s = _scenario(world, act={"activated_at_utc": "2026-11-03T00:00:00.000000Z"})
-    _raises("outside shadow window", lambda: _rec(s))
+    _raises("precedes shadow window start", lambda: _rec(s))
     pre_activation = _scenario(world, act={"activated_at_utc": "2026-11-03T12:00:00.000000Z"})
-    _raises("accepted period precedes the shadow window start", lambda: _rec(pre_activation))
+    _raises("precedes shadow window start", lambda: _rec(pre_activation))
 
 
 def test_assembly_and_acceptance_bounded_by_profile_validity(world: base._World) -> None:
