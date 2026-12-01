@@ -38,6 +38,7 @@ from tests.governance import _s13_cli_fixtures as s13
 from tests.governance._pr45_fixtures import all_pr45_actions, build_key_registry_entry, make_ed25519_keypair, sign_and_store_envelope
 from tests.unit import test_pr5_contracts_and_retention_bijection as pr5
 from tools.governance import p1
+from tools.governance.jcs import canonicalize
 from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES
 
 _EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
@@ -139,7 +140,7 @@ def _seed_consumer(c: _Ctx) -> None:
     record = ShadowAcceptanceRecord(
         "acceptance-s14", RUN, dummy(AcceptanceProfile.SCHEMA, "profile"), dummy(BusinessCalendar.SCHEMA, "cal"),
         dummy(EffectProof.SCHEMA, "shadow-proof"), act_loc, head, 1, SHA, daily, weekly,
-        dummy(OperationalReadProofSet.SCHEMA, "ps"), SHA, SHA, "2026-11-30T00:00:00.000000Z", pr5._UNSIGNED)
+        dummy(OperationalReadProofSet.SCHEMA, "ps"), SHA, SHA, iso(c.cfg.t["proto"] - 86_400_000), pr5._UNSIGNED)
     c.put(record.to_dict(), "acceptance", "clock")
 
 
@@ -240,6 +241,8 @@ def _entry(qid: str, dispatch: int, done: int, route: str, flag: bool) -> dict[s
 
 def _seed_log_and_receipt(c: _Ctx) -> None:
     t, lc = c.cfg.t, c.locs
+    # Pre-toggle completions end strictly before `toggle_ms - M_tog` (no guard-band ambiguity); only the last gateway
+    # query is genuinely in flight (completes after the toggle) and therefore belongs to the drain set.
     raw = [_entry(q, t["pre_start"] + 100 * i, t["tog"] + 50 if i == 199 else t["pre_start"] + 100 * i + 20, "gateway", True)
            for i, q in enumerate(GW)]
     raw += [_entry(q, t["tog"] + 10 + 10 * j, t["tog"] + 150, "legacy", False) for j, q in enumerate(BP)]
@@ -259,7 +262,8 @@ def _seed_log_and_receipt(c: _Ctx) -> None:
         gateway_id_set_digest=jcs_id_set_digest(GW), transition_probe_id_set_digest=jcs_id_set_digest(BP),
         legacy_id_set_digest=jcs_id_set_digest(LG), injected_id_set_digest=jcs_id_set_digest(PRECOMMITTED),
         completed_id_set_digest=jcs_id_set_digest(PRECOMMITTED), gateway_success_count=200, legacy_success_count=400,
-        transition_probe_count=2, active_dispatch_duration_ms=60_000, transition_duration_ms=200, final_flag_enabled=False,
+        transition_probe_count=2, active_dispatch_duration_ms=60_000, dispatch_rate_per_second=10, transition_duration_ms=200,
+        final_flag_enabled=False,
         missing_count=0, duplicate_count=0, disallowed_route_count=0, error_count=0, completed_at_utc=iso(t["receipt"]),
         clock_attestation_locator=c.clock("receipt", t["receipt"])).to_dict(), "receipt", "rollback_verifier")
 
@@ -325,6 +329,33 @@ def seed_s14_world(
     outer = ctx.clock("outer", T0 + 70_000, 250)
     prev = ctx.clock("previous", T0 + 65_000, 250)
     return S14World(root, keys, reg, dict(ctx.locs), store.get_json_artifact(outer), store.get_json_artifact(prev))
+
+
+def write_json(path: Path, payload: Any) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(canonicalize(payload))
+    return path
+
+
+def dummy_env(tmp_path: Path) -> tuple[Path, Path]:
+    """A placeholder wheel file and an empty store directory for tests that never reach the worker."""
+    wheel = tmp_path / "dummy.whl"
+    wheel.write_bytes(b"not-a-real-wheel")
+    store = tmp_path / "store"
+    store.mkdir()
+    return wheel, store
+
+
+def loc_dict(schema: str, tag: str) -> dict[str, Any]:
+    return dummy(f"smart_ads/{schema}/v1", tag).to_dict()
+
+
+def bad_sig_clock(clock: dict[str, Any]) -> dict[str, Any]:
+    """The same signed clock with its first signature character flipped."""
+    integ = dict(clock["integrity"])
+    sig = str(integ["signature_base64"])
+    integ["signature_base64"] = ("B" if sig[0] != "B" else "C") + sig[1:]
+    return {**clock, "integrity": integ}
 
 
 def store_names(root: Path) -> dict[str, bytes]:

@@ -114,6 +114,8 @@ def run_rollback_command(args: argparse.Namespace) -> int:
     require_signed = bool(getattr(args, "require_signed", True))
     allow_unpinned = bool(getattr(args, "allow_unpinned", False))
     digest = _validate_registry_digest(getattr(args, "key_registry_snapshot_digest", None))
+    if not require_signed and digest is not None:
+        raise ValueError("rollback_cli: --allow-unsigned contradicts --key-registry-snapshot-digest (digest would be ignored)")
     if require_signed and digest is None and not allow_unpinned:
         raise ValueError(
             "rollback_cli: --key-registry-snapshot-digest required when signed (pass --allow-unpinned to opt out)"

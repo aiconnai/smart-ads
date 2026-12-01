@@ -99,6 +99,8 @@ def _rollback_trust(ctx: Mapping[str, Any], digest: str | None, allow_unpinned: 
     """Build the (possibly registry-pinned) verifier; signed mode needs the digest unless explicitly unpinned."""
     require_signed = ctx["require_signed"]
     if not require_signed:
+        if digest is not None:
+            raise ClosedValidationError("key_registry_snapshot_digest: contradicts unsigned mode (digest would be ignored)")
         return {"verifier": ctx["verifier"], "pinned": False}
     if digest is None and not allow_unpinned:
         raise ClosedValidationError("key_registry_snapshot_digest: required when signed (or pass allow_unpinned)")
