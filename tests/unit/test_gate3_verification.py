@@ -285,10 +285,11 @@ def test_missing_pinned_upstream_rejects(field: str, value: str) -> None:
 
 @pytest.mark.parametrize("name,repo,ok", [
     ("facebook-python-business-sdk", "facebook/other-sdk", False),
+    ("unknown-bare-sdk", "someone/unknown-bare-sdk", False),
     ("facebook/facebook-python-business-sdk", "evil/facebook-python-business-sdk", False),
     ("facebook/facebook-python-business-sdk", "facebook/facebook-python-business-sdk", True),
     ("facebook-business", "facebook/facebook-python-business-sdk", True),
-    ("facebook-business", "facebook/facebook-business", True),
+    ("facebook-business", "attacker/facebook-business", False),
     ("facebook-business", "other/unrelated-sdk", False),
 ])
 def test_client_source_binds_reference_identity_by_repository(name: str, repo: str, ok: bool) -> None:

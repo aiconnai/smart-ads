@@ -106,11 +106,13 @@ def _gate3_run_verifier(
     )
     bound_ctx = {**ctx, "ro_store": ro_store}
     result = fn(**_gate3_bind_kwargs(fn, params, bound_ctx))
+    pinned = bool(ctx["require_signed"] and ctx["req"].get("pubkey_raw_base64") is not None)
     return {
         "status": "PASS",
         "verified": name,
         "require_signed": ctx["require_signed"],
-        "pubkey_pinned": ctx["req"].get("pubkey_raw_base64") is not None,
+        "pubkey_pinned": pinned,
+        "pinned_key_id": getattr(ctx["verifier"], "_expected_key_id", None) if pinned else None,
         "result": _gate3_jsonable(result),
         "smart_ads_file": str(Path(smart_ads.__file__).resolve()),
     }

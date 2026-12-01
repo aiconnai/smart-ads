@@ -45,7 +45,7 @@ _DMH = "smart_ads/decomposition_manifest_head/v1"
 _PME = "smart_ads/protected_merge_evidence/v1"
 _METHOD = "smart_ads.queries.get_campaign_performance_v1"
 _WHEEL_SCHEMA = "smart_ads/wheel_build_provenance/v1"
-_CLIENT_REPO, _CLIENT_NAME, _CLIENT_VERSION = "facebook/facebook-business", "facebook-business", "21.0.5"
+_CLIENT_REPO, _CLIENT_NAME, _CLIENT_VERSION = "facebook/facebook-python-business-sdk", "facebook-business", "21.0.5"
 _CERT_AT, _RENEWAL_AT = "2026-11-10T00:00:00Z", "2026-11-10T00:05:00Z"
 
 
@@ -54,11 +54,11 @@ def _digest(tag: str) -> str:
 
 
 def _prov(
-    put_model: PutModel, repo: str, path: str, *, commit: str = "b" * 40, file_sha: str | None = None
+    put_model: PutModel, repo: str, path: str, *, commit: str = "b" * 40
 ) -> ArtifactLocator:
     raw = f"{repo}:{path}".encode("utf-8")
     return put_model(GitArtifactProvenance(
-        repo, commit, path, compute_git_blob_oid(raw), file_sha or "sha256:" + hashlib.sha256(raw).hexdigest(),
+        repo, commit, path, compute_git_blob_oid(raw), "sha256:" + hashlib.sha256(raw).hexdigest(),
         "2026-11-10T00:00:00Z",
     ))
 
@@ -73,7 +73,7 @@ def _alg(schema: str, prov_loc: ArtifactLocator) -> AlgorithmProvenanceIdentity:
 def _official_sources(put_model: PutModel) -> tuple[ArtifactLocator, ...]:
     locs = [
         _prov(put_model, PINNED_UPSTREAM_REPOSITORY, PINNED_UPSTREAM_PATH, commit=PINNED_UPSTREAM_COMMIT_SHA),
-        _prov(put_model, _CLIENT_REPO, "facebook_business/api.py", file_sha=_digest("sdk-wheel")),
+        _prov(put_model, _CLIENT_REPO, "facebook_business/api.py"),
     ]
     return tuple(sorted(locs, key=lambda loc: canonicalize_jcs(loc.to_dict())))
 

@@ -130,9 +130,12 @@ def test_command_set_and_parser_registration() -> None:
     sub_action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
     assert set(sub_action.choices) == set(_EXPECTED_ACTIONS)
     args = parser.parse_args(["verify-gate3-selection", "--wheel", "w", "--store-root", "s", "--params", "p"])
-    assert args.out is None and args.require_signed is True and args.worker_timeout == 60
+    assert args.out is None and args.require_signed is True and args.allow_unpinned is False and args.worker_timeout == 60
     relaxed = parser.parse_args(["verify-gate3-selection", "--wheel", "w", "--store-root", "s", "--params", "p", "--allow-unsigned"])
     assert relaxed.require_signed is False
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["verify-gate3-selection", "--wheel", "w", "--store-root", "s", "--params", "p", "--require-signed", "--allow-unsigned"])
+    assert exc.value.code == 2
 
 
 def test_register_accepts_custom_handler() -> None:
@@ -162,12 +165,15 @@ def test_dispatch_maps_command_to_worker_action(
         return {"status": "PASS"}
 
     monkeypatch.setattr(gate3_cli, "invoke_pr45_worker", fake_invoke)
-    base = [cmd, "--wheel", str(wheel), "--store-root", str(store), "--params", str(params)]
-    assert _invoke(base) == 0
+    raw_base = [cmd, "--wheel", str(wheel), "--store-root", str(store), "--params", str(params)]
+    assert _invoke(raw_base) == 1
+    assert "--pubkey-raw-base64" in capsys.readouterr().err
+    assert _invoke([*raw_base, "--pubkey-raw-base64", "PUB"]) == 0
     assert seen["action"] == action and seen["params"] == {"x": 1} and seen["require_signed"] is True
-    assert _invoke([*base, "--allow-unsigned"]) == 0 and seen["require_signed"] is False
+    assert _invoke([*raw_base, "--allow-unpinned"]) == 0 and seen["require_signed"] is True
+    assert _invoke([*raw_base, "--allow-unsigned"]) == 0 and seen["require_signed"] is False
     capsys.readouterr()
-    assert _invoke(base) == 0
+    assert _invoke([*raw_base, "--pubkey-raw-base64", "PUB"]) == 0
     assert seen["ops_source"] is pr45_worker_gate3_ops.WORKER_GATE3_OPS_SOURCE
     assert loads_strict(capsys.readouterr().out)["status"] == "PASS"
 
@@ -178,7 +184,7 @@ def test_private_key_fields_rejected_before_worker(
     wheel, store = _dummy_env(tmp_path)
     bad = _write_json(tmp_path / "bad.json", {"nested": [{"priv_pem": "SECRET"}]})
     monkeypatch.setattr(gate3_cli, "invoke_pr45_worker", lambda **_k: pytest.fail("worker must not run"))
-    rc = _invoke(["verify-live-read-activation", "--wheel", str(wheel), "--store-root", str(store), "--params", str(bad)])
+    rc = _invoke(["verify-live-read-activation", "--wheel", str(wheel), "--store-root", str(store), "--params", str(bad), "--allow-unpinned"])
     assert rc == 1
     assert "private key field" in capsys.readouterr().err
 
@@ -233,7 +239,7 @@ def test_out_written_atomically_via_stubbed_worker(
     params = _write_json(tmp_path / "p.json", {})
     monkeypatch.setattr(gate3_cli, "invoke_pr45_worker", lambda **_k: {"status": "PASS", "verified": "stub"})
     out = tmp_path / "res.json"
-    argv = ["verify-gate3-selection", "--wheel", str(wheel), "--store-root", str(store), "--params", str(params), "--out", str(out)]
+    argv = ["verify-gate3-selection", "--wheel", str(wheel), "--store-root", str(store), "--params", str(params), "--allow-unpinned", "--out", str(out)]
     assert _invoke(argv) == 0
     assert loads_strict(out.read_text(encoding="utf-8"))["verified"] == "stub"
     assert _invoke(argv) == 1
@@ -248,7 +254,7 @@ def test_wheel_worker_rejects_unknown_and_injected_params(built_wheel: Path, tmp
     cases += [(f"inj_{n}", {n: "x"}, "worker-injected") for n in sorted(_INJECTED)]
     for name, payload, needle in cases:
         params = _write_json(tmp_path / f"{name}.json", payload)
-        rc = _invoke(["verify-gate3-selection", "--wheel", str(built_wheel), "--store-root", str(store), "--params", str(params)])
+        rc = _invoke(["verify-gate3-selection", "--wheel", str(built_wheel), "--store-root", str(store), "--params", str(params), "--allow-unpinned"])
         assert rc == 1
         assert needle in capsys.readouterr().err
 
@@ -258,7 +264,7 @@ def test_wheel_worker_fails_closed_on_empty_params(cmd: str, built_wheel: Path, 
     _, store = _dummy_env(tmp_path)
     params = _write_json(tmp_path / "empty.json", {})
     out = tmp_path / "never.json"
-    rc = _invoke([cmd, "--wheel", str(built_wheel), "--store-root", str(store), "--params", str(params), "--out", str(out)])
+    rc = _invoke([cmd, "--wheel", str(built_wheel), "--store-root", str(store), "--params", str(params), "--allow-unpinned", "--out", str(out)])
     assert rc == 1
     assert "missing required argument" in capsys.readouterr().err
     assert not out.exists()
@@ -386,10 +392,10 @@ def _seed_world(tmp: Path, wheel: Path) -> dict[str, Any]:
             "verify-fork-adjudication": {**frk, "active_head_locator": fork["genesis"].to_dict()},
         },
         "bad": [
-            ("verify-gate3-selection", {**sel, "clock": stale}, "freshness|clock|valid_until"),
-            ("verify-live-read-activation", {**act, "clock": stale}, "clock|valid_until"),
-            ("verify-reservation-reconciliation", {**rcn, "replacement_authorization": rec["bad"]}, "predecessor"),
-            ("verify-fork-adjudication", {**frk, "active_head_locator": fork["wrong_active"].to_dict()}, "active_head"),
+            ("verify-gate3-selection", {**sel, "clock": stale}, "valid_until_utc"),
+            ("verify-live-read-activation", {**act, "clock": stale}, "exceeds valid_until_utc"),
+            ("verify-reservation-reconciliation", {**rcn, "replacement_authorization": rec["bad"]}, "predecessor_locators"),
+            ("verify-fork-adjudication", {**frk, "active_head_locator": fork["wrong_active"].to_dict()}, "active_head_locator"),
         ],
     }
 
@@ -421,6 +427,7 @@ def test_real_wheel_signed_store_pass_is_read_only(cmd: str, world: dict[str, An
     data = loads_strict(out.read_text(encoding="utf-8"))
     assert data["status"] == "PASS" and data["verified"] == _VERIFIED[cmd]
     assert data["require_signed"] is True and data["pubkey_pinned"] is True
+    assert data["pinned_key_id"] == world["signer"]["key_id"]
     assert isinstance(data["result"], dict) and data["result"]
     assert _store_names(world["root"]) == before
 
@@ -465,14 +472,22 @@ def _forged_clock(clock: dict[str, Any]) -> dict[str, Any]:
     return {**clock, "now_utc": "2026-11-10T00:06:30.000000Z"}
 
 
+def _bad_sig_clock(clock: dict[str, Any]) -> dict[str, Any]:
+    integ = dict(clock["integrity"])
+    sig = str(integ["signature_base64"])
+    integ["signature_base64"] = ("B" if sig[0] != "B" else "C") + sig[1:]
+    return {**clock, "integrity": integ}
+
+
 @pytest.mark.parametrize("cmd", ["verify-gate3-selection", "verify-live-read-activation"])
 @pytest.mark.parametrize(
     "mutate,needle",
     [
         (lambda c: {k: v for k, v in c.items() if k != "integrity"}, "missing=['integrity']"),
         (_forged_clock, "clock_attestation.integrity.content_digest"),
+        (_bad_sig_clock, "Ed25519 signature verification failed"),
     ],
-    ids=["unsigned", "forged"],
+    ids=["unsigned", "forged_digest", "bad_signature"],
 )
 def test_real_wheel_rejects_unsigned_or_forged_clock(
     cmd: str, mutate: Any, needle: str, world: dict[str, Any], tmp_path: Path,
@@ -484,15 +499,17 @@ def test_real_wheel_rejects_unsigned_or_forged_clock(
     assert needle in capsys.readouterr().err
 
 
-def test_real_wheel_allow_unsigned_is_explicit_and_reported(world: dict[str, Any], tmp_path: Path) -> None:
+def test_real_wheel_allow_unsigned_and_allow_unpinned_reported(world: dict[str, Any], tmp_path: Path) -> None:
     cmd = "verify-fork-adjudication"
     params = _write_json(tmp_path / "params.json", world["ok"][cmd])
-    out = tmp_path / "result.json"
-    argv = [cmd, "--wheel", str(world["wheel"]), "--store-root", str(world["root"]),
-            "--params", str(params), "--allow-unsigned", "--out", str(out)]
-    assert _invoke(argv) == 0
-    data = loads_strict(out.read_text(encoding="utf-8"))
-    assert data["require_signed"] is False and data["pubkey_pinned"] is False
+    for idx, (flag, expected_signed) in enumerate([("--allow-unsigned", False), ("--allow-unpinned", True)]):
+        out = tmp_path / f"result_{idx}.json"
+        argv = [cmd, "--wheel", str(world["wheel"]), "--store-root", str(world["root"]),
+                "--params", str(params), flag, "--out", str(out)]
+        assert _invoke(argv) == 0
+        data = loads_strict(out.read_text(encoding="utf-8"))
+        assert data["require_signed"] is expected_signed
+        assert data["pubkey_pinned"] is False and data["pinned_key_id"] is None
 
 
 def test_symlinked_store_root_and_params_rejected(

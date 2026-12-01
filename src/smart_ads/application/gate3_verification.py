@@ -55,6 +55,7 @@ _CLOCK_DOMAIN_PREFIX: Final[str] = ADR_P1_DOMAIN_PREFIXES[ClockAttestation.SCHEM
 # Official client package names whose canonical source repository is not ``<owner>/<client_name>``.
 _KNOWN_CLIENT_REPOSITORIES: Final[Mapping[str, str]] = MappingProxyType({
     "facebook-business": "facebook/facebook-python-business-sdk",
+    "facebook-python-business-sdk": "facebook/facebook-python-business-sdk",
 })
 
 
@@ -344,20 +345,15 @@ def _is_pinned_upstream(source: GitArtifactProvenance) -> bool:
 
 
 def _matches_client(source: GitArtifactProvenance, client: Gate3ReferenceClientIdentity) -> bool:
-    """Client source repository binds ``client_name`` by exact ``owner/repo`` identity.
-
-    A ``client_name`` containing ``/`` must equal the repository exactly (owner included). A bare
-    package name must equal the repository segment of a non-empty-owner ``owner/repo`` slug, or the
-    pinned canonical repository for that official package. The whole-package digest is never compared
-    against a single source file's content digest.
-    """
+    """Client source repository binds ``client_name`` to its pinned or explicit ``owner/repo``."""
     owner, _, repo = source.repository.partition("/")
     if not owner or not repo or "/" in repo:
         return False
     name = client.client_name
     if "/" in name:
         return source.repository == name
-    return repo == name or _KNOWN_CLIENT_REPOSITORIES.get(name) == source.repository
+    canonical = _KNOWN_CLIENT_REPOSITORIES.get(name)
+    return canonical is not None and source.repository == canonical
 
 
 def _check_official_sources(

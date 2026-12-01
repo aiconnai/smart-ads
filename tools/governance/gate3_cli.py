@@ -38,12 +38,19 @@ def register_gate3_subparsers(
     fn = _handle_gate3_command if handler is None else handler
     for name in sorted(GATE3_CLI_COMMANDS):
         parser = sub.add_parser(name)
-        _add_common_pr4_args(parser, with_verifier=True, out_required=False)
-        parser.add_argument("--params", required=True)
+        _add_common_pr4_args(parser, with_verifier=False, out_required=False)
+        parser.add_argument("--pubkey-raw-base64", default=None)
         parser.add_argument(
+            "--allow-unpinned", action="store_true",
+            help="explicitly allow signed mode without --pubkey-raw-base64 trust anchor",
+        )
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument("--require-signed", action="store_true")
+        mode.add_argument(
             "--allow-unsigned", action="store_false", dest="require_signed",
             help="explicitly skip signature verification (default: signed-by-default)",
         )
+        parser.add_argument("--params", required=True)
         parser.set_defaults(func=fn, require_signed=True)
 
 
@@ -65,6 +72,10 @@ def run_gate3_command(args: argparse.Namespace) -> int:
     wheel_path = validate_regular_non_symlink_path(args.wheel, expect_dir=False, label="wheel")
     store_root = validate_regular_non_symlink_path(args.store_root, expect_dir=True, label="store_root")
     worker_timeout = normalize_worker_timeout(getattr(args, "worker_timeout", 60))
+    require_signed = bool(getattr(args, "require_signed", True))
+    pubkey = getattr(args, "pubkey_raw_base64", None)
+    if require_signed and not pubkey and not bool(getattr(args, "allow_unpinned", False)):
+        raise ValueError("gate3_cli: --pubkey-raw-base64 required when signed (pass --allow-unpinned to opt out)")
     action, params = _build_gate3_dispatch(args)
     result = invoke_pr45_worker(
         wheel_path=wheel_path,
@@ -72,8 +83,8 @@ def run_gate3_command(args: argparse.Namespace) -> int:
         action=action,
         params=params,
         worker_timeout=worker_timeout,
-        require_signed=bool(getattr(args, "require_signed", True)),
-        pubkey_raw_base64=getattr(args, "pubkey_raw_base64", None),
+        require_signed=require_signed,
+        pubkey_raw_base64=pubkey,
         ops_source=WORKER_GATE3_OPS_SOURCE,
     )
     return emit_cli_json_result(result, out_path=out_raw, allow_overwrite=allow_overwrite)
