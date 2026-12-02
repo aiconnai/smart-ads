@@ -211,12 +211,33 @@ def _put_git_prov(
     return _put_signed_obj(store, prov, key_reg_loc, secret=secret)
 
 
+def _prereq_result_body(result_schema: str, run_loc: ArtifactLocator) -> dict[str, Any]:
+    """Complete closed core body (no integrity) for a pre-cutover effect result (ADR-0001 §12.7)."""
+    common = {
+        "$schema": result_schema, "migration_run_context_locator": run_loc.to_dict(),
+        "tenant_ref": "tenant:ibvi", "cell_ref": "cell:ibvi-primary",
+        "verification_status": "VERIFIED", "verified_at_utc": "2026-11-10T00:02:00Z",
+    }
+    if result_schema == "smart_ads/workload_identity_execution_result/v1":
+        return {
+            **common, "workload_identity_spec_digest": "sha256:" + ("a" * 64),
+            "provisioned_principal_ref": "principal:workload-01",
+        }
+    if result_schema == "smart_ads/deployment_config_execution_result/v1":
+        return {
+            **common, "deployment_configuration_digest": "sha256:" + ("d" * 64),
+            "target_runtime_ref": "runtime:hermes-prod", "consumer_repository": "limaronaldo/hermes-ronaldo",
+            "consumer_commit_sha": "c" * 40, "deployed_release_id": "release:hermes-001",
+            "runtime_binary_sha256": "sha256:" + ("c" * 64),
+        }
+    raise ValueError(f"unsupported pre-cutover result schema: {result_schema}")
+
+
 def _put_prereq_chain(
     store: InMemoryCellObjectStore, run_loc: ArtifactLocator, key_reg_loc: ArtifactLocator,
     *, action: str, slot: str, subject_kind: str, result_schema: str, tag: str, secret: bytes = _TEST_MAC_SECRET,
 ) -> ArtifactLocator:
-    res_payload = {"$schema": result_schema, "migration_run_context_locator": run_loc.to_dict(), "tag": tag}
-    res_loc = store.put_json_artifact(result_schema, res_payload)
+    _, res_loc = _put_signed_env(store, result_schema, _prereq_result_body(result_schema, run_loc), key_reg_loc, secret=secret)
     subj = {"subject_kind": subject_kind, "migration_run_context_locator": run_loc.to_dict(), "tag": tag}
     nonce = f"nonce-pre-{tag}"
     _, a_loc = _put_signed_env(store, AuthorizationReceipt.SCHEMA, {"authorization_id": f"auth:{tag}", "migration_run_context_locator": run_loc.to_dict(), "action": action, "dag_slot": slot, "subject": subj, "parameters_digest": "sha256:" + ("1" * 64), "predecessor_locators": [], "approving_principal_ref": "principal:ops-01", "issued_at_utc": "2026-11-10T00:00:00Z", "valid_until_utc": "2026-11-12T00:00:00Z", "single_use_nonce": nonce}, key_reg_loc, secret=secret)

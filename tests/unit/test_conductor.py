@@ -128,11 +128,33 @@ def _put_git_prov(
     return _put_signed_obj(store, prov, key_reg_loc)
 
 
+def _prereq_result_body(result_schema: str, run_loc: ArtifactLocator) -> dict[str, Any]:
+    """Complete closed core body (no integrity) for a pre-cutover effect result (ADR-0001 §12.7)."""
+    common = {
+        "$schema": result_schema, "migration_run_context_locator": run_loc.to_dict(),
+        "tenant_ref": "tenant:ibvi", "cell_ref": "cell:ibvi-primary",
+        "verification_status": "VERIFIED", "verified_at_utc": "2026-11-10T00:02:00Z",
+    }
+    if result_schema == "smart_ads/workload_identity_execution_result/v1":
+        return {
+            **common, "workload_identity_spec_digest": "sha256:" + ("a" * 64),
+            "provisioned_principal_ref": "principal:workload-01",
+        }
+    if result_schema == "smart_ads/deployment_config_execution_result/v1":
+        return {
+            **common, "deployment_configuration_digest": "sha256:" + ("d" * 64),
+            "target_runtime_ref": "runtime:hermes-prod", "consumer_repository": "limaronaldo/hermes-ronaldo",
+            "consumer_commit_sha": "c" * 40, "deployed_release_id": "release:hermes-001",
+            "runtime_binary_sha256": "sha256:" + ("c" * 64),
+        }
+    raise ValueError(f"unsupported pre-cutover result schema: {result_schema}")
+
+
 def _put_effect_chain(
     store: InMemoryCellObjectStore, run_loc: ArtifactLocator, key_reg_loc: ArtifactLocator,
     *, action: str, slot: str, subject_kind: str, result_schema: str, tag: str,
 ) -> ArtifactLocator:
-    res_loc = store.put_json_artifact(result_schema, {"$schema": result_schema, "migration_run_context_locator": run_loc.to_dict(), "tag": tag})
+    _, res_loc = _put_signed_env(store, result_schema, _prereq_result_body(result_schema, run_loc), key_reg_loc)
     subj = {"subject_kind": subject_kind, "migration_run_context_locator": run_loc.to_dict(), "tag": tag}
     nonce = f"nonce-pre-{tag}"
     _, a_loc = _put_signed_env(store, AuthorizationReceipt.SCHEMA, {"authorization_id": f"auth:{tag}", "migration_run_context_locator": run_loc.to_dict(), "action": action, "dag_slot": slot, "subject": subj, "parameters_digest": "sha256:" + ("1" * 64), "predecessor_locators": [], "approving_principal_ref": "principal:ops-01", "issued_at_utc": "2026-11-10T00:00:00Z", "valid_until_utc": "2026-11-12T00:00:00Z", "single_use_nonce": nonce}, key_reg_loc)
@@ -183,6 +205,11 @@ def _scalar_row_count(rows: tuple[Any, ...], _q: DuckDbQueryDefinition) -> tuple
     return ((TaggedScalarCell("int64", str(len(rows))),),)
 
 
+def _metrics_evidence(context: EvaluationContext, evidence: Sequence[AnalysisEvidence]) -> AnalysisEvidence:
+    """The evidence carrying `context.metrics_result_key`; the canonical evidence order is content-derived, not positional."""
+    return next(e for e in evidence if any(r.result_key == context.metrics_result_key for r in e.execution.canonical_result_set.results))
+
+
 class PolicyRuleOfflineIntelligence:
     """First `OfflineIntelligencePort` implementation delegating to pure `evaluate_findings`."""
 
@@ -197,7 +224,7 @@ class PolicyRuleOfflineIntelligence:
     def evaluate_offline(
         self, *, context: EvaluationContext, evidence: Sequence[AnalysisEvidence]
     ) -> tuple[Finding, ...]:
-        found = evaluate_findings(context, evidence[0])
+        found = evaluate_findings(context, _metrics_evidence(context, evidence))
         ordered = tuple(reversed(found)) if self._reverse else found
         if evidence[0].require_signed and evidence[0].execution.integrity is not None:
             kreg = evidence[0].execution.integrity.key_registry_snapshot_locator
@@ -218,7 +245,7 @@ class ConservativeAuditOfflineIntelligence:
     def evaluate_offline(
         self, *, context: EvaluationContext, evidence: Sequence[AnalysisEvidence]
     ) -> tuple[Finding, ...]:
-        primary = evidence[0]
+        primary = _metrics_evidence(context, evidence)
         entry = primary.execution.canonical_result_set.entry(context.metrics_result_key)
         pol = context.policy
         f_key_a = "finding:" + jcs_sha256({"alg": self._identity.algorithm_id, "camp": _CAMP_A, "pol": pol.policy_id})

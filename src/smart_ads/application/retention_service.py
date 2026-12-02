@@ -20,6 +20,8 @@ from smart_ads.contracts import (
     parse_timestamp_utc_micros, require_exact_keys, require_mapping, validate_envelope_timestamp_utc,
     validate_opaque_ref, validate_sha256_prefixed,
 )
+from smart_ads.contracts.jcs import _KEY_REGISTRY_SCHEMA, decode_strict_base64
+from smart_ads.contracts.scalars import validate_ed25519_key_id
 from smart_ads.contracts.consumer import (
     ConsumerDeploymentReadback,
     ConsumerFeatureFlagContract,
@@ -116,23 +118,17 @@ def _validate_optional_integrity(value: object, *, label: str, require_signed: b
 _OTHER_ADR_STANDALONE_SCHEMAS: Final[frozenset[str]] = frozenset(
     f"smart_ads/{n}/v1"
     for n in (
-        "artifact_contract_inventory "
-        "current_key_state current_key_state_head "
-        "cutover_execution_result decomposition_manifest "
-        "decomposition_manifest_head delivery_mode_decision_receipt deployment_config_execution_result "
-        "gate2_approval_receipt gate2_authority_policy "
-        "gate4_freshness_profile gate4_verification_record gov1_convergence_record "
-        "incident_rollback_receipt incident_rollback_result key_authorization_registry "
-        "key_state_anti_rollback_checkpoint legacy_deployment_readback legacy_deployment_state_snapshot "
-        "legacy_read_endpoint_inventory legacy_step2_implementation_evidence "
-        "legacy_surface_enumeration_contract live_certification_certificate live_certification_head "
-        "live_certification_transition manifest_validation_record mcp_rejection_matrix_report "
-        "migration_completion_record migration_manifest migration_run_context "
-        "protected_merge_evidence readiness_attestation readiness_attestation_payload "
-        "retirement_execution_result retirement_hour_bucket "
-        "retirement_verification_record sealed_sandbox_profile "
-        "stabilization_hour_bucket stabilization_period_completion_record "
-        "wheel_boundary_report wheel_build_provenance workload_identity_execution_result"
+        "artifact_contract_inventory current_key_state current_key_state_head decomposition_manifest "
+        "decomposition_manifest_head delivery_mode_decision_receipt gate2_approval_receipt "
+        "gate2_authority_policy gov1_convergence_record incident_rollback_receipt "
+        "incident_rollback_result key_authorization_registry key_state_anti_rollback_checkpoint "
+        "legacy_deployment_readback legacy_deployment_state_snapshot legacy_read_endpoint_inventory "
+        "legacy_step2_implementation_evidence legacy_surface_enumeration_contract "
+        "live_certification_certificate live_certification_head live_certification_transition "
+        "mcp_rejection_matrix_report migration_completion_record migration_run_context "
+        "protected_merge_evidence retirement_execution_result retirement_hour_bucket "
+        "retirement_verification_record sealed_sandbox_profile stabilization_hour_bucket "
+        "stabilization_period_completion_record wheel_boundary_report wheel_build_provenance"
     ).split()
 )
 
@@ -229,6 +225,11 @@ def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
         FeatureFlagAckRecord, FeatureFlagReadbackRecord, RollbackDrainRecord, RollbackPrestateRecord,
         RollbackQueryLog, RollbackTestProtocol, RollbackTestReceipt, RollbackToggleEvent, RollbackToggleResult,
     )
+    from smart_ads.contracts import (
+        CutoverExecutionResult, DeploymentConfigExecutionResult, Gate4FreshnessProfile, Gate4VerificationRecord,
+        ManifestValidationRecord, MigrationManifest, ReadinessAttestation, ReadinessAttestationPayload,
+        WorkloadIdentityExecutionResult,
+    )
     from smart_ads.reconciliation import Certification7ARecord, Certification7BRecord, NativeRequestProjection, ToleranceProfile
     p1_classes: tuple[type[Any], ...] = (
         AdmittedCollection, CollectionResult, BaseMetricDefinition, GitArtifactProvenance, NegativeSecurityTestReport,
@@ -250,6 +251,9 @@ def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
         RollbackPrestateRecord, RollbackTestProtocol, RollbackToggleEvent, FeatureFlagAckRecord,
         RollbackDrainRecord, FeatureFlagReadbackRecord, RollbackQueryLog, RollbackToggleResult,
         RollbackTestReceipt,
+        WorkloadIdentityExecutionResult, DeploymentConfigExecutionResult, MigrationManifest, ManifestValidationRecord,
+        ReadinessAttestationPayload, ReadinessAttestation, Gate4FreshnessProfile, Gate4VerificationRecord,
+        CutoverExecutionResult,
     )
     effects = (AuthorizationReceipt, AuthorizationReservationRecord, ExecutionReceipt, AuthorizationConsumptionRecord, EffectProof)
     out: dict[str, Callable[[Mapping[str, Any], bool], Any]] = {c.SCHEMA: (lambda d, req, _c=c: _c.from_dict(d, require_signed=req)) for c in p1_classes}
@@ -257,6 +261,23 @@ def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
     out.update({sch: (lambda d, _req: canonicalize_jcs(d)) for sch in _OTHER_ADR_STANDALONE_SCHEMAS})
     out.update({c.SCHEMA: (lambda d, req, _c=c: _validate_non_pr4_effect_envelope(d, _c, require_signed=req)) for c in effects})
     return MappingProxyType(out)
+
+def _validate_resolved_integrity(loc: ArtifactLocator, mapping: Mapping[str, Any], *, require_signed: bool) -> None:
+    label = f"resolved_artifact[{loc.object_ref!r}].integrity"
+    raw = mapping["integrity"]
+    if loc.artifact_type == _KEY_REGISTRY_SCHEMA and isinstance(raw, Mapping) and raw.get("key_registry_snapshot_locator") is None:
+        exp_keys = {"key_id", "key_registry_snapshot_locator", "content_digest", "signature_base64"} if (require_signed or "signature_base64" in raw) else {"key_id", "key_registry_snapshot_locator"}
+        integ_m = require_exact_keys(raw, exp_keys, label=label)
+        validate_ed25519_key_id(integ_m["key_id"], field_name=f"{label}.key_id")
+        if "signature_base64" in integ_m:
+            if validate_sha256_prefixed(integ_m["content_digest"], field_name=f"{label}.content_digest") != p1_content_digest(mapping):
+                raise ClosedValidationError(f"{label}.content_digest: P1 content_digest mismatch")
+            decode_strict_base64(integ_m["signature_base64"], field_name=f"{label}.signature_base64", expected_len=64)
+        return
+    integ = P1Integrity.from_dict(raw, require_signed=require_signed)
+    if integ.is_signed and integ.content_digest != p1_content_digest(mapping):
+        raise ClosedValidationError(f"resolved_artifact[{loc.object_ref!r}]: P1 content_digest mismatch")
+
 
 def _validate_resolved_json_doc(loc: ArtifactLocator, raw_doc: object, *, require_signed: bool) -> Any:
     if loc.artifact_type == ArtifactLocator.SCHEMA or loc.artifact_type in _BINARY_LOCATOR_SCHEMAS:
@@ -267,9 +288,7 @@ def _validate_resolved_json_doc(loc: ArtifactLocator, raw_doc: object, *, requir
     if (loc.artifact_type in ADR_P1_DOMAIN_PREFIXES and require_signed) or "integrity" in mapping:
         if "integrity" not in mapping:
             raise ClosedValidationError(f"resolved_artifact[{loc.object_ref!r}]: missing P1 integrity")
-        integ = P1Integrity.from_dict(mapping["integrity"], require_signed=require_signed)
-        if integ.is_signed and integ.content_digest != p1_content_digest(mapping):
-            raise ClosedValidationError(f"resolved_artifact[{loc.object_ref!r}]: P1 content_digest mismatch")
+        _validate_resolved_integrity(loc, mapping, require_signed=require_signed)
     parser = _schema_parsers().get(loc.artifact_type)
     if parser is None:
         raise ClosedValidationError(f"resolved_artifact[{loc.object_ref!r}]: unknown or unprofiled standalone schema {loc.artifact_type!r}")

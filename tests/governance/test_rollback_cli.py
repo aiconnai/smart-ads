@@ -106,8 +106,8 @@ def test_ast_invariants_rollback_files_and_worker_source() -> None:
     _check_ast_budget(ast.parse(_WORKER_SRC), label="WORKER_ROLLBACK_OPS_SOURCE", forbidden_roots=("tools.governance", "tools"))
 
 
-def test_packaged_module_lockstep_is_93() -> None:
-    _expect(len(gov1_wheel.EXPECTED_PACKAGED_MODULES) == 93 == len(_EXPECTED_PACKAGED_MODULES), "packaged module count")
+def test_packaged_module_lockstep_is_101() -> None:
+    _expect(len(gov1_wheel.EXPECTED_PACKAGED_MODULES) == 101 == len(_EXPECTED_PACKAGED_MODULES), "packaged module count")
     _expect_eq(set(_EXPECTED_PACKAGED_MODULES), gov1_wheel.EXPECTED_PACKAGED_MODULES, "packaged module lockstep")
     _expect(set(_NEW_MODULES) <= gov1_wheel.EXPECTED_PACKAGED_MODULES, "new rollback modules packaged")
     _expect(list(_EXPECTED_PACKAGED_MODULES) == sorted(_EXPECTED_PACKAGED_MODULES, key=lambda s: s.encode("utf-8")), "sorted")

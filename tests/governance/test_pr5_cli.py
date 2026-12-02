@@ -392,7 +392,7 @@ def test_prefix_parity_pr45_and_legacy_p1() -> None:
     from tools.governance import cli as gov_cli
 
     expected_merged = {**ADR_P1_DOMAIN_PREFIXES, **PREDECESSOR_P1_DOMAIN_PREFIXES}
-    assert len(PR45_CLI_P1_DOMAIN_PREFIXES) == 90
+    assert len(PR45_CLI_P1_DOMAIN_PREFIXES) == 99
     assert dict(PR45_CLI_P1_DOMAIN_PREFIXES) == expected_merged
     assert set(p1.DOMAIN_PREFIXES) == {
         "key_authorization_registry/v1",

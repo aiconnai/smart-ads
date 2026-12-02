@@ -69,6 +69,7 @@ PREDECESSOR_P1_DOMAIN_PREFIXES: Final[Mapping[str, str]] = MappingProxyType({
     _PROTECTED_MERGE_SCHEMA: "SMART-ADS:PROTECTED-MERGE:V1\n",
     _DECOMP_MANIFEST_SCHEMA: "SMART-ADS:DECOMPOSITION:V1\n",
     _DECOMP_HEAD_SCHEMA: "SMART-ADS:DECOMPOSITION-HEAD:V1\n",
+    "smart_ads/delivery_mode_decision_receipt/v1": "SMART-ADS:DELIVERY-MODE:V1\n",
     _DEPLOYMENT_RESULT_SCHEMA: "SMART-ADS:DEPLOYMENT-RESULT:V1\n",
     _GATE2_POLICY_SCHEMA: "SMART-ADS:GATE2-AUTHORITY-POLICY:V1\n",
     _GATE2_RECEIPT_SCHEMA: "SMART-ADS:GATE2-RECEIPT:V1\n",
@@ -130,7 +131,7 @@ _MCP_REJECTION_CORE_KEYS: Final[frozenset[str]] = frozenset("$schema migration_r
 _MCP_CASE_KEYS: Final[frozenset[str]] = frozenset("case_id expected_code observed_code expected_message observed_message expected_id_policy observed_id_matches_policy response_shape_valid io_counters".split())
 _MCP_IO_KEYS: Final[frozenset[str]] = frozenset("audit_calls credential_calls filesystem_calls network_calls provider_calls registry_calls".split())
 _GOV1_CONVERGENCE_CORE_KEYS: Final[frozenset[str]] = frozenset("$schema migration_run_context_locator wheel_boundary_report_locator sealed_sandbox_profile_locator negative_security_test_report_locator mcp_rejection_matrix_report_locator certification_7a_record_locator build_run_id converged_at_utc source_commit_sha wheel_digest build_backend_digest schema_bundle_digest convergence_status".split())
-_DEPLOYMENT_RESULT_CORE_KEYS: Final[frozenset[str]] = frozenset("$schema migration_run_context_locator consumer_repository consumer_commit_sha deployed_release_id runtime_binary_sha256 verification_status verified_at_utc".split())
+_DEPLOYMENT_RESULT_CORE_KEYS: Final[frozenset[str]] = frozenset("$schema migration_run_context_locator tenant_ref cell_ref deployment_configuration_digest target_runtime_ref consumer_repository consumer_commit_sha deployed_release_id runtime_binary_sha256 verification_status verified_at_utc".split())
 _ADR_GIT_IDENTITY_KEYS: Final[frozenset[str]] = frozenset({"repository", "commit_sha", "path", "git_blob_oid", "file_content_sha256"})
 
 
@@ -770,6 +771,10 @@ def verify_stored_deployment_config_result(
         signature_verifier=signature_verifier, require_signed=require_signed, label="deployment_config_execution_result",
     )
     validate_envelope_timestamp_utc(raw["verified_at_utc"], field_name="deployment_config_execution_result.verified_at_utc")
+    validate_opaque_ref(_strict_str(raw["tenant_ref"], field_name="tenant_ref"), field_name="tenant_ref", expected_prefix="tenant")
+    validate_opaque_ref(_strict_str(raw["cell_ref"], field_name="cell_ref"), field_name="cell_ref", expected_prefix="cell")
+    validate_sha256_prefixed(_strict_str(raw["deployment_configuration_digest"], field_name="deployment_configuration_digest"), field_name="deployment_configuration_digest")
+    validate_opaque_ref(_strict_str(raw["target_runtime_ref"], field_name="target_runtime_ref"), field_name="target_runtime_ref", expected_prefix="runtime")
     if (
         ArtifactLocator.from_dict(raw["migration_run_context_locator"], expected_type=_RUN_CONTEXT_SCHEMA) != exp_run
         or _strict_str(raw["consumer_repository"], field_name="consumer_repository") != exp_repo

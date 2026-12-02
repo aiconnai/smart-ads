@@ -399,7 +399,7 @@ def test_policy_001_non_pr4_effect_chain_validation_and_in_doubt_rejection() -> 
     store = InMemoryCellObjectStore()
     run_loc = store.put_json_artifact("smart_ads/migration_run_context/v1", {"$schema": "smart_ads/migration_run_context/v1", "run_id": "run:np4"})
     key_reg_loc = store.put_json_artifact("smart_ads/key_authorization_registry/v1", {"$schema": "smart_ads/key_authorization_registry/v1", "keys": [_KEY_ID]})
-    pf_loc = _put_prereq_effect_chain(store, run_loc, key_reg_loc, action="cutover_execution", slot="cutover_effect_proof", subject_kind="cutover_target", result_schema="smart_ads/cutover_execution_result/v1", tag="cut1")
+    pf_loc = _put_prereq_effect_chain(store, run_loc, key_reg_loc, action="workload_identity_provision", slot="workload_identity_effect_proof", subject_kind="workload_identity_target", result_schema="smart_ads/workload_identity_execution_result/v1", tag="cut1")
     assert pf_loc.object_ref in compute_retention_reachability_graph((pf_loc,), store=store).reachable_object_refs
 
     pf_doc = store.get_json_artifact(pf_loc)
@@ -595,9 +595,9 @@ def test_delta_001_cross_family_effect_proof_link_fails_closed_and_quarantines_i
 
     rw = retention_world
     cut_pf_loc = _put_prereq_effect_chain(
-        rw.store, rw.run_loc, rw.key_reg_loc, action="cutover_execution",
-        slot="cutover_effect_proof", subject_kind="cutover_target",
-        result_schema="smart_ads/cutover_execution_result/v1", tag="d001",
+        rw.store, rw.run_loc, rw.key_reg_loc, action="workload_identity_provision",
+        slot="workload_identity_effect_proof", subject_kind="workload_identity_target",
+        result_schema="smart_ads/workload_identity_execution_result/v1", tag="d001",
     )
     cut_pf_doc = rw.store.get_json_artifact(cut_pf_loc)
     pr4_ev_doc = rw.store.get_json_artifact(rw.rep1.operational_read_evidence_locators[0])

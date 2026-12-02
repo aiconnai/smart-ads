@@ -393,6 +393,9 @@ def test_pr45_cli_p1_domain_prefixes_exact_parity() -> None:
 
     expected = {**ADR_P1_DOMAIN_PREFIXES, **PREDECESSOR_P1_DOMAIN_PREFIXES}
     assert dict(pr45_wheel_runner.PR45_CLI_P1_DOMAIN_PREFIXES) == expected
+    shared = set(ADR_P1_DOMAIN_PREFIXES) & set(PREDECESSOR_P1_DOMAIN_PREFIXES)  # merge order must never change a prefix
+    if "smart_ads/deployment_config_execution_result/v1" not in shared or any(ADR_P1_DOMAIN_PREFIXES[s] != PREDECESSOR_P1_DOMAIN_PREFIXES[s] for s in shared):
+        raise AssertionError(f"shared prefix check failed: {sorted(shared)}")
 
 
 def test_atomic_write_jcs_json_refuses_overwrite_without_flag(

@@ -30,6 +30,7 @@ from tools.governance import (
     decomposition_d4_builders,
     decomposition_fs,
     gate3_cli,
+    gate4_cli,
     gov1_cli_7a,
     gov1_cli_oci,
     gov1_convergence,
@@ -1758,6 +1759,7 @@ def build_parser() -> argparse.ArgumentParser:
     gate3_cli.register_gate3_subparsers(sub)
     shadow_cli.register_shadow_subparsers(sub)
     rollback_cli.register_rollback_subparsers(sub)
+    gate4_cli.register_gate4_subparsers(sub)
     return parser
 
 

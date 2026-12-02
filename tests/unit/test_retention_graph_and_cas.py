@@ -82,8 +82,30 @@ def _put_git_prov(store: InMemoryCellObjectStore, key_reg_loc: ArtifactLocator, 
     return _put_signed_model(store, prov, key_reg_loc)
 
 
+def _prereq_result_body(result_schema: str, run_loc: ArtifactLocator) -> dict[str, Any]:
+    """Complete closed core body (no integrity) for a pre-cutover effect result (ADR-0001 §12.7)."""
+    common = {
+        "$schema": result_schema, "migration_run_context_locator": run_loc.to_dict(),
+        "tenant_ref": "tenant:ibvi", "cell_ref": "cell:ibvi-primary",
+        "verification_status": "VERIFIED", "verified_at_utc": "2026-11-10T00:02:00Z",
+    }
+    if result_schema == "smart_ads/workload_identity_execution_result/v1":
+        return {
+            **common, "workload_identity_spec_digest": "sha256:" + ("a" * 64),
+            "provisioned_principal_ref": "principal:workload-01",
+        }
+    if result_schema == "smart_ads/deployment_config_execution_result/v1":
+        return {
+            **common, "deployment_configuration_digest": "sha256:" + ("d" * 64),
+            "target_runtime_ref": "runtime:hermes-prod", "consumer_repository": "limaronaldo/hermes-ronaldo",
+            "consumer_commit_sha": "c" * 40, "deployed_release_id": "release:hermes-001",
+            "runtime_binary_sha256": "sha256:" + ("c" * 64),
+        }
+    raise ValueError(f"unsupported pre-cutover result schema: {result_schema}")
+
+
 def _put_prereq_effect_chain(store: InMemoryCellObjectStore, run_loc: ArtifactLocator, key_reg_loc: ArtifactLocator, *, action: str, slot: str, subject_kind: str, result_schema: str, tag: str) -> ArtifactLocator:
-    _, res_loc = _put_signed_envelope(store, result_schema, {"migration_run_context_locator": run_loc.to_dict(), "tag": tag}, key_reg_loc)
+    _, res_loc = _put_signed_envelope(store, result_schema, _prereq_result_body(result_schema, run_loc), key_reg_loc)
     subj, nonce = {"subject_kind": subject_kind, "migration_run_context_locator": run_loc.to_dict(), "tag": tag}, f"nonce-prereq-{tag}"
     _, auth_loc = _put_signed_envelope(store, AuthorizationReceipt.SCHEMA, {"authorization_id": f"auth:{tag}", "migration_run_context_locator": run_loc.to_dict(), "action": action, "dag_slot": slot, "subject": subj, "parameters_digest": "sha256:" + ("1" * 64), "predecessor_locators": [], "approving_principal_ref": "principal:ops-01", "issued_at_utc": "2026-11-10T00:00:00Z", "valid_until_utc": "2026-11-12T00:00:00Z", "single_use_nonce": nonce}, key_reg_loc)
     _, resv_loc = _put_signed_envelope(store, AuthorizationReservationRecord.SCHEMA, {"reservation_id": f"resv:{tag}", "migration_run_context_locator": run_loc.to_dict(), "authorization_locator": auth_loc.to_dict(), "authorization_receipt_digest": auth_loc.content_digest, "single_use_nonce": nonce, "action": action, "dag_slot": slot, "subject": subj, "reservation_status": "consumed", "in_doubt_reason": None, "reserved_at_utc": "2026-11-10T00:01:00Z"}, key_reg_loc)
@@ -672,3 +694,22 @@ def test_signed_mode_enforces_p1_signatures_across_service_and_verifiers(retenti
     assert verify_retention_release_proof(rel_pf, store=rw.store, parquet_codec=rw.codec, require_signed=True) == rel_pf
     with pytest.raises(ClosedValidationError):
         verify_retention_release_proof(replace(rel_pf, integrity=P1Integrity(_KEY_ID, rw.key_reg_loc)), store=rw.store, parquet_codec=rw.codec, require_signed=True)
+
+
+def test_anchor_signed_root_key_registry_passes_reachability_and_rejects_tamper() -> None:
+    from smart_ads.application.retention_service import _compute_reachability
+    from smart_ads.contracts.jcs import p1_content_digest
+    s = InMemoryCellObjectStore()
+    base = {"$schema": "smart_ads/key_authorization_registry/v1", "trust_anchor_id": "a:root", "epoch": 1, "issued_at_utc": "2026-09-01T00:00:00Z", "entries": [], "integrity": {"key_id": _KEY_ID, "key_registry_snapshot_locator": None}}
+    good = {**base, "integrity": {**base["integrity"], "content_digest": p1_content_digest(base), "signature_base64": "A" * 86 + "=="}}
+    loc = s.put_json_artifact("smart_ads/key_authorization_registry/v1", good)
+    if loc not in compute_retention_reachability_graph((loc,), store=s).reachable_artifact_locators:
+        raise AssertionError("anchor registry missing from reachability graph")
+    if loc not in _compute_reachability((loc,), store=s, parquet_codec=None, require_signed=True).reachable_artifact_locators:
+        raise AssertionError("anchor registry missing from signed reachability graph")
+    bad_dig = s.put_json_artifact("smart_ads/key_authorization_registry/v1", {**good, "integrity": {**good["integrity"], "content_digest": "sha256:" + "0" * 64}})
+    with pytest.raises(ClosedValidationError, match="content_digest mismatch"):
+        _compute_reachability((bad_dig,), store=s, parquet_codec=None, require_signed=True)
+    non_reg = s.put_json_artifact("smart_ads/business_calendar/v1", {"$schema": "smart_ads/business_calendar/v1", "integrity": good["integrity"]})
+    with pytest.raises(ClosedValidationError, match="artifact_locator: expected JSON object mapping"):
+        _compute_reachability((non_reg,), store=s, parquet_codec=None, require_signed=True)

@@ -145,16 +145,33 @@ def _store_git_prov(
     return store_model(store, signer, prov, signed=signed)
 
 
+def _prereq_result_body(result_schema: str, run_loc: ArtifactLocator) -> dict[str, Any]:
+    """Complete closed core body (no integrity) for a pre-cutover effect result (ADR-0001 §12.7)."""
+    common = {
+        "$schema": result_schema, "migration_run_context_locator": run_loc.to_dict(),
+        "tenant_ref": "tenant:ibvi", "cell_ref": "cell:ibvi-primary",
+        "verification_status": "VERIFIED", "verified_at_utc": "2026-11-10T00:02:00Z",
+    }
+    if result_schema == "smart_ads/workload_identity_execution_result/v1":
+        return {
+            **common, "workload_identity_spec_digest": "sha256:" + ("a" * 64),
+            "provisioned_principal_ref": "principal:workload-01",
+        }
+    if result_schema == "smart_ads/deployment_config_execution_result/v1":
+        return {
+            **common, "deployment_configuration_digest": "sha256:" + ("d" * 64),
+            "target_runtime_ref": "runtime:hermes-prod", "consumer_repository": "limaronaldo/hermes-ronaldo",
+            "consumer_commit_sha": "c" * 40, "deployed_release_id": "release:hermes-001",
+            "runtime_binary_sha256": "sha256:" + ("c" * 64),
+        }
+    raise ValueError(f"unsupported pre-cutover result schema: {result_schema}")
+
+
 def _store_prereq_effect(
     store: FilesystemCellObjectStore, signer: Mapping[str, Any], run_loc: ArtifactLocator,
     *, action: str, slot: str, subject_kind: str, result_schema: str, tag: str, signed: bool,
 ) -> ArtifactLocator:
-    res_signed = signed and result_schema != "smart_ads/workload_identity_execution_result/v1"
-    _, res_loc = store_p1_env(
-        store, signer, result_schema,
-        {"$schema": result_schema, "migration_run_context_locator": run_loc.to_dict(), "tag": tag},
-        signed=res_signed,
-    )
+    _, res_loc = store_p1_env(store, signer, result_schema, _prereq_result_body(result_schema, run_loc), signed=signed)
     subj = {"subject_kind": subject_kind, "migration_run_context_locator": run_loc.to_dict(), "tag": tag}
     nonce = f"nonce-pr4-{tag}"
     _, a_loc = store_p1_env(store, signer, AuthorizationReceipt.SCHEMA, {

@@ -109,6 +109,15 @@ PR45_CLI_P1_DOMAIN_PREFIXES: Final[Mapping[str, str]] = MappingProxyType(
         "smart_ads/rollback_query_log/v1": "SMART-ADS:ROLLBACK-QUERY-LOG:V1\n",
         "smart_ads/rollback_toggle_result/v1": "SMART-ADS:ROLLBACK-TOGGLE-RESULT:V1\n",
         "smart_ads/rollback_test_receipt/v1": "SMART-ADS:ROLLBACK-RECEIPT:V1\n",
+        "smart_ads/delivery_mode_decision_receipt/v1": "SMART-ADS:DELIVERY-MODE:V1\n",
+        "smart_ads/workload_identity_execution_result/v1": "SMART-ADS:WORKLOAD-IDENTITY-RESULT:V1\n",
+        "smart_ads/migration_manifest/v1": "SMART-ADS:MIGRATION-MANIFEST:V1\n",
+        "smart_ads/manifest_validation_record/v1": "SMART-ADS:MANIFEST-VALIDATION:V1\n",
+        "smart_ads/readiness_attestation_payload/v1": "SMART-ADS:READINESS-PAYLOAD:V1\n",
+        "smart_ads/readiness_attestation/v1": "SMART-ADS:READINESS-ATTESTATION:V1\n",
+        "smart_ads/gate4_freshness_profile/v1": "SMART-ADS:GATE4-FRESHNESS:V1\n",
+        "smart_ads/gate4_verification_record/v1": "SMART-ADS:GATE4-VERIFICATION:V1\n",
+        "smart_ads/cutover_execution_result/v1": "SMART-ADS:CUTOVER-RESULT:V1\n",
     }
 )
 

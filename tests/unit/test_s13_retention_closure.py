@@ -243,7 +243,13 @@ class _S13World:
         adapter, flags = flag.adapter_git_artifact, flag.feature_flag_git_artifact
         for raw in (b"adp", b"flags"):  # live blobs whose SHA-256 equals the tripartite artifact digests
             store.put_bytes(raw)
-        self.deployment_result_loc = store.put_json_artifact(_DEPLOYMENT_RESULT, {"$schema": _DEPLOYMENT_RESULT, "run": run.to_dict()})
+        self.deployment_result_loc = _put_signed_envelope(store, _DEPLOYMENT_RESULT, {
+            "migration_run_context_locator": run.to_dict(), "tenant_ref": "tenant:ibvi", "cell_ref": self.rw.cell_ref,
+            "deployment_configuration_digest": _s12._digest("deployment-config"), "target_runtime_ref": "runtime:hermes-prod",
+            "consumer_repository": flag.consumer_repository, "consumer_commit_sha": flag.consumer_commit_sha,
+            "deployed_release_id": "release:hermes-s13", "runtime_binary_sha256": _s12._digest("runtime"),
+            "verification_status": "VERIFIED", "verified_at_utc": "2026-11-11T02:59:00Z",
+        }, self.rw.key_reg_loc)[1]
         self.readback_loc = _put_signed_model(store, ConsumerDeploymentReadback(
             run, flag.consumer_repository, flag.consumer_commit_sha, self.deployment_result_loc, "release:hermes-s13",
             _s12._digest("runtime"), self.rw.clock_loc, "2026-11-11T03:00:00.500000Z",
