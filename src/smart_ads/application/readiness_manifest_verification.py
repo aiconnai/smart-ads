@@ -1,12 +1,7 @@
 """Store-backed migration-manifest and manifest-validation verifiers (Subprojeto 15; ADR-0001 §12.5; Spec v3 §3.3).
 
-`verify_migration_manifest` resolves all 19 canonical prerequisite slots of a signed `migration_manifest/v1` through
-the immutable cell store and the upstream S11–S14 verifiers, cross-binds them (run, B1 live certification, tripartite,
-seam parity, shadow acceptance, rollback drill) and enforces ``max(prerequisite instants) <= generated_at_utc`` (M9).
-`verify_manifest_validation_record` additionally authenticates the validator record, its clock, the canonical
-manifest identity (B3), the validator identity (M4: `ExpectedValidatorIdentity`, `compute_profile_inventory_digest`) and
-every recomputed M3 digest (`compute_manifest_derived_digests`). The 7B record is recomputed from signer-pinned stored evidence
-(M-3); signed, pinned runs need the re-resolved live certification (M-1). Rejections raise ``ClosedValidationError``.
+Resolves the 19 prerequisite slots via the cell store and S11–S14 verifiers; enforces M9 chronology, B3/M4 identity and M3 digests, and
+always recomputes the 7B record from signer-pinned evidence (M-3) via an injected or packaged pinned projector. Rejects: ``ClosedValidationError``.
 """
 from __future__ import annotations
 
@@ -33,10 +28,9 @@ from smart_ads.contracts.consumer import ConsumerDeploymentReadback, compute_tri
 from smart_ads.contracts.effects import _typed_locator
 from smart_ads.contracts.gate3 import MAXIMUM_CLOCK_UNCERTAINTY_MS
 from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, canonicalize_jcs, jcs_sha256, p1_content_digest
-from smart_ads.contracts.readiness_manifest import ManifestValidationRecord, MigrationManifest, compute_effect_proof_set_digest
-from smart_ads.contracts.readiness_manifest import compute_resolved_graph_digest
+from smart_ads.contracts.readiness_manifest import ManifestValidationRecord, MigrationManifest, compute_effect_proof_set_digest, compute_resolved_graph_digest
 from smart_ads.contracts.scalars import ClosedValidationError, validate_sha256_prefixed
-from smart_ads.contracts.schemas import AdmittedCollection, CollectionResult, compute_schema_bundle_digest
+from smart_ads.contracts.schemas import AdmittedCollection, CanonicalQueryContract, CollectionResult, compute_schema_bundle_digest
 from smart_ads.contracts.seam import LegacySeamRelease, SeamParityRecord
 from smart_ads.contracts.shadow_proof_set import ShadowModeActivationResult
 from smart_ads.domain.pipeboard_contract import PipeboardPhase1Contract
@@ -56,12 +50,14 @@ _MANIFEST_EFFECT_SLOTS: Final[tuple[str, ...]] = (
 _DERIVED_FIELDS: Final[tuple[str, ...]] = ("resolved_graph_digest", "tripartite_equality_digest", "effect_proof_set_digest", "rollback_receipt_digest")
 _7B: Final[str] = "certification_7b_record"
 _PINNED_ONLY: Final[str] = "required when require_signed=True and allow_unpinned=False"
+_CONTEXT_KEYS: Final[tuple[str, ...]] = ("store", "signature_verifier", "require_signed", "role_key_ids", "rollback_role_key_ids", "allow_unpinned",
+                                         "shadow_operator_key_ids", "shadow_effect_key_ids", "expected_clock_key_id", "parquet_codec", "cert_7b_role_key_ids")
 
 
 @dataclass(frozen=True, slots=True)
 class ManifestReplayInputs:
-    """Offline inputs for the tripartite / seam replays (S11–S12) and the 7B recomputation (M-3): the pinned native-to-canonical
-    algorithm is mandatory when signed and pinned; tolerance profiles default to those the 7B record names in the store."""
+    """Offline inputs for the S11–S12 replays and the 7B recomputation (M-3). Signed, pinned runs need an injected projector or
+    ``cert_7b_algorithm_digests`` (``{"candidate": sha256, "reference": sha256}``) for the packaged one; profiles default to the store."""
     expected_active_decomposition_head_locator: ArtifactLocator
     wheel_boundary_report_locator: ArtifactLocator
     seam_raw_bytes: bytes
@@ -74,6 +70,7 @@ class ManifestReplayInputs:
     legacy_projector: Any = None
     cert_7b_tolerance_profiles: Mapping[str, Mapping[str, Any]] | None = None
     cert_7b_project_native_request: NativeToCanonicalAlgorithm | None = None
+    cert_7b_algorithm_digests: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,12 +115,7 @@ class _SlotEvidence:
 
 
 def compute_profile_inventory_digest() -> str:
-    """Deterministic digest of the signed-profile inventory every validator must share (M4).
-
-    The inventory is the ratified P1 domain-prefix table: ``jcs_sha256`` of the JCS array of ``[schema, prefix]`` pairs
-    over ``ADR_P1_DOMAIN_PREFIXES`` sorted by schema id. Callers and the verifier recompute it from the packaged
-    contracts, so no untracked external inventory file is needed.
-    """
+    """M4 profile inventory: ``jcs_sha256`` of the ``[schema, prefix]`` pairs of ``ADR_P1_DOMAIN_PREFIXES`` sorted by schema id."""
     return jcs_sha256([[schema, ADR_P1_DOMAIN_PREFIXES[schema]] for schema in sorted(ADR_P1_DOMAIN_PREFIXES)])
 
 
@@ -142,16 +134,15 @@ class ExpectedValidatorIdentity:
 
 def check_validator_identity(record: Any, expected: ExpectedValidatorIdentity | None) -> None:
     """Schema bundle and profile inventory recomputed from the packaged contracts, plus the optional exact build pin."""
-    lbl = "manifest_validation_record"
-    require_equal(record.schema_bundle_digest, compute_schema_bundle_digest(), field_name=f"{lbl}.schema_bundle_digest")
-    require_equal(record.profile_inventory_digest, compute_profile_inventory_digest(), field_name=f"{lbl}.profile_inventory_digest")
+    require_equal(record.schema_bundle_digest, compute_schema_bundle_digest(), field_name=f"{_RECORD}.schema_bundle_digest")
+    require_equal(record.profile_inventory_digest, compute_profile_inventory_digest(), field_name=f"{_RECORD}.profile_inventory_digest")
     if expected is None:
         return
     if type(expected) is not ExpectedValidatorIdentity:
         raise ClosedValidationError("expected_validator_identity: expected ExpectedValidatorIdentity")
     for field, attr in (("validator_binary_digest", "binary_digest"), ("validator_build_digest", "build_digest"),
                         ("validator_source_digest", "source_digest"), ("profile_inventory_digest", "profile_inventory_digest")):
-        require_equal(getattr(record, field), getattr(expected, attr), field_name=f"{lbl}.{field}")
+        require_equal(getattr(record, field), getattr(expected, attr), field_name=f"{_RECORD}.{field}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,8 +156,7 @@ class DerivedManifestDigests:
 
 
 def compute_manifest_derived_digests(
-    ctx: S15CheckContext, manifest: MigrationManifest, manifest_loc: object, *,
-    operational_read_effect_proof_locators: Iterable[ArtifactLocator],
+    ctx: S15CheckContext, manifest: MigrationManifest, manifest_loc: object, *, operational_read_effect_proof_locators: Iterable[ArtifactLocator],
 ) -> DerivedManifestDigests:
     """Transitive closure rooted at the manifest (every reachable P1 envelope re-verified) plus the M3 digests."""
     root = _typed_locator(manifest_loc, field_name="manifest_locator", expected_type=MigrationManifest.SCHEMA)
@@ -247,8 +237,7 @@ def _verify_build_and_seam(ctx: S15CheckContext, manifest: MigrationManifest, re
 
 
 def _verify_shadow_slots(
-    ctx: S15CheckContext, manifest: MigrationManifest, live: VerifiedLiveCertBundle, clock: ClockAttestation | None,
-    resolved: ResolvedLiveCertificationState | None,
+    ctx: S15CheckContext, manifest: MigrationManifest, live: VerifiedLiveCertBundle, clock: ClockAttestation | None, resolved: ResolvedLiveCertificationState | None,
 ) -> tuple[VerifiedShadowAcceptanceRecord, ConsumerDeploymentReadback]:
     """Slots 15–17: S13 acceptance + proof set, bound to the manifest slots, head, fingerprint, release and parity."""
     slot, lbl = manifest.slot_locator, "shadow_acceptance"
@@ -320,7 +309,6 @@ def _load_7b_evidence(ctx: S15CheckContext, record: Any, result_locs: tuple[Arti
 def _7b_tolerance_profiles(ctx: S15CheckContext, record: Any, supplied: object) -> dict[str, Mapping[str, Any]]:
     """Exactly one profile per metric the reconciliations name: store-resolved by locator, or supplied and re-verified."""
     from smart_ads.reconciliation.tolerance import ToleranceProfile
-
     named: dict[str, ArtifactLocator] = {}
     for item in record.fact_reconciliations:
         if named.setdefault(item.canonical_metric_ref, item.tolerance_profile_locator) != item.tolerance_profile_locator:
@@ -336,20 +324,48 @@ def _7b_tolerance_profiles(ctx: S15CheckContext, record: Any, supplied: object) 
     return dict(supplied)
 
 
+def _native_projector_from_evidence(evidence: Mapping[str, Any], alg_digests: Mapping[str, str] | None) -> NativeToCanonicalAlgorithm:
+    """Packaged deterministic projector: native request + driver mappings + the side's admitted context, never the record's query."""
+    if alg_digests is not None:
+        if not isinstance(alg_digests, Mapping) or set(alg_digests) != {"candidate", "reference"}:
+            raise ClosedValidationError("replay.cert_7b_algorithm_digests: expected exactly {'candidate', 'reference'}")
+        for key in ("candidate", "reference"):
+            validate_sha256_prefixed(alg_digests[key], field_name=f"replay.cert_7b_algorithm_digests[{key!r}]")
+    native_to_canon = {src.split(".")[-1].split(":")[0]: canon for canon, src in evidence["driver_contract"].metric_source_mappings.items()}
+
+    def project(projection: Any, digest: str) -> CanonicalQueryContract:
+        side = "candidate" if projection.endpoint_version_ref.startswith("opaque-driver-contract:") else "reference"
+        if alg_digests is not None:
+            require_equal(digest, alg_digests[side], field_name=f"native_to_canonical_projection_algorithm_digest[{side}]")
+        if missing := [m for m in projection.metrics if m not in native_to_canon]:
+            raise ClosedValidationError(f"native_request_projection.metrics: unmapped native metrics {missing}")
+        if projection.attribution_omission_state != "omitted":
+            raise ClosedValidationError("native_request_projection.attribution_omission_state: expected 'omitted'")
+        admission = evidence[f"{side}_admission"]
+        admitted = admission.canonical_query_contract
+        return CanonicalQueryContract(
+            tenant_ref=admission.tenant_ref, binding_ref=admission.binding_ref, account_ref=admission.account_ref,
+            resource_scope_ref=admission.resource_scope_ref, ad_platform_ref=admitted.ad_platform_ref, date_rule=admitted.date_rule,
+            date_range=projection.date_range, reporting_timezone=admission.reporting_timezone, tzdb_version=admission.tzdb_version,
+            resource_level=projection.resource_level, metric_semantic_refs=tuple(native_to_canon[m] for m in projection.metrics),
+            requested_capabilities=admission.requested_capabilities, breakdowns=projection.breakdowns, currency=projection.currency,
+            attribution_semantics="not_applicable_to_selected_metrics", pagination_semantics=projection.pagination,
+            aggregation_semantics=admitted.aggregation_semantics)
+    return project
+
+
 def _verify_7b_recomputation(ctx: S15CheckContext, pair: Verified7BPair, cand_action_res_loc: ArtifactLocator,
                              ref_action_res_loc: ArtifactLocator, gate3_state: Any, replay: ManifestReplayInputs) -> None:
     """M-3/B1/M1: recompute the whole 7B record (results, universes, native requests, reconciliations) from evidence."""
     from smart_ads.reconciliation.bundle_common import Bundle7BDefectError
     from smart_ads.reconciliation.bundle_verify import verify_certification_7b_record
-
-    project = replay.cert_7b_project_native_request
-    if project is None:
-        if ctx.require_signed and not ctx.allow_unpinned:
-            raise ClosedValidationError(f"replay.cert_7b_project_native_request: {_PINNED_ONLY}")
-        return
+    injected, alg_digests = replay.cert_7b_project_native_request, replay.cert_7b_algorithm_digests
+    if injected is None and alg_digests is None and ctx.require_signed and not ctx.allow_unpinned:
+        raise ClosedValidationError(f"replay.cert_7b_project_native_request / cert_7b_algorithm_digests: {_PINNED_ONLY}")
     record = pair.record
     evidence = _load_7b_evidence(ctx, record, (cand_action_res_loc, ref_action_res_loc))
     profiles = _7b_tolerance_profiles(ctx, record, replay.cert_7b_tolerance_profiles)
+    project = injected or _native_projector_from_evidence(evidence, alg_digests)
     try:
         verify_certification_7b_record(
             record, migration_run_context_locator=record.migration_run_context_locator, gate3_selection=gate3_state,
@@ -365,8 +381,7 @@ def _check_resolved_7b(resolved: ResolvedLiveCertificationState | None, record: 
     """M-1: the resolved live certification names the certified 7B query, scope, driver and fingerprint members."""
     if resolved is None:
         return
-    query, cand = record.canonical_query_contract, record.candidate_execution
-    fingerprint = cand.gate3_certification_fingerprint
+    query, cand, fingerprint = record.canonical_query_contract, record.candidate_execution, record.candidate_execution.gate3_certification_fingerprint
     for name, expected in (("tenant_ref", query.tenant_ref), ("binding_ref", query.binding_ref), ("resource_scope_ref", query.resource_scope_ref),
                            ("canonical_query_digest", record.canonical_query_digest), ("driver_id", cand.driver_id),
                            ("driver_contract_digest", cand.driver_contract_digest), ("schema_bundle_digest", fingerprint.schema_bundle_digest),
@@ -396,8 +411,7 @@ def _verify_certification_slots(
 
 
 def _verify_slots(
-    ctx: S15CheckContext, manifest: MigrationManifest, replay: ManifestReplayInputs, clock: ClockAttestation | None,
-    resolved: ResolvedLiveCertificationState | None,
+    ctx: S15CheckContext, manifest: MigrationManifest, replay: ManifestReplayInputs, clock: ClockAttestation | None, resolved: ResolvedLiveCertificationState | None,
 ) -> tuple[VerifiedLiveCertBundle, _SlotEvidence]:
     """All 19 slots; returns the live-certification bundle and every prerequisite instant (M9)."""
     slot, run = manifest.slot_locator, manifest.migration_run_context_locator
@@ -429,8 +443,7 @@ def _verify_slots(
 
 
 def _verify_manifest_core(
-    ctx: S15CheckContext, manifest_locator: object, replay: ManifestReplayInputs, clock: ClockAttestation | None,
-    resolved: ResolvedLiveCertificationState | None,
+    ctx: S15CheckContext, manifest_locator: object, replay: ManifestReplayInputs, clock: ClockAttestation | None, resolved: ResolvedLiveCertificationState | None,
 ) -> VerifiedMigrationManifest:
     manifest, loc, identity = _load_manifest(ctx, manifest_locator)
     live, evidence = _verify_slots(ctx, manifest, replay, clock, resolved)
@@ -450,12 +463,7 @@ def _verify_manifest_core(
 
 
 def _context(kw: Mapping[str, Any]) -> S15CheckContext:
-    return make_s15_check_context(
-        store=kw["store"], signature_verifier=kw["signature_verifier"], require_signed=kw["require_signed"],
-        role_key_ids=kw["role_key_ids"], rollback_role_key_ids=kw["rollback_role_key_ids"],
-        shadow_operator_key_ids=kw["shadow_operator_key_ids"], shadow_effect_key_ids=kw["shadow_effect_key_ids"],
-        allow_unpinned=kw["allow_unpinned"], expected_clock_key_id=kw["expected_clock_key_id"], parquet_codec=kw["parquet_codec"],
-        cert_7b_role_key_ids=kw["cert_7b_role_key_ids"])
+    return make_s15_check_context(**{name: kw[name] for name in _CONTEXT_KEYS})
 
 
 def verify_migration_manifest(
@@ -466,12 +474,8 @@ def verify_migration_manifest(
     expected_clock_key_id: str | None = None, resolved_live_certification: ResolvedLiveCertificationState | None = None,
     parquet_codec: ParquetLandingCodecPort | None = None, cert_7b_role_key_ids: Mapping[str, str] | None = None,
 ) -> VerifiedMigrationManifest:
-    """Verify a `migration_manifest/v1`: all 19 slots in canonical order, B1 head chain, M3 digests and M9 chronology.
-
-    ``clock`` (the validation-time `ClockAttestation`) bounds the S13/S14 acceptance and rollback evidence; it is never
-    used to re-check the historical Gate-3 certification selection (M5). ``cert_7b_role_key_ids`` pins the exact
-    `S15_CERT_7B_ROLE_KEYS`; it and ``resolved_live_certification`` are mandatory when signed and pinned (M-1/M-3).
-    """
+    """Verify all 19 slots, the B1 head chain, M3 digests and M9 chronology. ``clock`` bounds S13/S14 evidence, never the historical
+    Gate-3 selection (M5); ``cert_7b_role_key_ids`` and ``resolved_live_certification`` are mandatory when signed and pinned (M-1/M-3)."""
     ctx = _context(locals())
     require_resolved_live_certification(ctx, resolved_live_certification)
     if clock is not None and type(clock) is not ClockAttestation:
@@ -515,10 +519,7 @@ def verify_manifest_validation_record(
     expected_clock_key_id: str | None = None, resolved_live_certification: ResolvedLiveCertificationState | None = None,
     parquet_codec: ParquetLandingCodecPort | None = None, cert_7b_role_key_ids: Mapping[str, str] | None = None,
 ) -> VerifiedManifestValidation:
-    """Verify a `manifest_validation_record/v1` (B3/M3/M4/M9) and re-verify its manifest at the validation clock.
-
-    ``expected_validator_identity`` is mandatory when signed and pinned; ``clock`` optionally bounds ``validated_at_utc``.
-    """
+    """Verify the record (B3/M3/M4/M9) and its manifest at the validation clock; ``expected_validator_identity`` pinned when signed."""
     ctx = _context(locals())
     require_resolved_live_certification(ctx, resolved_live_certification)
     if expected_validator_identity is None and ctx.require_signed and not ctx.allow_unpinned:
@@ -539,7 +540,7 @@ def verify_manifest_validation_record(
 
 
 __all__ = [
-    "DerivedManifestDigests", "ExpectedValidatorIdentity", "ManifestReplayInputs", "VerifiedManifestValidation",
-    "VerifiedMigrationManifest", "check_validator_identity", "compute_manifest_derived_digests", "compute_profile_inventory_digest",
-    "require_resolved_live_certification", "verify_manifest_validation_record", "verify_migration_manifest",
+    "DerivedManifestDigests", "ExpectedValidatorIdentity", "ManifestReplayInputs", "VerifiedManifestValidation", "VerifiedMigrationManifest",
+    "check_validator_identity", "compute_manifest_derived_digests", "compute_profile_inventory_digest", "require_resolved_live_certification",
+    "verify_manifest_validation_record", "verify_migration_manifest",
 ]

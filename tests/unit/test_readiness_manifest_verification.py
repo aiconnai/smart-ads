@@ -1,11 +1,4 @@
-"""Subproject 15 Wave 2B: migration-manifest and manifest-validation verifiers over a real Ed25519 world.
-
-The real signed S14 rollback world plus real signed S15 artifacts: delivery decision, live-certification chain and its
-`ResolvedLiveCertificationState` (M-1), pre-cutover effect chains, both 7B provider-call chains (dedicated signers) and the
-rebound 7B record whose stored evidence is fully recomputed (M-3), seam release/parity, manifest and validation record.
-Upstream verifiers owning their suites (run context, activation, tripartite, decomposition tip, Gate-3 chain, shadow
-acceptance, retention walk) are stubbed.
-"""
+"""Subproject 15 Wave 2B: manifest / validation verifiers over a real Ed25519 world; upstream verifiers owning their suites are stubbed."""
 from __future__ import annotations
 
 import ast
@@ -60,6 +53,7 @@ REF_T = tuple(DAY("11", hm) for hm in ("04:00:00", "05:00:00", "04:10:00", "04:1
 IDENTITY = ("sha256:" + "1" * 64, "sha256:" + "2" * 64, "sha256:" + "3" * 64)
 CERT_UNTIL, _7B_SLOTS = "2026-12-31T00:00:00Z", ("candidate_live_call_7b_effect_proof", "reference_live_call_7b_effect_proof", "certification_7b")
 _FILES = (Path(rms.__file__), Path(rmv.__file__), Path(__file__))
+ALGOS = {"candidate": b7w.CAND_ALGO, "reference": b7w.REF_ALGO}  # pinned native-to-canonical algorithm digests (MAJOR-1)
 
 
 def _expect(condition: bool, msg: str = "expectation failed") -> None:
@@ -77,10 +71,8 @@ def _raises(fragment: str, fn: Callable[[], Any]) -> None:
 def keys(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     directory, out = tmp_path_factory.mktemp("s15_keys"), {}
     for name in SIGNERS:
-        pem = directory / f"{name}.pem"
-        subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(pem)], check=True, capture_output=True)
-        raw32 = gov_p1.raw_public_key_from_pem(pem)
-        out[name] = rbt._Key(pem, raw32, gov_p1.key_id_for(raw32))
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(pem := directory / f"{name}.pem")], check=True, capture_output=True)
+        out[name] = rbt._Key(pem, raw32 := gov_p1.raw_public_key_from_pem(pem), gov_p1.key_id_for(raw32))
     return out
 
 
@@ -252,8 +244,7 @@ def _make_world(keys: dict[str, Any], base: SimpleNamespace | None = None, cert_
         w = SimpleNamespace(**{k: v for k, v in vars(base).items() if not k.startswith("s15")})
     w.cert_until = cert_until
     _seed_live_cert(w)
-    w.rw = rbt._build(keys, store=w.store, over={
-        "readback": {"deployment_config_result_locator": w.dep_res.to_dict()},
+    w.rw = rbt._build(keys, store=w.store, over={"readback": {"deployment_config_result_locator": w.dep_res.to_dict()},
         "activation": {"legacy_seam_release_locator": w.r_loc.to_dict(), "seam_parity_record_locator": w.parity.to_dict()},
         "acceptance": {"live_certification_head_locator": w.head.to_dict(), "certified_fingerprint_digest": w.fp}})
     w.tripartite, w.slots = _tripartite(w, w.ff), _slots(w)
@@ -297,8 +288,7 @@ def stubs(world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleName
         (rmv, "verify_live_read_activation_receipt", lambda **k: SimpleNamespace(activation=SimpleNamespace(issued_at_utc=DAY("20", "00:00:00")))),
         (rmv, "verify_tripartite_target", lambda target, **k: cfg.tripartite_calls.append(k) or target),
         (rmv, "verify_stored_decomposition_tip", lambda *a, **k: ({}, {})), (rms, "verify_gate3_selection_chain", gate3),
-        (rmv, "verify_shadow_acceptance_record", shadow), (rmv, "_compute_reachability", functools.partial(_closure, world)),
-    ):
+        (rmv, "verify_shadow_acceptance_record", shadow), (rmv, "_compute_reachability", functools.partial(_closure, world))):
         monkeypatch.setattr(module, name, fn)
     return cfg
 
@@ -321,8 +311,7 @@ def _verify_manifest(w: SimpleNamespace, manifest: ArtifactLocator | None = None
 
 def _record(w: SimpleNamespace, vm: rmv.VerifiedMigrationManifest, **over: Any) -> ArtifactLocator:
     head = vm.live_cert.head_locator
-    return _sign(w, {
-        "$schema": ManifestValidationRecord.SCHEMA, "migration_run_context_locator": RUN, "manifest_locator": vm.manifest_locator,
+    return _sign(w, {"$schema": ManifestValidationRecord.SCHEMA, "migration_run_context_locator": RUN, "manifest_locator": vm.manifest_locator,
         "manifest_digest": vm.manifest_identity_digest, "observed_live_certification_head_locator": head,
         "observed_live_certification_head_epoch": vm.live_cert.head_epoch, "observed_live_certification_head_digest": head.content_digest,
         "validator_binary_digest": IDENTITY[0], "validator_build_digest": IDENTITY[1], "validator_source_digest": IDENTITY[2],
@@ -336,9 +325,6 @@ def _record(w: SimpleNamespace, vm: rmv.VerifiedMigrationManifest, **over: Any) 
 def _validate(w: SimpleNamespace, record: ArtifactLocator, **over: Any) -> rmv.VerifiedManifestValidation:
     identity = rmv.ExpectedValidatorIdentity(*IDENTITY, rmv.compute_profile_inventory_digest())
     return rmv.verify_manifest_validation_record(validation_record_locator=record, **_pins(w, expected_validator_identity=identity, **over))
-
-
-# ------------------------------------------------------------------ happy paths
 
 
 def test_manifest_and_validation_record_verify_end_to_end(world: SimpleNamespace, stubs: SimpleNamespace) -> None:
@@ -369,13 +355,9 @@ def test_gate3_freshness_is_historical_not_validation_time(world: SimpleNamespac
     _raises("not fresh at the recorded reference", lambda: _verify_manifest(world))
 
 
-# ------------------------------------------------------------------ manifest and validation record negatives
-
-
 def test_reordered_slot_and_wrong_manifest_signer_fail_closed(world: SimpleNamespace, stubs: SimpleNamespace) -> None:
     doc = {k: v for k, v in world.store.get_json_artifact(world.manifest).items() if k != "integrity"}
-    slots = list(doc["prerequisite_locators"])
-    slots[0], slots[1] = slots[1], slots[0]
+    slots = [*doc["prerequisite_locators"][1::-1], *doc["prerequisite_locators"][2:]]  # first two slots swapped
     _raises("canonical order", lambda: _verify_manifest(world, _sign(world, {**doc, "prerequisite_locators": slots}, "readiness_builder")))
     _raises("role_key_ids['readiness_builder']", lambda: _verify_manifest(world, _sign(world, doc, "readiness_validator")))
 
@@ -397,8 +379,7 @@ def test_non_manual_delivery_mode_fails_closed(world: SimpleNamespace, stubs: Si
 def test_pre_cutover_effects_require_exact_predecessors(world: SimpleNamespace, stubs: SimpleNamespace) -> None:
     """M2: same-typed but different predecessors are rejected for slot 7 and slot 8."""
     other_act = rbt._dummy(ACT3.artifact_type, "other-activation")
-    wi = _chain(world, ("workload_identity_provision", "workload_identity_effect_proof", "wi-bad"), world.wi_subject, [other_act],
-                world.wi_res, WI_T)
+    wi = _chain(world, ("workload_identity_provision", "workload_identity_effect_proof", "wi-bad"), world.wi_subject, [other_act], world.wi_res, WI_T)
     _raises("missing exact smart_ads/smart_ads_live_read_activation_receipt/v1",
             lambda: _verify_manifest(world, _manifest(world, {"workload_identity_effect_proof": wi})))
     dep = _chain(world, ("deployment_config_apply", "deployment_config_effect_proof", "dep-bad"), world.dep_subject,
@@ -427,26 +408,22 @@ def test_validator_identity_and_profile_pins(world: SimpleNamespace, stubs: Simp
     _raises("profile_inventory_digest", lambda: _validate(world, _record(world, vm, profile_inventory_digest=SHA)))
     _raises("validator_build_digest", lambda: _validate(world, _record(world, vm, validator_build_digest=SHA)))
     record = _record(world, vm)
-    _raises("expected_validator_identity: required", lambda: rmv.verify_manifest_validation_record(
-        validation_record_locator=record, **_pins(world)))
+    _raises("expected_validator_identity: required", lambda: rmv.verify_manifest_validation_record(validation_record_locator=record, **_pins(world)))
 
 
 def test_tampered_derived_digests_fail_closed(world: SimpleNamespace, stubs: SimpleNamespace) -> None:
     vm = _verify_manifest(world)
-    shorter = vm.resolved_locator_set[1:]
+    cut = vm.resolved_locator_set[1:]
     for over, fragment in (
-        ({"resolved_locator_set": [x.to_dict() for x in shorter], "resolved_graph_digest": compute_resolved_graph_digest(shorter)},
-         "resolved_locator_set"),
+        ({"resolved_locator_set": [x.to_dict() for x in cut], "resolved_graph_digest": compute_resolved_graph_digest(cut)}, "resolved_locator_set"),
         ({"effect_proof_set_digest": jcs_sha256(["tampered"])}, "effect_proof_set_digest"),
         ({"rollback_receipt_digest": world.slots["rollback_test_effect_proof"].content_digest}, "rollback_receipt_digest"),
-        ({"observed_live_certification_head_epoch": 2}, "observed_live_certification_head_epoch"),
-    ):
+        ({"observed_live_certification_head_epoch": 2}, "observed_live_certification_head_epoch")):
         _raises(fragment, functools.partial(_validate, world, _record(world, vm, **over)))
 
 
 def test_validated_before_manifest_generated_fails_closed(world: SimpleNamespace, stubs: SimpleNamespace) -> None:
-    late = _manifest(world, generated_at_utc=rbt._iso(rbt.T0 + 75_000))
-    vm = _verify_manifest(world, late)
+    vm = _verify_manifest(world, _manifest(world, generated_at_utc=rbt._iso(rbt.T0 + 75_000)))
     _raises("validated_at_utc: precedes migration_manifest.generated_at_utc (M9)", lambda: _validate(world, _record(world, vm)))
 
 
@@ -454,9 +431,6 @@ def test_outer_clock_bounds_validated_at(world: SimpleNamespace, stubs: SimpleNa
     record = _record(world, _verify_manifest(world))
     early = ClockAttestation.from_dict(world.store.get_json_artifact(world.rw.locs["clock:previous"]), require_signed=True)
     _raises("later than the caller clock upper bound", lambda: _validate(world, record, clock=early))
-
-
-# ------------------------------------------------------------------ M-1 resolved live certification / M-3 deep 7B / M4 / role pins
 
 
 def test_resolved_live_certification_is_required_and_bound(world: SimpleNamespace, stubs: SimpleNamespace) -> None:
@@ -473,9 +447,7 @@ def test_7b_record_is_recomputed_from_stored_evidence(world: SimpleNamespace, st
     def verify_7b(triple: tuple[ArtifactLocator, ...], **over: Any) -> Any:
         return _verify_manifest(world, _manifest(world, dict(zip(_7B_SLOTS, triple))), **over)
 
-    recs = copy.deepcopy(world.rec7b["fact_reconciliations"])
-    recs[4].update(b7b.EXACT_ROW)
-    _raises("asserted_comparison_mismatch", lambda: verify_7b(_build_7b(world, b7w.reseal(dict(world.rec7b, fact_reconciliations=recs)))))
+    _raises("asserted_comparison_mismatch", lambda: verify_7b(_build_7b(world, _tampered_reconciliation(world))))
     ex = {k: ArtifactLocator.from_dict(v) for k, v in world.rec7b["candidate_execution"].items() if k.endswith(("collection_locator", "snapshot_locator"))}
     other = b7b.collection_result(b7b.facts_for(b7b.CANDIDATE_VALUES), side="candidate", retrieved_at="2026-11-11T04:15:01.000000Z",
                                   admitted_locator=ex["admitted_collection_locator"], registry_locator=ex["registry_snapshot_locator"])
@@ -484,12 +456,47 @@ def test_7b_record_is_recomputed_from_stored_evidence(world: SimpleNamespace, st
             lambda: verify_7b(_build_7b(world, exec_roles=("clock", "reference_execution"))))
     _raises("certification_7b_record.integrity.key_id: does not match cert_7b_role_key_ids['certification_7b_record']",
             lambda: verify_7b(_build_7b(world, signer="clock")))
-    _raises("replay.cert_7b_project_native_request: required", lambda: _verify_manifest(world, replay=_replay(world, cert_7b_project_native_request=None)))
     _verify_manifest(world, replay=_replay(world, cert_7b_tolerance_profiles=world.profiles))
     resigned = {**world.profiles, b7b.CLICKS: _signed(world, world.profiles[b7b.CLICKS], "readiness_builder")}
     _raises("tolerance_profile_locator_mismatch", lambda: _verify_manifest(world, replay=_replay(world, cert_7b_tolerance_profiles=resigned)))
     swapped = {**world.roles, "readiness_authorizer": world.roles["readiness_attestor"], "readiness_attestor": world.roles["readiness_authorizer"]}
     _raises("candidate_live_call_7b_effect_proof.authorization.integrity.key_id", lambda: _verify_manifest(world, role_key_ids=swapped))
+
+
+def _tampered_reconciliation(w: SimpleNamespace) -> dict[str, Any]:
+    recs = copy.deepcopy(w.rec7b["fact_reconciliations"])
+    return b7w.reseal(dict(w.rec7b, fact_reconciliations=[*recs[:4], {**recs[4], **b7b.EXACT_ROW}, *recs[5:]]))
+
+
+def _packaged(w: SimpleNamespace, **over: Any) -> rmv.ManifestReplayInputs:
+    return _replay(w, cert_7b_project_native_request=None, **over)  # no injected projector: the packaged, digest-pinned one
+
+
+def _native_tampered(w: SimpleNamespace, **over: Any) -> ArtifactLocator:
+    rec = copy.deepcopy(w.rec7b)  # the reference native request re-signed and digest-resealed with ``over``
+    native = _signed(w, {**rec["reference_execution"]["native_request_projection"], **over}, "clock")
+    rec["reference_execution"].update(native_request_projection=native, native_request_digest=jcs_sha256(native))
+    return _manifest(w, dict(zip(_7B_SLOTS, _build_7b(w, rec))))
+
+
+def test_packaged_projector_recomputes_7b_from_pinned_algorithm_digests(world: SimpleNamespace, stubs: SimpleNamespace) -> None:
+    """MAJOR-1: CLI / wheel verifiers pin only the algorithm digests; the packaged projector never reads the record's query."""
+    _verify_manifest(world, replay=_packaged(world, cert_7b_algorithm_digests=ALGOS))
+    for digests, fragment in (({**ALGOS, "reference": SHA}, "projection_algorithm_digest[reference]"), ({**ALGOS, "candidate": SHA}, "[candidate]"),
+                              ({"candidate": SHA}, "digests: expected exactly"), ({**ALGOS, "reference": "sha256:x"}, "digests['reference']")):
+        _raises(fragment, functools.partial(_verify_manifest, world, replay=_packaged(world, cert_7b_algorithm_digests=digests)))
+    _raises("replay.cert_7b_project_native_request / cert_7b_algorithm_digests: required", lambda: _verify_manifest(world, replay=_packaged(world)))
+    for over in ({"metrics": ["clicks", "impressions"]}, {"metrics": ["clicks", "impressions", "reach"]}, {"currency": "USD"},
+                 {"pagination": "first_page_only"}):  # tampered native requests fail closed under the packaged projector
+        manifest = _native_tampered(world, **over)
+        _raises("native_projection_mismatch", lambda: _verify_manifest(world, manifest, replay=_packaged(world, cert_7b_algorithm_digests=ALGOS)))
+
+
+def test_allow_unpinned_still_recomputes_7b(world: SimpleNamespace, stubs: SimpleNamespace) -> None:
+    _verify_manifest(world, replay=_packaged(world), allow_unpinned=True)  # Spec MINOR-1: unpinned never skips the 7B recomputation
+    manifest = _manifest(world, dict(zip(_7B_SLOTS, _build_7b(world, _tampered_reconciliation(world)))))
+    for replay in (_packaged(world), _replay(world)):
+        _raises("asserted_comparison_mismatch", functools.partial(_verify_manifest, world, manifest, replay=replay, allow_unpinned=True))
 
 
 def _view(obj: Any, **over: Any) -> SimpleNamespace:
@@ -531,13 +538,9 @@ def test_role_map_duplicates_missing_and_shared_service_mismatch(world: SimpleNa
     _raises("must pin exactly", lambda: rms.check_s15_role_map(world.roles, **{**kw, "cert_7b_role_key_ids": world.roles}))
 
 
-# ------------------------------------------------------------------ module hygiene
-
-
 def test_module_budgets_no_asserts_and_sorted_exports() -> None:
     for path in _FILES:
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source)
+        tree = ast.parse(source := path.read_text(encoding="utf-8"))
         _expect(len(source.splitlines()) <= 550, f"{path.name}: more than 550 lines")
         _expect(not any(isinstance(node, ast.Assert) for node in ast.walk(tree)), f"{path.name}: contains assert")
         functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]

@@ -338,16 +338,25 @@ def test_gate4_verifier_identity_and_outer_clock(world: SimpleNamespace, s15: Si
     ({"live_certification_head_epoch": 2}, "gate4_verification_record.live_certification_head_epoch"),
     ({"manifest_digest": SHA}, "gate4_verification_record.manifest_digest"),
     ({"resolved_graph_digest": SHA}, "gate4_verification_record.resolved_graph_digest"),
-    ("head", "resolved_state.head_locator"), ("uncertainty", "uncertainty"),
+    ("head", "resolved_state.head_locator"),
 ])
-def test_gate4_record_bindings_head_and_clock_uncertainty(world: SimpleNamespace, s15: SimpleNamespace, over: Any, fragment: str) -> None:
-    """Spec M3: head / epoch vs the manifest chain, binding digests, and clock uncertainty > 1000 ms."""
+def test_gate4_record_bindings_and_head(world: SimpleNamespace, s15: SimpleNamespace, over: Any, fragment: str) -> None:
+    """Spec M3: head / epoch vs the manifest chain and the binding digests."""
     if over == "head":
         head = rmt._head(world, published_at_utc="2026-11-29T00:03:00Z")  # validly signed, but not the manifest's head
         over = {"live_certification_head_locator": head, "live_certification_head_digest": head.content_digest}
-    elif over == "uncertainty":
-        over = {"clock_attestation_locator": _clock(world, "g4-unc-clk", 80, 1500)}
     _raises(fragment, lambda: _verify_g4(world, _gate4(world, s15, s15.att, tag=f"g4-bind-{fragment[-12:]}", **over)))
+
+
+@pytest.mark.parametrize("unc", [1001, 1500])
+def test_clock_uncertainty_above_1000_ms_fails_closed_at_every_checkpoint(world: SimpleNamespace, s15: SimpleNamespace, unc: int) -> None:
+    """Spec M3 / MINOR-2: uncertainty > 1000 ms is rejected at the Gate-4, reservation-boundary and pre-I/O-boundary clocks."""
+    fragment = f"clock_attestation: uncertainty_ms {unc} exceeds configured_max_uncertainty_ms 1000"  # not a generic clock error
+    _raises(fragment, lambda: _verify_g4(world, _gate4(world, s15, s15.att, tag=f"g4-unc-{unc}",
+                                                       clock_attestation_locator=_clock(world, f"g4-unc-clk-{unc}", 80, unc))))
+    for field, at in (("reservation_clock_attestation_locator", 91), ("pre_io_clock_attestation_locator", 100)):
+        tag = f"cut-unc-{field[:3]}-{unc}"
+        _raises(fragment, lambda: _verify_cut(world, _cutover(world, s15, tag=tag, **{field: _clock(world, f"{tag}-clk", at, unc)})))
 
 
 def test_gate4_clock_interval_must_sit_inside_the_freshness_profile(world: SimpleNamespace, s15: SimpleNamespace) -> None:
