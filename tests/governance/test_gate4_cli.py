@@ -19,7 +19,7 @@ from tests.governance._pr45_fixtures import REPO_ROOT, build_clean_wheel
 from tests.security import test_ratified_tooling_completeness as completeness
 from tools.governance import cli as gov_cli, gate4_cli, gov1_wheel, pr45_worker_core, pr45_worker_gate4_ops, pr45_worker_pr5_ops
 from tools.governance.jcs import loads_strict
-from tools.governance.pr45_wheel_runner import invoke_pr45_worker
+from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES, invoke_pr45_worker
 
 _TOOLS_GOV, _TESTS_GOV = REPO_ROOT / "tools" / "governance", REPO_ROOT / "tests" / "governance"
 _ACTIONS = {cmd: cmd.replace("-", "_") for cmd in fx.CLI_COMMANDS}
@@ -34,7 +34,7 @@ _NEW_MODULES = (
 )
 _COMMON_SIG = ("expected_validator_identity", "clock", "role_key_ids", "rollback_role_key_ids", "shadow_operator_key_ids",
                "shadow_effect_key_ids", "signature_verifier", "require_signed", "allow_unpinned", "expected_clock_key_id",
-               "resolved_live_certification", "parquet_codec")
+               "resolved_live_certification", "parquet_codec", "cert_7b_role_key_ids")
 _SIGNATURES = {
     rmv.verify_manifest_validation_record: ("store", "validation_record_locator", "replay", *_COMMON_SIG),
     rav.verify_readiness_attestation: ("store", "effect_proof_locator", "attestation_locator", "replay", *_COMMON_SIG[:2],
@@ -44,9 +44,11 @@ _SIGNATURES = {
     g4v.verify_cutover_execution_result: ("store", "effect_proof_locator", "cutover_result_locator", "replay",
                                           "expected_gate4_verifier_identity", *_COMMON_SIG[:2], "previous_clock", *_COMMON_SIG[2:]),
 }
-_TS_FIELDS = ("verified_at_utc", "generated_at_utc", "validated_at_utc", "finalized_at_utc", "attested_at_utc", "issued_at_utc",
-              "effective_cutover_at_utc", "decided_at_utc", "evaluated_at_utc", "published_at_utc", "accepted_at_utc",
-              "completed_at_utc", "reserved_at_utc", "executed_at_utc", "consumed_at_utc")
+_TS_FIELDS = tuple(f"{n}_at_utc" for n in (
+    "accepted", "acked", "activated", "adjudicated", "admitted", "assembled", "attested", "captured", "certified", "committed",
+    "completed", "consumed", "created", "decided", "drained", "effective_cutover", "evaluated", "executed", "finalized", "generated",
+    "issued", "log_captured", "published", "readback", "reconciled", "recorded", "reserved", "resolved", "revalidated", "toggled",
+    "transitioned", "validated", "verified")) + ("lower_bound_utc", "upper_bound_utc")
 
 
 @pytest.fixture(scope="module")
@@ -178,6 +180,8 @@ def test_worker_binds_the_exact_verifier_signatures() -> None:
 
 def test_worker_timestamp_fields_cover_every_s15_record_timestamp() -> None:
     _expect_eq(tuple(_worker_constant("_GATE4_TS_FIELDS")), _TS_FIELDS, "_GATE4_TS_FIELDS")
+    _expect_eq(_worker_constant("_GATE4_TS_EXCLUDED"), {"valid_until_utc", "shadow_authorization_expires_at_utc"}, "expiry exclusions")
+    _expect(len(_worker_constant("_GATE4_TIMELESS_SCHEMAS")) == 16, "exact timeless schema set")
     core_src = pr45_worker_core.WORKER_CORE_SOURCE
     for field in ("validated_at_utc", "attested_at_utc", "effective_cutover_at_utc", "generated_at_utc", "finalized_at_utc"):
         _expect(f'"{field}"' not in core_src, f"{field} unknown to the frozen worker core: only the pinned wrapper bounds it")
@@ -362,7 +366,14 @@ def test_worker_enforces_trust_rules_even_when_the_cli_is_bypassed(
 
 _REPLAY_CASES = [
     ({"routing_analyzer": "evil"}, "replay.routing_analyzer: caller override forbidden"),
-    *[({name: {}}, "non-JSON callable overrides forbidden") for name in ("seam_cases_by_surface", "canonical_handler", "legacy_projector")],
+    *[({name: {}}, "non-JSON callable overrides forbidden") for name in ("canonical_handler", "legacy_projector", "cert_7b_project_native_request")],
+    ({"seam_cases_by_surface": {}}, "seam parity replay needs all of"),
+    ({"seam_cases_by_surface": {}, "legacy_projections": [], "mcp_index_spec": []}, "replay.mcp_index_spec: expected JSON object"),
+    ({"seam_cases_by_surface": {"s": [{"mcp_wire_request_utf8": "{}", "mcp_runtime_context": {"delegation_context": {}}}]},
+      "legacy_projections": [], "mcp_index_spec": {}}, "delegation_context: inline form forbidden"),
+    ({"seam_cases_by_surface": {}, "legacy_projections": [{}, {}], "mcp_index_spec": None, "seam_raw_bytes_utf8": "x"},
+     "seam parity replay needs all of"),
+    ({"cert_7b_tolerance_profiles": {"metric:clicks_v1": 1}}, "replay.cert_7b_tolerance_profiles: expected JSON object"),
     ({"seam_raw_bytes_b64": "eA=="}, "provide only one of seam_raw_bytes_b64 or seam_raw_bytes_utf8"),
     ({"seam_raw_bytes_utf8": None}, "missing seam_raw_bytes_b64 or seam_raw_bytes_utf8"),
     ({"conductor_raw_bytes_b64": "%%%"}, "replay.conductor_raw_bytes_b64"),
@@ -456,8 +467,28 @@ def test_registry_pinned_verifier_bounds_s15_timestamps_by_signer_validity(cmd: 
     _expect_fail_closed(rc, out, capsys, "envelope timestamp outside signer validity interval")
 
 
+def test_registry_pinned_verifier_bounds_every_action_instant_and_fails_closed_when_timeless(
+    keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path
+) -> None:
+    """B-1: S13/S14 instants, unlisted `*_at_utc` keys and nested 7B / collection instants are bounded; no stamp fails closed."""
+    w = fx.seed_s15_world(tmp_path / "w", keys, key_until={fx.EXPIRED_SIGNER: fx.EXPIRED_UNTIL})
+    cases = fx.timestamp_probe_cases(w)
+    _expect({name for name, _ in fx.EXPIRY_CASES} <= {label.split(".")[0] for label, _, _ in cases}, "all 5 S13/S14 schemas probed")
+    envelopes = [{"envelope": env, "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES[env["$schema"]]} for _, env, _ in cases]
+    out = invoke_pr45_worker(wheel_path=built_wheel, store_root=w.root, action="probe_registry_pinned", require_signed=True,
+                             params={"digest": w.registry_digest, "envelopes": envelopes}, ops_source=fx.probe_ops_source(_WORKER_SRC))
+    _expect_eq(len(out["results"]), len(cases), "one probe result per envelope")
+    for (label, _, needle), got in zip(cases, out["results"]):
+        _expect(got == "PASS" if needle == "PASS" else needle in got, f"{label}: expected {needle!r}, got {got!r}")
+
+
 _PIN_CASES = [
-    ("verify-manifest-validation", lambda w, p: p.pop("role_key_ids"), "role_key_ids / shadow key maps: required"),
+    ("verify-manifest-validation", lambda w, p: p.pop("role_key_ids"), "role_key_ids / shadow / cert_7b_role_key_ids maps: required"),
+    *[(cmd, lambda w, p: p.pop("resolved_live_certification"), "resolved_live_certification: required") for cmd in fx.CLI_COMMANDS],
+    *[(cmd, lambda w, p: p.pop("cert_7b_role_key_ids"), "cert_7b_role_key_ids maps: required") for cmd in fx.CLI_COMMANDS],
+    ("verify-gate4-verification", lambda w, p: p["cert_7b_role_key_ids"].pop("certification_7b_record"), "cert_7b_role_key_ids"),
+    ("verify-cutover-execution", lambda w, p: p["cert_7b_role_key_ids"].update(reference_execution=w.key_id("candidate_execution")),
+     "candidate_execution and reference_execution must be distinct keys"),
     ("verify-readiness-attestation", lambda w, p: p.pop("rollback_role_key_ids"), "expected_role_key_ids: required"),
     ("verify-manifest-validation", lambda w, p: p.pop("expected_validator_identity"), "expected_validator_identity: required"),
     ("verify-gate4-verification", lambda w, p: p.pop("expected_gate4_verifier_identity"), "expected_gate4_verifier_identity: required"),

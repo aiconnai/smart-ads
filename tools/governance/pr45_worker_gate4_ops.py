@@ -14,6 +14,9 @@ import inspect
 
 from smart_ads.adapters.consumer.routing_analyzer import Cpython312AstConsumerRoutingAnalyzer
 from smart_ads.adapters.storage.parquet import StdlibParquetLandingCodec
+from smart_ads.analytics.reporting import CanonicalReportInput, ReportExecution
+from smart_ads.analytics.results import AnalysisExecution
+from smart_ads.application.mcp_read_handler import McpVerifiedReadIndex, VerifiedStoreMcpReadHandler
 from smart_ads.application.gate4_cutover_verification import (
     ExpectedGate4VerifierIdentity,
     verify_cutover_execution_result,
@@ -26,6 +29,10 @@ from smart_ads.application.readiness_manifest_verification import (
     verify_manifest_validation_record,
 )
 from smart_ads.ports.cell_runtime import ClockAttestation, ResolvedLiveCertificationState
+from smart_ads.contracts.consumer import IbviAdsDelegationContext
+from smart_ads.domain.catalog import DatasetSnapshot
+from smart_ads.domain.registry import ExpectedResourceInventory, PrivateRegistrySnapshot
+from smart_ads.transports.mcp.delegation import McpRuntimeContext, project_delegation_envelope_to_mcp_context
 
 _GATE4_INJECTED_NAMES = frozenset(
     {"store", "signature_verifier", "step2_signature_verifier", "require_signed", "parquet_codec"}
@@ -34,12 +41,32 @@ _GATE4_LOCATOR_SCHEMA = ArtifactLocator.SCHEMA
 _GATE4_CLI_DIGEST = "_cli_pinned_registry_digest"
 _GATE4_CLI_UNPINNED = "_cli_allow_unpinned"
 _GATE4_HEAD_SCHEMA = "smart_ads/decomposition_manifest_head/v1"
-# Every S15 record timestamp; `_ENVELOPE_TS_FIELDS` of the worker core only checks the first one it finds.
+# Every top-level P1 issuance/action instant across PR4/PR5/S13/S14/S15; the worker core only checks the first one it finds.
 _GATE4_TS_FIELDS = (
-    "verified_at_utc", "generated_at_utc", "validated_at_utc", "finalized_at_utc", "attested_at_utc",
-    "issued_at_utc", "effective_cutover_at_utc", "decided_at_utc", "evaluated_at_utc", "published_at_utc",
-    "accepted_at_utc", "completed_at_utc", "reserved_at_utc", "executed_at_utc", "consumed_at_utc",
+    "accepted_at_utc", "acked_at_utc", "activated_at_utc", "adjudicated_at_utc", "admitted_at_utc",
+    "assembled_at_utc", "attested_at_utc", "captured_at_utc", "certified_at_utc", "committed_at_utc",
+    "completed_at_utc", "consumed_at_utc", "created_at_utc", "decided_at_utc", "drained_at_utc",
+    "effective_cutover_at_utc", "evaluated_at_utc", "executed_at_utc", "finalized_at_utc",
+    "generated_at_utc", "issued_at_utc", "log_captured_at_utc", "published_at_utc", "readback_at_utc",
+    "reconciled_at_utc", "recorded_at_utc", "reserved_at_utc", "resolved_at_utc", "revalidated_at_utc",
+    "toggled_at_utc", "transitioned_at_utc", "validated_at_utc", "verified_at_utc",
+    "lower_bound_utc", "upper_bound_utc",
 )
+_GATE4_LEGACY_TS_FIELDS = ("created_at", "generated_at", "certificate_issued_at_utc")
+# Future deadlines, never signing instants: bounding them by the signer key validity would be wrong.
+_GATE4_TS_EXCLUDED = frozenset({"valid_until_utc", "shadow_authorization_expires_at_utc"})
+_GATE4_NESTED_TS = {
+    "smart_ads/certification_7b_record/v1": (("candidate_execution", "retrieved_at_utc"), ("reference_execution", "retrieved_at_utc")),
+    "smart_ads/collection_result/v1": (("retrieval_context", "retrieved_at_utc"),),
+}
+# Schemas that genuinely carry no envelope signing/execution instant; every other signed envelope fails closed without one.
+_GATE4_TIMELESS_SCHEMAS = frozenset({
+    "smart_ads/business_calendar/v1", "smart_ads/consumer_feature_flag_contract/v1", "smart_ads/ibvi_ads_delegation_contract/v1",
+    "smart_ads/legacy_seam_contract/v1", "smart_ads/legacy_seam_release/v1", "smart_ads/decomposition_manifest/v1",
+    "smart_ads/native_request_projection/v1", "smart_ads/pipeboard_phase1_contract/v1", "smart_ads/expected_resource_inventory/v1",
+    "smart_ads/tolerance_profile/v1", "smart_ads/operational_read_evidence/v1", "smart_ads/sanitized_candidate_fact_set/v1",
+    "smart_ads/certification_record/v1", "smart_ads/finding/v1", "smart_ads/formula_bundle/v1", "smart_ads/base_metric_definition/v1",
+})
 _GATE4_VALIDATOR_FIELDS = ("binary_digest", "build_digest", "source_digest", "profile_inventory_digest")
 _GATE4_VERIFIER_FIELDS = ("verifier_build_digest", "verifier_profile_digest")
 _GATE4_REPLAY_LOCATORS = (
@@ -51,7 +78,9 @@ _GATE4_REPLAY_BYTES = (
     ("adapter_raw_bytes", False), ("feature_flag_raw_bytes", False),
 )
 # Callable / object-valued replay overrides that a JSON caller can never supply safely.
-_GATE4_REPLAY_FORBIDDEN = ("seam_cases_by_surface", "canonical_handler", "legacy_projector")
+_GATE4_REPLAY_FORBIDDEN = ("canonical_handler", "legacy_projector", "cert_7b_project_native_request")
+# JSON seam-parity replay: the worker builds the cases, the replay projector and the verified-store MCP handler itself.
+_GATE4_REPLAY_SEAM = ("seam_cases_by_surface", "legacy_projections", "mcp_index_spec")
 
 
 class _RegistryPinnedVerifier(P1SignatureVerifierPort):
@@ -82,14 +111,25 @@ class _RegistryPinnedVerifier(P1SignatureVerifierPort):
         self._inner.verify_p1_envelope_signature(envelope=envelope, domain_prefix=domain_prefix, store=store)
 
 
+def _gate4_ts_candidates(envelope: Mapping[str, Any]) -> list[tuple[str, object]]:
+    """Every non-null issuance/action instant: the fixed list, any other top-level `*_at_utc` key, and nested 7B/collection instants."""
+    names = [*_GATE4_TS_FIELDS, *_GATE4_LEGACY_TS_FIELDS]
+    names += sorted(k for k in envelope if type(k) is str and k.endswith("_at_utc") and k not in names)
+    found = [(f"envelope.{n}", envelope[n]) for n in names if n not in _GATE4_TS_EXCLUDED and envelope.get(n) is not None]
+    for parent, child in _GATE4_NESTED_TS.get(envelope["$schema"], ()):
+        sub = envelope.get(parent)
+        if isinstance(sub, Mapping) and sub.get(child) is not None:
+            found.append((f"envelope.{parent}.{child}", sub[child]))
+    return found
+
+
 def _gate4_envelope_ts_us(envelope: Mapping[str, Any]) -> list[int]:
-    stamps = []
-    for field in _GATE4_TS_FIELDS:
-        raw = envelope.get(field)
-        if raw is not None:
-            stamps.append(
-                parse_timestamp_utc_micros(raw, field_name=f"envelope.{field}", allow_whole_seconds=True)
-            )
+    stamps = sorted({
+        parse_timestamp_utc_micros(raw, field_name=label, allow_whole_seconds=True)
+        for label, raw in _gate4_ts_candidates(envelope)
+    })
+    if not stamps and envelope["$schema"] not in _GATE4_TIMELESS_SCHEMAS:
+        raise ClosedValidationError(f"verifier: signed envelope {envelope['$schema']} carries no recognized timestamp")
     return stamps
 
 
@@ -121,21 +161,21 @@ def _gate4_exact_mapping(raw: object, fields: tuple[str, ...], *, label: str) ->
     return {name: raw[name] for name in fields}
 
 
-def _gate4_validator_identity(raw: object) -> ExpectedValidatorIdentity | None:
+def _gate4_validator_identity(raw: object, _bound: Mapping[str, Any]) -> ExpectedValidatorIdentity | None:
     if raw is None:
         return None
     fields = _gate4_exact_mapping(raw, _GATE4_VALIDATOR_FIELDS, label="expected_validator_identity")
     return ExpectedValidatorIdentity(**fields)
 
 
-def _gate4_verifier_identity(raw: object) -> ExpectedGate4VerifierIdentity | None:
+def _gate4_verifier_identity(raw: object, _bound: Mapping[str, Any]) -> ExpectedGate4VerifierIdentity | None:
     if raw is None:
         return None
     fields = _gate4_exact_mapping(raw, _GATE4_VERIFIER_FIELDS, label="expected_gate4_verifier_identity")
     return ExpectedGate4VerifierIdentity(**fields)
 
 
-def _gate4_resolved_live_certification(raw: object) -> ResolvedLiveCertificationState | None:
+def _gate4_resolved_live_certification(raw: object, _bound: Mapping[str, Any]) -> ResolvedLiveCertificationState | None:
     if raw is None:
         return None
     names = tuple(f.name for f in dataclasses.fields(ResolvedLiveCertificationState))
@@ -145,15 +185,155 @@ def _gate4_resolved_live_certification(raw: object) -> ResolvedLiveCertification
     return ResolvedLiveCertificationState(**fields)
 
 
+def _gate4_runtime_ctx(raw: object, bound: Mapping[str, Any], *, label: str) -> McpRuntimeContext | None:
+    """Clock bounds plus a store-verified delegation context; only the locator form is accepted (no caller-built context)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ClosedValidationError(f"{label}: expected JSON object or null")
+    if raw.get("delegation_context") is not None:
+        raise ClosedValidationError(f"{label}.delegation_context: inline form forbidden; use delegation_context_locator")
+    deleg, loc_raw = None, raw.get("delegation_context_locator")
+    if loc_raw is not None:
+        loc = _parse_locator(loc_raw, expected_type=IbviAdsDelegationContext.SCHEMA)
+        env = IbviAdsDelegationContext.from_dict(bound["ro_store"].get_json_artifact(loc), require_signed=bound["require_signed"])
+        deleg = project_delegation_envelope_to_mcp_context(env, locator=loc, require_signed=bound["require_signed"])
+    rt = McpRuntimeContext(raw.get("clock_lower_utc"), raw.get("clock_upper_utc"), deleg)
+    rt.validate_clock_bounds()
+    return rt
+
+
+def _gate4_seam_cases(raw: object, bound: Mapping[str, Any]) -> dict[str, tuple[SeamDualProjectionCase, ...]]:
+    if not isinstance(raw, Mapping):
+        raise ClosedValidationError("replay.seam_cases_by_surface: expected JSON object")
+    cases: dict[str, tuple[SeamDualProjectionCase, ...]] = {}
+    for surface_id, items in raw.items():
+        if type(surface_id) is not str or not isinstance(items, list):
+            raise ClosedValidationError("replay.seam_cases_by_surface: expected mapping of str -> JSON array")
+        parsed = []
+        for idx, item in enumerate(items):
+            lbl = f"replay.seam_cases_by_surface[{surface_id!r}][{idx}]"
+            if not isinstance(item, Mapping):
+                raise ClosedValidationError(f"{lbl}: expected object")
+            wire = _decode_bytes_input(item, "mcp_wire_request", required=True, label=lbl)
+            rt = _gate4_runtime_ctx(item.get("mcp_runtime_context"), bound, label=f"{lbl}.mcp_runtime_context")
+            parsed.append(SeamDualProjectionCase(
+                item.get("case_id"), item.get("surface_id"), wire, rt, item.get("legacy_input_payload", {})))
+        cases[surface_id] = tuple(parsed)
+    return cases
+
+
+def _gate4_legacy_projector(raw: object) -> ReplaySeamLegacyProjector:
+    if not isinstance(raw, list):
+        raise ClosedValidationError("replay.legacy_projections: expected JSON array")
+    proj: dict[tuple[str, str, str], Mapping[str, Any]] = {}
+    for idx, entry in enumerate(raw):
+        if not isinstance(entry, Mapping):
+            raise ClosedValidationError(f"replay.legacy_projections[{idx}]: expected JSON object")
+        key = (entry.get("surface_id"), entry.get("mapping_contract_ref"), entry.get("case_id"))
+        if key in proj:
+            raise ClosedValidationError(f"replay.legacy_projections[{idx}]: duplicate key {key!r}")
+        proj[key] = entry.get("wire")
+    return ReplaySeamLegacyProjector(proj)
+
+
+def _gate4_scope_inventories(raw: object) -> dict[tuple[str, str, str], tuple[ArtifactLocator, ...]]:
+    if not isinstance(raw, list):
+        raise ClosedValidationError("replay.mcp_index_spec.scope_inventory_locators: expected JSON array")
+    out: dict[tuple[str, str, str], tuple[ArtifactLocator, ...]] = {}
+    for idx, item in enumerate(raw):
+        lbl = f"replay.mcp_index_spec.scope_inventory_locators[{idx}]"
+        if not isinstance(item, Mapping):
+            raise ClosedValidationError(f"{lbl}: expected JSON object")
+        key = (item.get("tenant_ref"), item.get("binding_ref"), item.get("resource_scope_ref"))
+        if not all(type(x) is str and x for x in key) or key in out:
+            raise ClosedValidationError(f"{lbl}: invalid or duplicate scope refs")
+        out[key] = _parse_locators(item.get("inventory_locators"), expected_type=ExpectedResourceInventory.SCHEMA,
+                                   label=f"{lbl}.inventory_locators")
+    return out
+
+
+def _gate4_json_list(raw: object, label: str) -> list[Mapping[str, Any]]:
+    if not isinstance(raw, list) or not all(isinstance(item, Mapping) for item in raw):
+        raise ClosedValidationError(f"replay.mcp_index_spec.{label}: expected JSON array of objects")
+    return raw
+
+
+def _gate4_findings_entry(item: Mapping[str, Any], idx: int) -> tuple[Any, ...]:
+    eval_raw = item.get("eval_spec")
+    if isinstance(eval_raw, Mapping) and eval_raw.get("$schema") == ArtifactLocator.SCHEMA:
+        eval_spec: Any = _parse_locator(eval_raw, expected_type=ReportExecution.SCHEMA)
+    else:
+        eval_spec = CanonicalReportInput.from_dict(eval_raw)
+    return (
+        _parse_locator(item.get("dataset_snapshot_locator"), expected_type=DatasetSnapshot.SCHEMA),
+        item.get("tenant_ref"), item.get("binding_ref"), item.get("resource_scope_ref"),
+        _parse_locator(item.get("analysis_execution_locator"), expected_type=AnalysisExecution.SCHEMA),
+        _parse_locator(item.get("certification_record_locator"), expected_type="smart_ads/certification_record/v1"),
+        _parse_locators(item.get("finding_locators"), expected_type=Finding.SCHEMA, label=f"findings_entries[{idx}].finding_locators"),
+        eval_spec,
+    )
+
+
+def _gate4_summary_entry(item: Mapping[str, Any]) -> tuple[Any, ...]:
+    return (
+        _parse_locator(item.get("dataset_snapshot_locator"), expected_type=DatasetSnapshot.SCHEMA),
+        item.get("tenant_ref"), item.get("binding_ref"), item.get("resource_scope_ref"),
+        item.get("cadence"), item.get("period_start_date"), item.get("period_end_date"),
+        _parse_locator(item.get("report_execution_locator"), expected_type=ReportExecution.SCHEMA),
+    )
+
+
+def _gate4_canonical_handler(raw: object, bound: Mapping[str, Any]) -> VerifiedStoreMcpReadHandler:
+    """Eagerly verified read index over the worker's read-only store, mirroring the PR 5 seam-parity worker."""
+    if not isinstance(raw, Mapping):
+        raise ClosedValidationError("replay.mcp_index_spec: expected JSON object")
+    findings = _gate4_json_list(raw.get("findings_entries", []), "findings_entries")
+    summaries = _gate4_json_list(raw.get("summary_report_entries", []), "summary_report_entries")
+    index = McpVerifiedReadIndex.build(
+        _parse_locator(raw.get("active_dataset_snapshot_locator"), expected_type=DatasetSnapshot.SCHEMA),
+        _parse_locator(raw.get("registry_snapshot_locator"), expected_type=PrivateRegistrySnapshot.SCHEMA),
+        _gate4_scope_inventories(raw.get("scope_inventory_locators")),
+        tuple(_gate4_findings_entry(item, idx) for idx, item in enumerate(findings)),
+        tuple(_gate4_summary_entry(item) for item in summaries),
+        store=bound["ro_store"], parquet_codec=bound["parquet_codec"],
+        signature_verifier=bound["verifier"], require_signed=bound["require_signed"],
+    )
+    return VerifiedStoreMcpReadHandler(index)
+
+
+def _gate4_seam_replay(raw: Mapping[str, Any], bound: Mapping[str, Any]) -> dict[str, Any]:
+    """All three seam keys or none: a partial seam replay would silently fall back to the stored record."""
+    present = [k for k in _GATE4_REPLAY_SEAM if raw.get(k) is not None]
+    if not present:
+        return {}
+    if len(present) != len(_GATE4_REPLAY_SEAM):
+        raise ClosedValidationError(f"replay: seam parity replay needs all of {list(_GATE4_REPLAY_SEAM)} (got {present})")
+    return {
+        "seam_cases_by_surface": _gate4_seam_cases(raw["seam_cases_by_surface"], bound),
+        "canonical_handler": _gate4_canonical_handler(raw["mcp_index_spec"], bound),
+        "legacy_projector": _gate4_legacy_projector(raw["legacy_projections"]),
+    }
+
+
+def _gate4_tolerance_profiles(raw: object) -> dict[str, dict[str, Any]] | None:
+    """Strict `metric -> profile object` map; each profile is re-verified against the store by the S15 verifier."""
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping) or not all(type(k) is str and isinstance(v, Mapping) for k, v in raw.items()):
+        raise ClosedValidationError("replay.cert_7b_tolerance_profiles: expected JSON object of str -> JSON object")
+    return {metric: dict(profile) for metric, profile in raw.items()}
+
+
 def _gate4_replay_allowed_keys() -> frozenset[str]:
-    keys = {name for name, _ in _GATE4_REPLAY_LOCATORS} | {"routing_analyzer"}
+    keys = {name for name, _ in _GATE4_REPLAY_LOCATORS} | {"routing_analyzer", "cert_7b_tolerance_profiles", *_GATE4_REPLAY_SEAM}
     for base_key, _ in _GATE4_REPLAY_BYTES:
         keys |= {f"{base_key}_b64", f"{base_key}_utf8"}
     return frozenset(keys)
 
 
-def _gate4_replay(raw: object) -> ManifestReplayInputs:
-    """Closed JSON -> `ManifestReplayInputs`; the AST routing analyzer is always the worker's own instance."""
+def _gate4_replay(raw: object, bound: Mapping[str, Any]) -> ManifestReplayInputs:
+    """Closed JSON -> `ManifestReplayInputs`; the AST analyzer, seam handler and projector are always worker-built."""
     if not isinstance(raw, Mapping):
         raise ClosedValidationError("replay: expected JSON object")
     forbidden = sorted(k for k in raw if k in _GATE4_REPLAY_FORBIDDEN)
@@ -171,6 +351,8 @@ def _gate4_replay(raw: object) -> ManifestReplayInputs:
         kwargs[name] = _parse_locator(raw[name], expected_type=expected_type)
     for base_key, required in _GATE4_REPLAY_BYTES:
         kwargs[base_key] = _decode_bytes_input(raw, base_key, required=required, label="replay")
+    kwargs["cert_7b_tolerance_profiles"] = _gate4_tolerance_profiles(raw.get("cert_7b_tolerance_profiles"))
+    kwargs.update(_gate4_seam_replay(raw, bound))
     return ManifestReplayInputs(routing_analyzer=Cpython312AstConsumerRoutingAnalyzer(), **kwargs)
 
 
@@ -234,7 +416,7 @@ def _gate4_bind_parameter(
     if name in ("signature_verifier", "step2_signature_verifier"):
         return True, bound["verifier"]
     if name in _GATE4_SPECIAL_PARSERS and name in params:
-        return True, _GATE4_SPECIAL_PARSERS[name](params[name])
+        return True, _GATE4_SPECIAL_PARSERS[name](params[name], bound)
     if name in params:
         return True, _gate4_coerce_value(params[name], require_signed=bound["require_signed"])
     if param.default is inspect.Parameter.empty:
