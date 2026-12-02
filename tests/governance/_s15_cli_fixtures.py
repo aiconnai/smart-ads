@@ -22,7 +22,9 @@ from smart_ads.application.rollback_drill_checks import ROLLBACK_ROLE_KEYS
 from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity
 from tests.contract._s15_instances import s15_cores
 from tests.governance import _s14_cli_fixtures as s14
+from smart_ads.ports.cell_runtime import ClockAttestation
 from tests.governance._pr45_fixtures import make_ed25519_keypair, sign_and_store_envelope
+from tests.unit import _bundle_7b_world as b7w
 from tools.governance import p1
 from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES
 
@@ -53,6 +55,8 @@ _EXTRA_SIGNERS = (
 SIGNER_NAMES = (*S15_ALL_ROLE_KEYS, *S15_CERT_7B_ROLE_KEYS, *_EXTRA_SIGNERS)
 CLOCK_MS = s14.T0 + 70_000
 SHA_A, SHA_B, SHA_C = "sha256:" + "a" * 64, "sha256:" + "b" * 64, "sha256:" + "c" * 64
+# Pinned packaged native-to-canonical 7B projection algorithm digests (Spec MAJOR-1), as JSON replay input.
+ALGO_DIGESTS: Mapping[str, str] = {"candidate": b7w.CAND_ALGO, "reference": b7w.REF_ALGO}
 
 
 def make_keys(tmp: Path) -> dict[str, Key]:
@@ -71,6 +75,7 @@ def replay_json(**over: Any) -> dict[str, Any]:
         "wheel_boundary_report_locator": loc_dict("wheel_boundary_report", "wbr"),
         "seam_raw_bytes_utf8": "def seam():\n    return None\n",
         "conductor_raw_bytes_b64": "cGFzcwo=",
+        "cert_7b_algorithm_digests": dict(ALGO_DIGESTS),
     }
     return {**base, **over}
 
@@ -193,8 +198,17 @@ _PROBE_TAIL = """def _op_probe_registry_pinned(ctx):
     return {"status": "PASS", "results": out}
 
 
+def _probe_noop_verifier(*, store, signature_verifier, require_signed, allow_unpinned):
+    return {"bound": type(signature_verifier).__name__}
+
+
+def _op_probe_run_verifier(ctx):
+    return _gate4_run_verifier(_probe_noop_verifier, "probe", ctx)
+
+
+_PROBES = {"probe_registry_pinned": _op_probe_registry_pinned, "probe_run_verifier": _op_probe_run_verifier}
 if __name__ == "__main__":
-    raise SystemExit(_run_worker_main({**GATE4_ACTION_HANDLERS, "probe_registry_pinned": _op_probe_registry_pinned}))
+    raise SystemExit(_run_worker_main({**GATE4_ACTION_HANDLERS, **_PROBES}))
 """
 EXPIRED_SIGNER, EXPIRED_UNTIL = "shadow_operator", "2026-12-01T09:00:00Z"
 TS_EARLY, TS_LATE = "2026-11-30T12:00:00Z", "2026-12-01T12:00:00Z"
@@ -214,6 +228,16 @@ def probe_ops_source(worker_src: str) -> str:
     return head + _PROBE_TAIL
 
 
+def clock_probe_cases(w: S15World) -> list[tuple[str, dict[str, Any], str]]:
+    """B-1: a `clock_attestation/v1` whose `issued_at_utc` is inside the expired signer window but `now_utc` is past it."""
+    def clock(tag: str, now: str) -> dict[str, Any]:
+        body = ClockAttestation(f"clock:{tag}", now, 250, "2026-11-30T12:00:00Z", "2026-12-02T00:00:00Z", 172_800).to_dict()
+        return signed_envelope(w, body, EXPIRED_SIGNER)
+
+    return [("clock_attestation.now_utc late (issued_at_utc in window)", clock("late", "2026-12-01T12:00:00.000000Z"), OUTSIDE),
+            ("clock_attestation.now_utc early", clock("early", "2026-12-01T08:00:00.000000Z"), "PASS")]
+
+
 def timestamp_probe_cases(w: S15World) -> list[tuple[str, dict[str, Any], str]]:
     """(label, signed envelope, expected probe result) for the expired `EXPIRED_SIGNER` key."""
     def env(name: str, **fields: Any) -> dict[str, Any]:
@@ -223,7 +247,7 @@ def timestamp_probe_cases(w: S15World) -> list[tuple[str, dict[str, Any], str]]:
     for name, field in EXPIRY_CASES:
         cases += [(f"{name}.{field} late", env(name, **{field: TS_LATE}), OUTSIDE),
                   (f"{name}.{field} early", env(name, **{field: TS_EARLY}), "PASS")]
-    return [*cases,
+    return [*cases, *clock_probe_cases(w),
             ("readiness_attestation without timestamp", env("readiness_attestation", payload="x"), TIMELESS),
             ("readiness_attestation null timestamp", env("readiness_attestation", attested_at_utc=None), TIMELESS),
             ("unlisted *_at_utc key", env("readiness_attestation", attested_at_utc=TS_EARLY, probed_at_utc=TS_LATE), OUTSIDE),
@@ -235,7 +259,7 @@ def timestamp_probe_cases(w: S15World) -> list[tuple[str, dict[str, Any], str]]:
 
 
 __all__ = [
-    "CLI_COMMANDS", "CLOCK_MS", "EXPIRED_SIGNER", "EXPIRED_UNTIL", "EXPIRY_CASES", "GATE4_COMMANDS", "HEAD_RECORDS", "Key", "S15World", "SIGNER_NAMES", "VERIFIED", "copy_store",
+    "ALGO_DIGESTS", "CLI_COMMANDS", "CLOCK_MS", "EXPIRED_SIGNER", "EXPIRED_UNTIL", "EXPIRY_CASES", "GATE4_COMMANDS", "HEAD_RECORDS", "Key", "S15World", "SIGNER_NAMES", "VERIFIED", "copy_store",
     "dummy_env", "gate4_identity_json", "loc_dict", "make_keys", "probe_ops_source", "replay_json", "resolved_live_certification_json",
-    "seed_s15_world", "signed_envelope", "store_names", "tamper_object", "timestamp_probe_cases", "validator_identity_json", "write_json",
+    "clock_probe_cases", "seed_s15_world", "signed_envelope", "store_names", "tamper_object", "timestamp_probe_cases", "validator_identity_json", "write_json",
 ]

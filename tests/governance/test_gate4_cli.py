@@ -9,8 +9,7 @@ from typing import Any
 
 import pytest
 
-from smart_ads.application import gate4_cutover_verification as g4v
-from smart_ads.application import readiness_attestation_verification as rav
+from smart_ads.application import gate4_cutover_verification as g4v, readiness_attestation_verification as rav
 from smart_ads.application import readiness_manifest_verification as rmv
 from smart_ads.reconciliation.certification_7a import _EXPECTED_PACKAGED_MODULES
 from tests.contract import test_packaging_boundary as boundary
@@ -26,29 +25,25 @@ _ACTIONS = {cmd: cmd.replace("-", "_") for cmd in fx.CLI_COMMANDS}
 _INJECTED = ("store", "signature_verifier", "step2_signature_verifier", "require_signed", "parquet_codec")
 _WORKER_SRC = pr45_worker_gate4_ops.WORKER_GATE4_OPS_SOURCE
 _OWNED_TOOLS, _OWNED_TESTS = ("gate4_cli.py", "pr45_worker_gate4_ops.py"), ("test_gate4_cli.py", "_s15_cli_fixtures.py")
-_NEW_MODULES = (
-    "smart_ads.application.gate4_cutover_verification", "smart_ads.application.readiness_attestation_verification",
-    "smart_ads.application.readiness_manifest_slots", "smart_ads.application.readiness_manifest_verification",
-    "smart_ads.contracts.gate4_cutover", "smart_ads.contracts.pre_cutover_effects", "smart_ads.contracts.readiness_attestation",
-    "smart_ads.contracts.readiness_manifest",
-)
-_COMMON_SIG = ("expected_validator_identity", "clock", "role_key_ids", "rollback_role_key_ids", "shadow_operator_key_ids",
-               "shadow_effect_key_ids", "signature_verifier", "require_signed", "allow_unpinned", "expected_clock_key_id",
-               "resolved_live_certification", "parquet_codec", "cert_7b_role_key_ids")
+_NEW_MODULES = (*(f"smart_ads.application.{m}" for m in ("gate4_cutover_verification", "readiness_attestation_verification",
+                                                          "readiness_manifest_slots", "readiness_manifest_verification")),
+                *(f"smart_ads.contracts.{m}" for m in ("gate4_cutover", "pre_cutover_effects", "readiness_attestation", "readiness_manifest")))
+_COMMON_SIG = ("expected_validator_identity", "clock", "role_key_ids", "rollback_role_key_ids", "shadow_operator_key_ids", "shadow_effect_key_ids",
+               "signature_verifier", "require_signed", "allow_unpinned", "expected_clock_key_id", "resolved_live_certification",
+               "parquet_codec", "cert_7b_role_key_ids")
 _SIGNATURES = {
     rmv.verify_manifest_validation_record: ("store", "validation_record_locator", "replay", *_COMMON_SIG),
-    rav.verify_readiness_attestation: ("store", "effect_proof_locator", "attestation_locator", "replay", *_COMMON_SIG[:2],
-                                       "previous_clock", *_COMMON_SIG[2:]),
+    rav.verify_readiness_attestation: ("store", "effect_proof_locator", "attestation_locator", "replay", *_COMMON_SIG[:2], "previous_clock", *_COMMON_SIG[2:]),
     g4v.verify_gate4_verification_record: ("store", "gate4_record_locator", "replay", "expected_gate4_verifier_identity",
                                            *_COMMON_SIG[:2], "previous_clock", *_COMMON_SIG[2:]),
     g4v.verify_cutover_execution_result: ("store", "effect_proof_locator", "cutover_result_locator", "replay",
                                           "expected_gate4_verifier_identity", *_COMMON_SIG[:2], "previous_clock", *_COMMON_SIG[2:]),
 }
 _TS_FIELDS = tuple(f"{n}_at_utc" for n in (
-    "accepted", "acked", "activated", "adjudicated", "admitted", "assembled", "attested", "captured", "certified", "committed",
-    "completed", "consumed", "created", "decided", "drained", "effective_cutover", "evaluated", "executed", "finalized", "generated",
-    "issued", "log_captured", "published", "readback", "reconciled", "recorded", "reserved", "resolved", "revalidated", "toggled",
-    "transitioned", "validated", "verified")) + ("lower_bound_utc", "upper_bound_utc")
+    "accepted", "acked", "activated", "adjudicated", "admitted", "assembled", "attested", "captured", "certified", "committed", "completed",
+    "consumed", "created", "decided", "drained", "effective_cutover", "evaluated", "executed", "finalized", "generated", "issued", "log_captured",
+    "published", "readback", "reconciled", "recorded", "reserved", "resolved", "revalidated", "toggled", "transitioned", "validated", "verified",
+)) + ("lower_bound_utc", "upper_bound_utc", "now_utc", "created_at", "generated_at", "certificate_issued_at_utc")  # B-1: clock + legacy
 
 
 @pytest.fixture(scope="module")
@@ -113,8 +108,7 @@ def _check_ast_budget(tree: ast.AST, *, label: str, forbidden_roots: tuple[str, 
 
 
 def _worker_fn_source(src: str, name: str) -> str:
-    node = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == name)
-    return ast.unparse(node)
+    return ast.unparse(next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == name))
 
 
 def _worker_constant(name: str) -> Any:
@@ -126,8 +120,6 @@ def _worker_constant(name: str) -> Any:
 
 
 # --- Static / AST / lockstep parity ---
-
-
 def test_ast_invariants_gate4_files_and_worker_source() -> None:
     """550 lines / 49-line functions / 0 `ast.Assert` / 0 `smart_ads` imports in tools / no AI attribution."""
     with pytest.raises(AssertionError, match="boom"):
@@ -233,8 +225,6 @@ def test_main_cli_registers_gate4_commands() -> None:
 
 
 # --- CLI pre-worker fail-closed rules (worker monkeypatched) ---
-
-
 @pytest.mark.parametrize("cmd,action", sorted(_ACTIONS.items()))
 def test_dispatch_attaches_cli_trust_settings_and_never_a_single_pubkey(
     cmd: str, action: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -311,8 +301,7 @@ def test_path_errors_malformed_digest_and_output_preflight(tmp_path: Path, capsy
     _expect(_invoke(["verify-manifest-validation", "--wheel", str(link), *base, "--params", str(ok)]) == 1, "symlinked wheel")
     _expect(_invoke(["verify-manifest-validation", "--wheel", str(wheel), *base, "--params", str(ok), "--worker-timeout", "1"]) == 1, "bad wheel")
     existing = fx.write_json(tmp_path / "out.json", {"keep": True})
-    out_link = tmp_path / "out_link.json"
-    out_link.symlink_to(existing)
+    (out_link := tmp_path / "out_link.json").symlink_to(existing)
     common = ["verify-cutover-execution", "--wheel", str(wheel), *base, "--params", str(ok)]
     _expect(_invoke([*common, "--out", str(existing)]) == 1, "existing output without --allow-overwrite")
     _expect(_invoke([*common, "--out", str(out_link), "--allow-overwrite"]) == 1, "symlinked output")
@@ -323,19 +312,14 @@ def test_path_errors_malformed_digest_and_output_preflight(tmp_path: Path, capsy
 
 
 # --- Real-wheel worker behaviour that needs no seeded world ---
-
-
-def _bypass(wheel: Path, store: Path, params: dict[str, Any], *, action: str = "verify_manifest_validation",
-            require_signed: bool = True) -> None:
-    invoke_pr45_worker(wheel_path=wheel, store_root=store, action=action, params=params, require_signed=require_signed,
-                       ops_source=_WORKER_SRC)
+def _bypass(wheel: Path, store: Path, params: dict[str, Any], *, action: str = "verify_manifest_validation", require_signed: bool = True) -> None:
+    invoke_pr45_worker(wheel_path=wheel, store_root=store, action=action, params=params, require_signed=require_signed, ops_source=_WORKER_SRC)
 
 
 @pytest.mark.parametrize("cmd", sorted(_ACTIONS))
 def test_wheel_worker_rejects_unknown_and_missing_params(cmd: str, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _, store = fx.dummy_env(tmp_path)
-    for name, payload, needle in (("unk", {"replay": {}, "not_an_argument": 1}, "unknown arguments"),
-                                  ("empty", {}, "missing required argument")):
+    for name, payload, needle in (("unk", {"replay": {}, "not_an_argument": 1}, "unknown arguments"), ("empty", {}, "missing required argument")):
         params = fx.write_json(tmp_path / f"{name}.json", payload)
         _expect(_invoke([cmd, "--wheel", str(built_wheel), "--store-root", str(store), "--params", str(params), "--allow-unpinned"]) == 1, name)
         _expect_in(needle, capsys.readouterr().err)
@@ -378,6 +362,11 @@ _REPLAY_CASES = [
     ({"seam_raw_bytes_utf8": None}, "missing seam_raw_bytes_b64 or seam_raw_bytes_utf8"),
     ({"conductor_raw_bytes_b64": "%%%"}, "replay.conductor_raw_bytes_b64"),
     ({"adapter_raw_bytes_utf8": 7}, "replay.adapter_raw_bytes_utf8: expected str"),
+    ({"cert_7b_algorithm_digests": {"candidate": fx.SHA_A}}, "cert_7b_algorithm_digests: expected exactly"),
+    ({"cert_7b_algorithm_digests": [fx.SHA_A, fx.SHA_B]}, "cert_7b_algorithm_digests: expected exactly"),
+    ({"cert_7b_algorithm_digests": {**fx.ALGO_DIGESTS, "extra": fx.SHA_C}}, "cert_7b_algorithm_digests: expected exactly"),
+    ({"cert_7b_algorithm_digests": {**fx.ALGO_DIGESTS, "reference": "sha256:AB"}}, "cert_7b_algorithm_digests['reference']"),
+    ({"cert_7b_algorithm_digests": {**fx.ALGO_DIGESTS, "candidate": 7}}, "cert_7b_algorithm_digests['candidate']: expected str"),
     ({"surprise": 1}, "replay: unknown fields ['surprise']"),
     ({"expected_active_decomposition_head_locator": fx.loc_dict("decomposition_manifest", "h")}, "decomposition_manifest_head"),
 ]
@@ -417,8 +406,6 @@ def test_worker_identity_and_state_coercions_fail_closed(action: str, name: str,
 
 
 # --- Real-wheel E2E over the signed S15 world ---
-
-
 def _run(w: fx.S15World, wheel: Path, params: dict[str, Any], tmp: Path, *, cmd: str, root: Path | None = None,
          digest: str | None = None, extra: tuple[str, ...] = (), pin: bool = True) -> tuple[int, Path]:
     """Run one command; `pin=False` omits the registry digest (needed for `--allow-unsigned`, which contradicts it)."""
@@ -439,18 +426,14 @@ def test_real_wheel_authenticates_the_signed_head_record_then_fails_closed_downs
     rc, out = _run(world, built_wheel, world.params_for(cmd), tmp_path, cmd=cmd)
     _expect_fail_closed(rc, out, capsys, f"object missing at {world.root.resolve()}/sha256/{world.downstream_digest_hex(cmd)}")
     _expect(fx.store_names(world.root) == before, "store untouched (read-only guard)")
-
-
-@pytest.mark.parametrize("cmd", fx.CLI_COMMANDS)
-def test_real_wheel_wrong_registry_digest_rejected(cmd: str, world: fx.S15World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    rc, out = _run(world, built_wheel, world.params_for(cmd), tmp_path, cmd=cmd, digest="sha256:" + "0" * 64)
+    rc, out = _run(world, built_wheel, world.params_for(cmd), tmp_path / "wrong", cmd=cmd, digest="sha256:" + "0" * 64)
     _expect_fail_closed(rc, out, capsys, "does not match the pinned digest")
 
 
 @pytest.fixture(scope="module")
 def wrong_signer_world(keys: dict[str, fx.Key], tmp_path_factory: pytest.TempPathFactory) -> fx.S15World:
-    """Every head record is signed by `readiness_builder` instead of its ADR §12.7 role."""
-    return fx.seed_s15_world(tmp_path_factory.mktemp("gate4_wrong_signer"), keys, signer=dict.fromkeys(fx.CLI_COMMANDS, "readiness_builder"))
+    signer = dict.fromkeys(fx.CLI_COMMANDS, "readiness_builder")  # every head record signed outside its ADR §12.7 role
+    return fx.seed_s15_world(tmp_path_factory.mktemp("gate4_wrong_signer"), keys, signer=signer)
 
 
 @pytest.mark.parametrize("cmd", fx.CLI_COMMANDS)
@@ -473,7 +456,8 @@ def test_registry_pinned_verifier_bounds_every_action_instant_and_fails_closed_w
     """B-1: S13/S14 instants, unlisted `*_at_utc` keys and nested 7B / collection instants are bounded; no stamp fails closed."""
     w = fx.seed_s15_world(tmp_path / "w", keys, key_until={fx.EXPIRED_SIGNER: fx.EXPIRED_UNTIL})
     cases = fx.timestamp_probe_cases(w)
-    _expect({name for name, _ in fx.EXPIRY_CASES} <= {label.split(".")[0] for label, _, _ in cases}, "all 5 S13/S14 schemas probed")
+    probed = {label.split(".")[0] for label, _, _ in cases}
+    _expect({name for name, _ in fx.EXPIRY_CASES} | {"clock_attestation"} <= probed, "S13/S14 schemas and the clock now_utc probed")
     envelopes = [{"envelope": env, "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES[env["$schema"]]} for _, env, _ in cases]
     out = invoke_pr45_worker(wheel_path=built_wheel, store_root=w.root, action="probe_registry_pinned", require_signed=True,
                              params={"digest": w.registry_digest, "envelopes": envelopes}, ops_source=fx.probe_ops_source(_WORKER_SRC))
@@ -506,6 +490,26 @@ def test_real_wheel_role_identity_and_clock_pins_fail_closed(cmd: str, mutate: A
     mutate(world, params)
     rc, out = _run(world, built_wheel, params, tmp_path, cmd=cmd)
     _expect_fail_closed(rc, out, capsys, needle)
+
+
+def test_real_wheel_clock_now_utc_past_clock_key_validity_rejected(keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """B-1: `issued_at_utc` (T0+10s) is inside the clock key window (until T0+30s) but `now_utc` (T0+70s) is not."""
+    w = fx.seed_s15_world(tmp_path / "w", keys, key_until={"clock": "2026-12-01T12:00:30Z"})
+    cmd = "verify-manifest-validation"
+    rc, out = _run(w, built_wheel, {**w.params_for(cmd), "clock": w.sign_clock()}, tmp_path, cmd=cmd)
+    _expect_fail_closed(rc, out, capsys, "envelope timestamp outside signer validity interval")
+
+
+def test_worker_output_reports_role_and_identity_pinning_honestly(world: fx.S15World, built_wheel: Path) -> None:
+    """MAJOR-2: `--allow-unpinned` never reports pinned roles / identities, even next to a pinned registry digest."""
+    d, probe = world.registry_digest, fx.probe_ops_source(_WORKER_SRC)
+    for digest, unpinned, signed, registry, roles in ((d, False, True, True, True), (d, True, True, True, False),
+                                                       (None, True, True, False, False), (None, False, False, False, False)):
+        out = invoke_pr45_worker(wheel_path=built_wheel, store_root=world.root, action="probe_run_verifier", require_signed=signed,
+                                 params={"_cli_pinned_registry_digest": digest, "_cli_allow_unpinned": unpinned}, ops_source=probe)
+        _expect(out["status"] == "PASS" and out["allow_unpinned"] is unpinned and out["require_signed"] is signed, f"probe {out!r}")
+        _expect(out["registry_pinned"] is registry and out["roles_and_identities_pinned"] is roles, f"pin flags {out!r}")
+    _expect('"roles_and_identities_pinned": bool(require_signed and not allow_unpinned)' in _WORKER_SRC, "worker output field")
 
 
 def test_real_wheel_signed_pinned_clock_is_coerced_and_accepted(world: fx.S15World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

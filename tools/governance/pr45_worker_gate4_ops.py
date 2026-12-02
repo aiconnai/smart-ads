@@ -51,8 +51,9 @@ _GATE4_TS_FIELDS = (
     "reconciled_at_utc", "recorded_at_utc", "reserved_at_utc", "resolved_at_utc", "revalidated_at_utc",
     "toggled_at_utc", "transitioned_at_utc", "validated_at_utc", "verified_at_utc",
     "lower_bound_utc", "upper_bound_utc",
+    # B-1: the attested instant of a `clock_attestation/v1` and the legacy PR4/PR5 issuance names.
+    "now_utc", "created_at", "generated_at", "certificate_issued_at_utc",
 )
-_GATE4_LEGACY_TS_FIELDS = ("created_at", "generated_at", "certificate_issued_at_utc")
 # Future deadlines, never signing instants: bounding them by the signer key validity would be wrong.
 _GATE4_TS_EXCLUDED = frozenset({"valid_until_utc", "shadow_authorization_expires_at_utc"})
 _GATE4_NESTED_TS = {
@@ -77,6 +78,7 @@ _GATE4_REPLAY_BYTES = (
     ("seam_raw_bytes", True), ("conductor_raw_bytes", True),
     ("adapter_raw_bytes", False), ("feature_flag_raw_bytes", False),
 )
+_GATE4_7B_SIDES = ("candidate", "reference")
 # Callable / object-valued replay overrides that a JSON caller can never supply safely.
 _GATE4_REPLAY_FORBIDDEN = ("canonical_handler", "legacy_projector", "cert_7b_project_native_request")
 # JSON seam-parity replay: the worker builds the cases, the replay projector and the verified-store MCP handler itself.
@@ -113,7 +115,7 @@ class _RegistryPinnedVerifier(P1SignatureVerifierPort):
 
 def _gate4_ts_candidates(envelope: Mapping[str, Any]) -> list[tuple[str, object]]:
     """Every non-null issuance/action instant: the fixed list, any other top-level `*_at_utc` key, and nested 7B/collection instants."""
-    names = [*_GATE4_TS_FIELDS, *_GATE4_LEGACY_TS_FIELDS]
+    names = list(_GATE4_TS_FIELDS)
     names += sorted(k for k in envelope if type(k) is str and k.endswith("_at_utc") and k not in names)
     found = [(f"envelope.{n}", envelope[n]) for n in names if n not in _GATE4_TS_EXCLUDED and envelope.get(n) is not None]
     for parent, child in _GATE4_NESTED_TS.get(envelope["$schema"], ()):
@@ -325,8 +327,23 @@ def _gate4_tolerance_profiles(raw: object) -> dict[str, dict[str, Any]] | None:
     return {metric: dict(profile) for metric, profile in raw.items()}
 
 
+def _gate4_algorithm_digests(raw: object) -> dict[str, str] | None:
+    """Strict `{"candidate": sha256, "reference": sha256}` pins for the packaged native-to-canonical 7B projector."""
+    if raw is None:
+        return None
+    label = "replay.cert_7b_algorithm_digests"
+    if not isinstance(raw, Mapping) or set(raw) != set(_GATE4_7B_SIDES):
+        raise ClosedValidationError(f"{label}: expected exactly {{'candidate', 'reference'}}")
+    for side in _GATE4_7B_SIDES:
+        if type(raw[side]) is not str:
+            raise ClosedValidationError(f"{label}[{side!r}]: expected str")
+        validate_sha256_prefixed(raw[side], field_name=f"{label}[{side!r}]")
+    return {side: raw[side] for side in _GATE4_7B_SIDES}
+
+
 def _gate4_replay_allowed_keys() -> frozenset[str]:
-    keys = {name for name, _ in _GATE4_REPLAY_LOCATORS} | {"routing_analyzer", "cert_7b_tolerance_profiles", *_GATE4_REPLAY_SEAM}
+    keys = {name for name, _ in _GATE4_REPLAY_LOCATORS} | {"routing_analyzer", *_GATE4_REPLAY_SEAM}
+    keys |= {"cert_7b_tolerance_profiles", "cert_7b_algorithm_digests"}
     for base_key, _ in _GATE4_REPLAY_BYTES:
         keys |= {f"{base_key}_b64", f"{base_key}_utf8"}
     return frozenset(keys)
@@ -352,6 +369,7 @@ def _gate4_replay(raw: object, bound: Mapping[str, Any]) -> ManifestReplayInputs
     for base_key, required in _GATE4_REPLAY_BYTES:
         kwargs[base_key] = _decode_bytes_input(raw, base_key, required=required, label="replay")
     kwargs["cert_7b_tolerance_profiles"] = _gate4_tolerance_profiles(raw.get("cert_7b_tolerance_profiles"))
+    kwargs["cert_7b_algorithm_digests"] = _gate4_algorithm_digests(raw.get("cert_7b_algorithm_digests"))
     kwargs.update(_gate4_seam_replay(raw, bound))
     return ManifestReplayInputs(routing_analyzer=Cpython312AstConsumerRoutingAnalyzer(), **kwargs)
 
@@ -476,6 +494,8 @@ def _gate4_run_verifier(fn: Callable[..., Any], name: str, ctx: Mapping[str, Any
         "verified": name,
         "require_signed": require_signed,
         "registry_pinned": trust["pinned"],
+        # MAJOR-2: `--allow-unpinned` relaxes the role / identity / clock pins even when the registry digest is pinned.
+        "roles_and_identities_pinned": bool(require_signed and not allow_unpinned),
         "pinned_registry_digest": digest if trust["pinned"] else None,
         "allow_unpinned": allow_unpinned,
         "result": _gate4_jsonable(result),
