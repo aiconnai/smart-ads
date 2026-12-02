@@ -173,7 +173,7 @@ def test_worker_binds_the_exact_verifier_signatures() -> None:
 def test_worker_timestamp_fields_cover_every_s15_record_timestamp() -> None:
     _expect_eq(tuple(_worker_constant("_GATE4_TS_FIELDS")), _TS_FIELDS, "_GATE4_TS_FIELDS")
     _expect_eq(_worker_constant("_GATE4_TS_EXCLUDED"), {"valid_until_utc", "shadow_authorization_expires_at_utc"}, "expiry exclusions")
-    _expect(len(_worker_constant("_GATE4_TIMELESS_SCHEMAS")) == 16, "exact timeless schema set")
+    _expect(len(_worker_constant("_GATE4_TIMELESS_SCHEMAS")) == 23, "exact timeless schema set")
     core_src = pr45_worker_core.WORKER_CORE_SOURCE
     for field in ("validated_at_utc", "attested_at_utc", "effective_cutover_at_utc", "generated_at_utc", "finalized_at_utc"):
         _expect(f'"{field}"' not in core_src, f"{field} unknown to the frozen worker core: only the pinned wrapper bounds it")

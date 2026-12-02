@@ -67,6 +67,9 @@ _GATE4_TIMELESS_SCHEMAS = frozenset({
     "smart_ads/native_request_projection/v1", "smart_ads/pipeboard_phase1_contract/v1", "smart_ads/expected_resource_inventory/v1",
     "smart_ads/tolerance_profile/v1", "smart_ads/operational_read_evidence/v1", "smart_ads/sanitized_candidate_fact_set/v1",
     "smart_ads/certification_record/v1", "smart_ads/finding/v1", "smart_ads/formula_bundle/v1", "smart_ads/base_metric_definition/v1",
+    "smart_ads/gate2_authority_policy/v1", "smart_ads/protected_merge_evidence/v1", "smart_ads/analysis_execution/v1",
+    "smart_ads/analysis_policy/v1", "smart_ads/analysis_replay_input_bundle/v1", "smart_ads/analysis_result/v1",
+    "smart_ads/analysis_result_schema/v1",
 })
 _GATE4_VALIDATOR_FIELDS = ("binary_digest", "build_digest", "source_digest", "profile_inventory_digest")
 _GATE4_VERIFIER_FIELDS = ("verifier_build_digest", "verifier_profile_digest")
