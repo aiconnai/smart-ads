@@ -703,11 +703,13 @@ def test_anchor_signed_root_key_registry_passes_reachability_and_rejects_tamper(
     base = {"$schema": "smart_ads/key_authorization_registry/v1", "trust_anchor_id": "a:root", "epoch": 1, "issued_at_utc": "2026-09-01T00:00:00Z", "entries": [], "integrity": {"key_id": _KEY_ID, "key_registry_snapshot_locator": None}}
     good = {**base, "integrity": {**base["integrity"], "content_digest": p1_content_digest(base), "signature_base64": "A" * 86 + "=="}}
     loc = s.put_json_artifact("smart_ads/key_authorization_registry/v1", good)
-    assert loc in compute_retention_reachability_graph((loc,), store=s).reachable_artifact_locators
-    assert loc in _compute_reachability((loc,), store=s, parquet_codec=None, require_signed=True).reachable_artifact_locators
+    if loc not in compute_retention_reachability_graph((loc,), store=s).reachable_artifact_locators:
+        raise AssertionError("anchor registry missing from reachability graph")
+    if loc not in _compute_reachability((loc,), store=s, parquet_codec=None, require_signed=True).reachable_artifact_locators:
+        raise AssertionError("anchor registry missing from signed reachability graph")
     bad_dig = s.put_json_artifact("smart_ads/key_authorization_registry/v1", {**good, "integrity": {**good["integrity"], "content_digest": "sha256:" + "0" * 64}})
     with pytest.raises(ClosedValidationError, match="content_digest mismatch"):
         _compute_reachability((bad_dig,), store=s, parquet_codec=None, require_signed=True)
     non_reg = s.put_json_artifact("smart_ads/business_calendar/v1", {"$schema": "smart_ads/business_calendar/v1", "integrity": good["integrity"]})
-    with pytest.raises(ClosedValidationError):
+    with pytest.raises(ClosedValidationError, match="artifact_locator: expected JSON object mapping"):
         _compute_reachability((non_reg,), store=s, parquet_codec=None, require_signed=True)
