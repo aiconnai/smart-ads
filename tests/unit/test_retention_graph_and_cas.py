@@ -694,3 +694,20 @@ def test_signed_mode_enforces_p1_signatures_across_service_and_verifiers(retenti
     assert verify_retention_release_proof(rel_pf, store=rw.store, parquet_codec=rw.codec, require_signed=True) == rel_pf
     with pytest.raises(ClosedValidationError):
         verify_retention_release_proof(replace(rel_pf, integrity=P1Integrity(_KEY_ID, rw.key_reg_loc)), store=rw.store, parquet_codec=rw.codec, require_signed=True)
+
+
+def test_anchor_signed_root_key_registry_passes_reachability_and_rejects_tamper() -> None:
+    from smart_ads.application.retention_service import _compute_reachability
+    from smart_ads.contracts.jcs import p1_content_digest
+    s = InMemoryCellObjectStore()
+    base = {"$schema": "smart_ads/key_authorization_registry/v1", "trust_anchor_id": "a:root", "epoch": 1, "issued_at_utc": "2026-09-01T00:00:00Z", "entries": [], "integrity": {"key_id": _KEY_ID, "key_registry_snapshot_locator": None}}
+    good = {**base, "integrity": {**base["integrity"], "content_digest": p1_content_digest(base), "signature_base64": "A" * 86 + "=="}}
+    loc = s.put_json_artifact("smart_ads/key_authorization_registry/v1", good)
+    assert loc in compute_retention_reachability_graph((loc,), store=s).reachable_artifact_locators
+    assert loc in _compute_reachability((loc,), store=s, parquet_codec=None, require_signed=True).reachable_artifact_locators
+    bad_dig = s.put_json_artifact("smart_ads/key_authorization_registry/v1", {**good, "integrity": {**good["integrity"], "content_digest": "sha256:" + "0" * 64}})
+    with pytest.raises(ClosedValidationError, match="content_digest mismatch"):
+        _compute_reachability((bad_dig,), store=s, parquet_codec=None, require_signed=True)
+    non_reg = s.put_json_artifact("smart_ads/business_calendar/v1", {"$schema": "smart_ads/business_calendar/v1", "integrity": good["integrity"]})
+    with pytest.raises(ClosedValidationError):
+        _compute_reachability((non_reg,), store=s, parquet_codec=None, require_signed=True)

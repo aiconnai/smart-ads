@@ -27,7 +27,7 @@ from smart_ads.application.shadow_proof_verification import VerifiedShadowAccept
 from smart_ads.contracts.consumer import ConsumerDeploymentReadback, compute_tripartite_digest
 from smart_ads.contracts.effects import _typed_locator
 from smart_ads.contracts.gate3 import MAXIMUM_CLOCK_UNCERTAINTY_MS
-from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, canonicalize_jcs, jcs_sha256, p1_content_digest
+from smart_ads.contracts.jcs import _KEY_REGISTRY_SCHEMA, ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, canonicalize_jcs, jcs_sha256, p1_content_digest
 from smart_ads.contracts.readiness_manifest import ManifestValidationRecord, MigrationManifest, compute_effect_proof_set_digest, compute_resolved_graph_digest
 from smart_ads.contracts.scalars import ClosedValidationError, validate_sha256_prefixed
 from smart_ads.contracts.schemas import AdmittedCollection, CanonicalQueryContract, CollectionResult, compute_schema_bundle_digest
@@ -165,6 +165,10 @@ def compute_manifest_derived_digests(
     if canonicalize_jcs(root.to_dict()) not in {canonicalize_jcs(loc.to_dict()) for loc in resolved}:
         raise ClosedValidationError("resolved_locator_set: must contain the manifest root")
     for idx, loc in enumerate(resolved if ctx.verifier is not None else ()):
+        if loc.artifact_type == _KEY_REGISTRY_SCHEMA:
+            raw_reg = ctx.store.get_json_artifact(loc)
+            if isinstance(raw_reg.get("integrity"), Mapping) and raw_reg["integrity"].get("key_registry_snapshot_locator") is None:
+                continue
         if loc.artifact_type in ADR_P1_DOMAIN_PREFIXES or loc.artifact_type in PREDECESSOR_P1_DOMAIN_PREFIXES:
             _load_verified_p1_dict(ctx.store, loc, expected_schema=loc.artifact_type, core_keys=None, signature_verifier=ctx.verifier,
                                    require_signed=ctx.require_signed, label=f"resolved_locator_set[{idx}]")

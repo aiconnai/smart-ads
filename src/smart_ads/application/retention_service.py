@@ -20,6 +20,8 @@ from smart_ads.contracts import (
     parse_timestamp_utc_micros, require_exact_keys, require_mapping, validate_envelope_timestamp_utc,
     validate_opaque_ref, validate_sha256_prefixed,
 )
+from smart_ads.contracts.jcs import _KEY_REGISTRY_SCHEMA, decode_strict_base64
+from smart_ads.contracts.scalars import validate_ed25519_key_id
 from smart_ads.contracts.consumer import (
     ConsumerDeploymentReadback,
     ConsumerFeatureFlagContract,
@@ -260,6 +262,23 @@ def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
     out.update({c.SCHEMA: (lambda d, req, _c=c: _validate_non_pr4_effect_envelope(d, _c, require_signed=req)) for c in effects})
     return MappingProxyType(out)
 
+def _validate_resolved_integrity(loc: ArtifactLocator, mapping: Mapping[str, Any], *, require_signed: bool) -> None:
+    label = f"resolved_artifact[{loc.object_ref!r}].integrity"
+    raw = mapping["integrity"]
+    if loc.artifact_type == _KEY_REGISTRY_SCHEMA and isinstance(raw, Mapping) and raw.get("key_registry_snapshot_locator") is None:
+        exp_keys = {"key_id", "key_registry_snapshot_locator", "content_digest", "signature_base64"} if (require_signed or "signature_base64" in raw) else {"key_id", "key_registry_snapshot_locator"}
+        integ_m = require_exact_keys(raw, exp_keys, label=label)
+        validate_ed25519_key_id(integ_m["key_id"], field_name=f"{label}.key_id")
+        if "signature_base64" in integ_m:
+            if validate_sha256_prefixed(integ_m["content_digest"], field_name=f"{label}.content_digest") != p1_content_digest(mapping):
+                raise ClosedValidationError(f"{label}.content_digest: P1 content_digest mismatch")
+            decode_strict_base64(integ_m["signature_base64"], field_name=f"{label}.signature_base64", expected_len=64)
+        return
+    integ = P1Integrity.from_dict(raw, require_signed=require_signed)
+    if integ.is_signed and integ.content_digest != p1_content_digest(mapping):
+        raise ClosedValidationError(f"resolved_artifact[{loc.object_ref!r}]: P1 content_digest mismatch")
+
+
 def _validate_resolved_json_doc(loc: ArtifactLocator, raw_doc: object, *, require_signed: bool) -> Any:
     if loc.artifact_type == ArtifactLocator.SCHEMA or loc.artifact_type in _BINARY_LOCATOR_SCHEMAS:
         raise ClosedValidationError(f"resolved_artifact[{loc.object_ref!r}]: embedded locator schema {loc.artifact_type!r} forbidden as standalone artifact")
@@ -269,9 +288,7 @@ def _validate_resolved_json_doc(loc: ArtifactLocator, raw_doc: object, *, requir
     if (loc.artifact_type in ADR_P1_DOMAIN_PREFIXES and require_signed) or "integrity" in mapping:
         if "integrity" not in mapping:
             raise ClosedValidationError(f"resolved_artifact[{loc.object_ref!r}]: missing P1 integrity")
-        integ = P1Integrity.from_dict(mapping["integrity"], require_signed=require_signed)
-        if integ.is_signed and integ.content_digest != p1_content_digest(mapping):
-            raise ClosedValidationError(f"resolved_artifact[{loc.object_ref!r}]: P1 content_digest mismatch")
+        _validate_resolved_integrity(loc, mapping, require_signed=require_signed)
     parser = _schema_parsers().get(loc.artifact_type)
     if parser is None:
         raise ClosedValidationError(f"resolved_artifact[{loc.object_ref!r}]: unknown or unprofiled standalone schema {loc.artifact_type!r}")
