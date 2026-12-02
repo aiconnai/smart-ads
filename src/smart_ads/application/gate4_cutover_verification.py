@@ -8,8 +8,9 @@ byte-identical continuity, and enforces M4 verifier identity, M7 certificate cov
 and the sorted 10-locator resolved input set. `verify_cutover_execution_result` verifies the S13 non-PR4
 `cutover_execution` chain over its `cutover_target`, re-runs the Gate-4 verifier, requires a distinct human
 authorization, a fresh pre-I/O consumer deployment readback (M6), explicit three-way parity (M10) and the M8
-two-boundary freshness / continuity rechecks. All 16 S15 roles are pinned pairwise distinct (B6/M11). Rejections
-raise ``ClosedValidationError``.
+two-boundary freshness / continuity rechecks; the fresh readback is tied to the slot-8 deployment result (M-2). All 16
+S15 roles are pinned pairwise distinct (B6/M11) plus the 3 7B pins (M-3), and signed, pinned runs require the re-resolved
+live certification (M-1). Rejections raise ``ClosedValidationError``.
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ from smart_ads.application.readiness_manifest_slots import (
     verify_live_certification_head_chain,
 )
 from smart_ads.application.readiness_manifest_verification import ExpectedValidatorIdentity, ManifestReplayInputs
+from smart_ads.application.readiness_manifest_verification import require_resolved_live_certification
 from smart_ads.application.rollback_drill_checks import BoundClock, authenticate_bound_clock, require_equal, same_locator
 from smart_ads.contracts.consumer import ConsumerDeploymentReadback
 from smart_ads.contracts.effects import AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt
@@ -77,7 +79,7 @@ _GATE4_ARGS: Final[frozenset[str]] = frozenset(
     " resolved_live_certification".split())
 _CONTEXT_ARGS: Final[tuple[str, ...]] = (
     "store", "signature_verifier", "require_signed", "role_key_ids", "rollback_role_key_ids", "shadow_operator_key_ids",
-    "shadow_effect_key_ids", "allow_unpinned", "expected_clock_key_id", "parquet_codec",
+    "shadow_effect_key_ids", "allow_unpinned", "expected_clock_key_id", "parquet_codec", "cert_7b_role_key_ids",
 )
 
 
@@ -110,6 +112,10 @@ class VerifiedGate4Record:
     live_cert: VerifiedLiveCertBundle
     verified_at_us: int
     valid_until_us: int
+
+    def __post_init__(self) -> None:
+        if self.non_authorizing is not True:
+            raise ClosedValidationError("VerifiedGate4Record.non_authorizing: must be True")
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,10 +250,10 @@ def _check_live_continuity(ctx: S15CheckContext, record: Gate4VerificationRecord
 
 def _check_window(record: Gate4VerificationRecord, profile: Gate4FreshnessProfile, bound: BoundClock,
                   att: VerifiedReadinessAttestation, cert: tuple[int, str]) -> int:
-    """Profile window, attestation-before-Gate-4, M7 certificate cover and the exact derived ``valid_until``."""
+    """Whole Gate-4 clock interval inside the profile window (m1), attestation-before-Gate-4, M7 cover, exact ``valid_until``."""
     issued = _ts_us(profile.issued_at_utc, field_name="gate4_freshness_profile.issued_at_utc")
     until = _ts_us(profile.valid_until_utc, field_name="gate4_freshness_profile.valid_until_utc")
-    if not issued <= bound.timestamp_us <= until:
+    if bound.lower_us < issued or bound.upper_us > until:
         raise ClosedValidationError(f"{_G4}.verified_at_utc: outside the gate4_freshness_profile validity window")
     if _ts_us(att.effect_proof["verified_at_utc"], field_name="readiness_attestation_effect_proof.verified_at_utc") > bound.timestamp_us:
         raise ClosedValidationError(f"{_G4}.verified_at_utc: precedes readiness_attestation_effect_proof.verified_at_utc")
@@ -268,6 +274,7 @@ def _check_resolved_inputs(record: Gate4VerificationRecord, att: VerifiedReadine
 
 
 def _gate4_core(ctx: S15CheckContext, kw: Mapping[str, Any]) -> VerifiedGate4Record:
+    require_resolved_live_certification(ctx, kw["resolved_live_certification"])
     bounds = outer_clock_bounds(ctx, kw["clock"], kw["previous_clock"])
     record, loc, profile = _load_record(ctx, kw["gate4_record_locator"], kw["expected_gate4_verifier_identity"])
     bound = _bound(ctx, record.clock_attestation_locator, record.verified_at_utc, profile, label=_G4)
@@ -295,10 +302,11 @@ def verify_gate4_verification_record(
     shadow_effect_key_ids: Mapping[str, str] | None = None, signature_verifier: P1SignatureVerifierPort | None = None,
     require_signed: bool = True, allow_unpinned: bool = False, expected_clock_key_id: str | None = None,
     resolved_live_certification: ResolvedLiveCertificationState | None = None, parquet_codec: ParquetLandingCodecPort | None = None,
+    cert_7b_role_key_ids: Mapping[str, str] | None = None,
 ) -> VerifiedGate4Record:
     """Verify a non-authorizing `gate4_verification_record/v1` (M4/M7/M11) over its re-verified attestation chain.
 
-    ``role_key_ids`` pins exactly the 16 `S15_ALL_ROLE_KEYS` pairwise distinct.
+    ``role_key_ids`` pins exactly the 16 `S15_ALL_ROLE_KEYS` pairwise distinct; ``cert_7b_role_key_ids`` the 3 7B roles.
     """
     kw = dict(locals())
     return _gate4_core(_context(kw), {name: kw[name] for name in _GATE4_ARGS})
@@ -356,7 +364,7 @@ def _check_parity(target: CutoverTarget, result: CutoverExecutionResult, gate4: 
 
 def _fresh_readback(ctx: S15CheckContext, target: CutoverTarget, result: CutoverExecutionResult, gate4: VerifiedGate4Record,
                     replay: ManifestReplayInputs) -> ConsumerDeploymentReadback:
-    """M6: fresh pre-cutover readback at the pre-I/O clock, pinned to the shadow activation and tripartite consumer side."""
+    """M6/M-2: fresh pre-I/O readback pinned to the shadow activation, tripartite consumer side and slot-8 deployment result."""
     rb = verify_consumer_deployment_readback(
         target.consumer_deployment_readback_locator, max_clock_uncertainty_ms=GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS,
         max_capture_age_seconds=GATE4_MAXIMUM_AGE_SECONDS, conductor_raw_bytes=replay.conductor_raw_bytes,
@@ -383,6 +391,8 @@ def _fresh_readback(ctx: S15CheckContext, target: CutoverTarget, result: Cutover
     ):
         for value in observed if type(observed) is tuple else (observed,):
             _same(value, expected, field_name=f"cutover_target.{name} (fresh readback / shadow activation / tripartite)")
+    for name in ("deployment_config_result_locator", "deployed_release_id", "runtime_binary_sha256"):
+        _same(getattr(rb, name), getattr(vm, name), field_name=f"consumer_deployment_readback.{name} (slot-8 deployment_config_execution_result)")
     return rb
 
 
@@ -419,6 +429,7 @@ def _check_boundaries(ctx: S15CheckContext, result: CutoverExecutionResult, gate
 
 
 def _cutover_core(ctx: S15CheckContext, kw: Mapping[str, Any]) -> VerifiedCutoverExecution:
+    require_resolved_live_certification(ctx, kw["resolved_live_certification"])
     bounds = outer_clock_bounds(ctx, kw["clock"], kw["previous_clock"])
     result_loc = _typed_locator(kw["cutover_result_locator"], field_name=f"{_RESULT}_locator", expected_type=CutoverExecutionResult.SCHEMA)
     result = ctx.model(result_loc, CutoverExecutionResult, label=_RESULT)
@@ -447,6 +458,7 @@ def verify_cutover_execution_result(
     shadow_effect_key_ids: Mapping[str, str] | None = None, signature_verifier: P1SignatureVerifierPort | None = None,
     require_signed: bool = True, allow_unpinned: bool = False, expected_clock_key_id: str | None = None,
     resolved_live_certification: ResolvedLiveCertificationState | None = None, parquet_codec: ParquetLandingCodecPort | None = None,
+    cert_7b_role_key_ids: Mapping[str, str] | None = None,
 ) -> VerifiedCutoverExecution:
     """Verify a `cutover_execution_result/v1` and its `cutover_execution` effect chain (M6/M8/M9/M10, B6).
 

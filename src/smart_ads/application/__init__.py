@@ -92,6 +92,7 @@ from smart_ads.application.readiness_attestation_verification import (
 from smart_ads.application.readiness_manifest_slots import (
     S15CheckContext,
     S15RoleMaps,
+    S15_CERT_7B_ROLE_KEYS,
     S15_MANIFEST_ROLE_KEYS,
     Verified7BPair,
     VerifiedLiveCertBundle,
@@ -116,6 +117,7 @@ from smart_ads.application.readiness_manifest_verification import (
     check_validator_identity,
     compute_manifest_derived_digests,
     compute_profile_inventory_digest,
+    require_resolved_live_certification,
     verify_manifest_validation_record,
     verify_migration_manifest,
 )
@@ -189,6 +191,7 @@ __all__ = [
     "S15CheckContext",
     "S15RoleMaps",
     "S15_ALL_ROLE_KEYS",
+    "S15_CERT_7B_ROLE_KEYS",
     "S15_GATE4_CUTOVER_ROLE_KEYS",
     "S15_MANIFEST_ROLE_KEYS",
     "Verified7BPair",
@@ -240,6 +243,7 @@ __all__ = [
     "recompute_collection_completeness",
     "replay_curated_partition_rows",
     "require_exact_predecessors",
+    "require_resolved_live_certification",
     "verify_algorithm_provenance_identity",
     "verify_clock_monotonicity",
     "verify_consumer_deployment_readback",

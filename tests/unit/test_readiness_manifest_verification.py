@@ -1,16 +1,17 @@
 """Subproject 15 Wave 2B: migration-manifest and manifest-validation verifiers over a real Ed25519 world.
 
-The world extends the real signed S14 rollback world (verified end-to-end by `verify_rollback_test_receipt`) with
-real signed S15 artifacts: delivery-mode decision, live-certification head/transition/certificate, workload-identity
-and deployment non-PR4 effect chains, both PR4 7B provider-call chains, the rebound 7B record, seam release/parity,
-the manifest and its validation record. Only upstream verifiers that own their suites (run context, legacy
-activation, tripartite, decomposition tip, Gate-3 chain, shadow acceptance, retention walk) are stubbed.
+The real signed S14 rollback world plus real signed S15 artifacts: delivery decision, live-certification chain and its
+`ResolvedLiveCertificationState` (M-1), pre-cutover effect chains, both 7B provider-call chains (dedicated signers) and the
+rebound 7B record whose stored evidence is fully recomputed (M-3), seam release/parity, manifest and validation record.
+Upstream verifiers owning their suites (run context, activation, tripartite, decomposition tip, Gate-3 chain, shadow
+acceptance, retention walk) are stubbed.
 """
 from __future__ import annotations
 
 import ast
 from collections.abc import Callable
 import copy
+import dataclasses
 from dataclasses import replace
 import functools
 from pathlib import Path
@@ -37,17 +38,17 @@ from smart_ads.contracts.pre_cutover_effects import WorkloadIdentityExecutionRes
 from smart_ads.contracts.readiness_manifest import MANIFEST_PREREQUISITE_SLOTS, ManifestValidationRecord, MigrationManifest
 from smart_ads.contracts.readiness_manifest import compute_effect_proof_set_digest, compute_resolved_graph_digest
 from smart_ads.contracts.scalars import ClosedValidationError
-from smart_ads.contracts.schemas import compute_schema_bundle_digest
+from smart_ads.contracts.schemas import CollectionResult, compute_schema_bundle_digest
 from smart_ads.contracts.shadow_proof_set import ShadowAcceptanceRecord
-from smart_ads.ports.cell_runtime import ClockAttestation
-from smart_ads.reconciliation import NativeRequestProjection
+from smart_ads.ports.cell_runtime import ClockAttestation, ResolvedLiveCertificationState
+from tests.unit import _bundle_7b_builders as b7b
+from tests.unit import _bundle_7b_world as b7w
 from tests.unit import test_pr5_contracts_and_retention_bijection as pr5
 from tests.unit import test_rollback_verification as rbt
-from tests.unit._bundle_7b_world import build_world as build_7b_world
 from tools.governance import p1 as gov_p1
 
 RUN, SHA, TENANT, CELL = rbt.RUN, "sha256:" + "c" * 64, "tenant:ibvi", "cell:c1"
-SIGNERS = (*rbt.SIGNERS, *(r for r in rms.S15_MANIFEST_ROLE_KEYS if r not in rbt.SIGNERS))
+SIGNERS = (*rbt.SIGNERS, *(r for r in rms.S15_MANIFEST_ROLE_KEYS if r not in rbt.SIGNERS), *rms.S15_CERT_7B_ROLE_KEYS)
 G2 = rbt._dummy("smart_ads/gate2_approval_receipt/v1", "g2")
 ADR = {"repository": "aiconnai/smart-ads", "commit_sha": "a" * 40, "path": "docs/adr/x.md", "git_blob_oid": "b" * 40, "file_content_sha256": SHA}
 ACT3 = rbt._dummy("smart_ads/smart_ads_live_read_activation_receipt/v1", "legacy-activation")
@@ -57,6 +58,7 @@ WI_T = tuple(DAY("30", hm) for hm in ("00:00:00", "01:00:00", "00:01:00", "00:02
 CAND_T = tuple(DAY("11", hm) for hm in ("04:00:00", "05:00:00", "04:10:00", "04:14:00", "04:14:30", "04:20:00"))
 REF_T = tuple(DAY("11", hm) for hm in ("04:00:00", "05:00:00", "04:10:00", "04:16:00", "04:16:30", "04:20:00"))
 IDENTITY = ("sha256:" + "1" * 64, "sha256:" + "2" * 64, "sha256:" + "3" * 64)
+CERT_UNTIL, _7B_SLOTS = "2026-12-31T00:00:00Z", ("candidate_live_call_7b_effect_proof", "reference_live_call_7b_effect_proof", "certification_7b")
 _FILES = (Path(rms.__file__), Path(rmv.__file__), Path(__file__))
 
 
@@ -88,16 +90,16 @@ def _signed(w: SimpleNamespace, doc: dict[str, Any], role: str) -> dict[str, Any
 
 
 def _sign(w: SimpleNamespace, doc: dict[str, Any], role: str) -> ArtifactLocator:
-    signed = _signed(w, doc, role)
-    return w.store.put_json_artifact(signed["$schema"], signed)
+    return w.store.put_json_artifact(doc["$schema"], _signed(w, doc, role))
 
 
 def _chain(w: SimpleNamespace, spec: tuple[str, str, str], subject: dict[str, Any], preds: list[ArtifactLocator],
-           result: ArtifactLocator, t: tuple[str, ...]) -> ArtifactLocator:
+           result: ArtifactLocator, t: tuple[str, ...], exec_role: str | None = None) -> ArtifactLocator:
     """Signed authorization -> reservation -> execution -> consumption -> effect proof over ``result``."""
     action, slot, tag = spec
     base, nonce = {"migration_run_context_locator": RUN, "action": action, "dag_slot": slot}, f"nonce-{tag}-0001"
-    exec_role = {"workload_identity_provision": "workload_identity_verifier", "deployment_config_apply": "deployment_verifier"}.get(action, "clock")
+    roles = {"workload_identity_provision": "workload_identity_verifier", "deployment_config_apply": "deployment_verifier"}
+    exec_role = exec_role or roles.get(action, "clock")
     auth = _sign(w, {"$schema": AuthorizationReceipt.SCHEMA, **base, "authorization_id": f"auth:{tag}", "subject": subject,
                      "parameters_digest": SHA, "approving_principal_ref": "principal:ops-01", "issued_at_utc": t[0], "valid_until_utc": t[1],
                      "predecessor_locators": [p.to_dict() for p in sort_artifact_locators(preds, allow_empty=True, field_name="p")],
@@ -137,24 +139,40 @@ def _seed_pre_cutover(w: SimpleNamespace, rb: Any) -> None:
     w.dep = _chain(w, ("deployment_config_apply", "deployment_config_effect_proof", "dep"), w.dep_subject, [w.wi], w.dep_res, WI_T)
 
 
-def _seed_7b(w: SimpleNamespace) -> None:
-    record = copy.deepcopy(build_7b_world().record)
-    w.gate3 = ArtifactLocator.from_dict(record["gate3_selection_locator"])
-    for side, t in (("candidate", CAND_T), ("reference", REF_T)):
-        ex = record[f"{side}_execution"]
-        ex["native_request_projection"] = _signed(w, ex["native_request_projection"], "clock")  # strict mode: embedded P1 signed
-        ex["native_request_digest"] = NativeRequestProjection.from_dict(ex["native_request_projection"], require_signed=True).native_request_digest
+def _build_7b(w: SimpleNamespace, record: dict[str, Any] | None = None, results: dict[str, ArtifactLocator] | None = None,
+              exec_roles: tuple[str, str] = rms.S15_CERT_7B_ROLE_KEYS[:2], signer: str = "certification_7b_record") -> tuple[ArtifactLocator, ...]:
+    """Both PR4 provider-call chains over the stored results plus the rebound, signed 7B record (cand, ref, record)."""
+    rec, results = copy.deepcopy(record or w.rec7b), {**w.results, **(results or {})}
+    for (side, t), role in zip((("candidate", CAND_T), ("reference", REF_T)), exec_roles):
+        ex = rec[f"{side}_execution"]
         subject = {"subject_kind": "provider_call_target", "migration_run_context_locator": RUN.to_dict(), "call_side": side,
                    "admitted_collection_locator": ex["admitted_collection_locator"], "provider_target_ref": ex["provider_target_ref"],
-                   "canonical_query_digest": record["canonical_query_digest"], "tenant_ref": TENANT, "binding_ref": "binding:meta-primary",
-                   "registry_snapshot_locator": record["candidate_execution"]["registry_snapshot_locator"], "account_ref": "account:act-1",
+                   "canonical_query_digest": rec["canonical_query_digest"], "tenant_ref": TENANT, "binding_ref": "binding:meta-primary",
+                   "registry_snapshot_locator": rec["candidate_execution"]["registry_snapshot_locator"], "account_ref": "account:act-1",
                    "resource_scope_ref": "scope:campaigns-active", "delegation_context_locator": None}
-        result = rbt._dummy("smart_ads/collection_result/v1", side)
         ex["effect_proof_locator"] = _chain(w, (f"provider_call_7b_{side}", f"{side}_live_call_7b_effect_proof", f"7b-{side}"), subject,
-                                            [w.gate3], result, t).to_dict()
-    w.cand, w.ref = (ArtifactLocator.from_dict(record[f"{s}_execution"]["effect_proof_locator"]) for s in ("candidate", "reference"))
-    w.cert7b = _sign(w, {**record, "migration_run_context_locator": RUN}, "clock")
-    w.fp = Gate3CertificationFingerprintContract.from_dict(record["candidate_execution"]["gate3_certification_fingerprint"]).digest()
+                                            [w.gate3], results[side], t, role).to_dict()
+    sides = tuple(ArtifactLocator.from_dict(rec[f"{s}_execution"]["effect_proof_locator"]) for s in ("candidate", "reference"))
+    return (*sides, _sign(w, {**rec, "migration_run_context_locator": RUN}, signer))
+
+
+def _seed_7b(w: SimpleNamespace) -> None:
+    """The 7B world re-signed with real Ed25519 keys and bound to RUN; its evidence is stored for the M-3 recomputation."""
+    sign = functools.partial(_signed, w, role="clock")
+    with pytest.MonkeyPatch.context() as mp:
+        for module in (b7w, b7b):
+            mp.setattr(module, "RUN_LOC", RUN)
+        mp.setattr(b7w, "sign_p1_dict", sign)
+        mp.setattr(b7w, "profile_dict", lambda metric, **kw: sign(b7b.profile_dict(metric, **{**kw, "run": RUN, "signed": False})))
+        seven = b7w.build_world(signed_p1=True)
+    kw, w.rec7b = seven.kwargs, copy.deepcopy(seven.record)
+    for doc in (*(kw[n].to_dict() for n in ("driver_contract", "candidate_admission", "reference_admission")), *kw["tolerance_profiles"].values()):
+        w.store.put_json_artifact(doc["$schema"], doc)  # resolved by the record's locators during the M-3 recomputation
+    w.profiles = kw["tolerance_profiles"]
+    w.results = {s: w.store.put_json_artifact(CollectionResult.SCHEMA, kw[f"{s}_result"].to_dict()) for s in ("candidate", "reference")}
+    w.gate3, w.gate3_state, w.project = kw["gate3_selection"].locator, kw["gate3_selection"], kw["project_native_request"]
+    w.cand, w.ref, w.cert7b = _build_7b(w)
+    w.fp = Gate3CertificationFingerprintContract.from_dict(w.rec7b["candidate_execution"]["gate3_certification_fingerprint"]).digest()
 
 
 def _head(w: SimpleNamespace, **over: Any) -> ArtifactLocator:
@@ -169,8 +187,21 @@ def _seed_live_cert(w: SimpleNamespace) -> None:
                              "certification_7b_locator": w.cert7b, "gate3_selection_locator": w.gate3, "candidate_effect_proof_locator": w.cand,
                              "reference_effect_proof_locator": w.ref, "previous_head_locator": None, "finalized_at_utc": DAY("29", "00:00:00")}, auth)
     w.certificate = _sign(w, {"$schema": "smart_ads/live_certification_certificate/v1", **base, "transition_locator": w.transition,
-                              "issued_at_utc": DAY("29", "00:01:00"), "valid_until_utc": "2026-12-31T00:00:00Z"}, auth)
+                              "issued_at_utc": DAY("29", "00:01:00"), "valid_until_utc": w.cert_until}, auth)
     w.head = _head(w)
+
+
+def _resolved(w: SimpleNamespace, **over: Any) -> ResolvedLiveCertificationState:
+    """M-1: the re-resolved live certification matching the head chain and the certified 7B query / driver / fingerprint."""
+    rec, fp = w.rec7b, w.rec7b["candidate_execution"]["gate3_certification_fingerprint"]
+    query, cand = rec["canonical_query_contract"], rec["candidate_execution"]
+    return ResolvedLiveCertificationState(**{
+        "head_locator": w.head, "transition_locator": w.transition, "certificate_locator": w.certificate, "tenant_ref": query["tenant_ref"],
+        "binding_ref": query["binding_ref"], "resource_scope_ref": query["resource_scope_ref"], "driver_id": cand["driver_id"],
+        "driver_contract_digest": cand["driver_contract_digest"], "canonical_query_digest": rec["canonical_query_digest"],
+        "schema_bundle_digest": fp["schema_bundle_digest"], "resource_mapping_contract_digest": fp["resource_mapping_contract_digest"],
+        "certificate_issued_at_utc": DAY("29", "00:01:00"), "certificate_valid_until_utc": w.cert_until, "certified_fingerprint_digest": w.fp,
+        "renewal_selection_role": "certification", "renewal_fingerprint_digest": w.fp, **over})
 
 
 def _decision(w: SimpleNamespace, mode: str = "manual") -> ArtifactLocator:
@@ -204,30 +235,40 @@ def _slots(w: SimpleNamespace) -> dict[str, ArtifactLocator]:
             "certification_7a": rbt._dummy("smart_ads/certification_7a_record/v1", "7a"), "gate3_selection": w.gate3,
             "workload_identity_effect_proof": w.wi, "deployment_config_effect_proof": w.dep, "candidate_live_call_7b_effect_proof": w.cand,
             "reference_live_call_7b_effect_proof": w.ref, "certification_7b": w.cert7b, "live_certification_transition": w.transition,
-            "live_certification_certificate": w.certificate, "seam_parity": w.parity,
-            "shadow_mode_effect_proof": acc.shadow_mode_effect_proof_locator, "shadow_acceptance": w.rw.locs["acceptance"],
-            "operational_read_proof_set": acc.operational_read_proof_set_locator, "rollback_test_effect_proof": w.rw.locs["proof"],
-            "rollback_test_receipt": w.rw.locs["receipt"]}
+            "live_certification_certificate": w.certificate, "seam_parity": w.parity, "shadow_mode_effect_proof": acc.shadow_mode_effect_proof_locator,
+            "shadow_acceptance": w.rw.locs["acceptance"], "operational_read_proof_set": acc.operational_read_proof_set_locator,
+            "rollback_test_effect_proof": w.rw.locs["proof"], "rollback_test_receipt": w.rw.locs["receipt"]}
 
 
-@pytest.fixture(scope="module")
-def world(keys: dict[str, Any]) -> SimpleNamespace:
-    w = SimpleNamespace(keys=keys, store=InMemoryCellObjectStore())
-    w.reg = w.store.put_json_artifact(rbt.REG_SCHEMA, {"$schema": rbt.REG_SCHEMA, "keys": sorted(k.key_id for k in keys.values())})
-    _, _, ff, rb = pr5._build_consumer_stack()
-    for seed in (_seed_seam, functools.partial(_seed_pre_cutover, rb=rb), _seed_7b, _seed_live_cert):
-        seed(w)
+def _make_world(keys: dict[str, Any], base: SimpleNamespace | None = None, cert_until: str = CERT_UNTIL) -> SimpleNamespace:
+    """The signed 19-slot world; ``base`` shares its store and pre-certification evidence, re-signing only the live chain."""
+    if base is None:
+        w = SimpleNamespace(keys=keys, store=InMemoryCellObjectStore())
+        w.reg = w.store.put_json_artifact(rbt.REG_SCHEMA, {"$schema": rbt.REG_SCHEMA, "keys": sorted(k.key_id for k in keys.values())})
+        _, _, w.ff, rb = pr5._build_consumer_stack()
+        for seed in (_seed_seam, functools.partial(_seed_pre_cutover, rb=rb), _seed_7b):
+            seed(w)
+    else:
+        w = SimpleNamespace(**{k: v for k, v in vars(base).items() if not k.startswith("s15")})
+    w.cert_until = cert_until
+    _seed_live_cert(w)
     w.rw = rbt._build(keys, store=w.store, over={
         "readback": {"deployment_config_result_locator": w.dep_res.to_dict()},
         "activation": {"legacy_seam_release_locator": w.r_loc.to_dict(), "seam_parity_record_locator": w.parity.to_dict()},
         "acceptance": {"live_certification_head_locator": w.head.to_dict(), "certified_fingerprint_digest": w.fp}})
-    w.tripartite, w.slots = _tripartite(w, ff), _slots(w)
+    w.tripartite, w.slots = _tripartite(w, w.ff), _slots(w)
     w.manifest = _manifest(w)
-    w.roles = {r: keys[r].key_id for r in rms.S15_MANIFEST_ROLE_KEYS}
+    w.roles, w.cert7b_roles = ({r: keys[r].key_id for r in roles} for roles in (rms.S15_MANIFEST_ROLE_KEYS, rms.S15_CERT_7B_ROLE_KEYS))
     w.effect_roles = {"authorization": keys["authorizer"].key_id, "reservation": keys["reservation_service"].key_id,
                       "execution": keys["toggle_executor"].key_id, "consumption": keys["consumption_ledger"].key_id,
                       "effect_proof": keys["readiness_builder"].key_id}
+    w.resolved = _resolved(w)
     return w
+
+
+@pytest.fixture(scope="module")
+def world(keys: dict[str, Any]) -> SimpleNamespace:
+    return _make_world(keys)
 
 
 def _closure(w: SimpleNamespace, roots: tuple[ArtifactLocator, ...], **_: Any) -> ReachabilityClosure:
@@ -239,13 +280,12 @@ def _closure(w: SimpleNamespace, roots: tuple[ArtifactLocator, ...], **_: Any) -
 
 @pytest.fixture
 def stubs(world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    cfg = SimpleNamespace(gate3_calls=[], tripartite_calls=[], revalidated="2026-11-11T04:00:00Z", valid_until="2026-11-11T04:30:00Z")
+    cfg = SimpleNamespace(gate3_calls=[], tripartite_calls=[], revalidated="2026-11-11T04:05:00Z", valid_until="2026-11-11T04:20:00Z")
 
     def gate3(**kw: Any) -> SimpleNamespace:
         cfg.gate3_calls.append(kw)
-        return SimpleNamespace(resolved_state=SimpleNamespace(
-            locator=kw["selection_locator"], selection_role="certification", certification_fingerprint_digest=world.fp,
-            revalidated_at_utc=cfg.revalidated, valid_until_utc=cfg.valid_until))
+        return SimpleNamespace(resolved_state=replace(world.gate3_state, locator=kw["selection_locator"], certification_fingerprint_digest=world.fp,
+                                                      revalidated_at_utc=cfg.revalidated, valid_until_utc=cfg.valid_until))
 
     def shadow(**kw: Any) -> SimpleNamespace:
         rec = ShadowAcceptanceRecord.from_dict(world.store.get_json_artifact(kw["record_locator"]), require_signed=True)
@@ -263,15 +303,16 @@ def stubs(world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleName
     return cfg
 
 
-def _replay() -> rmv.ManifestReplayInputs:
-    return rmv.ManifestReplayInputs(rbt._dummy("smart_ads/decomposition_manifest_head/v1", "3"),
-                                    rbt._dummy("smart_ads/wheel_boundary_report/v1", "wb"), b"seam", b"conductor", object())
+def _replay(w: SimpleNamespace, **over: Any) -> rmv.ManifestReplayInputs:
+    return rmv.ManifestReplayInputs(rbt._dummy("smart_ads/decomposition_manifest_head/v1", "3"), rbt._dummy("smart_ads/wheel_boundary_report/v1", "wb"),
+                                    b"seam", b"conductor", object(), **{"cert_7b_project_native_request": w.project, **over})
 
 
 def _pins(w: SimpleNamespace, **over: Any) -> dict[str, Any]:
-    return {"store": w.store, "replay": _replay(), "role_key_ids": w.roles, "rollback_role_key_ids": w.rw.roles,
+    return {"store": w.store, "replay": _replay(w), "role_key_ids": w.roles, "rollback_role_key_ids": w.rw.roles,
             "shadow_operator_key_ids": {"operator": w.keys["policy_owner"].key_id}, "shadow_effect_key_ids": w.effect_roles,
-            "signature_verifier": rbt._Ed25519Verifier(w.keys), "expected_clock_key_id": w.keys["clock"].key_id, **over}
+            "signature_verifier": rbt._Ed25519Verifier(w.keys), "expected_clock_key_id": w.keys["clock"].key_id,
+            "cert_7b_role_key_ids": w.cert7b_roles, "resolved_live_certification": w.resolved, **over}
 
 
 def _verify_manifest(w: SimpleNamespace, manifest: ArtifactLocator | None = None, **over: Any) -> rmv.VerifiedMigrationManifest:
@@ -312,6 +353,9 @@ def test_manifest_and_validation_record_verify_end_to_end(world: SimpleNamespace
     _expect(vm.resolved_graph_digest == compute_resolved_graph_digest(vm.resolved_locator_set), "M3 graph digest")
     _expect(vm.tripartite_equality_digest == world.tripartite.tripartite_digest, "M3 tripartite digest")
     _expect(vm.rollback_receipt.receipt_locator == world.slots["rollback_test_receipt"], "real S14 receipt verified")
+    dep = DeploymentConfigExecutionResult.from_dict(world.store.get_json_artifact(world.dep_res), require_signed=True)
+    _expect((vm.deployment_config_result_locator, vm.deployed_release_id, vm.runtime_binary_sha256)
+            == (world.dep_res, dep.deployed_release_id, dep.runtime_binary_sha256), "M-2 slot-8 deployment identity carried")
     validated = _validate(world, _record(world, vm))
     _expect(validated.manifest.manifest_locator == world.manifest and validated.record.validation_status == "PASS", "validation PASS")
     _expect(validated.validated_at_us <= validated.clock_upper_us, "validated_at inside the authenticated clock")
@@ -321,11 +365,11 @@ def test_gate3_freshness_is_historical_not_validation_time(world: SimpleNamespac
     """M5: the selection expired long before validation, yet it was fresh at both 7B executions."""
     _validate(world, _record(world, _verify_manifest(world)))
     _expect(all(c["pre_dispatch_check"] is False and "clock" not in c for c in stubs.gate3_calls), "no current-clock Gate-3 check")
-    stubs.valid_until = "2026-11-11T04:15:00Z"  # reference executed at 04:16
+    stubs.revalidated, stubs.valid_until = "2026-11-11T04:00:00Z", "2026-11-11T04:15:00Z"  # exact 900 s; reference executed at 04:16
     _raises("not fresh at the recorded reference", lambda: _verify_manifest(world))
 
 
-# ------------------------------------------------------------------ manifest negatives
+# ------------------------------------------------------------------ manifest and validation record negatives
 
 
 def test_reordered_slot_and_wrong_manifest_signer_fail_closed(world: SimpleNamespace, stubs: SimpleNamespace) -> None:
@@ -372,9 +416,6 @@ def test_manifest_generated_before_a_prerequisite_fails_closed(world: SimpleName
     _raises("precedes prerequisite rollback_test_receipt.completed_at_utc (M9)", lambda: _verify_manifest(world, early))
 
 
-# ------------------------------------------------------------------ validation record negatives
-
-
 def test_manifest_digest_must_be_integrity_digest_not_locator_digest(world: SimpleNamespace, stubs: SimpleNamespace) -> None:
     vm = _verify_manifest(world)
     _raises("manifest_digest", lambda: _validate(world, _record(world, vm, manifest_digest=world.manifest.content_digest)))
@@ -415,13 +456,67 @@ def test_outer_clock_bounds_validated_at(world: SimpleNamespace, stubs: SimpleNa
     _raises("later than the caller clock upper bound", lambda: _validate(world, record, clock=early))
 
 
-# ------------------------------------------------------------------ role pins (B6 / M11)
+# ------------------------------------------------------------------ M-1 resolved live certification / M-3 deep 7B / M4 / role pins
+
+
+def test_resolved_live_certification_is_required_and_bound(world: SimpleNamespace, stubs: SimpleNamespace) -> None:
+    record = _record(world, _verify_manifest(world))
+    for call in (functools.partial(_verify_manifest, world), functools.partial(_validate, world, record)):
+        _raises("resolved_live_certification: required when require_signed=True", functools.partial(call, resolved_live_certification=None))
+    _verify_manifest(world, resolved_live_certification=None, allow_unpinned=True)
+    _raises("resolved_live_certification.driver_id", lambda: _verify_manifest(world, resolved_live_certification=_resolved(world, driver_id="other")))
+    drifted = _resolved(world, head_locator=_head(world, published_at_utc=DAY("29", "00:03:00")))
+    _raises("resolved_state.head_locator", lambda: _verify_manifest(world, resolved_live_certification=drifted))
+
+
+def test_7b_record_is_recomputed_from_stored_evidence(world: SimpleNamespace, stubs: SimpleNamespace) -> None:
+    def verify_7b(triple: tuple[ArtifactLocator, ...], **over: Any) -> Any:
+        return _verify_manifest(world, _manifest(world, dict(zip(_7B_SLOTS, triple))), **over)
+
+    recs = copy.deepcopy(world.rec7b["fact_reconciliations"])
+    recs[4].update(b7b.EXACT_ROW)
+    _raises("asserted_comparison_mismatch", lambda: verify_7b(_build_7b(world, b7w.reseal(dict(world.rec7b, fact_reconciliations=recs)))))
+    ex = {k: ArtifactLocator.from_dict(v) for k, v in world.rec7b["candidate_execution"].items() if k.endswith(("collection_locator", "snapshot_locator"))}
+    other = b7b.collection_result(b7b.facts_for(b7b.CANDIDATE_VALUES), side="candidate", retrieved_at="2026-11-11T04:15:01.000000Z",
+                                  admitted_locator=ex["admitted_collection_locator"], registry_locator=ex["registry_snapshot_locator"])
+    _raises("collection_result_mismatch", lambda: verify_7b(_build_7b(world, results={"candidate": _sign(world, other.to_dict(), "clock")})))
+    _raises("candidate_live_call_7b_effect_proof.execution.integrity.key_id: does not match cert_7b_role_key_ids['candidate_execution']",
+            lambda: verify_7b(_build_7b(world, exec_roles=("clock", "reference_execution"))))
+    _raises("certification_7b_record.integrity.key_id: does not match cert_7b_role_key_ids['certification_7b_record']",
+            lambda: verify_7b(_build_7b(world, signer="clock")))
+    _raises("replay.cert_7b_project_native_request: required", lambda: _verify_manifest(world, replay=_replay(world, cert_7b_project_native_request=None)))
+    _verify_manifest(world, replay=_replay(world, cert_7b_tolerance_profiles=world.profiles))
+    resigned = {**world.profiles, b7b.CLICKS: _signed(world, world.profiles[b7b.CLICKS], "readiness_builder")}
+    _raises("tolerance_profile_locator_mismatch", lambda: _verify_manifest(world, replay=_replay(world, cert_7b_tolerance_profiles=resigned)))
+    swapped = {**world.roles, "readiness_authorizer": world.roles["readiness_attestor"], "readiness_attestor": world.roles["readiness_authorizer"]}
+    _raises("candidate_live_call_7b_effect_proof.authorization.integrity.key_id", lambda: _verify_manifest(world, role_key_ids=swapped))
+
+
+def _view(obj: Any, **over: Any) -> SimpleNamespace:
+    return SimpleNamespace(**{**{f.name: getattr(obj, f.name) for f in dataclasses.fields(obj)}, **over})
+
+
+@pytest.mark.parametrize("member", ["authorization_locator", "reservation_locator", "execution_locator", "consumption_locator",
+                                    "action_result_locator", "provider_target_ref", "single_use_nonce", "canonical_query_digest"])
+def test_7b_pair_shares_no_record_nonce_target_or_result(world: SimpleNamespace, member: str) -> None:
+    """Spec M4: candidate and reference share only the query and the run."""
+    ctx = rms.make_s15_check_context(store=world.store, signature_verifier=rbt._Ed25519Verifier(world.keys), require_signed=True, allow_unpinned=True)
+    cand, ref = (rms._load_pr4_side(ctx, loc, side) for loc, side in zip((world.cand, world.ref), rms._7B_SIDES))
+    proof, auth = ref[0], ref[1]
+    if member.endswith("_locator"):
+        proof = _view(proof, **{member: getattr(cand[0], member)})
+    elif member == "single_use_nonce":
+        auth = _view(auth, single_use_nonce=cand[1].single_use_nonce)
+    else:
+        auth = _view(auth, subject=_view(auth.subject, **{member: SHA if "digest" in member else cand[1].subject.provider_target_ref}))
+    fragment = "certification_7b_pair.canonical_query_digest" if "digest" in member else f"{member}: candidate and reference must be distinct"
+    _raises(fragment, lambda: rms._check_7b_distinct(cand, (proof, auth, *ref[2:])))
 
 
 def test_role_map_duplicates_missing_and_shared_service_mismatch(world: SimpleNamespace) -> None:
-    kw = {"rollback_role_key_ids": world.rw.roles, "require_signed": True, "allow_unpinned": False,
+    kw = {"rollback_role_key_ids": world.rw.roles, "require_signed": True, "allow_unpinned": False, "cert_7b_role_key_ids": world.cert7b_roles,
           "shadow_operator_key_ids": {"operator": world.keys["policy_owner"].key_id}, "shadow_effect_key_ids": world.effect_roles}
-    rms.check_s15_role_map(world.roles, **kw)
+    _expect(rms.check_s15_role_map(world.roles, **kw).cert_7b == world.cert7b_roles, "exact 7B pins kept")
     dup = {**world.roles, "readiness_attestor": world.roles["readiness_validator"]}
     _raises("pairwise distinct", lambda: rms.check_s15_role_map(dup, **kw))
     _raises("must pin exactly", lambda: rms.check_s15_role_map({k: v for k, v in world.roles.items() if k != "readiness_attestor"}, **kw))
@@ -430,6 +525,10 @@ def test_role_map_duplicates_missing_and_shared_service_mismatch(world: SimpleNa
     effect = {**world.effect_roles, "consumption": world.keys["clock"].key_id}
     _raises("shared service", lambda: rms.check_s15_role_map(world.roles, **{**kw, "shadow_effect_key_ids": effect}))
     _raises("required when require_signed=True", lambda: rms.check_s15_role_map(None, **kw))
+    _raises("required when require_signed=True", lambda: rms.check_s15_role_map(world.roles, **{**kw, "cert_7b_role_key_ids": None}))
+    same_side = {**world.cert7b_roles, "reference_execution": world.cert7b_roles["candidate_execution"]}
+    _raises("must be distinct keys", lambda: rms.check_s15_role_map(world.roles, **{**kw, "cert_7b_role_key_ids": same_side}))
+    _raises("must pin exactly", lambda: rms.check_s15_role_map(world.roles, **{**kw, "cert_7b_role_key_ids": world.roles}))
 
 
 # ------------------------------------------------------------------ module hygiene

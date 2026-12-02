@@ -5,8 +5,8 @@
 chain, independently re-runs `verify_manifest_validation_record` (and therefore the full 19-slot manifest), and binds
 them: JCS-exact authorization predecessors (M10), attestation/proof/target locator parity (M9), exact digest parity
 with the verifier-recomputed manifest identity and M3 digests, and one-way causal chronology (M9). The optional
-caller ``clock`` (with ``previous_clock`` monotonicity) bounds every instant. Rejections raise
-``ClosedValidationError``.
+caller ``clock`` (with ``previous_clock`` monotonicity) bounds every instant. Signed, pinned runs require the re-resolved
+live certification (M-1) and the exact `S15_CERT_7B_ROLE_KEYS` pins (M-3). Rejections raise ``ClosedValidationError``.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from smart_ads.application.readiness_manifest_slots import (
 )
 from smart_ads.application.readiness_manifest_verification import (
     ExpectedValidatorIdentity, ManifestReplayInputs, VerifiedManifestValidation, VerifiedMigrationManifest,
-    verify_manifest_validation_record,
+    require_resolved_live_certification, verify_manifest_validation_record,
 )
 from smart_ads.application.rollback_drill_checks import require_equal, same_locator
 from smart_ads.contracts.effects import AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt
@@ -186,7 +186,7 @@ def _validate(ctx: S15CheckContext, payload: ReadinessAttestationPayload, kw: Ma
         shadow_operator_key_ids=ctx.shadow_operator_key_ids, shadow_effect_key_ids=ctx.shadow_effect_key_ids,
         signature_verifier=ctx.verifier, require_signed=ctx.require_signed, allow_unpinned=ctx.allow_unpinned,
         expected_clock_key_id=ctx.clock_key_id, resolved_live_certification=kw["resolved_live_certification"],
-        parquet_codec=ctx.parquet_codec)
+        parquet_codec=ctx.parquet_codec, cert_7b_role_key_ids=ctx.cert_7b_role_key_ids)
 
 
 def _verify_core(ctx: S15CheckContext, kw: Mapping[str, Any]) -> VerifiedReadinessAttestation:
@@ -216,19 +216,19 @@ def verify_readiness_attestation(
     shadow_operator_key_ids: Mapping[str, str] | None = None, shadow_effect_key_ids: Mapping[str, str] | None = None,
     signature_verifier: P1SignatureVerifierPort | None = None, require_signed: bool = True, allow_unpinned: bool = False,
     expected_clock_key_id: str | None = None, resolved_live_certification: ResolvedLiveCertificationState | None = None,
-    parquet_codec: ParquetLandingCodecPort | None = None,
+    parquet_codec: ParquetLandingCodecPort | None = None, cert_7b_role_key_ids: Mapping[str, str] | None = None,
 ) -> VerifiedReadinessAttestation:
     """Verify a `readiness_attestation/v1`, its payload and `readiness_attestation_sign` effect chain (M9/M10).
 
-    ``role_key_ids`` pins exactly the 12 `S15_MANIFEST_ROLE_KEYS`; the manifest validation record (and so the full
-    manifest) is re-verified independently, never trusted from the payload.
+    ``role_key_ids`` pins exactly the 12 `S15_MANIFEST_ROLE_KEYS` and ``cert_7b_role_key_ids`` the 3 `S15_CERT_7B_ROLE_KEYS`;
+    the manifest validation record (and so the full manifest) is re-verified independently, never trusted from the payload.
     """
     core = {key: value for key, value in locals().items() if key in _CORE_ARGS}
     ctx = make_s15_check_context(
         store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids,
         rollback_role_key_ids=rollback_role_key_ids, shadow_operator_key_ids=shadow_operator_key_ids,
         shadow_effect_key_ids=shadow_effect_key_ids, allow_unpinned=allow_unpinned,
-        expected_clock_key_id=expected_clock_key_id, parquet_codec=parquet_codec)
+        expected_clock_key_id=expected_clock_key_id, parquet_codec=parquet_codec, cert_7b_role_key_ids=cert_7b_role_key_ids)
     return verify_readiness_attestation_in_context(ctx, **core)
 
 
@@ -238,6 +238,7 @@ def verify_readiness_attestation_in_context(ctx: S15CheckContext, **kw: Any) -> 
         raise ClosedValidationError("ctx: expected S15CheckContext")
     if set(kw) != _CORE_ARGS:
         raise ClosedValidationError(f"verify_readiness_attestation_in_context: expected exactly {sorted(_CORE_ARGS)!r}")
+    require_resolved_live_certification(ctx, kw["resolved_live_certification"])
     if ctx.require_signed and not ctx.allow_unpinned and kw["expected_validator_identity"] is None:
         raise ClosedValidationError("expected_validator_identity: required when require_signed=True and allow_unpinned=False")
     return _verify_core(ctx, kw)

@@ -2,7 +2,8 @@
 
 Reuses the real signed 19-slot S15 world of `test_readiness_manifest_verification` (and its upstream stubs) and layers
 real Ed25519-signed readiness-attestation, Gate-4 and cutover artifacts on top, signed by the 4 extra Gate-4 / cutover
-roles. Only the consumer deployment readback replay is stubbed; its clock / staleness check is the real one.
+roles. Only the consumer deployment readback replay is stubbed; its clock / staleness check is the real one. A second
+world whose live certificate expires at T0+95s (sharing the store) exercises the short-certificate caps (Spec M2).
 """
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ from tools.governance import p1 as gov_p1
 world, stubs = rmt.world, rmt.stubs  # the signed 19-slot S15 world and its upstream stubs (rebuilt with our `keys`)
 _expect, _raises, _sign = rmt._expect, rmt._raises, rmt._sign
 SIGNERS = (*rmt.SIGNERS, *g4.S15_GATE4_CUTOVER_ROLE_KEYS)
-RUN, SHA, T0, CERT_UNTIL = rmt.RUN, rmt.SHA, rbt.T0, "2026-12-31T00:00:00Z"
+RUN, SHA, T0, CERT_UNTIL, SHORT_UNTIL = rmt.RUN, rmt.SHA, rbt.T0, rmt.CERT_UNTIL, "2026-12-01T12:01:35Z"  # short = T0 + 95 s
 G4_ID = g4.ExpectedGate4VerifierIdentity("sha256:" + "4" * 64, "sha256:" + "5" * 64)
 ATT_T = (72, 600, 73, 75, 76, 77)  # issued, valid_until, reserved, executed, consumed, verified (seconds after T0)
 CUT_T = {"issued": 90, "reserved": 91, "res_clk": 91, "pre_clk": 100, "effective": 100, "executed": 101, "captured": 95}
@@ -48,11 +49,11 @@ _FILES = (Path(rav.__file__), Path(g4.__file__), Path(__file__))
 
 
 def _at(seconds: float) -> str:
-    return rbt._iso(T0 + int(seconds * 1000))
+    return rbt._iso(T0 + round(seconds * 1000))
 
 
-def _clock(w: SimpleNamespace, tag: str, seconds: float) -> ArtifactLocator:
-    return rbt._clk(w.rw, tag, T0 + int(seconds * 1000))
+def _clock(w: SimpleNamespace, tag: str, seconds: float, unc: int | None = None) -> ArtifactLocator:
+    return rbt._clk(w.rw, tag, T0 + round(seconds * 1000), unc)
 
 
 @pytest.fixture(scope="module")
@@ -119,9 +120,10 @@ def _attest(w: SimpleNamespace, s: SimpleNamespace, *, tag: str = "att", validat
 
 
 def _gate4(w: SimpleNamespace, s: SimpleNamespace, a: SimpleNamespace, *, tag: str = "g4", at: float = 80,
-           signer: str = "gate4_verifier", **over: Any) -> ArtifactLocator:
-    common = {k: v for k, v in _digests(s.vm, s.rec).items()}
-    inputs = (RUN, s.vm.manifest_locator, s.rec, a.payload, a.att, a.proof, w.head, w.certificate, w.r_loc, s.profile)
+           signer: str = "gate4_verifier", profile: ArtifactLocator | None = None, **over: Any) -> ArtifactLocator:
+    common, profile = _digests(s.vm, s.rec), profile or s.profile
+    inputs = (RUN, s.vm.manifest_locator, s.rec, a.payload, a.att, a.proof, over.get("live_certification_head_locator", w.head), w.certificate,
+              w.r_loc, profile)
     return _sign(w, {
         "$schema": Gate4VerificationRecord.SCHEMA, "verification_id": f"verification-{tag}", **common,
         "readiness_attestation_payload_locator": a.payload, "readiness_attestation_locator": a.att,
@@ -130,21 +132,22 @@ def _gate4(w: SimpleNamespace, s: SimpleNamespace, a: SimpleNamespace, *, tag: s
         "certified_fingerprint_digest": w.fp, "legacy_seam_release_locator": w.r_loc,
         "resolved_input_locator_set": [x.to_dict() for x in sort_artifact_locators(inputs, field_name="inputs")],
         "verifier_build_digest": G4_ID.verifier_build_digest, "verifier_profile_digest": G4_ID.verifier_profile_digest,
-        "gate4_freshness_profile_locator": s.profile, "gate4_freshness_profile_digest": s.profile.content_digest,
+        "gate4_freshness_profile_locator": profile, "gate4_freshness_profile_digest": profile.content_digest,
         "clock_attestation_locator": _clock(w, f"{tag}-clk", at), "verified_at_utc": _at(at),
-        "valid_until_utc": compute_gate4_valid_until_utc(_at(at), CERT_UNTIL), "verification_status": "PASS", **over}, signer)
+        "valid_until_utc": compute_gate4_valid_until_utc(_at(at), w.cert_until), "verification_status": "PASS", **over}, signer)
 
 
-def _readback(w: SimpleNamespace, captured: float, tag: str) -> ArtifactLocator:
+def _readback(w: SimpleNamespace, captured: float, tag: str, **over: Any) -> ArtifactLocator:
     rb = ConsumerDeploymentReadback.from_dict(w.store.get_json_artifact(w.rw.locs["readback"]), require_signed=True)
     fresh = replace(rb, captured_at_utc=_at(captured), clock_attestation_locator=_clock(w, f"{tag}-rb", captured),
-                    capture_replay_digest="", integrity=None)
+                    capture_replay_digest="", integrity=None, **over)
     return _sign(w, fresh.to_dict(), "clock")
 
 
 def _cutover(w: SimpleNamespace, s: SimpleNamespace, *, g4_loc: ArtifactLocator | None = None, tag: str = "cut",
              t: dict[str, float] | None = None, nonce: str | None = None, preds: list[ArtifactLocator] | None = None,
-             authorizer: str = "cutover_authorizer", readback: ArtifactLocator | None = None, **over: Any) -> tuple[ArtifactLocator, ArtifactLocator]:
+             authorizer: str = "cutover_authorizer", readback: ArtifactLocator | None = None, target_over: dict[str, Any] | None = None,
+             **over: Any) -> tuple[ArtifactLocator, ArtifactLocator]:
     tt, a, gate4 = {**CUT_T, **(t or {})}, s.att, g4_loc or s.g4
     rb, act = readback or s.readback, s.activation
     shared = {"migration_run_context_locator": RUN, "gate4_verification_record_locator": gate4, "gate4_verification_record_digest": gate4.content_digest,
@@ -166,20 +169,24 @@ def _cutover(w: SimpleNamespace, s: SimpleNamespace, *, g4_loc: ArtifactLocator 
               "readiness_attestation_locator": a.att.to_dict(), "readiness_attestation_digest": a.att.content_digest,
               "readiness_attestation_effect_proof_locator": a.proof.to_dict(), "readiness_attestation_effect_proof_digest": a.proof.content_digest,
               "gate4_valid_until_utc": g4_doc["valid_until_utc"], "legacy_seam_release_digest": w.r_loc.content_digest,
-              "live_certification_certificate_valid_until_utc": CERT_UNTIL}
+              "live_certification_certificate_valid_until_utc": w.cert_until, **(target_over or {})}
     at = (tt["issued"], 600, tt["reserved"], tt["executed"], tt["executed"] + 1, tt["executed"] + 2)
     default_preds = [s.vm.manifest_locator, s.rec, a.att, a.proof, gate4, w.r_loc]
     spec = ("cutover_execution", "cutover_effect_proof", tag, authorizer, "cutover_executor")
     return _effect(w, spec, target, preds or default_preds, result, at, nonce)
 
 
+def _profile(w: SimpleNamespace, issued: str = "2026-12-01T00:00:00Z", until: str = "2026-12-02T00:00:00Z") -> ArtifactLocator:
+    return _sign(w, {"$schema": Gate4FreshnessProfile.SCHEMA, "profile_id": "gate4-profile-1", "policy_owner": "principal:gate4-owner",
+                     "maximum_age_seconds": 300, "maximum_clock_uncertainty_ms": 1000, "maximum_cutover_dispatch_deadline_seconds": 60,
+                     "valid_until_derivation_rule": "min(verified_at_utc + 300s, certificate.valid_until_utc)",
+                     "issued_at_utc": issued, "valid_until_utc": until}, "gate4_policy_owner")
+
+
 def _build_s15(w: SimpleNamespace) -> SimpleNamespace:
     vm = rmt._verify_manifest(w)
     s = SimpleNamespace(vm=vm, rec=rmt._record(w, vm))
-    s.profile = _sign(w, {"$schema": Gate4FreshnessProfile.SCHEMA, "profile_id": "gate4-profile-1", "policy_owner": "principal:gate4-owner",
-                          "maximum_age_seconds": 300, "maximum_clock_uncertainty_ms": 1000, "maximum_cutover_dispatch_deadline_seconds": 60,
-                          "valid_until_derivation_rule": "min(verified_at_utc + 300s, certificate.valid_until_utc)",
-                          "issued_at_utc": "2026-12-01T00:00:00Z", "valid_until_utc": "2026-12-02T00:00:00Z"}, "gate4_policy_owner")
+    s.profile = _profile(w)
     s.activation = ShadowModeActivationResult.from_dict(w.store.get_json_artifact(w.rw.locs["activation"]), require_signed=True)
     s.readback, s.att = _readback(w, CUT_T["captured"], "fresh"), _attest(w, s)
     s.g4 = _gate4(w, s, s.att)
@@ -206,6 +213,15 @@ def s15(world: SimpleNamespace, stubs: SimpleNamespace, monkeypatch: pytest.Monk
         world.s15 = _build_s15(world)
     world.s15.cfg = stubs
     return world.s15
+
+
+@pytest.fixture
+def short15(world: SimpleNamespace, s15: SimpleNamespace) -> SimpleNamespace:
+    """The short-certificate world (store shared with ``world``) and its signed S15 chain."""
+    if not hasattr(world, "s15_short"):
+        short = rmt._make_world(world.keys, base=world, cert_until=SHORT_UNTIL)
+        world.s15_short = SimpleNamespace(w=short, s=_build_s15(short))
+    return world.s15_short
 
 
 def _pins(w: SimpleNamespace, roles: tuple[str, ...] = g4.S15_ALL_ROLE_KEYS, **over: Any) -> dict[str, Any]:
@@ -251,6 +267,18 @@ def test_attestation_gate4_and_cutover_verify_end_to_end(world: SimpleNamespace,
     pre_io = CutoverExecutionResult.from_dict(world.store.get_json_artifact(s15.cut_result)).pre_io_clock_attestation_locator
     _expect(call["evaluation_clock_attestation"] == pre_io, "readback evaluated at the pre-I/O clock")
     _expect(call["max_capture_age_seconds"] == 300 and call["max_clock_uncertainty_ms"] == 1000, "Gate-4 readback policy")
+    _expect(cut.gate4.attestation.manifest.deployment_config_result_locator == world.dep_res, "M-2 readback tied to slot 8")
+    _raises("VerifiedGate4Record.non_authorizing: must be True", lambda: replace(gate4, non_authorizing=False))
+
+
+@pytest.mark.parametrize("kind", ["attestation", "gate4", "cutover"])
+def test_signed_pinned_verifiers_require_resolved_live_certification(world: SimpleNamespace, s15: SimpleNamespace, kind: str) -> None:
+    """M-1: no signed, pinned S15 verification without the re-resolved live certification state."""
+    call = {"attestation": functools.partial(_verify_att, world, s15.att), "gate4": functools.partial(_verify_g4, world, s15.g4),
+            "cutover": functools.partial(_verify_cut, world, (s15.cut_proof, s15.cut_result))}[kind]
+    _raises("resolved_live_certification: required when require_signed=True and allow_unpinned=False",
+            functools.partial(call, resolved_live_certification=None))
+    _raises("cert_7b_role_key_ids maps: required", functools.partial(call, cert_7b_role_key_ids=None))
 
 
 # ------------------------------------------------------------------ readiness attestation negatives
@@ -306,6 +334,49 @@ def test_gate4_verifier_identity_and_outer_clock(world: SimpleNamespace, s15: Si
     _raises("later than the caller clock upper bound", lambda: _verify_g4(world, s15.g4, clock=_outer(world, 79, "g4-outer")))
 
 
+@pytest.mark.parametrize("over, fragment", [
+    ({"live_certification_head_epoch": 2}, "gate4_verification_record.live_certification_head_epoch"),
+    ({"manifest_digest": SHA}, "gate4_verification_record.manifest_digest"),
+    ({"resolved_graph_digest": SHA}, "gate4_verification_record.resolved_graph_digest"),
+    ("head", "resolved_state.head_locator"), ("uncertainty", "uncertainty"),
+])
+def test_gate4_record_bindings_head_and_clock_uncertainty(world: SimpleNamespace, s15: SimpleNamespace, over: Any, fragment: str) -> None:
+    """Spec M3: head / epoch vs the manifest chain, binding digests, and clock uncertainty > 1000 ms."""
+    if over == "head":
+        head = rmt._head(world, published_at_utc="2026-11-29T00:03:00Z")  # validly signed, but not the manifest's head
+        over = {"live_certification_head_locator": head, "live_certification_head_digest": head.content_digest}
+    elif over == "uncertainty":
+        over = {"clock_attestation_locator": _clock(world, "g4-unc-clk", 80, 1500)}
+    _raises(fragment, lambda: _verify_g4(world, _gate4(world, s15, s15.att, tag=f"g4-bind-{fragment[-12:]}", **over)))
+
+
+def test_gate4_clock_interval_must_sit_inside_the_freshness_profile(world: SimpleNamespace, s15: SimpleNamespace) -> None:
+    """Spec m1/M3: both clock bounds (not just the instant) inside the profile window; pre-I/O capped by its valid_until."""
+    verified = "2026-12-01T12:01:20Z"  # the Gate-4 instant itself: lower bound precedes issued / upper bound exceeds until
+    for tag, window in (("g4-win-issued", (verified, "2026-12-02T00:00:00Z")), ("g4-win-until", ("2026-12-01T00:00:00Z", verified))):
+        record = _gate4(world, s15, s15.att, tag=tag, profile=_profile(world, *window))
+        _raises("outside the gate4_freshness_profile validity window", lambda: _verify_g4(world, record))
+    record = _gate4(world, s15, s15.att, tag="g4-win-99", profile=_profile(world, "2026-12-01T00:00:00Z", "2026-12-01T12:01:39Z"))
+    _expect(_verify_g4(world, record).record_locator == record, "Gate-4 inside a profile ending at T0+99s")
+    _raises("pre_io_boundary: clock upper bound exceeds gate4_freshness_profile.valid_until_utc",
+            lambda: _verify_cut(world, _cutover(world, s15, g4_loc=record, tag="cut-win-99")))
+
+
+def test_short_certificate_caps_gate4_and_both_cutover_boundaries(short15: SimpleNamespace) -> None:
+    """Spec M2: a certificate expiring at T0+95s caps the Gate-4 clock, both cutover boundaries and the target parity."""
+    w, s = short15.w, short15.s
+    gate4 = _verify_g4(w, s.g4)
+    _expect(gate4.valid_until_us == gate4.cert_valid_until_us < gate4.verified_at_us + 300_000_000, "TTL capped by the certificate")
+    _raises("upper bound not before certificate.valid_until_utc (M7)", lambda: _verify_g4(w, _gate4(w, s, s.att, tag="g4-m7", at=94.99)))
+    for tag, t, boundary in (("cut-res-cert", {"reserved": 94.99, "res_clk": 94.99}, "reservation_boundary"),
+                             ("cut-pre-cert", {"pre_clk": 94.99, "effective": 94.99}, "pre_io_boundary")):
+        _raises(f"{boundary}: clock upper bound not before live_certification_certificate.valid_until_utc",
+                lambda: _verify_cut(w, _cutover(w, s, tag=tag, t=t)))
+    for key, value in (("live_certification_certificate_valid_until_utc", CERT_UNTIL),
+                       ("gate4_valid_until_utc", compute_gate4_valid_until_utc(_at(80), CERT_UNTIL))):
+        _raises(f"cutover_target.{key}", lambda: _verify_cut(w, _cutover(w, s, tag=f"cut-{key[:9]}", target_over={key: value})))
+
+
 # ------------------------------------------------------------------ cutover negatives
 
 
@@ -315,6 +386,16 @@ def test_cutover_reusing_attestation_authorization_fails_closed(world: SimpleNam
     same_human = _cutover(world, s15, tag="cut-human", authorizer="readiness_authorizer")
     _raises("authorization.integrity.key_id", lambda: _verify_cut(world, same_human))
     _raises("independent of the readiness_authorizer signer", lambda: _verify_cut(world, same_human, role_key_ids=None, allow_unpinned=True))
+
+
+def test_cutover_reusing_attestation_authorization_locator_fails_closed(world: SimpleNamespace, s15: SimpleNamespace) -> None:
+    """Spec M3/B6: the cutover chain may never name the readiness attestation's authorization receipt."""
+    gate4, proof = _verify_g4(world, s15.g4), world.store.get_json_artifact(s15.cut_proof)
+    auth, resv = (world.store.get_json_artifact(ArtifactLocator.from_dict(proof[k])) for k in ("authorization_locator", "reservation_locator"))
+    ctx = rms.make_s15_check_context(store=world.store, signature_verifier=rbt._Ed25519Verifier(world.keys), require_signed=True,
+                                     allow_unpinned=True, required_roles=g4.S15_ALL_ROLE_KEYS)
+    reused = {**proof, "authorization_locator": gate4.attestation.authorization_locator.to_dict()}
+    _raises("reuses the readiness attestation authorization", lambda: g4._check_authorization(ctx, reused, auth, gate4, resv))
 
 
 def test_cutover_wrong_predecessor_set_fails_closed(world: SimpleNamespace, s15: SimpleNamespace) -> None:
@@ -334,6 +415,8 @@ def test_expired_gate4_and_dispatch_deadline_fail_closed(world: SimpleNamespace,
 def test_clock_monotonicity_reversal_fails_closed(world: SimpleNamespace, s15: SimpleNamespace) -> None:
     reversed_ = _cutover(world, s15, tag="cut-reverse", t={"pre_clk": 90.5, "effective": 90.5})
     _raises("regresses relative to previous_clock", lambda: _verify_cut(world, reversed_))
+    late = _cutover(world, s15, tag="cut-late-effective", t={"executed": 99.995})  # effective 100 s, inside the pre-I/O clock
+    _raises("effective_cutover_at_utc: later than execution.executed_at_utc", lambda: _verify_cut(world, late))
 
 
 @pytest.mark.parametrize("field, fragment", [
@@ -355,6 +438,18 @@ def test_stale_or_unbound_consumer_readback_fails_closed(world: SimpleNamespace,
     unbound = _cutover(world, s15, tag="cut-unbound", consumer_deployment_readback_locator=other_rb,
                        consumer_deployment_readback_digest=other_rb.content_digest)
     _raises("consumer_deployment_readback_locator", lambda: _verify_cut(world, unbound))
+
+
+@pytest.mark.parametrize("field, value", [
+    ("consumer_commit_sha", "4" * 40), ("live_flag_key", "ibvi_ads.other_read_v1"),
+    ("deployment_config_result_locator", rbt._dummy("smart_ads/deployment_config_execution_result/v1", "other-deployment")),
+    ("deployed_release_id", "release:hermes-other"), ("runtime_binary_sha256", "sha256:" + "9" * 64),
+])
+def test_fresh_readback_three_way_and_slot8_parity(world: SimpleNamespace, s15: SimpleNamespace, field: str, value: Any) -> None:
+    """M6/M-2: the fresh readback matches the shadow activation, the tripartite consumer side and the slot-8 deployment."""
+    rb = _readback(world, 95, f"rb-{field}", **{field: value})
+    fragment = "cutover_target.flag_key" if field == "live_flag_key" else field
+    _raises(fragment, lambda: _verify_cut(world, _cutover(world, s15, tag=f"cut-rb-{field}", readback=rb)))
 
 
 def test_cutover_outer_clock_upper_bound(world: SimpleNamespace, s15: SimpleNamespace) -> None:
