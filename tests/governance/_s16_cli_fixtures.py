@@ -18,9 +18,9 @@ from smart_ads.application.incident_rollback_verification import S16_INCIDENT_RO
 from smart_ads.application.stabilization_verification import S16_STABILIZATION_ROLE_KEYS
 from smart_ads.contracts import (
     CUTOVER_EXECUTION_RESULT_SCHEMA, CUTOVER_ROUTING_TARGET, ArtifactLocator, ConsumerDeploymentReadback,
-    CutoverTarget, IncidentRollbackReceipt, IncidentRollbackResult, IncidentRollbackTarget, P1Integrity,
-    RollbackQueryLog, StabilizationHourBucket, StabilizationPeriodCompletionRecord, canonicalize_jcs,
-    compute_stabilization_bucket_window, compute_stabilization_coverage_end_utc,
+    CutoverTarget, Gate4VerificationRecord, IncidentRollbackReceipt, IncidentRollbackResult, IncidentRollbackTarget,
+    P1Integrity, RollbackQueryLog, StabilizationHourBucket, StabilizationPeriodCompletionRecord, canonicalize_jcs,
+    compute_gate4_valid_until_utc, compute_stabilization_bucket_window, compute_stabilization_coverage_end_utc,
 )
 from smart_ads.contracts.activation_reconciliation import CONSUMER_REPOSITORY
 from smart_ads.contracts.consumer import TripartiteGitArtifactRef
@@ -35,85 +35,78 @@ from smart_ads.contracts.rollback_events import (
 from smart_ads.contracts.rollback_protocol import RollbackPrestateRecord, jcs_id_set_digest
 from smart_ads.ports.cell_runtime import ClockAttestation
 from tests.governance import _s14_cli_fixtures as s14
-from tests.governance._pr45_fixtures import all_pr45_actions, build_key_registry_entry, make_ed25519_keypair, sign_and_store_envelope
+from tests.governance._pr45_fixtures import build_key_registry_entry, make_ed25519_keypair, sign_and_store_envelope
 from tools.governance import p1
 from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES
 
 Key = s14.Key
 write_json, dummy_env = s14.write_json, s14.dummy_env
 CLI_COMMANDS = (
-    "verify-stabilization-hour-bucket",
-    "verify-stabilization-period-completion",
-    "verify-incident-rollback-result",
-    "verify-incident-rollback-receipt",
+    "verify-stabilization-hour-bucket", "verify-stabilization-period-completion",
+    "verify-incident-rollback-result", "verify-incident-rollback-receipt",
 )
-VERIFIED = dict(zip(CLI_COMMANDS, (
-    "stabilization_hour_bucket",
-    "stabilization_period_completion_record",
-    "incident_rollback_result",
-    "incident_rollback_receipt",
-)))
+VERIFIED = {c: c.removeprefix("verify-").replace("-", "_") + ("_record" if "completion" in c else "") for c in CLI_COMMANDS}
 HEAD_PARAM = {
     "verify-stabilization-hour-bucket": ("bucket_locator", "monitoring_verifier"),
     "verify-stabilization-period-completion": ("completion_locator", "stabilization_verifier"),
     "verify-incident-rollback-result": ("incident_rollback_result_locator", "rollback_executor"),
     "verify-incident-rollback-receipt": ("receipt_locator", "rollback_verifier"),
 }
-SIGNER_NAMES = tuple(dict.fromkeys((*S16_STABILIZATION_ROLE_KEYS, *S16_INCIDENT_ROLLBACK_ROLE_KEYS, "clock", "cap_auth")))
+SIGNER_NAMES = tuple(dict.fromkeys((
+    *S16_STABILIZATION_ROLE_KEYS, *S16_INCIDENT_ROLLBACK_ROLE_KEYS,
+    "clock", "capability_registry_authority", "policy_owner",
+)))
+_E_AUTH, _E_RESV, _E_EXE, _E_CONS, _E_PRF = (
+    "smart_ads/authorization_receipt/v1", "smart_ads/authorization_reservation_record/v1",
+    "smart_ads/execution_receipt/v1", "smart_ads/authorization_consumption_record/v1", "smart_ads/effect_proof/v1",
+)
+_EF = "smart_ads/"
+_ROLE_ACTIONS: dict[str, tuple[tuple[str, str], ...]] = {
+    "cutover_authorizer": ((_E_AUTH, "cutover_execution"),), "incident_rollback_authorizer": ((_E_AUTH, "incident_rollback"),),
+    "reservation_service": ((_E_RESV, "cutover_execution"), (_E_RESV, "incident_rollback")),
+    "cutover_executor": ((_E_EXE, "cutover_execution"), (_EF + "cutover_execution_result/v1", "sign")),
+    "rollback_executor": ((_E_EXE, "incident_rollback"), (_EF + "incident_rollback_result/v1", "sign")),
+    "consumption_ledger": ((_E_CONS, "cutover_execution"), (_E_CONS, "incident_rollback")),
+    "readiness_builder": ((_E_PRF, "cutover_execution"), (_E_PRF, "incident_rollback")),
+    "gate4_verifier": ((_EF + "gate4_verification_record/v1", "sign"),), "monitoring_verifier": ((_EF + "stabilization_hour_bucket/v1", "sign"),),
+    "stabilization_verifier": ((_EF + "stabilization_period_completion_record/v1", "sign"),),
+    "toggle_executor": ((_EF + "rollback_toggle_event/v1", "incident_rollback"),),
+    "hermes_runtime": ((_EF + "feature_flag_ack_record/v1", "incident_rollback"), (_EF + "feature_flag_readback_record/v1", "incident_rollback")),
+    "routing_runtime": ((_EF + "rollback_drain_record/v1", "incident_rollback"),),
+    "rollback_verifier": ((_EF + "rollback_prestate_record/v1", "incident_rollback"), (_EF + "rollback_query_log/v1", "incident_rollback"), (_EF + "incident_rollback_receipt/v1", "sign")),
+    "consumer_routing_verifier": ((_EF + "consumer_deployment_readback/v1", "sign"),), "clock": ((_EF + "clock_attestation/v1", "sign"),),
+    "capability_registry_authority": ((_EF + "capability_invalidation_transition/v1", "sign"),), "policy_owner": ((_EF + "consumer_feature_flag_contract/v1", "sign"),),
+}
 _EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 T_CUT_US = int((datetime.datetime(2026, 12, 1, 10, 15, 30, 123456, tzinfo=datetime.timezone.utc) - _EPOCH).total_seconds() * 1_000_000)
 T_TOG_MS = int((datetime.datetime(2026, 12, 1, 15, 0, 0, tzinfo=datetime.timezone.utc) - _EPOCH).total_seconds() * 1000)
-CUTOVER_TS = "2026-12-01T10:15:30.123456Z"
-HEX40, SHA_A, SHA_B, SHA_C = "a" * 40, "sha256:" + "a" * 64, "sha256:" + "b" * 64, "sha256:" + "c" * 64
+CUTOVER_TS, HEX40 = "2026-12-01T10:15:30.123456Z", "a" * 40
+SHA_A, SHA_B, SHA_C = "sha256:" + "a" * 64, "sha256:" + "b" * 64, "sha256:" + "c" * 64
 EXPIRED_SIGNER, EXPIRED_UNTIL = "monitoring_verifier", "2026-12-01T09:00:00Z"
+EXPIRED_PROBE_ROLES = frozenset({"monitoring_verifier", "stabilization_verifier", "rollback_executor", "rollback_verifier", "cutover_authorizer", "policy_owner"})
 TS_EARLY, TS_LATE = "2026-11-30T12:00:00Z", "2026-12-01T12:00:00Z"
 OUTSIDE, TIMELESS = "envelope timestamp outside signer validity interval", "carries no recognized timestamp"
-
-
-def iso_us(us: int, *, secs: bool = False) -> str:
-    dt = _EPOCH + datetime.timedelta(microseconds=us)
-    return dt.strftime("%Y-%m-%dT%H:%M:%SZ" if secs else "%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-def iso_ms(ms: int) -> str:
-    return iso_us(ms * 1000)
-
-
-def loc(schema: str, tag: str) -> ArtifactLocator:
-    return ArtifactLocator.for_canonical_bytes(schema, canonicalize_jcs({"tag": tag}))
-
-
-def store_names(root: Path) -> set[str]:
-    return s14.store_names(root)
-
-
+def iso_us(us: int, *, secs: bool = False) -> str: return (_EPOCH + datetime.timedelta(microseconds=us)).strftime("%Y-%m-%dT%H:%M:%SZ" if secs else "%Y-%m-%dT%H:%M:%S.%fZ")
+def iso_ms(ms: int) -> str: return iso_us(ms * 1000)
+def loc(schema: str, tag: str) -> ArtifactLocator: return ArtifactLocator.for_canonical_bytes(schema, canonicalize_jcs({"tag": tag}))
+def store_names(root: Path) -> set[str]: return s14.store_names(root)
+def tamper_object(root: Path, digest_str: str) -> None: s14.tamper_object(root, digest_str)
 def copy_store(src_root: Path, dst_root: Path) -> Path:
-    if dst_root.exists():
-        shutil.rmtree(dst_root)
+    if dst_root.exists(): shutil.rmtree(dst_root)
     shutil.copytree(src_root, dst_root)
     return dst_root
-
-
-def tamper_object(root: Path, digest_str: str) -> None:
-    s14.tamper_object(root, digest_str)
-
-
 def make_keys(tmp: Path) -> dict[str, Key]:
-    """Sixteen pairwise-distinct Ed25519 keys for all S16 roles, clock and cap_auth."""
-    out = {}
-    for name in SIGNER_NAMES:
-        pem, raw32, key_id = make_ed25519_keypair(tmp, name)
-        out[name] = Key(pem, raw32, key_id)
-    return out
+    return {name: Key(*make_ed25519_keypair(tmp, name)) for name in SIGNER_NAMES}
 
 
 def _put_registry(
     store: FilesystemCellObjectStore, keys: Mapping[str, Key], tmp: Path, *, key_until: Mapping[str, str] | None = None,
+    role_overrides: Mapping[str, str] | None = None, action_overrides: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
 ) -> ArtifactLocator:
     anchor_pem, _, anchor_id = make_ed25519_keypair(tmp, "s16_anchor")
-    until = key_until or {}
-    entries = [build_key_registry_entry(key_id=k.key_id, raw32=k.raw32, actions=all_pr45_actions(), role=name,
-                                        valid_from_utc="2025-01-01T00:00:00Z",
+    until, roles, acts = key_until or {}, role_overrides or {}, action_overrides or {}
+    entries = [build_key_registry_entry(key_id=k.key_id, raw32=k.raw32, actions=acts.get(name, _ROLE_ACTIONS[name]),
+                                        role=roles.get(name, name), valid_from_utc="2025-01-01T00:00:00Z",
                                         valid_until_utc=until.get(name, "2028-01-01T00:00:00Z"))
                for name, k in keys.items()]
     unsigned = {"$schema": s14.REG_SCHEMA, "trust_anchor_id": "anchor:s16", "epoch": 1, "issued_at_utc": "2026-09-01T00:00:00Z",
@@ -189,8 +182,39 @@ def _put_effect_tail(
     }, r_proof)
 
 
+def _put_g4_record(store: FilesystemCellObjectStore, keys: Mapping[str, Key], reg: ArtifactLocator,
+                   refs: Mapping[str, ArtifactLocator], cert_until: str) -> tuple[ArtifactLocator, str]:
+    g4_ts = T_CUT_US - 30_000_000
+    g4_clk = _make_clk(store, keys, reg, "g4-clk", g4_ts)
+    g4_until = compute_gate4_valid_until_utc(iso_us(g4_ts), cert_until)
+    inputs = sort_artifact_locators(
+        tuple(refs[k] for k in ("run", "man", "mvr", "pay", "att", "rep", "head", "cert", "seam", "prof")),
+        field_name="resolved_inputs",
+    )
+    doc = {
+        "$schema": Gate4VerificationRecord.SCHEMA, "verification_id": "g4-s16-01",
+        "migration_run_context_locator": refs["run"].to_dict(), "manifest_locator": refs["man"].to_dict(),
+        "manifest_digest": SHA_C, "manifest_validation_record_locator": refs["mvr"].to_dict(),
+        "manifest_validation_record_digest": refs["mvr"].content_digest,
+        "readiness_attestation_payload_locator": refs["pay"].to_dict(),
+        "readiness_attestation_locator": refs["att"].to_dict(), "readiness_attestation_effect_proof_locator": refs["rep"].to_dict(),
+        "live_certification_head_locator": refs["head"].to_dict(), "live_certification_head_epoch": 3,
+        "live_certification_head_digest": refs["head"].content_digest,
+        "live_certification_certificate_locator": refs["cert"].to_dict(), "certified_fingerprint_digest": SHA_C,
+        "legacy_seam_release_locator": refs["seam"].to_dict(), "resolved_input_locator_set": [i.to_dict() for i in inputs],
+        "resolved_graph_digest": SHA_C, "tripartite_equality_digest": SHA_B, "effect_proof_set_digest": SHA_C,
+        "verifier_build_digest": SHA_C, "verifier_profile_digest": SHA_C,
+        "gate4_freshness_profile_locator": refs["prof"].to_dict(), "gate4_freshness_profile_digest": refs["prof"].content_digest,
+        "clock_attestation_locator": g4_clk.to_dict(), "verified_at_utc": iso_us(g4_ts),
+        "valid_until_utc": g4_until, "verification_status": "PASS",
+    }
+    return _sign_put(store, keys, reg, doc, "gate4_verifier"), g4_until
+
+
 def _put_cutover_chain(store: FilesystemCellObjectStore, keys: Mapping[str, Key], reg: ArtifactLocator,
-                       refs: Mapping[str, ArtifactLocator]) -> tuple[dict[str, Any], ArtifactLocator, ArtifactLocator]:
+                       refs: dict[str, ArtifactLocator]) -> tuple[dict[str, Any], ArtifactLocator, ArtifactLocator]:
+    cert_until = iso_us(T_CUT_US + 600_000_000, secs=True)
+    refs["g4"], g4_until = _put_g4_record(store, keys, reg, refs, cert_until)
     cut_res_clk = _make_clk(store, keys, reg, "cut-res", T_CUT_US - 10_000_000)
     cut_pre_clk = _make_clk(store, keys, reg, "cut-pre", T_CUT_US)
     cut_core = {
@@ -213,16 +237,18 @@ def _put_cutover_chain(store: FilesystemCellObjectStore, keys: Mapping[str, Key]
     subj = CutoverTarget(
         "cutover_target", refs["run"], refs["man"], SHA_C, refs["mvr"], refs["mvr"].content_digest,
         refs["att"], refs["att"].content_digest, refs["rep"], refs["rep"].content_digest,
-        refs["g4"], refs["g4"].content_digest, iso_us(T_CUT_US + 300_000_000), refs["seam"], refs["seam"].content_digest,
+        refs["g4"], refs["g4"].content_digest, g4_until, refs["seam"], refs["seam"].content_digest,
         SHA_B, "tenant:ibvi", "binding:main", CONSUMER_REPOSITORY, HEX40, refs["ff"], refs["dg"], refs["rb"],
         refs["rb"].content_digest, "smart_ads_live_read_enabled", CUTOVER_ROUTING_TARGET, refs["head"], 3,
-        refs["head"].content_digest, SHA_C, refs["cert"], iso_us(T_CUT_US + 600_000_000, secs=True),
+        refs["head"].content_digest, SHA_C, refs["cert"], cert_until,
     ).to_dict()
+    preds = sort_artifact_locators(tuple(refs[k] for k in ("man", "mvr", "att", "rep", "g4", "seam")), field_name="preds")
     base = {"migration_run_context_locator": refs["run"].to_dict(), "action": "cutover_execution", "dag_slot": "cutover_effect_proof"}
     auth = _sign_put(store, keys, reg, {
         "$schema": AuthorizationReceipt.SCHEMA, **base, "authorization_id": "auth:cut-s16", "subject": subj,
-        "parameters_digest": SHA_C, "predecessor_locators": [], "approving_principal_ref": "principal:cut-01",
-        "single_use_nonce": "nonce-cut-s16", "issued_at_utc": iso_us(T_CUT_US - 20_000_000), "valid_until_utc": iso_us(T_CUT_US + 300_000_000),
+        "parameters_digest": SHA_C, "predecessor_locators": [p.to_dict() for p in preds],
+        "approving_principal_ref": "principal:cut-01", "single_use_nonce": "nonce-cut-s16",
+        "issued_at_utc": iso_us(T_CUT_US - 20_000_000), "valid_until_utc": iso_us(T_CUT_US + 270_000_000),
     }, "cutover_authorizer")
     proof = _put_effect_tail(
         store, keys, reg, base, subj, ("nonce-cut-s16", auth, cut_loc),
@@ -313,41 +339,33 @@ def _finish_incident_artifacts(
     tog = _sign_put(store, keys, reg, {
         "$schema": RollbackToggleEvent.SCHEMA, **ev_c, "authorization_locator": auth.to_dict(),
         "flag_key": "smart_ads_live_read_enabled", "target_flag_enabled": False, "routing_target": CUTOVER_ROUTING_TARGET,
-        "boundary_query_ids": ["b-000"], "toggled_at_utc": iso_ms(T_TOG_MS), "toggle_epoch_ms": T_TOG_MS,
-        "clock_attestation_locator": c["tog"].to_dict(),
+        "boundary_query_ids": ["b-000"], "toggled_at_utc": iso_ms(T_TOG_MS), "toggle_epoch_ms": T_TOG_MS, "clock_attestation_locator": c["tog"].to_dict(),
     }, "toggle_executor")
     ack = _sign_put(store, keys, reg, {
         "$schema": FeatureFlagAckRecord.SCHEMA, **ev_c, "toggle_event_locator": tog.to_dict(),
         "flag_key": "smart_ads_live_read_enabled", "observed_flag_enabled": False, "routing_target": CUTOVER_ROUTING_TARGET,
-        "observed_boundary_query_ids": ["b-000"], "acked_at_utc": iso_ms(T_TOG_MS + 100), "ack_epoch_ms": T_TOG_MS + 100,
-        "clock_attestation_locator": c["ack"].to_dict(),
+        "observed_boundary_query_ids": ["b-000"], "acked_at_utc": iso_ms(T_TOG_MS + 100), "ack_epoch_ms": T_TOG_MS + 100, "clock_attestation_locator": c["ack"].to_dict(),
     }, "hermes_runtime")
     drn = _sign_put(store, keys, reg, {
-        "$schema": RollbackDrainRecord.SCHEMA, **ev_c, "toggle_event_locator": tog.to_dict(),
-        "drained_query_ids": ["b-000", "g-001"], "all_inflight_drained": True,
-        "drained_at_utc": iso_ms(T_TOG_MS + 200), "drain_epoch_ms": T_TOG_MS + 200, "clock_attestation_locator": c["drn"].to_dict(),
+        "$schema": RollbackDrainRecord.SCHEMA, **ev_c, "toggle_event_locator": tog.to_dict(), "drained_query_ids": ["b-000", "g-001"],
+        "all_inflight_drained": True, "drained_at_utc": iso_ms(T_TOG_MS + 200), "drain_epoch_ms": T_TOG_MS + 200, "clock_attestation_locator": c["drn"].to_dict(),
     }, "routing_runtime")
     rbk = _sign_put(store, keys, reg, {
         "$schema": FeatureFlagReadbackRecord.SCHEMA, **ev_c, "drain_record_locator": drn.to_dict(),
         "flag_key": "smart_ads_live_read_enabled", "observed_flag_enabled": False, "routing_target": CUTOVER_ROUTING_TARGET,
-        "post_drain_confirmed": True, "readback_at_utc": iso_ms(T_TOG_MS + 300), "readback_epoch_ms": T_TOG_MS + 300,
-        "clock_attestation_locator": c["rbk"].to_dict(),
+        "post_drain_confirmed": True, "readback_at_utc": iso_ms(T_TOG_MS + 300), "readback_epoch_ms": T_TOG_MS + 300, "clock_attestation_locator": c["rbk"].to_dict(),
     }, "hermes_runtime")
     s_no = {k: v for k, v in subj.items() if k != "subject_kind"}
     res_loc = _sign_put(store, keys, reg, {
         "$schema": IncidentRollbackResult.SCHEMA, "incident_rollback_result_id": "inc-res-01", **s_no,
-        "toggle_event_locator": tog.to_dict(), "feature_flag_ack_locator": ack.to_dict(),
-        "rollback_drain_locator": drn.to_dict(), "feature_flag_readback_locator": rbk.to_dict(),
-        "final_flag_enabled": False, "effective_legacy_path_transition_at_utc": iso_ms(T_TOG_MS + 250),
-        "completed_at_utc": iso_ms(T_TOG_MS + 350), "clock_attestation_locator": c["res"].to_dict(),
+        "toggle_event_locator": tog.to_dict(), "feature_flag_ack_locator": ack.to_dict(), "rollback_drain_locator": drn.to_dict(),
+        "feature_flag_readback_locator": rbk.to_dict(), "final_flag_enabled": False,
+        "effective_legacy_path_transition_at_utc": iso_ms(T_TOG_MS + 250), "completed_at_utc": iso_ms(T_TOG_MS + 350), "clock_attestation_locator": c["res"].to_dict(),
     }, swaps.get("verify-incident-rollback-result", "rollback_executor"))
-    proof = _put_effect_tail(
-        store, keys, reg, base, subj, ("nonce-inc-01", auth, res_loc),
-        ("reservation_service", "rollback_executor", "consumption_ledger", "readiness_builder"),
-        (iso_ms(T_TOG_MS - 10_000), iso_ms(T_TOG_MS + 400), iso_ms(T_TOG_MS + 450), iso_ms(T_TOG_MS + 500)),
-    )
-    return _put_receipt_and_qlog(store, keys, reg, refs, cut_loc, cut_proof, pre_loc,
-                                 (tog, ack, drn, rbk, res_loc, proof, disqs, c["qlog"], c["rcpt"]), swaps)
+    proof = _put_effect_tail(store, keys, reg, base, subj, ("nonce-inc-01", auth, res_loc),
+                             ("reservation_service", "rollback_executor", "consumption_ledger", "readiness_builder"),
+                             (iso_ms(T_TOG_MS - 10_000), iso_ms(T_TOG_MS + 400), iso_ms(T_TOG_MS + 450), iso_ms(T_TOG_MS + 500)))
+    return _put_receipt_and_qlog(store, keys, reg, refs, cut_loc, cut_proof, pre_loc, (tog, ack, drn, rbk, res_loc, proof, disqs, c["qlog"], c["rcpt"]), swaps)
 
 
 def _put_receipt_and_qlog(
@@ -356,41 +374,31 @@ def _put_receipt_and_qlog(
 ) -> dict[str, ArtifactLocator]:
     tog, ack, drn, rbk, res_loc, proof, disqs, q_clk, r_clk = bundle
     entries = sorted([
-        {"query_id": "g-000", "dispatch_epoch_ms": T_TOG_MS - 5000, "completion_epoch_ms": T_TOG_MS - 4990,
-         "route": "gateway", "latency_ms": 10, "status": "ok", "observed_flag_enabled": True, "boundary_member": False},
-        {"query_id": "g-001", "dispatch_epoch_ms": T_TOG_MS - 200, "completion_epoch_ms": T_TOG_MS + 50,
-         "route": "gateway", "latency_ms": 250, "status": "ok", "observed_flag_enabled": True, "boundary_member": False},
-        {"query_id": "b-000", "dispatch_epoch_ms": T_TOG_MS + 50, "completion_epoch_ms": T_TOG_MS + 150,
-         "route": "legacy", "latency_ms": 100, "status": "ok", "observed_flag_enabled": False, "boundary_member": True},
-        {"query_id": "l-000", "dispatch_epoch_ms": T_TOG_MS + 500, "completion_epoch_ms": T_TOG_MS + 510,
-         "route": "legacy", "latency_ms": 10, "status": "ok", "observed_flag_enabled": False, "boundary_member": False},
+        {"query_id": "g-000", "dispatch_epoch_ms": T_TOG_MS - 5000, "completion_epoch_ms": T_TOG_MS - 4990, "route": "gateway", "latency_ms": 10, "status": "ok", "observed_flag_enabled": True, "boundary_member": False},
+        {"query_id": "g-001", "dispatch_epoch_ms": T_TOG_MS - 200, "completion_epoch_ms": T_TOG_MS + 50, "route": "gateway", "latency_ms": 250, "status": "ok", "observed_flag_enabled": True, "boundary_member": False},
+        {"query_id": "b-000", "dispatch_epoch_ms": T_TOG_MS + 50, "completion_epoch_ms": T_TOG_MS + 150, "route": "legacy", "latency_ms": 100, "status": "ok", "observed_flag_enabled": False, "boundary_member": True},
+        {"query_id": "l-000", "dispatch_epoch_ms": T_TOG_MS + 500, "completion_epoch_ms": T_TOG_MS + 510, "route": "legacy", "latency_ms": 10, "status": "ok", "observed_flag_enabled": False, "boundary_member": False},
     ], key=lambda e: (e["query_id"].encode("utf-8"), e["dispatch_epoch_ms"]))
     qlog = _sign_put(store, keys, reg, {
-        "$schema": RollbackQueryLog.SCHEMA, "migration_run_context_locator": refs["run"].to_dict(),
-        "rollback_mode": "incident_rollback", "toggle_event_locator": tog.to_dict(), "entries": entries,
-        "log_captured_at_utc": iso_ms(T_TOG_MS + 600), "clock_attestation_locator": q_clk.to_dict(),
-        "log_entries_digest": s14.jcs_sha256(entries),
+        "$schema": RollbackQueryLog.SCHEMA, "migration_run_context_locator": refs["run"].to_dict(), "rollback_mode": "incident_rollback",
+        "toggle_event_locator": tog.to_dict(), "entries": entries, "log_captured_at_utc": iso_ms(T_TOG_MS + 600),
+        "clock_attestation_locator": q_clk.to_dict(), "log_entries_digest": s14.jcs_sha256(entries),
     }, "rollback_verifier")
     final_rb = _put_readback(store, keys, reg, refs, "final", T_TOG_MS + 700)
+    all_ids = jcs_id_set_digest(("b-000", "g-000", "g-001", "l-000"))
     rcpt = _sign_put(store, keys, reg, {
-        "$schema": IncidentRollbackReceipt.SCHEMA, "incident_rollback_receipt_id": "inc-rcpt-01",
-        "migration_run_context_locator": refs["run"].to_dict(), "cutover_effect_proof_locator": cut_proof.to_dict(),
-        "cutover_execution_result_locator": cut_loc.to_dict(), "cutover_execution_result_digest": cut_loc.content_digest,
-        "tripartite_cutover_digest": SHA_B, "effective_cutover_at_utc": CUTOVER_TS,
-        "disqualifying_evidence_locators": [d.to_dict() for d in disqs], "rollback_prestate_locator": pre_loc.to_dict(),
-        "rollback_toggle_event_locator": tog.to_dict(), "feature_flag_ack_locator": ack.to_dict(),
-        "rollback_drain_locator": drn.to_dict(), "feature_flag_readback_locator": rbk.to_dict(),
-        "rollback_query_log_locator": qlog.to_dict(), "incident_rollback_result_locator": res_loc.to_dict(),
-        "incident_rollback_effect_proof_locator": proof.to_dict(), "final_legacy_readback_locator": final_rb.to_dict(),
-        "final_legacy_readback_digest": final_rb.content_digest,
-        "gateway_id_set_digest": jcs_id_set_digest(("g-000", "g-001")),
-        "transition_probe_id_set_digest": jcs_id_set_digest(("b-000",)), "legacy_id_set_digest": jcs_id_set_digest(("l-000",)),
-        "injected_id_set_digest": jcs_id_set_digest(("b-000", "g-000", "g-001", "l-000")),
-        "completed_id_set_digest": jcs_id_set_digest(("b-000", "g-000", "g-001", "l-000")),
-        "gateway_success_count": 2, "legacy_success_count": 1, "transition_probe_count": 1,
-        "transition_duration_ms": 200, "final_flag_enabled": False, "write_plane_and_ibvi_ads_preserved": True,
-        "missing_count": 0, "duplicate_count": 0, "disallowed_route_count": 0, "error_count": 0,
-        "effective_legacy_path_transition_at_utc": iso_ms(T_TOG_MS + 250),
+        "$schema": IncidentRollbackReceipt.SCHEMA, "incident_rollback_receipt_id": "inc-rcpt-01", "migration_run_context_locator": refs["run"].to_dict(),
+        "cutover_effect_proof_locator": cut_proof.to_dict(), "cutover_execution_result_locator": cut_loc.to_dict(), "cutover_execution_result_digest": cut_loc.content_digest,
+        "tripartite_cutover_digest": SHA_B, "effective_cutover_at_utc": CUTOVER_TS, "disqualifying_evidence_locators": [d.to_dict() for d in disqs],
+        "rollback_prestate_locator": pre_loc.to_dict(), "rollback_toggle_event_locator": tog.to_dict(), "feature_flag_ack_locator": ack.to_dict(),
+        "rollback_drain_locator": drn.to_dict(), "feature_flag_readback_locator": rbk.to_dict(), "rollback_query_log_locator": qlog.to_dict(),
+        "incident_rollback_result_locator": res_loc.to_dict(), "incident_rollback_effect_proof_locator": proof.to_dict(),
+        "final_legacy_readback_locator": final_rb.to_dict(), "final_legacy_readback_digest": final_rb.content_digest,
+        "gateway_id_set_digest": jcs_id_set_digest(("g-000", "g-001")), "transition_probe_id_set_digest": jcs_id_set_digest(("b-000",)),
+        "legacy_id_set_digest": jcs_id_set_digest(("l-000",)), "injected_id_set_digest": all_ids, "completed_id_set_digest": all_ids,
+        "gateway_success_count": 2, "legacy_success_count": 1, "transition_probe_count": 1, "transition_duration_ms": 200,
+        "final_flag_enabled": False, "write_plane_and_ibvi_ads_preserved": True, "missing_count": 0, "duplicate_count": 0,
+        "disallowed_route_count": 0, "error_count": 0, "effective_legacy_path_transition_at_utc": iso_ms(T_TOG_MS + 250),
         "completed_at_utc": iso_ms(T_TOG_MS + 900), "clock_attestation_locator": r_clk.to_dict(),
     }, swaps.get("verify-incident-rollback-receipt", "rollback_verifier"))
     return {"inc_res": res_loc, "inc_proof": proof, "inc_rcpt": rcpt}
@@ -440,34 +448,32 @@ class S16World:
 def seed_s16_world(
     tmp: Path, keys: Mapping[str, Key], *, include_completion: bool = True, include_incident: bool = True,
     signer: Mapping[str, str] | None = None, key_until: Mapping[str, str] | None = None,
+    role_overrides: Mapping[str, str] | None = None, action_overrides: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
 ) -> S16World:
     """Seed a signed S16 store (`include_completion` / `include_incident` select clean stabilization or incident branch)."""
     root = tmp / "store"
     store = FilesystemCellObjectStore(root)
-    reg = _put_registry(store, keys, tmp / "anchor_keys", key_until=key_until)
+    reg = _put_registry(store, keys, tmp / "anchor_keys", key_until=key_until, role_overrides=role_overrides, action_overrides=action_overrides)
     swaps = dict(signer or {})
-    refs: dict[str, ArtifactLocator] = {
-        "run": loc("smart_ads/migration_run_context/v1", "run"), "ff": loc("smart_ads/consumer_feature_flag_contract/v1", "ff"),
-        "dg": loc("smart_ads/ibvi_ads_delegation_contract/v1", "dg"), "head": loc("smart_ads/live_certification_head/v1", "head"),
-        "cert": loc("smart_ads/live_certification_certificate/v1", "cert"), "g4": loc("smart_ads/gate4_verification_record/v1", "g4"),
-        "man": loc("smart_ads/migration_manifest/v1", "man"), "mvr": loc("smart_ads/manifest_validation_record/v1", "mvr"),
-        "att": loc("smart_ads/readiness_attestation/v1", "att"), "rep": loc("smart_ads/effect_proof/v1", "rep"),
-        "seam": loc("smart_ads/legacy_seam_release/v1", "seam"), "dep": loc("smart_ads/deployment_config_execution_result/v1", "dep"),
-        "ga": loc("smart_ads/git_artifact_provenance/v1", "ga"), "gf": loc("smart_ads/git_artifact_provenance/v1", "gf"),
-        "gc": loc("smart_ads/git_artifact_provenance/v1", "gc"),
-    }
+    ref_schemas = (
+        ("run", "migration_run_context"), ("ff", "consumer_feature_flag_contract"), ("dg", "ibvi_ads_delegation_contract"),
+        ("head", "live_certification_head"), ("cert", "live_certification_certificate"), ("man", "migration_manifest"),
+        ("mvr", "manifest_validation_record"), ("pay", "readiness_attestation_payload"), ("att", "readiness_attestation"),
+        ("rep", "effect_proof"), ("seam", "legacy_seam_release"), ("prof", "gate4_freshness_profile"),
+        ("dep", "deployment_config_execution_result"), ("ga", "git_artifact_provenance"), ("gf", "git_artifact_provenance"),
+        ("gc", "git_artifact_provenance"),
+    )
+    refs: dict[str, ArtifactLocator] = {k: loc(f"smart_ads/{s}/v1", k) for k, s in ref_schemas}
     refs["rb"] = _put_readback(store, keys, reg, refs, "cut", T_CUT_US // 1000 - 20_000)
     _, cut_loc, cut_proof = _put_cutover_chain(store, keys, reg, refs)
-    n_clks = 337 if include_completion else 2
-    bclks = [_make_clk(store, keys, reg, f"bclk-{i}", T_CUT_US + i * 3_600_000_000) for i in range(n_clks)]
+    bclks = [_make_clk(store, keys, reg, f"bclk-{i}", T_CUT_US + i * 3_600_000_000) for i in range(337 if include_completion else 2)]
     b_role = swaps.get("verify-stabilization-hour-bucket", "monitoring_verifier")
     buckets = [_put_bucket(store, keys, reg, refs, cut_loc, (bclks[i], bclks[i + 1]), i,
-                           signer=b_role if i == 0 else "monitoring_verifier")
-               for i in range(336 if include_completion else 1)]
+                           signer=b_role if i == 0 else "monitoring_verifier") for i in range(336 if include_completion else 1)]
     locs: dict[str, ArtifactLocator] = {"bucket_0": buckets[0], "cut_loc": cut_loc, "cut_proof": cut_proof}
     if include_completion:
         end = compute_stabilization_coverage_end_utc(CUTOVER_TS)
-        comp_loc = _sign_put(store, keys, reg, {
+        locs["comp"] = _sign_put(store, keys, reg, {
             "$schema": StabilizationPeriodCompletionRecord.SCHEMA, "completion_id": "comp-s16-01",
             "migration_run_context_locator": refs["run"].to_dict(), "cutover_effect_proof_locator": cut_proof.to_dict(),
             "cutover_execution_result_locator": cut_loc.to_dict(), "cutover_execution_result_digest": cut_loc.content_digest,
@@ -478,7 +484,6 @@ def seed_s16_world(
             "bucket_locators": [b.to_dict() for b in buckets], "bucket_count": 336, "gap_count": 0,
             "completed_at_utc": end, "clock_attestation_locator": bclks[336].to_dict(),
         }, swaps.get("verify-stabilization-period-completion", "stabilization_verifier"))
-        locs["comp"] = comp_loc
     if include_incident:
         bad_bucket = _put_bucket(store, keys, reg, refs, cut_loc, (bclks[0], bclks[1]), 0, err=1, gw=100_000, suffix="disq")
         locs.update(_put_incident_branch(store, keys, reg, refs, cut_loc, cut_proof, bad_bucket, swaps))
@@ -491,8 +496,7 @@ def signed_envelope(w: S16World, body: Mapping[str, Any], signer: str) -> dict[s
     return p1.sign_envelope(unsigned, PR45_CLI_P1_DOMAIN_PREFIXES[str(body["$schema"])], key.pem)
 
 
-_WORKER_MAIN = 'if __name__ == "__main__":'
-_PROBE_TAIL = """def _op_probe_registry_pinned(ctx):
+_PROBE_TAIL = '''def _op_probe_registry_pinned(ctx):
     pinned = _RegistryPinnedVerifier(ctx["verifier"], ctx["params"]["digest"])
     out = []
     for item in ctx["params"]["envelopes"]:
@@ -502,15 +506,13 @@ _PROBE_TAIL = """def _op_probe_registry_pinned(ctx):
         except ClosedValidationError as exc:
             out.append(str(exc))
     return {"status": "PASS", "results": out}
-
-
 if __name__ == "__main__":
     raise SystemExit(_run_worker_main({**POST_CUTOVER_ACTION_HANDLERS, "probe_registry_pinned": _op_probe_registry_pinned}))
-"""
+'''
 
 
 def probe_ops_source(worker_src: str) -> str:
-    head, sep, _ = worker_src.rpartition(_WORKER_MAIN)
+    head, sep, _ = worker_src.rpartition('if __name__ == "__main__":')
     if not sep:
         raise ValueError("worker source has no __main__ dispatcher")
     return head + _PROBE_TAIL
@@ -518,21 +520,21 @@ def probe_ops_source(worker_src: str) -> str:
 
 def timestamp_probe_cases(w: S16World) -> list[tuple[str, dict[str, Any], str]]:
     """Probe top-level S16 instants, nested dict/list timestamps, timeless fail-closed and excluded expiries."""
-    def env(name: str, **fields: Any) -> dict[str, Any]:
-        return signed_envelope(w, {"$schema": f"smart_ads/{name}/v1", **fields}, EXPIRED_SIGNER)
+    def env(name: str, signer: str, **fields: Any) -> dict[str, Any]:
+        return signed_envelope(w, {"$schema": f"smart_ads/{name}/v1", **fields}, signer)
 
-    cases: list[tuple[str, dict[str, Any], str]] = [
-        ("bucket.evaluated_at_utc late", env("stabilization_hour_bucket", evaluated_at_utc=TS_LATE), OUTSIDE),
-        ("bucket.evaluated_at_utc early", env("stabilization_hour_bucket", evaluated_at_utc=TS_EARLY), "PASS"),
-        ("completion.coverage_end_at_utc late", env("stabilization_period_completion_record", completed_at_utc=TS_EARLY, coverage_end_at_utc=TS_LATE), OUTSIDE),
-        ("incident_result.transition late", env("incident_rollback_result", completed_at_utc=TS_EARLY, effective_legacy_path_transition_at_utc=TS_LATE), OUTSIDE),
-        ("incident_receipt.completed_at_utc late", env("incident_rollback_receipt", completed_at_utc=TS_LATE), OUTSIDE),
-        ("bucket.monitor_heartbeat.heartbeat_at_utc late", env("stabilization_hour_bucket", evaluated_at_utc=TS_EARLY, monitor_heartbeat={"heartbeat_at_utc": TS_LATE}), OUTSIDE),
-        ("bucket.flag_routing_evidence[*].observed_at_utc late", env("stabilization_hour_bucket", evaluated_at_utc=TS_EARLY, flag_routing_evidence=[{"observed_at_utc": TS_EARLY}, {"observed_at_utc": TS_LATE}]), OUTSIDE),
-        ("prestate.flag_readback_probe.probed_at_utc late", env("rollback_prestate_record", recorded_at_utc=TS_EARLY, flag_readback_probe={"probed_at_utc": TS_LATE}), OUTSIDE),
-        ("prestate.fallback_health_probe.probed_at_utc late", env("rollback_prestate_record", recorded_at_utc=TS_EARLY, fallback_health_probe={"probed_at_utc": TS_LATE}), OUTSIDE),
-        ("bucket without timestamp fails closed", env("stabilization_hour_bucket", bucket_id="x"), TIMELESS),
-        ("authorization future valid_until_utc ignored", env("authorization_receipt", issued_at_utc=TS_EARLY, valid_until_utc=TS_LATE), "PASS"),
-        ("timeless schema passes", env("business_calendar", calendar_id="cal:1"), "PASS"),
+    m = "monitoring_verifier"
+    return [
+        ("bucket.evaluated_at_utc late", env("stabilization_hour_bucket", m, evaluated_at_utc=TS_LATE), OUTSIDE),
+        ("bucket.evaluated_at_utc early", env("stabilization_hour_bucket", m, evaluated_at_utc=TS_EARLY), "PASS"),
+        ("completion.coverage_end_at_utc late", env("stabilization_period_completion_record", "stabilization_verifier", completed_at_utc=TS_EARLY, coverage_end_at_utc=TS_LATE), OUTSIDE),
+        ("incident_result.transition late", env("incident_rollback_result", "rollback_executor", completed_at_utc=TS_EARLY, effective_legacy_path_transition_at_utc=TS_LATE), OUTSIDE),
+        ("incident_receipt.completed_at_utc late", env("incident_rollback_receipt", "rollback_verifier", completed_at_utc=TS_LATE), OUTSIDE),
+        ("bucket.monitor_heartbeat.heartbeat_at_utc late", env("stabilization_hour_bucket", m, evaluated_at_utc=TS_EARLY, monitor_heartbeat={"heartbeat_at_utc": TS_LATE}), OUTSIDE),
+        ("bucket.flag_routing_evidence[*].observed_at_utc late", env("stabilization_hour_bucket", m, evaluated_at_utc=TS_EARLY, flag_routing_evidence=[{"observed_at_utc": TS_EARLY}, {"observed_at_utc": TS_LATE}]), OUTSIDE),
+        ("prestate.flag_readback_probe.probed_at_utc late", env("rollback_prestate_record", "rollback_verifier", rollback_mode="incident_rollback", recorded_at_utc=TS_EARLY, flag_readback_probe={"probed_at_utc": TS_LATE}), OUTSIDE),
+        ("prestate.fallback_health_probe.probed_at_utc late", env("rollback_prestate_record", "rollback_verifier", rollback_mode="incident_rollback", recorded_at_utc=TS_EARLY, fallback_health_probe={"probed_at_utc": TS_LATE}), OUTSIDE),
+        ("bucket without timestamp fails closed", env("stabilization_hour_bucket", m, bucket_id="x"), TIMELESS),
+        ("authorization future valid_until_utc ignored", env("authorization_receipt", "cutover_authorizer", action="cutover_execution", issued_at_utc=TS_EARLY, valid_until_utc=TS_LATE), "PASS"),
+        ("timeless schema passes", env("consumer_feature_flag_contract", "policy_owner", flag_key="f"), "PASS"),
     ]
-    return cases

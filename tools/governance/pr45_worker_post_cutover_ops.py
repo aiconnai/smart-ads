@@ -60,20 +60,139 @@ _POST_CUTOVER_TIMELESS_SCHEMAS = frozenset({
     "smart_ads/analysis_policy/v1", "smart_ads/analysis_replay_input_bundle/v1", "smart_ads/analysis_result/v1",
     "smart_ads/analysis_result_schema/v1",
 })
+_POST_CUTOVER_EFFECT_ROLES = {
+    ("smart_ads/authorization_receipt/v1", "cutover_execution"): "cutover_authorizer",
+    ("smart_ads/authorization_receipt/v1", "incident_rollback"): "incident_rollback_authorizer",
+    ("smart_ads/authorization_reservation_record/v1", "cutover_execution"): "reservation_service",
+    ("smart_ads/authorization_reservation_record/v1", "incident_rollback"): "reservation_service",
+    ("smart_ads/execution_receipt/v1", "cutover_execution"): "cutover_executor",
+    ("smart_ads/execution_receipt/v1", "incident_rollback"): "rollback_executor",
+    ("smart_ads/authorization_consumption_record/v1", "cutover_execution"): "consumption_ledger",
+    ("smart_ads/authorization_consumption_record/v1", "incident_rollback"): "consumption_ledger",
+    ("smart_ads/effect_proof/v1", "cutover_execution"): "readiness_builder",
+    ("smart_ads/effect_proof/v1", "incident_rollback"): "readiness_builder",
+}
+_POST_CUTOVER_MODE_ROLES = {
+    "smart_ads/rollback_prestate_record/v1": "rollback_verifier",
+    "smart_ads/rollback_toggle_event/v1": "toggle_executor",
+    "smart_ads/feature_flag_ack_record/v1": "hermes_runtime",
+    "smart_ads/rollback_drain_record/v1": "routing_runtime",
+    "smart_ads/feature_flag_readback_record/v1": "hermes_runtime",
+    "smart_ads/rollback_query_log/v1": "rollback_verifier",
+}
+_POST_CUTOVER_SIGN_ROLES = {
+    "smart_ads/stabilization_hour_bucket/v1": "monitoring_verifier",
+    "smart_ads/stabilization_period_completion_record/v1": "stabilization_verifier",
+    "smart_ads/cutover_execution_result/v1": "cutover_executor",
+    "smart_ads/gate4_verification_record/v1": "gate4_verifier",
+    "smart_ads/incident_rollback_result/v1": "rollback_executor",
+    "smart_ads/incident_rollback_receipt/v1": "rollback_verifier",
+    "smart_ads/consumer_deployment_readback/v1": "consumer_routing_verifier",
+    "smart_ads/clock_attestation/v1": "clock",
+    "smart_ads/capability_invalidation_transition/v1": "capability_registry_authority",
+    "smart_ads/consumer_feature_flag_contract/v1": "policy_owner",
+}
+_COMMON_PIN_GRANTS = {
+    "cutover_authorizer": (("smart_ads/authorization_receipt/v1", "cutover_execution"),),
+    "reservation_service": (("smart_ads/authorization_reservation_record/v1", "cutover_execution"),),
+    "cutover_executor": (("smart_ads/execution_receipt/v1", "cutover_execution"), ("smart_ads/cutover_execution_result/v1", "sign")),
+    "consumption_ledger": (("smart_ads/authorization_consumption_record/v1", "cutover_execution"),),
+    "readiness_builder": (("smart_ads/effect_proof/v1", "cutover_execution"),),
+    "gate4_verifier": (("smart_ads/gate4_verification_record/v1", "sign"),),
+    "monitoring_verifier": (("smart_ads/stabilization_hour_bucket/v1", "sign"),),
+    "clock": (("smart_ads/clock_attestation/v1", "sign"),),
+}
+_STAB_PIN_GRANTS = {
+    **_COMMON_PIN_GRANTS,
+    "stabilization_verifier": (("smart_ads/stabilization_period_completion_record/v1", "sign"),),
+}
+_INC_PIN_GRANTS = {
+    **_COMMON_PIN_GRANTS,
+    "incident_rollback_authorizer": (("smart_ads/authorization_receipt/v1", "incident_rollback"),),
+    "reservation_service": (*_COMMON_PIN_GRANTS["reservation_service"], ("smart_ads/authorization_reservation_record/v1", "incident_rollback")),
+    "consumption_ledger": (*_COMMON_PIN_GRANTS["consumption_ledger"], ("smart_ads/authorization_consumption_record/v1", "incident_rollback")),
+    "readiness_builder": (*_COMMON_PIN_GRANTS["readiness_builder"], ("smart_ads/effect_proof/v1", "incident_rollback")),
+    "rollback_executor": (("smart_ads/execution_receipt/v1", "incident_rollback"), ("smart_ads/incident_rollback_result/v1", "sign")),
+    "toggle_executor": (("smart_ads/rollback_toggle_event/v1", "incident_rollback"),),
+    "hermes_runtime": (("smart_ads/feature_flag_ack_record/v1", "incident_rollback"), ("smart_ads/feature_flag_readback_record/v1", "incident_rollback")),
+    "routing_runtime": (("smart_ads/rollback_drain_record/v1", "incident_rollback"),),
+    "rollback_verifier": (("smart_ads/rollback_prestate_record/v1", "incident_rollback"), ("smart_ads/rollback_query_log/v1", "incident_rollback"), ("smart_ads/incident_rollback_receipt/v1", "sign")),
+    "consumer_routing_verifier": (("smart_ads/consumer_deployment_readback/v1", "sign"),),
+    "capability_registry_authority": (("smart_ads/capability_invalidation_transition/v1", "sign"),),
+}
+
+
+_PIN_GRANTS_BY_VERIFIED = {
+    "stabilization_hour_bucket": _STAB_PIN_GRANTS,
+    "stabilization_period_completion_record": _STAB_PIN_GRANTS,
+    "incident_rollback_result": _INC_PIN_GRANTS,
+    "incident_rollback_receipt": _INC_PIN_GRANTS,
+}
+
+
+def _post_cutover_expected_role_action(envelope: Mapping[str, Any]) -> tuple[str, str]:
+    schema_id = envelope["$schema"]
+    if schema_id in _POST_CUTOVER_SIGN_ROLES:
+        return _POST_CUTOVER_SIGN_ROLES[schema_id], "sign"
+    if schema_id in _POST_CUTOVER_MODE_ROLES:
+        mode = envelope.get("rollback_mode")
+        if mode != "incident_rollback":
+            raise ClosedValidationError(f"verifier: unexpected rollback_mode {mode!r} for {schema_id!r}")
+        return _POST_CUTOVER_MODE_ROLES[schema_id], "incident_rollback"
+    action = envelope.get("action")
+    role = _POST_CUTOVER_EFFECT_ROLES.get((schema_id, action)) if type(action) is str else None
+    if role is None:
+        raise ClosedValidationError(f"verifier: disallowed schema/action ({schema_id!r}, {action!r})")
+    return role, action
+
+
+def _has_exact_action_grant(entry: Mapping[str, Any], schema_id: str, action: str) -> bool:
+    allowed = entry.get("allowed_actions")
+    return isinstance(allowed, list) and any(
+        isinstance(item, Mapping) and item.get("schema") == schema_id and item.get("action") == action
+        for item in allowed
+    )
+
+
+def _check_entry_role_action(
+    entry: Mapping[str, Any], *, schema_id: str, expected_role: str, expected_action: str, label: str,
+) -> None:
+    if entry.get("role") != expected_role:
+        raise ClosedValidationError(f"{label}: registry role {entry.get('role')!r} != {expected_role!r}")
+    if not _has_exact_action_grant(entry, schema_id, expected_action):
+        raise ClosedValidationError(f"{label}: registry signer lacks grant ({schema_id!r}, {expected_action!r})")
 
 
 class _RegistryPinnedVerifier(P1SignatureVerifierPort):
-    """Multi-key trust anchor: pins the registry snapshot digest and bounds every S16 timestamp by the registry."""
+    """Multi-key trust anchor: pins registry snapshot digest, role/action grants, and S16 timestamps."""
 
-    def __init__(self, inner: P1SignatureVerifierPort, pinned_digest: str | None) -> None:
+    def __init__(
+        self, inner: P1SignatureVerifierPort, pinned_digest: str | None, *,
+        expected_pins: Mapping[str, str] | None = None, required_grants: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
+    ) -> None:
         if inner is None:
             raise ClosedValidationError("registry-pinned verifier: inner verifier required")
         if pinned_digest is not None:
             validate_sha256_prefixed(pinned_digest, field_name="key_registry_snapshot_digest")
         self._inner = inner
         self._pinned = pinned_digest
+        self._pins = dict(expected_pins or {})
+        self._grants = dict(required_grants or {})
         self._reg_cache: dict[str, dict[str, Any]] = {}
+        self._reconciled_regs: set[str] = set()
         self._verified_cache: set[tuple[str, str, str]] = set()
+
+    def _reconcile_registry_pins(self, reg_doc: Mapping[str, Any], reg_digest: str) -> None:
+        if reg_digest in self._reconciled_regs:
+            return
+        for role_name, key_id in self._pins.items():
+            entry = _select_registry_entry(reg_doc, key_id=key_id)
+            if entry.get("lifecycle_state") != "active" or entry.get("role") != role_name:
+                raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key registry role {entry.get('role')!r} != {role_name!r}")
+            for schema_id, action in self._grants.get(role_name, ()):
+                if not _has_exact_action_grant(entry, schema_id, action):
+                    raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key lacks required grant ({schema_id!r}, {action!r})")
+        self._reconciled_regs.add(reg_digest)
 
     def verify_p1_envelope_signature(
         self, *, envelope: Mapping[str, Any], domain_prefix: str, store: CellObjectStorePort
@@ -93,9 +212,17 @@ class _RegistryPinnedVerifier(P1SignatureVerifierPort):
             reg_doc = _load_verified_registry(store, reg_loc)
             if ro_cached:
                 self._reg_cache[reg_loc.content_digest] = reg_doc
-        for ts_us in _post_cutover_envelope_ts_us(envelope):
+        self._reconcile_registry_pins(reg_doc, reg_loc.content_digest)
+        exp_role, exp_action = _post_cutover_expected_role_action(envelope)
+        if exp_role in self._pins and integ.key_id != self._pins[exp_role]:
+            raise ClosedValidationError(f"role_key_ids[{exp_role!r}]: signer {integ.key_id!r} != pinned {self._pins[exp_role]!r}")
+        entry = _select_registry_entry(reg_doc, key_id=integ.key_id)
+        _check_entry_role_action(entry, schema_id=envelope["$schema"], expected_role=exp_role, expected_action=exp_action, label=f"role_key_ids[{exp_role!r}]")
+        ts_list = _post_cutover_envelope_ts_us(envelope)
+        if not ts_list:
+            _validate_registry_entry(entry, key_id=integ.key_id, schema_id=envelope["$schema"], env_ts_us=None)
+        for ts_us in ts_list:
             _check_registry_issued_before_envelope(reg_doc, ts_us)
-            entry = _select_registry_entry(reg_doc, key_id=integ.key_id)
             _validate_registry_entry(entry, key_id=integ.key_id, schema_id=envelope["$schema"], env_ts_us=ts_us)
         self._inner.verify_p1_envelope_signature(envelope=envelope, domain_prefix=domain_prefix, store=store)
         if ro_cached:
@@ -161,7 +288,24 @@ def _post_cutover_split_params(raw: Mapping[str, Any]) -> tuple[dict[str, Any], 
     return params, digest, cli_unpinned
 
 
-def _post_cutover_trust(ctx: Mapping[str, Any], digest: str | None, allow_unpinned: bool) -> dict[str, Any]:
+def _post_cutover_extract_pins(params: Mapping[str, Any]) -> dict[str, str]:
+    pins: dict[str, str] = {}
+    roles = params.get("role_key_ids")
+    if isinstance(roles, Mapping):
+        for role_name, key_id in roles.items():
+            if type(role_name) is str and type(key_id) is str:
+                pins[role_name] = key_id
+    for param_name, role_name in (("expected_clock_key_id", "clock"), ("expected_capability_registry_key_id", "capability_registry_authority")):
+        val = params.get(param_name)
+        if type(val) is str and role_name not in pins:
+            pins[role_name] = val
+    return pins
+
+
+def _post_cutover_trust(
+    ctx: Mapping[str, Any], digest: str | None, allow_unpinned: bool,
+    *, expected_pins: Mapping[str, str], required_grants: Mapping[str, tuple[tuple[str, str], ...]],
+) -> dict[str, Any]:
     """Build the registry-pinned verifier; signed mode needs the digest unless explicitly unpinned."""
     if not ctx["require_signed"]:
         if digest is not None:
@@ -169,7 +313,10 @@ def _post_cutover_trust(ctx: Mapping[str, Any], digest: str | None, allow_unpinn
         return {"verifier": ctx["verifier"], "pinned": False}
     if digest is None and not allow_unpinned:
         raise ClosedValidationError("key_registry_snapshot_digest: required when signed (or pass allow_unpinned)")
-    return {"verifier": _RegistryPinnedVerifier(ctx["verifier"], digest), "pinned": digest is not None}
+    verifier = _RegistryPinnedVerifier(
+        ctx["verifier"], digest, expected_pins=expected_pins, required_grants=required_grants,
+    )
+    return {"verifier": verifier, "pinned": digest is not None}
 
 
 def _post_cutover_bind_parameter(
@@ -229,7 +376,11 @@ def _post_cutover_jsonable(obj: object) -> object:
 
 def _post_cutover_run_verifier(fn: Callable[..., Any], name: str, ctx: Mapping[str, Any]) -> dict[str, Any]:
     params, digest, allow_unpinned = _post_cutover_split_params(ctx["params"])
-    trust = _post_cutover_trust(ctx, digest, allow_unpinned)
+    trust = _post_cutover_trust(
+        ctx, digest, allow_unpinned,
+        expected_pins=_post_cutover_extract_pins(params),
+        required_grants=_PIN_GRANTS_BY_VERIFIED[name],
+    )
     require_signed = ctx["require_signed"]
     ro_store = ReadOnlyGuardStore(ctx["store"], verifier=trust["verifier"], require_signed=require_signed)
     bound = {"ro_store": ro_store, "verifier": trust["verifier"], "require_signed": require_signed, "allow_unpinned": allow_unpinned}

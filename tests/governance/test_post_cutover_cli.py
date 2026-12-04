@@ -262,7 +262,8 @@ def test_worker_enforces_trust_rules_on_direct_bypass(
 def test_registry_pinned_verifier_bounds_s16_and_nested_timestamps(
     keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path
 ) -> None:
-    w = fx.seed_s16_world(tmp_path / "w", keys, include_completion=False, key_until={fx.EXPIRED_SIGNER: fx.EXPIRED_UNTIL})
+    until = {r: fx.EXPIRED_UNTIL for r in fx.EXPIRED_PROBE_ROLES}
+    w = fx.seed_s16_world(tmp_path / "w", keys, include_completion=False, key_until=until)
     cases = fx.timestamp_probe_cases(w)
     out = invoke_pr45_worker(
         wheel_path=built_wheel, store_root=w.root, action="probe_registry_pinned",
@@ -315,3 +316,28 @@ def test_real_wheel_rejects_unhealthy_flag_and_completion_missing_rollback_arg(
     rc_c = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(head_world.root),
                     "--params", str(comp_params), "--out", str(out_c), "--allow-unpinned"])
     _expect_fail_closed(rc_c, out_c, capsys, "observed_incident_rollback_locators")
+
+
+def test_real_wheel_rejects_wrong_registry_role_or_action_grant(
+    head_world: fx.S16World, keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cmd = "verify-incident-rollback-result"
+    spoof_p = dict(head_world.params_for(cmd))
+    spoof_roles = dict(spoof_p["role_key_ids"])
+    spoof_roles["incident_rollback_authorizer"] = keys["policy_owner"].key_id
+    spoof_p["role_key_ids"] = spoof_roles
+    rc_s = _invoke([cmd, "--wheel", str(built_wheel), "--store-root", str(head_world.root), "--params", str(fx.write_json(tmp_path / "spoof.json", spoof_p)), "--out", str(tmp_path / "spoof_out.json"), "--key-registry-snapshot-digest", head_world.registry_digest])
+    _expect_fail_closed(rc_s, tmp_path / "spoof_out.json", capsys, "role_key_ids['incident_rollback_authorizer']")
+    wrong_role_w = fx.seed_s16_world(tmp_path / "bad_role", keys, include_completion=False, role_overrides={"incident_rollback_authorizer": "cutover_authorizer"})
+    rc_r, out_r = _run_cli(wrong_role_w, built_wheel, cmd, tmp_path / "r")
+    _expect_fail_closed(rc_r, out_r, capsys, "role_key_ids['incident_rollback_authorizer']")
+    wrong_act_w = fx.seed_s16_world(tmp_path / "bad_act", keys, include_completion=False, action_overrides={"incident_rollback_authorizer": (("smart_ads/authorization_receipt/v1", "cutover_execution"),)})
+    rc_a, out_a = _run_cli(wrong_act_w, built_wheel, cmd, tmp_path / "a")
+    _expect_fail_closed(rc_a, out_a, capsys, "role_key_ids['incident_rollback_authorizer']")
+    bad_action_env = fx.signed_envelope(head_world, {"$schema": "smart_ads/authorization_receipt/v1", "action": "shadow_mode_activation", "issued_at_utc": fx.TS_EARLY}, "cutover_authorizer")
+    out_p = invoke_pr45_worker(
+        wheel_path=built_wheel, store_root=head_world.root, action="probe_registry_pinned",
+        params={"digest": head_world.registry_digest, "envelopes": [{"envelope": bad_action_env, "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/authorization_receipt/v1"]}]},
+        require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC),
+    )
+    _expect_in("disallowed schema/action", out_p["results"][0])

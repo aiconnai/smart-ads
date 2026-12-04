@@ -89,7 +89,10 @@ def outer_clock_bounds(ctx: S15CheckContext, clock: object, previous_clock: obje
     if ctx.clock_key_id is not None and (current.integrity is None or current.integrity.key_id != ctx.clock_key_id):
         raise ClosedValidationError("clock.integrity.key_id: does not match expected_clock_key_id")
     if previous_clock is not None:
-        verify_clock_monotonicity(authenticate_clock_attestation(previous_clock, field_name="previous_clock", **sig), current)
+        prev = authenticate_clock_attestation(previous_clock, field_name="previous_clock", **sig)
+        if ctx.clock_key_id is not None and (prev.integrity is None or prev.integrity.key_id != ctx.clock_key_id):
+            raise ClosedValidationError("previous_clock.integrity.key_id: does not match expected_clock_key_id")
+        verify_clock_monotonicity(prev, current)
     return current.verify_freshness(configured_max_uncertainty_ms=MAXIMUM_CLOCK_UNCERTAINTY_MS)
 
 

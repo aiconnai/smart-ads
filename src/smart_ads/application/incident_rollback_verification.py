@@ -44,16 +44,17 @@ from smart_ads.ports.storage import CellObjectStorePort
 
 S16_INCIDENT_ROLLBACK_ROLE_KEYS: Final[tuple[str, ...]] = (
     "incident_rollback_authorizer", "cutover_authorizer", "cutover_executor", "reservation_service",
-    "rollback_executor", "consumption_ledger", "readiness_builder", "toggle_executor", "hermes_runtime",
-    "routing_runtime", "rollback_verifier", "monitoring_verifier", "consumer_routing_verifier",
+    "rollback_executor", "consumption_ledger", "readiness_builder", "gate4_verifier", "toggle_executor",
+    "hermes_runtime", "routing_runtime", "rollback_verifier", "monitoring_verifier", "consumer_routing_verifier",
 )
 _INCIDENT_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (
     ("authorization", "incident_rollback_authorizer"), ("reservation", "reservation_service"),
     ("execution", "rollback_executor"), ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"),
 )
 _PREDECESSOR_PARITY: Final[tuple[str, ...]] = (
-    "migration_run_context_locator", "consumer_repository", "consumer_commit_sha",
-    "consumer_feature_flag_contract_locator", "ibvi_ads_delegation_contract_locator", "flag_key", "routing_target",
+    "migration_run_context_locator", "tripartite_cutover_digest", "effective_cutover_at_utc",
+    "consumer_repository", "consumer_commit_sha", "consumer_feature_flag_contract_locator",
+    "ibvi_ads_delegation_contract_locator", "flag_key", "routing_target",
 )
 _RECEIPT_RESULT_PARITY: Final[tuple[str, ...]] = (
     "migration_run_context_locator", "cutover_effect_proof_locator", "cutover_execution_result_locator",
@@ -122,13 +123,13 @@ def _make_incident_context(
 
 def _check_disqualifying(
     ctx: S16CheckContext, locs: tuple[ArtifactLocator, ...], cutover: CutoverExecutionResult, cut_loc: ArtifactLocator,
-    *, cutover_us: int, auth_issued_us: int, cap_key: str | None,
+    *, cutover_upper_us: int, auth_issued_us: int, cap_key: str | None,
 ) -> int:
     if ctx.require_signed and not ctx.allow_unpinned and cap_key is None and any(
         loc.artifact_type == CapabilityInvalidationTransition.SCHEMA for loc in locs
     ):
         raise ClosedValidationError("expected_capability_registry_key_id: required when signed+pinned with capability invalidation")
-    latest_us = cutover_us
+    latest_upper_us = cutover_upper_us
     for idx, d_loc in enumerate(locs):
         lbl = f"incident_rollback.disqualifying_evidence[{idx}]"
         if d_loc.artifact_type == StabilizationHourBucket.SCHEMA:
@@ -138,27 +139,23 @@ def _check_disqualifying(
             )
             if slo_ok and identity_ok:
                 raise ClosedValidationError(f"{lbl}: healthy non-drifting bucket is not disqualifying evidence")
-            ev_us = b_clk.timestamp_us
+            ev_low_us, ev_up_us = b_clk.lower_us, b_clk.upper_us
             require_equal(bucket.migration_run_context_locator, cutover.migration_run_context_locator, field_name=f"{lbl}.run")
             same_locator(bucket.cutover_execution_result_locator, cut_loc, field_name=f"{lbl}.cutover_execution_result_locator")
         else:
             inv = ctx.model(d_loc, CapabilityInvalidationTransition, label=lbl)
             if cap_key is not None and (inv.integrity is None or inv.integrity.key_id != cap_key):
                 raise ClosedValidationError(f"{lbl}.integrity.key_id: does not match expected_capability_registry_key_id")
-            if (
-                inv.prior_state != "live_certified"
-                or inv.transition_kind != "invalidate_live_certified"
-                or inv.invalidated_live_certification_head_locator is None
-            ):
+            if inv.prior_state != "live_certified" or inv.transition_kind != "invalidate_live_certified" or inv.invalidated_live_certification_head_locator is None:
                 raise ClosedValidationError(f"{lbl}: capability invalidation must retire live_certified state for cutover head")
             same_locator(inv.invalidated_live_certification_head_locator, cutover.live_certification_head_locator, field_name=f"{lbl}.head")
-            ev_us = _ts_us(inv.transitioned_at_utc, field_name=f"{lbl}.transitioned_at_utc")
-            if ev_us > auth_issued_us:
-                raise ClosedValidationError(f"{lbl}.transitioned_at_utc: later than authorization.issued_at_utc")
-        if ev_us < cutover_us:
-            raise ClosedValidationError(f"{lbl}: precedes effective_cutover_at_utc")
-        latest_us = max(latest_us, ev_us)
-    return latest_us
+            ev_low_us = ev_up_us = _ts_us(inv.transitioned_at_utc, field_name=f"{lbl}.transitioned_at_utc")
+        if ev_up_us > auth_issued_us:
+            raise ClosedValidationError(f"{lbl}: later than authorization.issued_at_utc")
+        if ev_low_us < cutover_upper_us:
+            raise ClosedValidationError(f"{lbl}: precedes effective_cutover_at_utc interval")
+        latest_upper_us = max(latest_upper_us, ev_up_us)
+    return latest_upper_us
 
 
 def _check_prestate(
@@ -177,13 +174,13 @@ def _check_prestate(
                   field_name=f"{lbl}.consumer_deployment_readback_locator (cutover)")
     require_equal(pre.flag_readback_probe.flag_key, result.flag_key, field_name=f"{lbl}.flag_readback_probe.flag_key")
     pre_clk = authenticate_bound_clock(ctx, pre.clock_attestation_locator, pre.recorded_at_utc, label=lbl)  # type: ignore[arg-type]
+    if not (min_us <= pre_clk.lower_us and pre_clk.upper_us < auth_issued_us):
+        raise ClosedValidationError(f"{lbl}.recorded_at_utc: outside [disqualifying_evidence, authorization.issued_at_utc)")
     for attr in ("flag_readback_probe", "fallback_health_probe"):
         probe = getattr(pre, attr)
         p_clk = authenticate_bound_clock(ctx, probe.probe_clock_attestation_locator, probe.probed_at_utc, label=f"{lbl}.{attr}")  # type: ignore[arg-type]
-        if p_clk.timestamp_us > pre_clk.timestamp_us:
-            raise ClosedValidationError(f"{lbl}.{attr}.probed_at_utc: after prestate.recorded_at_utc")
-    if not (min_us <= pre_clk.timestamp_us <= auth_issued_us):
-        raise ClosedValidationError(f"{lbl}.recorded_at_utc: outside [disqualifying_evidence, authorization.issued_at_utc]")
+        if p_clk.lower_us < min_us or p_clk.timestamp_us > pre_clk.timestamp_us or p_clk.upper_us > auth_issued_us:
+            raise ClosedValidationError(f"{lbl}.{attr}.probed_at_utc: outside incident prestate window")
     return pre_clk
 
 
@@ -215,9 +212,11 @@ def _check_events(
     for obj, nm in ((tog, "toggle_event"), (ack, "feature_flag_ack"), (rbk, "feature_flag_readback")):
         require_equal(obj.flag_key, res.flag_key, field_name=f"{nm}.flag_key")
         require_equal(obj.routing_target, res.routing_target, field_name=f"{nm}.routing_target")
-    worst = (drn.drain_epoch_ms - tog.toggle_epoch_ms) + 2 * max(c.uncertainty_ms for c in clks[:3])
-    if worst > MAX_TRANSITION_DURATION_MS:
-        raise ClosedValidationError(f"incident_rollback: worst-case transition duration {worst} ms exceeds {MAX_TRANSITION_DURATION_MS} ms")
+    worst_us = max(clks[1].upper_us, clks[2].upper_us) - clks[0].lower_us
+    if worst_us > MAX_TRANSITION_DURATION_MS * US_PER_MS:
+        raise ClosedValidationError(
+            f"incident_rollback: authenticated worst-case transition {worst_us / US_PER_MS:.3f} ms exceeds {MAX_TRANSITION_DURATION_MS} ms"
+        )
     return (tog, ack, drn, rbk), tuple(clks)
 
 
@@ -227,23 +226,25 @@ def _check_chronology(
 ) -> None:
     reserved_str, executed_str, consumed_str, verified_str = times
     valid_until_us = _ts_us(auth["valid_until_utc"], field_name="authorization.valid_until_utc")
+    issued_us = _ts_us(auth["issued_at_utc"], field_name="authorization.issued_at_utc")
+    res_us = _ts_us(reserved_str, field_name="reservation.reserved_at_utc")
     trans_us = utc_iso_to_epoch_ms(res.effective_legacy_path_transition_at_utc, field_name="effective_legacy_path_transition_at_utc") * US_PER_MS
     exec_us = _ts_us(executed_str, field_name="execution.executed_at_utc")
+    cons_us = _ts_us(consumed_str, field_name="consumption.consumed_at_utc")
+    ver_us = _ts_us(verified_str, field_name="effect_proof.verified_at_utc")
     points = (
-        ("prestate.recorded_at_utc", pre_clk.timestamp_us),
-        ("authorization.issued_at_utc", _ts_us(auth["issued_at_utc"], field_name="authorization.issued_at_utc")),
-        ("reservation.reserved_at_utc", _ts_us(reserved_str, field_name="reservation.reserved_at_utc")),
-        ("toggle_epoch_ms", clks[0].timestamp_us), ("ack_epoch_ms", clks[1].timestamp_us),
-        ("drain_epoch_ms", clks[2].timestamp_us), ("effective_legacy_path_transition_at_utc", trans_us),
-        ("readback_epoch_ms", clks[3].timestamp_us), ("result.completed_at_utc", res_clk.timestamp_us),
-        ("execution.executed_at_utc", exec_us),
-        ("consumption.consumed_at_utc", _ts_us(consumed_str, field_name="consumption.consumed_at_utc")),
-        ("effect_proof.verified_at_utc", _ts_us(verified_str, field_name="effect_proof.verified_at_utc")),
+        ("prestate.recorded_at_utc", pre_clk.lower_us, pre_clk.upper_us),
+        ("authorization.issued_at_utc", issued_us, issued_us), ("reservation.reserved_at_utc", res_us, res_us),
+        ("toggle_epoch_ms", clks[0].lower_us, clks[0].upper_us), ("ack_epoch_ms", clks[1].lower_us, clks[1].upper_us),
+        ("drain_epoch_ms", clks[2].lower_us, clks[2].upper_us), ("effective_legacy_path_transition_at_utc", trans_us, trans_us),
+        ("readback_epoch_ms", clks[3].lower_us, clks[3].upper_us), ("result.completed_at_utc", res_clk.lower_us, res_clk.upper_us),
+        ("execution.executed_at_utc", exec_us, exec_us), ("consumption.consumed_at_utc", cons_us, cons_us),
+        ("effect_proof.verified_at_utc", ver_us, ver_us),
     )
-    for (p_name, prev), (name, val) in zip(points, points[1:]):
-        if val <= prev:
+    for (p_name, _, prev_up), (name, low, _) in zip(points, points[1:]):
+        if low <= prev_up:
             raise ClosedValidationError(f"incident_rollback: chronology violated ({p_name} >= {name})")
-    if clks[0].timestamp_us >= valid_until_us or exec_us >= valid_until_us:
+    if clks[0].upper_us >= valid_until_us or exec_us >= valid_until_us:
         raise ClosedValidationError("incident_rollback: toggle or execution exceeded authorization valid_until_utc")
 
 
@@ -285,16 +286,16 @@ def _verify_result_in_context(
         expected_key_ids=ctx.effect_keys(_INCIDENT_EFFECT_ROLES), allow_unpinned=ctx.allow_unpinned,
         max_verified_at_utc_us=outer_upper_us,
     )
-    cutover, cut_loc, _, _, cut_auth = verify_s16_cutover_chain(
-        ctx, result.cutover_effect_proof_locator, result.cutover_execution_result_locator, label="incident_rollback_result",
+    auth_issued_us = _ts_us(inc_auth["issued_at_utc"], field_name="authorization.issued_at_utc")
+    cutover, cut_loc, _, _, cut_auth, cut_pre_clk = verify_s16_cutover_chain(
+        ctx, result.cutover_effect_proof_locator, result.cutover_execution_result_locator,
+        max_proof_verified_us=min(auth_issued_us, res_clk.timestamp_us), label="incident_rollback_result",
     )
     for name in _PREDECESSOR_PARITY:
         require_equal(getattr(result, name), getattr(cutover, name), field_name=f"incident_rollback_result.{name}")
     inc_auth_loc = _check_auth_independence(proof, inc_auth, cut_auth, result, cut_loc)
-    cutover_us = _ts_us(cutover.effective_cutover_at_utc, field_name="effective_cutover_at_utc")
-    auth_issued_us = _ts_us(inc_auth["issued_at_utc"], field_name="authorization.issued_at_utc")
     max_disq_us = _check_disqualifying(ctx, result.disqualifying_evidence_locators, cutover, cut_loc,
-                                       cutover_us=cutover_us, auth_issued_us=auth_issued_us, cap_key=cap_key)
+                                       cutover_upper_us=cut_pre_clk.upper_us, auth_issued_us=auth_issued_us, cap_key=cap_key)
     pre_clk = _check_prestate(ctx, result, cutover, max_disq_us, auth_issued_us)
     _, clks = _check_events(ctx, result, inc_auth_loc)
     resv = chain_record(ctx, proof, "reservation_locator", AuthorizationReservationRecord, label="incident_rollback")  # type: ignore[arg-type]
@@ -343,7 +344,7 @@ def _validate_injected_ids(raw: object) -> tuple[str, ...]:
 
 def _check_query_log(
     ctx: S16CheckContext, receipt: IncidentRollbackReceipt, verified: VerifiedIncidentRollbackResult,
-    rcpt_completed_us: int, injected_ids: tuple[str, ...],
+    rcpt_lower_us: int, injected_ids: tuple[str, ...],
 ) -> None:
     lbl = "incident_rollback.query_log"
     log = ctx.model(receipt.rollback_query_log_locator, RollbackQueryLog, label=lbl)
@@ -352,15 +353,15 @@ def _check_query_log(
     require_equal(log.migration_run_context_locator, receipt.migration_run_context_locator, field_name=f"{lbl}.run")
     require_equal(log.toggle_event_locator, receipt.rollback_toggle_event_locator, field_name=f"{lbl}.toggle_event_locator")
     log_clk = authenticate_bound_clock(ctx, log.clock_attestation_locator, log.log_captured_at_utc, label=lbl)  # type: ignore[arg-type]
-    if log_clk.timestamp_us > rcpt_completed_us:
-        raise ClosedValidationError(f"{lbl}.log_captured_at_utc: after receipt.completed_at_utc")
+    if log_clk.upper_us > rcpt_lower_us:
+        raise ClosedValidationError(f"{lbl}.log_captured_at_utc: interval exceeds receipt.completed_at_utc")
     entries = tuple(log.entries)
     if len({e.query_id for e in entries}) != len(entries):
         raise ClosedValidationError(f"{lbl}: duplicate query_id values")
     tog = ctx.model(receipt.rollback_toggle_event_locator, RollbackToggleEvent, label=f"{lbl}.toggle_event")
     drn = ctx.model(receipt.rollback_drain_locator, RollbackDrainRecord, label=f"{lbl}.drain")
-    m_tog = log_clk.uncertainty_ms + verified.toggle_clock.uncertainty_ms
-    m_drn = log_clk.uncertainty_ms + verified.drain_clock.uncertainty_ms
+    m_tog = log_clk.uncertainty_ms + 2 * verified.toggle_clock.uncertainty_ms
+    m_drn = log_clk.uncertainty_ms + 2 * verified.drain_clock.uncertainty_ms
     _check_log_phases(entries, tog, drn, (m_tog, m_drn), (verified, log_clk), receipt, injected_ids)
 
 
@@ -381,8 +382,8 @@ def _check_log_phases(
             raise ClosedValidationError(f"query_log[{e.query_id!r}]: dispatched inside cross-clock guard band")
         (pre if d < tog_ms - m_tog else trans if d <= drn_ms else post).append(e)
     _check_partition_semantics(pre, trans, post, tog, verified, m_drn)
-    if max(e.completion_epoch_ms for e in entries) * US_PER_MS > log_clk.timestamp_us:
-        raise ClosedValidationError("query_log: query completion after log_captured_at_utc")
+    if max(e.completion_epoch_ms for e in entries) * US_PER_MS > log_clk.lower_us:
+        raise ClosedValidationError("query_log: query completion after log_captured_at_utc lower bound")
     for e in pre:
         if tog_ms - m_tog <= e.completion_epoch_ms < tog_ms:
             raise ClosedValidationError(f"query_log[{e.query_id!r}]: ambiguous completion in [tog - m_tog, tog)")
@@ -403,11 +404,11 @@ def _check_partition_semantics(
 ) -> None:
     if not pre or not trans or not post:
         raise ClosedValidationError("query_log: pre, transition and post partitions must all be non-empty")
-    rbk_ms = verified.readback_clock.timestamp_us // US_PER_MS
-    if verified.prestate_clock.timestamp_us > min(e.dispatch_epoch_ms for e in pre) * US_PER_MS:
-        raise ClosedValidationError("query_log.pre: dispatch precedes prestate.recorded_at_utc")
+    rbk_ms = (verified.readback_clock.upper_us + US_PER_MS - 1) // US_PER_MS
+    if verified.prestate_clock.upper_us > min(e.dispatch_epoch_ms for e in pre) * US_PER_MS:
+        raise ClosedValidationError("query_log.pre: dispatch precedes prestate.recorded_at_utc upper bound")
     if min(e.dispatch_epoch_ms for e in post) < max(rbk_ms, verified.drain_clock.timestamp_us // US_PER_MS + m_drn + 1):
-        raise ClosedValidationError("query_log.post: post dispatch must wait for max(readback_ms, drain_ms + m_drn + 1)")
+        raise ClosedValidationError("query_log.post: post dispatch must wait for max(readback_upper_ms, drain_ms + m_drn + 1)")
     for e in pre:
         if e.route != "gateway" or e.observed_flag_enabled is not True or e.status != "ok" or e.boundary_member is not False:
             raise ClosedValidationError(f"query_log.pre[{e.query_id!r}]: invalid pre-toggle attributes")
@@ -447,15 +448,15 @@ def _check_receipt_stats(
 
 
 def _check_final_readback(
-    ctx: S16CheckContext, receipt: IncidentRollbackReceipt, verified: VerifiedIncidentRollbackResult, rcpt_completed_us: int,
+    ctx: S16CheckContext, receipt: IncidentRollbackReceipt, verified: VerifiedIncidentRollbackResult, rcpt_lower_us: int,
 ) -> ConsumerDeploymentReadback:
     lbl = "incident_rollback.final_legacy_readback"
     final_rb = ctx.model(receipt.final_legacy_readback_locator, ConsumerDeploymentReadback, label=lbl)
     same_locator(final_rb.locator(), receipt.final_legacy_readback_locator, field_name=f"{lbl}.locator")
     ctx.require_signer(final_rb, "consumer_routing_verifier", label=lbl)
     rb_clk = authenticate_bound_clock(ctx, final_rb.clock_attestation_locator, final_rb.captured_at_utc, label=lbl)  # type: ignore[arg-type]
-    if not (verified.readback_clock.timestamp_us <= rb_clk.timestamp_us <= rcpt_completed_us):
-        raise ClosedValidationError(f"{lbl}.captured_at_utc: outside [feature_flag_readback, receipt.completed_at_utc]")
+    if not (verified.readback_clock.upper_us <= rb_clk.lower_us and rb_clk.upper_us <= rcpt_lower_us):
+        raise ClosedValidationError(f"{lbl}.captured_at_utc: interval outside [feature_flag_readback, receipt.completed_at_utc]")
     cut_rb = ctx.model(verified.cutover_result.consumer_deployment_readback_locator, ConsumerDeploymentReadback, label="cutover_readback")
     cut = verified.cutover_result
     for name, expected in (
@@ -503,10 +504,10 @@ def verify_incident_rollback_receipt(
     for name in _RECEIPT_RESULT_PARITY:
         require_equal(getattr(receipt, name), getattr(res, name), field_name=f"incident_rollback_receipt.{name}")
     require_equal(receipt.rollback_toggle_event_locator, res.toggle_event_locator, field_name="incident_rollback_receipt.rollback_toggle_event_locator")
-    if verified.verified_at_us > rcpt_clk.timestamp_us or _ts_us(res.completed_at_utc, field_name="res.completed") > rcpt_clk.timestamp_us:
+    if verified.verified_at_us > rcpt_clk.lower_us or verified.clock_upper_us > rcpt_clk.lower_us:
         raise ClosedValidationError("incident_rollback_receipt.completed_at_utc: precedes result completion or effect proof")
-    _check_query_log(ctx, receipt, verified, rcpt_clk.timestamp_us, injected_ids)
-    final_rb = _check_final_readback(ctx, receipt, verified, rcpt_clk.timestamp_us)
+    _check_query_log(ctx, receipt, verified, rcpt_clk.lower_us, injected_ids)
+    final_rb = _check_final_readback(ctx, receipt, verified, rcpt_clk.lower_us)
     return VerifiedIncidentRollbackReceipt(receipt, rcpt_loc, verified, final_rb, rcpt_clk.lower_us, rcpt_clk.upper_us,
                                            ctx.role_key_ids is not None)
 

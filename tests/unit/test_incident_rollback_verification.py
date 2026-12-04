@@ -82,10 +82,11 @@ def _put_readback(w: SimpleNamespace, tag: str, ts_ms: int) -> ArtifactLocator:
 
 
 def _put_events(w: SimpleNamespace, auth_loc: ArtifactLocator, pre_loc: ArtifactLocator, *,
-                drain_delta_ms: int = 200, mode: str = "incident_rollback") -> dict[str, ArtifactLocator]:
-    tog_ms, ack_ms, drn_ms, rbk_ms = _T_TOG_MS, _T_TOG_MS + 100, _T_TOG_MS + drain_delta_ms, _T_TOG_MS + drain_delta_ms + 100
+                drain_delta_ms: int = 200, mode: str = "incident_rollback",
+                tog_center_off: int = 0, drn_center_off: int = 0, ack_delta_ms: int = 100) -> dict[str, ArtifactLocator]:
+    tog_ms, ack_ms, drn_ms, rbk_ms = _T_TOG_MS, _T_TOG_MS + ack_delta_ms, _T_TOG_MS + drain_delta_ms, _T_TOG_MS + drain_delta_ms + 100
     c = {k: stv._make_clk(w.store, w.keys, w.reg_loc, f"ev-{k}", ms * 1000)
-         for k, ms in (("tog", tog_ms), ("ack", ack_ms), ("drn", drn_ms), ("rbk", rbk_ms))}
+         for k, ms in (("tog", tog_ms + tog_center_off), ("ack", ack_ms), ("drn", drn_ms + drn_center_off), ("rbk", rbk_ms))}
     common = {"migration_run_context_locator": w.run_loc.to_dict(), "rollback_mode": mode}
     tog = stv._sign_put(w.store, w.keys, w.reg_loc, {
         "$schema": RollbackToggleEvent.SCHEMA, **common, "authorization_locator": auth_loc.to_dict(),
@@ -138,9 +139,12 @@ def _put_query_log(w: SimpleNamespace, tog_loc: ArtifactLocator, *, duplicate: b
     }, "rollback_verifier")
 
 
-def _put_prestate(w: SimpleNamespace, mode: str) -> ArtifactLocator:
+def _put_prestate(w: SimpleNamespace, mode: str, *, flag_probe_ms: int | None = None, fb_probe_ms: int | None = None) -> ArtifactLocator:
     pre_clk = stv._make_clk(w.store, w.keys, w.reg_loc, "pre", (_T_TOG_MS - 30_000) * 1000)
-    probe_clk = stv._make_clk(w.store, w.keys, w.reg_loc, "prb", (_T_TOG_MS - 31_000) * 1000)
+    f_ms = (_T_TOG_MS - 31_000) if flag_probe_ms is None else flag_probe_ms
+    b_ms = (_T_TOG_MS - 31_000) if fb_probe_ms is None else fb_probe_ms
+    f_clk = stv._make_clk(w.store, w.keys, w.reg_loc, "prb-f", f_ms * 1000)
+    b_clk = stv._make_clk(w.store, w.keys, w.reg_loc, "prb-b", b_ms * 1000)
     return stv._sign_put(w.store, w.keys, w.reg_loc, {
         "$schema": RollbackPrestateRecord.SCHEMA, "migration_run_context_locator": w.run_loc.to_dict(),
         "rollback_mode": mode, "consumer_repository": CONSUMER_REPOSITORY, "consumer_commit_sha": _HEX40,
@@ -148,9 +152,9 @@ def _put_prestate(w: SimpleNamespace, mode: str) -> ArtifactLocator:
         "consumer_feature_flag_contract_locator": w.ff_loc.to_dict(), "ibvi_ads_delegation_contract_locator": w.dg_loc.to_dict(),
         "routing_target": "/ibvi-ads",
         "flag_readback_probe": {"flag_key": "smart_ads_live_read_enabled", "observed_enabled": True, "routing_target": "/ibvi-ads",
-                                "probed_at_utc": _ms_iso(_T_TOG_MS - 31_000), "probe_clock_attestation_locator": probe_clk.to_dict()},
+                                "probed_at_utc": _ms_iso(f_ms), "probe_clock_attestation_locator": f_clk.to_dict()},
         "fallback_health_probe": {"probe_target": "legacy_fallback", "healthy": True, "http_status": 200, "probe_latency_ms": 5,
-                                  "probed_at_utc": _ms_iso(_T_TOG_MS - 31_000), "probe_clock_attestation_locator": probe_clk.to_dict()},
+                                  "probed_at_utc": _ms_iso(b_ms), "probe_clock_attestation_locator": b_clk.to_dict()},
         "recorded_at_utc": _ms_iso(_T_TOG_MS - 30_000), "clock_attestation_locator": pre_clk.to_dict(),
     }, "rollback_verifier")
 
@@ -158,6 +162,7 @@ def _put_prestate(w: SimpleNamespace, mode: str) -> ArtifactLocator:
 def _put_inc_chain(
     w: SimpleNamespace, subj: dict[str, Any], disqs: tuple[ArtifactLocator, ...], pre_loc: ArtifactLocator,
     *, auth_role: str, nonce: str, drain_delta_ms: int, mode: str, extra_pred: bool,
+    tog_center_off: int = 0, drn_center_off: int = 0, ack_delta_ms: int = 100,
 ) -> tuple[ArtifactLocator, ArtifactLocator, dict[str, ArtifactLocator]]:
     preds = [w.cut_proof, w.cut_loc, pre_loc, *disqs] + ([w.ff_loc] if extra_pred else [])
     base = {"migration_run_context_locator": w.run_loc.to_dict(), "action": "incident_rollback", "dag_slot": "incident_rollback_effect_proof"}
@@ -167,7 +172,8 @@ def _put_inc_chain(
         "approving_principal_ref": "principal:inc-01", "single_use_nonce": nonce,
         "issued_at_utc": _ms_iso(_T_TOG_MS - 20_000), "valid_until_utc": _ms_iso(_T_TOG_MS + 600_000),
     }, auth_role)
-    evs = _put_events(w, auth_loc, pre_loc, drain_delta_ms=drain_delta_ms, mode=mode)
+    evs = _put_events(w, auth_loc, pre_loc, drain_delta_ms=drain_delta_ms, mode=mode,
+                      tog_center_off=tog_center_off, drn_center_off=drn_center_off, ack_delta_ms=ack_delta_ms)
     res_clk = stv._make_clk(w.store, w.keys, w.reg_loc, "res", (_T_TOG_MS + drain_delta_ms + 150) * 1000)
     s_no = {k: v for k, v in subj.items() if k != "subject_kind"}
     res_loc = stv._sign_put(w.store, w.keys, w.reg_loc, {
@@ -258,7 +264,9 @@ def _build_incident(
     keys: dict[str, rbt._Key], *, healthy_bucket: bool = False, cap_invalidation: bool = False,
     fixture_cap: bool = False, alt_head: bool = False, auth_role: str = "incident_rollback_authorizer",
     nonce: str = "nonce-inc-0001", drain_delta_ms: int = 200, mode: str = "incident_rollback",
-    duplicate_log: bool = False, extra_pred: bool = False,
+    duplicate_log: bool = False, extra_pred: bool = False, cut_digest: str = _SHA_B,
+    cut_ts: str = _CUTOVER_TS, flag_probe_ms: int | None = None, fb_probe_ms: int | None = None,
+    tog_center_off: int = 0, drn_center_off: int = 0, ack_delta_ms: int = 100,
 ) -> SimpleNamespace:
     w = stv._make_cutover_base(keys)
     w.rb_loc = _put_readback(w, "cut", stv._T_CUT_US // 1000 - 20_000)
@@ -269,14 +277,17 @@ def _build_incident(
     disq_loc = _put_disq(w, cap_invalidation=cap_invalidation, healthy_bucket=healthy_bucket,
                          fixture_cap=fixture_cap, alt_head=alt_head)
     disqs = sort_artifact_locators((disq_loc,), field_name="disq")
-    pre_loc = _put_prestate(w, mode)
+    pre_loc = _put_prestate(w, mode, flag_probe_ms=flag_probe_ms, fb_probe_ms=fb_probe_ms)
     subj = IncidentRollbackTarget(
-        "incident_rollback_target", w.run_loc, w.cut_proof, w.cut_loc, w.cut_loc.content_digest, _SHA_B,
-        _CUTOVER_TS, disqs, pre_loc, CONSUMER_REPOSITORY, _HEX40, w.rb_loc, w.rb_loc.content_digest,
+        "incident_rollback_target", w.run_loc, w.cut_proof, w.cut_loc, w.cut_loc.content_digest, cut_digest,
+        cut_ts, disqs, pre_loc, CONSUMER_REPOSITORY, _HEX40, w.rb_loc, w.rb_loc.content_digest,
         w.ff_loc, w.dg_loc, "smart_ads_live_read_enabled", "/ibvi-ads", True,
     ).to_dict()
-    res_loc, proof_loc, evs = _put_inc_chain(w, subj, disqs, pre_loc, auth_role=auth_role, nonce=nonce,
-                                             drain_delta_ms=drain_delta_ms, mode=mode, extra_pred=extra_pred)
+    res_loc, proof_loc, evs = _put_inc_chain(
+        w, subj, disqs, pre_loc, auth_role=auth_role, nonce=nonce, drain_delta_ms=drain_delta_ms,
+        mode=mode, extra_pred=extra_pred, tog_center_off=tog_center_off, drn_center_off=drn_center_off,
+        ack_delta_ms=ack_delta_ms,
+    )
     rcpt_loc = _put_receipt(w, disqs, pre_loc, evs, res_loc, proof_loc, drain_delta_ms=drain_delta_ms, duplicate_log=duplicate_log)
     roles = {role: keys[role].key_id for role in S16_INCIDENT_ROLLBACK_ROLE_KEYS}
     return SimpleNamespace(w=w, res_loc=res_loc, proof_loc=proof_loc, rcpt_loc=rcpt_loc, roles=roles, keys=keys)
@@ -337,6 +348,12 @@ def test_incident_rollback_capability_invalidation_and_negatives(s16_keys: dict[
         ("500 ms", {"drain_delta_ms": 490}),
         ("duplicate query_id", {"duplicate_log": True}),
         ("unexpected predecessor", {"extra_pred": True}),
+        ("tripartite_cutover_digest", {"cut_digest": "sha256:" + "d" * 64}),
+        ("effective_cutover_at_utc", {"cut_ts": "2026-12-01T10:15:29.123456Z"}),
+        ("flag_readback_probe.probed_at_utc", {"flag_probe_ms": stv._T_CUT_US // 1000 - 1_000}),
+        ("fallback_health_probe.probed_at_utc", {"fb_probe_ms": _T_TOG_MS - 2 * 3_600_000}),
+        ("500 ms", {"drain_delta_ms": 470, "tog_center_off": -10, "drn_center_off": 10}),
+        ("chronology violated", {"ack_delta_ms": 185}),
     ):
         bad = _build_incident(s16_keys, **kw)
         cap_id = s16_keys["cap_auth"].key_id if kw.get("cap_invalidation") else None
