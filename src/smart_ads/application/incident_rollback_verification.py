@@ -9,15 +9,18 @@ from typing import Any, Final
 
 from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
 from smart_ads.application.predecessor_validators import _ts_us
-from smart_ads.application.readiness_attestation_verification import chain_record, outer_clock_bounds
+from smart_ads.application.readiness_attestation_verification import (
+    chain_record, outer_clock_bounds, verify_manifest_deployment_config_slot,
+)
 from smart_ads.application.readiness_manifest_slots import require_exact_predecessors
 from smart_ads.application.rollback_drill_checks import BoundClock, US_PER_MS, authenticate_bound_clock, require_equal, same_locator
 from smart_ads.application.stabilization_verification import (S16CheckContext, make_s16_check_context, verify_bucket_in_context, verify_s16_cutover_chain)
 from smart_ads.contracts.consumer import ConsumerDeploymentReadback, ConsumerFeatureFlagContract
 from smart_ads.contracts.effects import (AuthorizationConsumptionRecord, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, _typed_locator)
-from smart_ads.contracts.gate4_cutover import (GATE4_MAXIMUM_AGE_SECONDS, GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS, CutoverExecutionResult)
+from smart_ads.contracts.gate4_cutover import (GATE4_MAXIMUM_AGE_SECONDS, GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS, CutoverExecutionResult, Gate4VerificationRecord)
 from smart_ads.contracts.incident_rollback import (INCIDENT_ROLLBACK_ACTION, INCIDENT_ROLLBACK_DAG_SLOT, IncidentRollbackReceipt, IncidentRollbackResult, validate_incident_rollback_target_subject)
 from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs
+from smart_ads.contracts.readiness_manifest import MigrationManifest
 from smart_ads.contracts.rollback_events import (FeatureFlagAckRecord, FeatureFlagReadbackRecord, RollbackDrainRecord, RollbackToggleEvent)
 from smart_ads.contracts.rollback_execution import RollbackQueryEntry, RollbackQueryLog
 from smart_ads.contracts.rollback_protocol import (MAX_TRANSITION_DURATION_MS, RollbackPrestateRecord, jcs_id_set_digest, sort_key_utf8, utc_iso_to_epoch_ms)
@@ -30,11 +33,11 @@ from smart_ads.ports.storage import CellObjectStorePort
 
 S16_INCIDENT_ROLLBACK_ROLE_KEYS: Final[tuple[str, ...]] = (
     "incident_rollback_authorizer", "cutover_authorizer", "cutover_executor", "reservation_service",
-    "rollback_executor", "consumption_ledger", "readiness_builder", "gate4_policy_owner", "gate4_verifier",
+    "rollback_executor", "consumption_ledger", "readiness_builder", "readiness_validator", "readiness_authorizer",
+    "readiness_attestation_executor", "readiness_attestor", "deployment_verifier", "gate4_policy_owner", "gate4_verifier",
     "certification_head_service", "certification_transition_authority", "toggle_executor", "hermes_runtime",
     "routing_runtime", "rollback_verifier", "monitoring_verifier", "hermes_deployment_surface_verifier",
-    "consumer_routing_verifier",
-)
+    "consumer_routing_verifier")
 _INCIDENT_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (("authorization", "incident_rollback_authorizer"), ("reservation", "reservation_service"), ("execution", "rollback_executor"), ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"))
 _PREDECESSOR_PARITY: Final[tuple[str, ...]] = ("migration_run_context_locator", "tripartite_cutover_digest", "effective_cutover_at_utc", "consumer_repository", "consumer_commit_sha", "consumer_feature_flag_contract_locator", "ibvi_ads_delegation_contract_locator", "flag_key", "routing_target")
 _RECEIPT_RESULT_PARITY: Final[tuple[str, ...]] = ("migration_run_context_locator", "cutover_effect_proof_locator", "cutover_execution_result_locator", "cutover_execution_result_digest", "tripartite_cutover_digest", "effective_cutover_at_utc", "disqualifying_evidence_locators", "rollback_prestate_locator", "feature_flag_ack_locator", "rollback_drain_locator", "feature_flag_readback_locator", "final_flag_enabled", "write_plane_and_ibvi_ads_preserved", "effective_legacy_path_transition_at_utc")
@@ -463,11 +466,16 @@ def _check_final_readback(
         ("flag_key", cut.flag_key), ("enabled_smart_ads_route", cut.routing_target), ("default_enabled", False),
     ):
         require_equal(getattr(ff, ff_name), exp, field_name=f"{lbl}.feature_flag_contract.{ff_name}")
+    g4 = ctx.model(cut.gate4_verification_record_locator, Gate4VerificationRecord, label=f"{lbl}.gate4")
+    manifest = ctx.model(g4.manifest_locator, MigrationManifest, label=f"{lbl}.manifest")
+    dep_res_loc, dep_res = verify_manifest_deployment_config_slot(ctx, manifest, expected_repo=cut.consumer_repository, expected_commit_sha=cut.consumer_commit_sha, label=lbl)
     cut_parity = (
         ("migration_run_context_locator", cut.migration_run_context_locator),
         ("consumer_repository", cut.consumer_repository), ("consumer_commit_sha", cut.consumer_commit_sha),
         ("feature_flag_contract_locator", cut.consumer_feature_flag_contract_locator),
         ("ibvi_ads_delegation_contract_locator", cut.ibvi_ads_delegation_contract_locator),
+        ("deployment_config_result_locator", dep_res_loc), ("deployed_release_id", dep_res.deployed_release_id),
+        ("runtime_binary_sha256", dep_res.runtime_binary_sha256),
         ("live_flag_key", cut.flag_key), ("live_enabled_smart_ads_route", cut.routing_target), ("live_default_enabled", False),
     )
     for rb_lbl, rb_obj in (("cutover_readback", cut_rb), (lbl, final_rb)):
@@ -480,8 +488,6 @@ def _check_final_readback(
                                  (rb_obj.live_feature_flag_object_ref, rb_obj.live_feature_flag_artifact.file_content_sha256, "live_feature_flag")):
             if "sha256:" + hashlib.sha256(ctx.store.get_bytes(oref)).hexdigest() != osha:
                 raise ClosedValidationError(f"{rb_lbl}.{olbl}: live object SHA-256 mismatch")
-    for name in ("deployed_release_id", "runtime_binary_sha256", "deployment_config_result_locator"):
-        require_equal(getattr(final_rb, name), getattr(cut_rb, name), field_name=f"{lbl}.{name}")
     return final_rb
 
 

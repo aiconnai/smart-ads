@@ -165,11 +165,16 @@ def _coerce_path_input(raw_path: str | Path, *, label: str) -> Path:
 
 
 def _check_non_symlink_ancestors(path: Path, *, label: str) -> None:
+    raw_ancs: list[Path] = []
+    cur = Path("/") if path.is_absolute() else Path.cwd()
+    for part in path.parts:
+        if part not in ("/", ""):
+            cur = cur / part
+            if part != "..":
+                raw_ancs.append(cur)
     abs_path = Path(os.path.abspath(str(path)))
-    for anc in (abs_path, *abs_path.parents):
-        if anc == Path("/"):
-            break
-        if sys.platform == "darwin" and anc in _MACOS_SYSTEM_SYMLINKS:
+    for anc in (*raw_ancs, abs_path, *abs_path.parents):
+        if anc == Path("/") or (sys.platform == "darwin" and anc in _MACOS_SYSTEM_SYMLINKS):
             continue
         try:
             st = os.lstat(anc)

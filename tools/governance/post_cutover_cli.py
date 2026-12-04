@@ -1,6 +1,6 @@
 """CLI subparsers and handlers for the Subprojeto 16 stabilization & incident-rollback verifiers.
 
-The S16 chain is signed by pairwise-distinct ADR §12.7 roles (11 roles for stabilization; 18 roles for incident
+The S16 chain is signed by pairwise-distinct ADR §12.7 roles (15 roles for stabilization; 23 roles for incident
 rollback), so the CLI trust anchor is the content digest of the pinned `key_authorization_registry/v1` snapshot
 (`--key-registry-snapshot-digest`), never a single public key. Every verification runs inside the isolated wheel
 worker.
@@ -123,8 +123,8 @@ def _reject_out_inside_store(out_raw: object, store_root: Path) -> None:
     if out_raw is None:
         return
     store_real = store_root.resolve()
-    raw = Path(os.path.abspath(str(out_raw)))
-    for cand in (raw.resolve(), raw.parent.resolve() / raw.name):
+    raw = Path(str(out_raw))
+    for cand in (raw.resolve(), raw.parent.resolve() / raw.name, Path(os.path.abspath(str(out_raw))).resolve()):
         if cand == store_real or cand.is_relative_to(store_real):
             raise ValueError("post_cutover_cli: --out must not point inside --store-root")
 

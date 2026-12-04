@@ -80,7 +80,6 @@ def _put_readback(
     w: SimpleNamespace, tag: str, ts_ms: int, *, disabled_route: str = "/legacy", commit_sha: str = _HEX40,
     clk_loc: ArtifactLocator | None = None, captured_iso: str | None = None,
 ) -> ArtifactLocator:
-    dep_loc = stv._loc("smart_ads/deployment_config_execution_result/v1", "dep")
     clk = stv._make_clk(w.store, w.keys, w.reg_loc, f"rbk-{tag}", ts_ms * 1000) if clk_loc is None else clk_loc
     adp, flg = w._adp_ref, w._flg_ref
     alg = AlgorithmProvenanceIdentity(
@@ -89,7 +88,7 @@ def _put_readback(
         "cpython-3.12", ConsumerDeploymentReadback.SCHEMA,
     )
     rb = ConsumerDeploymentReadback(
-        w.run_loc, CONSUMER_REPOSITORY, commit_sha, dep_loc, "rel-s16-01", "sha256:" + "f" * 64,
+        w.run_loc, CONSUMER_REPOSITORY, commit_sha, w.dep_loc, "rel-s16-01", "sha256:" + "f" * 64,
         clk, captured_iso or _ms_iso(ts_ms), alg, "sha256:" + "7" * 64, adp, f"cell-object:{adp.file_content_sha256}",
         flg, f"cell-object:{flg.file_content_sha256}", "smart_ads_live_read_enabled", False, disabled_route, "/ibvi-ads",
         w.ff_loc, w.ff_loc.content_digest, w.dg_loc, w.dg_loc.content_digest,
@@ -285,9 +284,10 @@ def _build_incident(
     duplicate_log: bool = False, extra_pred: bool = False, cut_digest: str | None = None,
     cut_ts: str = _CUTOVER_TS, flag_probe_ms: int | None = None, fb_probe_ms: int | None = None,
     tog_center_off: int = 0, drn_center_off: int = 0, ack_delta_ms: int = 100, b_comp_off_ms: int = 150,
-    g_comp_off_ms: int = 50, final_legacy_route: str = "/legacy", cut_rb_commit: str = _HEX40, cut_rb_stale_own: bool = False,
+    g_comp_off_ms: int = 50, final_legacy_route: str = "/legacy", cut_rb_commit: str = _HEX40,
+    cut_rb_stale_own: bool = False, dep_release_id: str = "rel-s16-01",
 ) -> SimpleNamespace:
-    w = stv._make_cutover_base(keys, build_ff=_build_ff)
+    w = stv._make_cutover_base(keys, build_ff=_build_ff, dep_release_id=dep_release_id)
     rb_clk, cap_iso = None, None
     if cut_rb_stale_own:
         pre_up = stv._T_CUT_US + 10_000
@@ -406,6 +406,7 @@ def test_incident_rollback_ambiguous_inflight_and_disabled_route_negatives(s16_k
         ("live_disabled_legacy_route", {"final_legacy_route": "/other"}),
         ("cutover_readback.consumer_commit_sha", {"cut_rb_commit": "b" * 40}),
         ("cutover_readback: capture age exceeds max_capture_age_seconds", {"cut_rb_stale_own": True}),
+        ("deployed_release_id", {"dep_release_id": "rel-s16-slot8"}),
     ):
         bad = _build_incident(s16_keys, **kw)
         stv._raises(label, lambda b=bad: verify_incident_rollback_receipt(

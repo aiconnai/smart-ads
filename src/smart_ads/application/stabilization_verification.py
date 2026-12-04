@@ -9,7 +9,9 @@ from typing import Any, Final, TypeVar
 from smart_ads.application.gate3_verification import MAXIMUM_CLOCK_UNCERTAINTY_MS, verify_clock_monotonicity
 from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
 from smart_ads.application.predecessor_validators import _check_store_and_verifier, _load_verified_p1_dict, _load_verified_p1_model, _ts_us
-from smart_ads.application.readiness_attestation_verification import chain_record, outer_clock_bounds
+from smart_ads.application.readiness_attestation_verification import (
+    chain_record, outer_clock_bounds, verify_gate4_readiness_predecessors,
+)
 from smart_ads.application.readiness_manifest_slots import require_exact_predecessors
 from smart_ads.application.rollback_drill_checks import BoundClock, authenticate_bound_clock, require_equal, same_locator
 from smart_ads.contracts.effects import (AuthorizationReservationRecord, EffectProof, ExecutionReceipt, _typed_locator)
@@ -28,6 +30,7 @@ _T = TypeVar("_T")
 
 S16_STABILIZATION_ROLE_KEYS: Final[tuple[str, ...]] = (
     "cutover_authorizer", "reservation_service", "cutover_executor", "consumption_ledger", "readiness_builder",
+    "readiness_validator", "readiness_authorizer", "readiness_attestation_executor", "readiness_attestor",
     "gate4_policy_owner", "gate4_verifier", "certification_head_service", "certification_transition_authority",
     "monitoring_verifier", "stabilization_verifier")
 _HEAD_SCHEMA: Final[str] = "smart_ads/live_certification_head/v1"
@@ -226,7 +229,7 @@ def _verify_g4_head(
 
 def _verify_g4_profile_and_cert(
     ctx: S16CheckContext, g4: Gate4VerificationRecord, g4_clk: BoundClock, target: CutoverTarget, *, label: str,
-) -> tuple[int, int, int, int, int, int]:
+) -> tuple[tuple[int, int, int, int, int, int], int]:
     prof = ctx.model(g4.gate4_freshness_profile_locator, Gate4FreshnessProfile, label=f"{label}.profile")
     same_locator(prof.locator(), g4.gate4_freshness_profile_locator, field_name=f"{label}.profile.locator")
     ctx.require_signer(prof, "gate4_policy_owner", label=f"{label}.profile")
@@ -253,17 +256,15 @@ def _verify_g4_profile_and_cert(
     require_equal(_ts_us(target.live_certification_certificate_valid_until_utc, field_name=f"{label}.target.cert_valid_until_utc"),
                   cert_until_us, field_name=f"{label}.cert_valid_until_utc")
     require_equal(g4.valid_until_utc, compute_gate4_valid_until_utc(g4.verified_at_utc, str(cert_until_str)), field_name=f"{label}.gate4.valid_until_utc")
-    return max(cert_issued_us, head_pub_us), cert_until_us, p_issued, p_until, prof.maximum_clock_uncertainty_ms, prof.maximum_cutover_dispatch_deadline_seconds
+    return (max(cert_issued_us, head_pub_us), cert_until_us, p_issued, p_until, prof.maximum_clock_uncertainty_ms, prof.maximum_cutover_dispatch_deadline_seconds), man_gen_us
 
 
 def _verify_cutover_gate4(
-    ctx: S16CheckContext, target: CutoverTarget, auth: Mapping[str, Any], *, label: str,
+    ctx: S16CheckContext, target: CutoverTarget, proof: Mapping[str, Any], auth: Mapping[str, Any], *, label: str,
 ) -> tuple[BoundClock, int, tuple[int, int, int, int, int, int]]:
     expected_preds = (
         target.manifest_locator, target.manifest_validation_record_locator, target.readiness_attestation_locator,
-        target.readiness_attestation_effect_proof_locator, target.gate4_verification_record_locator,
-        target.legacy_seam_release_locator,
-    )
+        target.readiness_attestation_effect_proof_locator, target.gate4_verification_record_locator, target.legacy_seam_release_locator)
     present = require_exact_predecessors(auth, expected_preds, label=f"{label}.cutover_authorization")
     if present != {canonicalize_jcs(loc.to_dict()) for loc in expected_preds}:
         raise ClosedValidationError(f"{label}.cutover_authorization.predecessor_locators: unexpected predecessor")
@@ -275,7 +276,8 @@ def _verify_cutover_gate4(
         _same_val(getattr(target, name), getattr(g4, name), field_name=f"{label}.gate4.{name}")
     require_equal(target.tripartite_cutover_digest, g4.tripartite_equality_digest, field_name=f"{label}.tripartite_cutover_digest")
     require_equal(target.gate4_valid_until_utc, g4.valid_until_utc, field_name=f"{label}.gate4_valid_until_utc")
-    pc = _verify_g4_profile_and_cert(ctx, g4, g4_clk, target, label=label)
+    pc, man_gen_us = _verify_g4_profile_and_cert(ctx, g4, g4_clk, target, label=label)
+    verify_gate4_readiness_predecessors(ctx, g4, proof, auth, g4_clk.timestamp_us, man_gen_us, pc[1], label=f"{label}.readiness")
     return g4_clk, _ts_us(g4.valid_until_utc, field_name=f"{label}.gate4.valid_until_utc"), pc
 
 
@@ -338,7 +340,7 @@ def verify_s16_cutover_chain(
         signature_verifier=ctx.verifier, require_signed=ctx.require_signed, expected_key_ids=ctx.effect_keys(_CUTOVER_EFFECT_ROLES),
         required_predecessor_types=_CUTOVER_PREDECESSOR_TYPES, allow_unpinned=ctx.allow_unpinned, max_verified_at_utc_us=max_proof_verified_us)
     target = validate_cutover_target_subject(require_mapping(auth["subject"], label="cutover_effect_proof.authorization.subject"), cutover)
-    g4_bounds = _verify_cutover_gate4(ctx, target, auth, label=label)
+    g4_bounds = _verify_cutover_gate4(ctx, target, proof, auth, label=label)
     pre_clk = _verify_cutover_boundaries(ctx, cutover, target, proof, auth, g4_bounds, label=label)
     return cutover, res_loc, proof_loc, proof, auth, pre_clk
 
@@ -449,25 +451,25 @@ def _raw_incident_outside_window(
     ctx: S16CheckContext, schema: str, doc: Mapping[str, Any], run_jcs: bytes, window: tuple[int, int],
 ) -> bool:
     start_us, end_us = window
-    target: Mapping[str, Any] = doc
-    if schema == EffectProof.SCHEMA:
-        try:
-            res_loc = ArtifactLocator.from_dict(doc.get("action_result_locator"), expected_type=IncidentRollbackResult.SCHEMA)
-            res_doc = ctx.store.get_json_artifact(res_loc)
-        except ClosedValidationError:
-            return False
-        if not isinstance(res_doc, Mapping) or res_doc.get("$schema") != IncidentRollbackResult.SCHEMA:
-            return False
-        res_run = res_doc.get("migration_run_context_locator")
-        if not isinstance(res_run, Mapping) or canonicalize_jcs(res_run) != run_jcs:
-            return False
-        target = res_doc
-    raw_ts = target.get("effective_legacy_path_transition_at_utc")
-    if type(raw_ts) is not str:
-        return False
     try:
-        ts_us = _ts_us(raw_ts, field_name="store_incident.ts")
-    except ClosedValidationError:
+        if schema == EffectProof.SCHEMA:
+            if set(doc) not in (set(EffectProof.CORE_KEYS), set(EffectProof.CORE_KEYS | {"integrity"})) or doc.get("action") != INCIDENT_ROLLBACK_ACTION:
+                return False
+            res_loc = ArtifactLocator.from_dict(doc.get("action_result_locator"), expected_type=IncidentRollbackResult.SCHEMA)
+            res_raw = ctx.store.get_bytes(res_loc.object_ref)
+            if ArtifactLocator.for_canonical_bytes(IncidentRollbackResult.SCHEMA, res_raw) != res_loc:
+                return False
+            res_doc = loads_strict_json(res_raw)
+            if not isinstance(res_doc, Mapping) or canonicalize_jcs(res_doc) != res_raw:
+                return False
+            parsed: Any = IncidentRollbackResult.from_dict(res_doc, require_signed=False)
+        else:
+            cls: Any = IncidentRollbackResult if schema == IncidentRollbackResult.SCHEMA else IncidentRollbackReceipt
+            parsed = cls.from_dict(doc, require_signed=False)
+        if canonicalize_jcs(parsed.migration_run_context_locator.to_dict()) != run_jcs:
+            return False
+        ts_us = _ts_us(parsed.effective_legacy_path_transition_at_utc, field_name="store_incident.ts")
+    except (ClosedValidationError, ValueError, UnicodeDecodeError):
         return False
     return not (start_us <= ts_us < end_us)
 

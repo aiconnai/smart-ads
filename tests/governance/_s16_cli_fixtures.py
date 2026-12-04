@@ -25,6 +25,7 @@ from smart_ads.contracts.seam import SeamGitArtifactRef, WheelObjectLocator
 from smart_ads.ports.cell_runtime import ClockAttestation
 from tests.governance import _s14_cli_fixtures as s14
 from tests.governance._pr45_fixtures import build_key_registry_entry, make_ed25519_keypair, sign_and_store_envelope
+from tests.unit._s16_readiness_fixtures import put_deployment_config_slot, put_readiness_chain
 from tools.governance import p1
 from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES
 
@@ -41,11 +42,15 @@ _E_AUTH, _E_RESV, _E_EXE, _E_CONS, _E_PRF = ("smart_ads/authorization_receipt/v1
 _EF = "smart_ads/"
 _ROLE_ACTIONS: dict[str, tuple[tuple[str, str], ...]] = {
     "cutover_authorizer": ((_E_AUTH, "cutover_execution"),), "incident_rollback_authorizer": ((_E_AUTH, "incident_rollback"),),
-    "reservation_service": ((_E_RESV, "cutover_execution"), (_E_RESV, "incident_rollback")),
+    "reservation_service": ((_E_RESV, "cutover_execution"), (_E_RESV, "incident_rollback"), (_E_RESV, "readiness_attestation_sign"), (_E_RESV, "deployment_config_apply")),
     "cutover_executor": ((_E_EXE, "cutover_execution"), (_EF + "cutover_execution_result/v1", "sign")),
     "rollback_executor": ((_E_EXE, "incident_rollback"), (_EF + "incident_rollback_result/v1", "sign")),
-    "consumption_ledger": ((_E_CONS, "cutover_execution"), (_E_CONS, "incident_rollback")),
-    "readiness_builder": ((_E_PRF, "cutover_execution"), (_E_PRF, "incident_rollback"), (_EF + "migration_manifest/v1", "sign")),
+    "consumption_ledger": ((_E_CONS, "cutover_execution"), (_E_CONS, "incident_rollback"), (_E_CONS, "readiness_attestation_sign"), (_E_CONS, "deployment_config_apply")),
+    "readiness_builder": ((_E_PRF, "cutover_execution"), (_E_PRF, "incident_rollback"), (_E_PRF, "readiness_attestation_sign"), (_E_PRF, "deployment_config_apply"), (_EF + "migration_manifest/v1", "sign")),
+    "readiness_validator": ((_EF + "manifest_validation_record/v1", "sign"), (_EF + "readiness_attestation_payload/v1", "sign")),
+    "readiness_authorizer": ((_E_AUTH, "readiness_attestation_sign"), (_E_AUTH, "deployment_config_apply")),
+    "readiness_attestation_executor": ((_E_EXE, "readiness_attestation_sign"),), "readiness_attestor": ((_EF + "readiness_attestation/v1", "sign"),),
+    "deployment_verifier": ((_E_EXE, "deployment_config_apply"), (_EF + "deployment_config_execution_result/v1", "sign")),
     "gate4_policy_owner": ((_EF + "gate4_freshness_profile/v1", "sign"),), "gate4_verifier": ((_EF + "gate4_verification_record/v1", "sign"),),
     "certification_head_service": ((_EF + "live_certification_head/v1", "sign"),),
     "certification_transition_authority": ((_EF + "live_certification_certificate/v1", "sign"), (_EF + "live_certification_transition/v1", "sign")),
@@ -192,31 +197,30 @@ def _put_manifest(
 
 def _put_g4_record(store: FilesystemCellObjectStore, keys: Mapping[str, Key], reg: ArtifactLocator,
                    refs: dict[str, ArtifactLocator], cert_until: str) -> tuple[ArtifactLocator, str, str, str]:
-    g4_ts = T_CUT_US - 30_000_000
-    g4_clk, g4_until, prev_head = _make_clk(store, keys, reg, "g4-clk", g4_ts), compute_gate4_valid_until_utc(iso_us(g4_ts), cert_until), loc("smart_ads/live_certification_head/v1", "prev")
+    g4_ts, prev_head = T_CUT_US - 30_000_000, loc("smart_ads/live_certification_head/v1", "prev")
+    g4_clk, g4_until = _make_clk(store, keys, reg, "g4-clk", g4_ts), compute_gate4_valid_until_utc(iso_us(g4_ts), cert_until)
     c7b, g3, ce, re_ = loc("smart_ads/certification_7b_record/v1", "c7b"), loc("smart_ads/gate3_selection_receipt/v1", "g3"), loc("smart_ads/effect_proof/v1", "ce"), loc("smart_ads/effect_proof/v1", "re")
     trn_loc = _sign_put(store, keys, reg, {
-        "$schema": "smart_ads/live_certification_transition/v1", "migration_run_context_locator": refs["run"].to_dict(),
-        "transition_kind": "recertification", "certification_7b_locator": c7b.to_dict(), "gate3_selection_locator": g3.to_dict(),
-        "candidate_effect_proof_locator": ce.to_dict(), "reference_effect_proof_locator": re_.to_dict(),
-        "certified_fingerprint_digest": SHA_C, "previous_head_locator": prev_head.to_dict(), "finalized_at_utc": iso_us(T_CUT_US - 130_000_000, secs=True),
-    }, "certification_transition_authority")
+        "$schema": "smart_ads/live_certification_transition/v1", "migration_run_context_locator": refs["run"].to_dict(), "transition_kind": "recertification",
+        "certification_7b_locator": c7b.to_dict(), "gate3_selection_locator": g3.to_dict(), "candidate_effect_proof_locator": ce.to_dict(),
+        "reference_effect_proof_locator": re_.to_dict(), "certified_fingerprint_digest": SHA_C, "previous_head_locator": prev_head.to_dict(),
+        "finalized_at_utc": iso_us(T_CUT_US - 130_000_000, secs=True)}, "certification_transition_authority")
     refs["prof"] = _sign_put(store, keys, reg, {
-        "$schema": Gate4FreshnessProfile.SCHEMA, "profile_id": "g4-prof-s16", "policy_owner": "principal:g4-policy",
-        "maximum_age_seconds": GATE4_MAXIMUM_AGE_SECONDS, "maximum_clock_uncertainty_ms": GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS,
-        "maximum_cutover_dispatch_deadline_seconds": GATE4_MAXIMUM_CUTOVER_DISPATCH_DEADLINE_SECONDS, "valid_until_derivation_rule": GATE4_VALID_UNTIL_DERIVATION_RULE,
-        "issued_at_utc": iso_us(T_CUT_US - 60_000_000, secs=True), "valid_until_utc": iso_us(T_CUT_US + 300_000_000, secs=True),
-    }, "gate4_policy_owner")
+        "$schema": Gate4FreshnessProfile.SCHEMA, "profile_id": "g4-prof-s16", "policy_owner": "principal:g4-policy", "maximum_age_seconds": GATE4_MAXIMUM_AGE_SECONDS,
+        "maximum_clock_uncertainty_ms": GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS, "maximum_cutover_dispatch_deadline_seconds": GATE4_MAXIMUM_CUTOVER_DISPATCH_DEADLINE_SECONDS,
+        "valid_until_derivation_rule": GATE4_VALID_UNTIL_DERIVATION_RULE, "issued_at_utc": iso_us(T_CUT_US - 60_000_000, secs=True),
+        "valid_until_utc": iso_us(T_CUT_US + 300_000_000, secs=True)}, "gate4_policy_owner")
     refs["cert"] = _sign_put(store, keys, reg, {
-        "$schema": "smart_ads/live_certification_certificate/v1", "migration_run_context_locator": refs["run"].to_dict(),
-        "certified_fingerprint_digest": SHA_C, "transition_locator": trn_loc.to_dict(), "issued_at_utc": iso_us(T_CUT_US - 120_000_000, secs=True), "valid_until_utc": cert_until,
-    }, "certification_transition_authority")
+        "$schema": "smart_ads/live_certification_certificate/v1", "migration_run_context_locator": refs["run"].to_dict(), "certified_fingerprint_digest": SHA_C,
+        "transition_locator": trn_loc.to_dict(), "issued_at_utc": iso_us(T_CUT_US - 120_000_000, secs=True), "valid_until_utc": cert_until}, "certification_transition_authority")
     refs["head"] = _sign_put(store, keys, reg, {
         "$schema": "smart_ads/live_certification_head/v1", "migration_run_context_locator": refs["run"].to_dict(), "head_epoch": 3, "transition_locator": trn_loc.to_dict(),
-        "certificate_locator": refs["cert"].to_dict(), "certified_fingerprint_digest": SHA_C, "previous_head_locator": prev_head.to_dict(), "published_at_utc": iso_us(T_CUT_US - 110_000_000, secs=True),
-    }, "certification_head_service")
-    slot_map = {"certification_7b": c7b, "gate3_selection": g3, "candidate_live_call_7b_effect_proof": ce, "reference_live_call_7b_effect_proof": re_, "live_certification_transition": trn_loc, "live_certification_certificate": refs["cert"]}
+        "certificate_locator": refs["cert"].to_dict(), "certified_fingerprint_digest": SHA_C, "previous_head_locator": prev_head.to_dict(),
+        "published_at_utc": iso_us(T_CUT_US - 110_000_000, secs=True)}, "certification_head_service")
+    slot_map = {"certification_7b": c7b, "gate3_selection": g3, "candidate_live_call_7b_effect_proof": ce, "reference_live_call_7b_effect_proof": re_,
+                "live_certification_transition": trn_loc, "live_certification_certificate": refs["cert"], "deployment_config_effect_proof": refs["dep_proof"]}
     refs["man"], man_digest, tri_digest = _put_manifest(store, keys, reg, refs, slot_map)
+    graph_digest = put_readiness_chain(lambda d, r: _sign_put(store, keys, reg, d, r), lambda t, u: _make_clk(store, keys, reg, t, u), refs, man_digest, tri_digest, T_CUT_US)
     inputs = sort_artifact_locators(tuple(refs[k] for k in ("run", "man", "mvr", "pay", "att", "rep", "head", "cert", "seam", "prof")), field_name="resolved_inputs")
     doc = {
         "$schema": Gate4VerificationRecord.SCHEMA, "verification_id": "g4-s16-01", "migration_run_context_locator": refs["run"].to_dict(),
@@ -225,11 +229,10 @@ def _put_g4_record(store: FilesystemCellObjectStore, keys: Mapping[str, Key], re
         "readiness_attestation_locator": refs["att"].to_dict(), "readiness_attestation_effect_proof_locator": refs["rep"].to_dict(),
         "live_certification_head_locator": refs["head"].to_dict(), "live_certification_head_epoch": 3, "live_certification_head_digest": refs["head"].content_digest,
         "live_certification_certificate_locator": refs["cert"].to_dict(), "certified_fingerprint_digest": SHA_C, "legacy_seam_release_locator": refs["seam"].to_dict(),
-        "resolved_input_locator_set": [i.to_dict() for i in inputs], "resolved_graph_digest": SHA_C, "tripartite_equality_digest": tri_digest,
-        "effect_proof_set_digest": SHA_C, "verifier_build_digest": SHA_C, "verifier_profile_digest": SHA_C,
-        "gate4_freshness_profile_locator": refs["prof"].to_dict(), "gate4_freshness_profile_digest": refs["prof"].content_digest,
-        "clock_attestation_locator": g4_clk.to_dict(), "verified_at_utc": iso_us(g4_ts), "valid_until_utc": g4_until, "verification_status": "PASS",
-    }
+        "resolved_input_locator_set": [i.to_dict() for i in inputs], "resolved_graph_digest": graph_digest, "tripartite_equality_digest": tri_digest,
+        "effect_proof_set_digest": SHA_C, "verifier_build_digest": SHA_C, "verifier_profile_digest": SHA_C, "gate4_freshness_profile_locator": refs["prof"].to_dict(),
+        "gate4_freshness_profile_digest": refs["prof"].content_digest, "clock_attestation_locator": g4_clk.to_dict(), "verified_at_utc": iso_us(g4_ts),
+        "valid_until_utc": g4_until, "verification_status": "PASS"}
     return _sign_put(store, keys, reg, doc, "gate4_verifier"), g4_until, man_digest, tri_digest
 
 
@@ -458,13 +461,10 @@ def seed_s16_world(
     swaps = dict(signer or {})
     ref_schemas = (
         ("run", "migration_run_context"), ("ff", "consumer_feature_flag_contract"), ("dg", "ibvi_ads_delegation_contract"),
-        ("head", "live_certification_head"), ("man", "migration_manifest"), ("mvr", "manifest_validation_record"),
-        ("pay", "readiness_attestation_payload"), ("att", "readiness_attestation"), ("rep", "effect_proof"),
-        ("seam", "legacy_seam_release"), ("dep", "deployment_config_execution_result"),
-        ("ga", "git_artifact_provenance"), ("gf", "git_artifact_provenance"), ("gc", "git_artifact_provenance"),
-    )
+        ("seam", "legacy_seam_release"), ("ga", "git_artifact_provenance"), ("gf", "git_artifact_provenance"), ("gc", "git_artifact_provenance"))
     refs: dict[str, ArtifactLocator] = {k: loc(f"smart_ads/{s}/v1", k) for k, s in ref_schemas}
     refs["ff"] = _put_ff_contract(store, keys, reg, refs)
+    put_deployment_config_slot(lambda d, r: _sign_put(store, keys, reg, d, r), refs, T_CUT_US, commit_sha=HEX40)
     refs["rb"] = _put_readback(store, keys, reg, refs, "cut", T_CUT_US // 1000 - 20_000)
     _, cut_loc, cut_proof, tri_digest = _put_cutover_chain(store, keys, reg, refs)
     bclks = [_make_clk(store, keys, reg, f"bclk-{i}", T_CUT_US + i * 3_600_000_000) for i in range(337 if include_completion else 2)]

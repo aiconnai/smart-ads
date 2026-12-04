@@ -25,13 +25,20 @@ from smart_ads.application.readiness_manifest_verification import (
     ExpectedValidatorIdentity, ManifestReplayInputs, VerifiedManifestValidation, VerifiedMigrationManifest,
     require_resolved_live_certification, verify_manifest_validation_record,
 )
-from smart_ads.application.rollback_drill_checks import require_equal, same_locator
-from smart_ads.contracts.effects import AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt
+from smart_ads.application.rollback_drill_checks import authenticate_bound_clock, require_equal, same_locator
+from smart_ads.contracts.effects import (
+    AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, sort_artifact_locators,
+)
 from smart_ads.contracts.effects import _typed_locator
 from smart_ads.contracts.gate3 import MAXIMUM_CLOCK_UNCERTAINTY_MS
-from smart_ads.contracts.jcs import ArtifactLocator
+from smart_ads.contracts.gate4_cutover import Gate4VerificationRecord
+from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs
+from smart_ads.contracts.pre_cutover_effects import (
+    DEPLOYMENT_RESULT_VERIFIED_STATUS, DeploymentConfigExecutionResult, DeploymentTarget, validate_deployment_subject,
+)
 from smart_ads.contracts.readiness_attestation import ReadinessAttestation, ReadinessAttestationPayload, ReadinessAttestationTarget
 from smart_ads.contracts.readiness_attestation import validate_readiness_attestation_subject
+from smart_ads.contracts.readiness_manifest import ManifestValidationRecord, MigrationManifest
 from smart_ads.contracts.scalars import ClosedValidationError, require_mapping
 from smart_ads.ports.cell_runtime import ClockAttestation, ResolvedLiveCertificationState
 from smart_ads.ports.consumer import P1SignatureVerifierPort
@@ -54,6 +61,14 @@ _CORE_ARGS: Final[frozenset[str]] = frozenset(
 _DIGEST_MEMBERS: Final[tuple[tuple[str, str], ...]] = (
     ("resolved_graph_digest", "resolved_graph_digest"), ("tripartite_equality_digest", "tripartite_equality_digest"),
     ("effect_proof_set_digest", "effect_proof_set_digest"), ("manifest_digest", "manifest_identity_digest"),
+)
+_READINESS_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (
+    ("authorization", "readiness_authorizer"), ("reservation", "reservation_service"),
+    ("execution", "readiness_attestation_executor"), ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"),
+)
+_DEPLOYMENT_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (
+    ("authorization", "readiness_authorizer"), ("reservation", "reservation_service"),
+    ("execution", "deployment_verifier"), ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"),
 )
 
 
@@ -247,7 +262,127 @@ def verify_readiness_attestation_in_context(ctx: S15CheckContext, **kw: Any) -> 
     return _verify_core(ctx, kw)
 
 
+def _s16_key_id(obj: object) -> str | None:
+    integ = obj.get("integrity") if isinstance(obj, Mapping) else getattr(obj, "integrity", None)
+    if integ is None:
+        return None
+    parsed = integ if isinstance(integ, P1Integrity) else P1Integrity.from_dict(integ, require_signed=False)
+    return parsed.key_id if parsed.is_signed else None
+
+
+def _check_mvr_and_pay_for_g4(
+    ctx: Any, g4: Gate4VerificationRecord, g4_clk_ts_us: int, man_gen_us: int, cert_until_us: int, *, label: str,
+) -> tuple[ManifestValidationRecord, ReadinessAttestationPayload, ReadinessAttestation, int]:
+    mvr = ctx.model(g4.manifest_validation_record_locator, ManifestValidationRecord, label=f"{label}.manifest_validation_record")
+    same_locator(mvr.locator(), g4.manifest_validation_record_locator, field_name=f"{label}.mvr.locator")
+    ctx.require_signer(mvr, "readiness_validator", label=f"{label}.manifest_validation_record")
+    require_equal(mvr.validation_status, "PASS", field_name=f"{label}.mvr.validation_status")
+    for name, g4_name in (
+        ("migration_run_context_locator", "migration_run_context_locator"), ("manifest_locator", "manifest_locator"),
+        ("manifest_digest", "manifest_digest"), ("observed_live_certification_head_locator", "live_certification_head_locator"),
+        ("observed_live_certification_head_epoch", "live_certification_head_epoch"),
+        ("observed_live_certification_head_digest", "live_certification_head_digest"),
+        ("resolved_graph_digest", "resolved_graph_digest"), ("tripartite_equality_digest", "tripartite_equality_digest"),
+        ("effect_proof_set_digest", "effect_proof_set_digest"),
+    ):
+        require_equal(getattr(mvr, name), getattr(g4, g4_name), field_name=f"{label}.mvr.{name}")
+    mvr_clk = authenticate_bound_clock(ctx, mvr.clock_attestation_locator, mvr.validated_at_utc, label=f"{label}.mvr")
+    if not (man_gen_us <= mvr_clk.timestamp_us <= g4_clk_ts_us) or mvr_clk.upper_us >= cert_until_us:
+        raise ClosedValidationError(f"{label}.mvr.validated_at_utc: chronology or certificate bound violated")
+    pay = ctx.model(g4.readiness_attestation_payload_locator, ReadinessAttestationPayload, label=f"{label}.readiness_payload")
+    same_locator(pay.locator(), g4.readiness_attestation_payload_locator, field_name=f"{label}.readiness_payload.locator")
+    ctx.require_signer(pay, "readiness_validator", label=f"{label}.readiness_payload")
+    require_equal(pay.payload_status, _PAYLOAD_STATUS, field_name=f"{label}.readiness_payload.payload_status")
+    for name in ("migration_run_context_locator", "manifest_locator", "manifest_digest", "manifest_validation_record_locator",
+                 "resolved_graph_digest", "tripartite_equality_digest", "effect_proof_set_digest"):
+        require_equal(getattr(pay, name), getattr(g4, name), field_name=f"{label}.readiness_payload.{name}")
+    require_equal(pay.manifest_validation_record_digest, g4.manifest_validation_record_digest, field_name=f"{label}.readiness_payload.mvr_digest")
+    att = ctx.model(g4.readiness_attestation_locator, ReadinessAttestation, label=f"{label}.readiness_attestation")
+    same_locator(att.locator(), g4.readiness_attestation_locator, field_name=f"{label}.readiness_attestation.locator")
+    ctx.require_signer(att, "readiness_attestor", label=f"{label}.readiness_attestation")
+    require_equal(att.decision, "ready", field_name=f"{label}.readiness_attestation.decision")
+    require_equal(att.payload_locator, g4.readiness_attestation_payload_locator, field_name=f"{label}.readiness_attestation.payload_locator")
+    require_equal(att.payload_digest, g4.readiness_attestation_payload_locator.content_digest, field_name=f"{label}.readiness_attestation.payload_digest")
+    return mvr, pay, att, mvr_clk.timestamp_us
+
+
+def verify_gate4_readiness_predecessors(
+    ctx: Any, g4: Gate4VerificationRecord, cut_proof: Mapping[str, Any], cut_auth: Mapping[str, Any],
+    g4_clk_ts_us: int, man_gen_us: int, cert_until_us: int, *, label: str,
+) -> None:
+    """Verify Gate-4 readiness chain predecessors, resolved input set, and cross-effect authorization/nonce non-reuse."""
+    mvr, pay, att, mvr_ts_us = _check_mvr_and_pay_for_g4(ctx, g4, g4_clk_ts_us, man_gen_us, cert_until_us, label=label)
+    att_proof, att_auth, _ = verify_non_pr4_four_record_effect_proof(
+        store=ctx.store, effect_proof_locator=g4.readiness_attestation_effect_proof_locator, expected_action=_ACTION,
+        expected_dag_slot=_SLOT, expected_result_schema=ReadinessAttestation.SCHEMA, expected_result_locator=att.locator(),
+        subject_validator=lambda subj: validate_readiness_attestation_subject(subj, att), signature_verifier=ctx.verifier,
+        require_signed=ctx.require_signed, expected_key_ids=ctx.effect_keys(_READINESS_EFFECT_ROLES),
+        required_predecessor_types=_PREDECESSOR_TYPES, allow_unpinned=ctx.allow_unpinned, max_verified_at_utc_us=g4_clk_ts_us)
+    require_exact_predecessors(att_auth, (g4.readiness_attestation_payload_locator, g4.manifest_locator, g4.manifest_validation_record_locator), label=f"{label}.att_auth")
+    for key, schema in (("authorization_locator", AuthorizationReceipt.SCHEMA), ("reservation_locator", AuthorizationReservationRecord.SCHEMA)):
+        same_locator(getattr(att, key), dict_locator(att_proof, key, schema, label=_SLOT), field_name=f"{label}.att.{key}")
+    target = ReadinessAttestationTarget.from_dict(require_mapping(att_auth["subject"], label=f"{label}.att.subject"))
+    for name in ("migration_run_context_locator", "manifest_locator", "manifest_digest", "manifest_validation_record_locator",
+                 "manifest_validation_record_digest", "readiness_attestation_payload_locator", "resolved_graph_digest",
+                 "tripartite_equality_digest", "effect_proof_set_digest"):
+        require_equal(getattr(target, name), getattr(g4, name), field_name=f"{label}.att_target.{name}")
+    require_equal(target.readiness_attestation_payload_digest, g4.readiness_attestation_payload_locator.content_digest, field_name=f"{label}.att_target.pay_digest")
+    resv = chain_record(ctx, att_proof, "reservation_locator", AuthorizationReservationRecord, label=_SLOT)
+    exe = chain_record(ctx, att_proof, "execution_locator", ExecutionReceipt, label=_SLOT)
+    times = (mvr_ts_us, _ts_us(pay.finalized_at_utc, field_name="pay.final"), _ts_us(att_auth["issued_at_utc"], field_name="att.auth"),
+             _ts_us(resv["reserved_at_utc"], field_name="att.resv"), _ts_us(att.attested_at_utc, field_name="att.ts"), _ts_us(exe["executed_at_utc"], field_name="att.exe"))
+    if any(a > b for a, b in zip(times, times[1:])):
+        raise ClosedValidationError(f"{label}: readiness attestation chronology violated")
+    cut_auth_loc = ArtifactLocator.from_dict(cut_proof["authorization_locator"], expected_type=AuthorizationReceipt.SCHEMA)
+    if canonicalize_jcs(cut_auth_loc.to_dict()) == canonicalize_jcs(att.authorization_locator.to_dict()):
+        raise ClosedValidationError(f"{label}.authorization_locator: reuses readiness attestation authorization")
+    if cut_auth["single_use_nonce"] == att_auth["single_use_nonce"]:
+        raise ClosedValidationError(f"{label}.single_use_nonce: reuses readiness attestation single_use_nonce")
+    if _s16_key_id(cut_auth) is not None and _s16_key_id(cut_auth) == _s16_key_id(att_auth):
+        raise ClosedValidationError(f"{label}.authorization.integrity.key_id: must be independent of readiness_authorizer")
+    g4_kid = _s16_key_id(g4)
+    if g4_kid is not None and any(_s16_key_id(rec) == g4_kid for rec in (mvr, pay, att)):
+        raise ClosedValidationError(f"{label}.gate4.integrity.key_id: must be independent of readiness records")
+    expected_inputs = sort_artifact_locators((
+        g4.migration_run_context_locator, g4.manifest_locator, g4.manifest_validation_record_locator,
+        g4.readiness_attestation_payload_locator, g4.readiness_attestation_locator, g4.readiness_attestation_effect_proof_locator,
+        g4.live_certification_head_locator, g4.live_certification_certificate_locator, g4.legacy_seam_release_locator,
+        g4.gate4_freshness_profile_locator), field_name=f"{label}.expected_resolved_input_locator_set")
+    if [canonicalize_jcs(loc.to_dict()) for loc in g4.resolved_input_locator_set] != [canonicalize_jcs(loc.to_dict()) for loc in expected_inputs]:
+        raise ClosedValidationError(f"{label}.resolved_input_locator_set: must match verified Gate-4 input locators")
+
+
+def verify_manifest_deployment_config_slot(
+    ctx: Any, manifest: MigrationManifest, *, expected_repo: str, expected_commit_sha: str, label: str,
+) -> tuple[ArtifactLocator, DeploymentConfigExecutionResult]:
+    """Verify manifest slot-8 `deployment_config_effect_proof` and its `DeploymentConfigExecutionResult`."""
+    dep_proof_loc, wi_proof_loc = manifest.slot_locator("deployment_config_effect_proof"), manifest.slot_locator("workload_identity_effect_proof")
+    dep_ep = ctx.load_dict(dep_proof_loc, EffectProof.SCHEMA, EffectProof.CORE_KEYS, label=f"{label}.deployment_config_effect_proof")
+    dep_res_loc = ArtifactLocator.from_dict(dep_ep["action_result_locator"], expected_type=DeploymentConfigExecutionResult.SCHEMA)
+    dep_res = ctx.model(dep_res_loc, DeploymentConfigExecutionResult, label=f"{label}.deployment_config_result")
+    same_locator(dep_res.locator(), dep_res_loc, field_name=f"{label}.deployment_config_result.locator")
+    ctx.require_signer(dep_res, "deployment_verifier", label=f"{label}.deployment_config_result")
+    _, dep_auth, _ = verify_non_pr4_four_record_effect_proof(
+        store=ctx.store, effect_proof_locator=dep_proof_loc, expected_action="deployment_config_apply",
+        expected_dag_slot="deployment_config_effect_proof", expected_result_schema=DeploymentConfigExecutionResult.SCHEMA,
+        expected_result_locator=dep_res_loc,
+        subject_validator=lambda subj: validate_deployment_subject(DeploymentTarget.from_dict(subj), dep_res, require_signed=ctx.require_signed),
+        signature_verifier=ctx.verifier, require_signed=ctx.require_signed, expected_key_ids=ctx.effect_keys(_DEPLOYMENT_EFFECT_ROLES),
+        required_predecessor_types=(EffectProof.SCHEMA,), allow_unpinned=ctx.allow_unpinned,
+        max_verified_at_utc_us=_ts_us(manifest.generated_at_utc, field_name=f"{label}.manifest.generated_at_utc"))
+    require_exact_predecessors(dep_auth, (wi_proof_loc,), label=f"{label}.deployment_config_effect_proof.authorization")
+    same_locator(DeploymentTarget.from_dict(dep_auth["subject"]).workload_identity_effect_proof_locator, wi_proof_loc,
+                 field_name=f"{label}.deployment_target.workload_identity_effect_proof_locator")
+    same_locator(dep_res.migration_run_context_locator, manifest.migration_run_context_locator,
+                 field_name=f"{label}.deployment_config_result.migration_run_context_locator")
+    require_equal(dep_res.consumer_repository, expected_repo, field_name=f"{label}.deployment_config_result.consumer_repository")
+    require_equal(dep_res.consumer_commit_sha, expected_commit_sha, field_name=f"{label}.deployment_config_result.consumer_commit_sha")
+    require_equal(dep_res.verification_status, DEPLOYMENT_RESULT_VERIFIED_STATUS, field_name=f"{label}.deployment_config_result.verification_status")
+    return dep_res_loc, dep_res
+
+
 __all__ = [
     "VerifiedReadinessAttestation", "chain_record", "manifest_role_subset", "outer_clock_bounds",
+    "verify_gate4_readiness_predecessors", "verify_manifest_deployment_config_slot",
     "verify_readiness_attestation", "verify_readiness_attestation_in_context",
 ]
