@@ -211,29 +211,34 @@ def _verify_visited_effect_proof(loc: ArtifactLocator, parsed: Any, *, store: Ce
         raise ClosedValidationError(f"effect_proof[{loc.object_ref!r}]: non-PR4 four-record chain or chronology mismatch")
 
 
+def _s12_to_s16_p1_classes() -> tuple[type[Any], ...]:
+    from smart_ads.contracts import (
+        AcceptanceProfile, BusinessCalendar, CutoverExecutionResult, DailyAcceptanceToken,
+        DecompositionForkAdjudication, DeploymentConfigExecutionResult, FeatureFlagAckRecord,
+        FeatureFlagReadbackRecord, Gate3EvidencePacket, Gate3FreshnessProfile, Gate3SelectionReceipt,
+        Gate4FreshnessProfile, Gate4VerificationRecord, IncidentRollbackReceipt, IncidentRollbackResult,
+        ManifestValidationRecord, MigrationManifest, OperationalReadProofSet, ReadinessAttestation,
+        ReadinessAttestationPayload, ReservationReconciliationRecord, RollbackDrainRecord,
+        RollbackPrestateRecord, RollbackQueryLog, RollbackTestProtocol, RollbackTestReceipt,
+        RollbackToggleEvent, RollbackToggleResult, ShadowAcceptanceRecord, ShadowModeActivationResult,
+        SmartAdsLiveReadActivationReceipt, StabilizationHourBucket, StabilizationPeriodCompletionRecord,
+        WeeklyAcceptanceToken, WorkloadIdentityExecutionResult,
+    )
+    return (
+        Gate3FreshnessProfile, Gate3EvidencePacket, Gate3SelectionReceipt, SmartAdsLiveReadActivationReceipt,
+        ReservationReconciliationRecord, DecompositionForkAdjudication, BusinessCalendar, AcceptanceProfile,
+        DailyAcceptanceToken, WeeklyAcceptanceToken, ShadowModeActivationResult, OperationalReadProofSet,
+        ShadowAcceptanceRecord, RollbackPrestateRecord, RollbackTestProtocol, RollbackToggleEvent,
+        FeatureFlagAckRecord, RollbackDrainRecord, FeatureFlagReadbackRecord, RollbackQueryLog,
+        RollbackToggleResult, RollbackTestReceipt, WorkloadIdentityExecutionResult, DeploymentConfigExecutionResult,
+        MigrationManifest, ManifestValidationRecord, ReadinessAttestationPayload, ReadinessAttestation,
+        Gate4FreshnessProfile, Gate4VerificationRecord, CutoverExecutionResult, StabilizationHourBucket,
+        StabilizationPeriodCompletionRecord, IncidentRollbackResult, IncidentRollbackReceipt,
+    )
+
+
 @cache
 def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
-    from smart_ads.contracts import (
-        DecompositionForkAdjudication, Gate3EvidencePacket, Gate3FreshnessProfile,
-        Gate3SelectionReceipt, ReservationReconciliationRecord, SmartAdsLiveReadActivationReceipt,
-    )
-    from smart_ads.contracts import (
-        AcceptanceProfile, BusinessCalendar, DailyAcceptanceToken, OperationalReadProofSet,
-        ShadowAcceptanceRecord, ShadowModeActivationResult, WeeklyAcceptanceToken,
-    )
-    from smart_ads.contracts import (
-        FeatureFlagAckRecord, FeatureFlagReadbackRecord, RollbackDrainRecord, RollbackPrestateRecord,
-        RollbackQueryLog, RollbackTestProtocol, RollbackTestReceipt, RollbackToggleEvent, RollbackToggleResult,
-    )
-    from smart_ads.contracts import (
-        CutoverExecutionResult, DeploymentConfigExecutionResult, Gate4FreshnessProfile, Gate4VerificationRecord,
-        ManifestValidationRecord, MigrationManifest, ReadinessAttestation, ReadinessAttestationPayload,
-        WorkloadIdentityExecutionResult,
-    )
-    from smart_ads.contracts import (
-        IncidentRollbackReceipt, IncidentRollbackResult, StabilizationHourBucket,
-        StabilizationPeriodCompletionRecord,
-    )
     from smart_ads.reconciliation import Certification7ARecord, Certification7BRecord, NativeRequestProjection, ToleranceProfile
     p1_classes: tuple[type[Any], ...] = (
         AdmittedCollection, CollectionResult, BaseMetricDefinition, GitArtifactProvenance, NegativeSecurityTestReport,
@@ -247,18 +252,7 @@ def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
         AnalysisReplayInputBundle, ReportExecution, ToleranceProfile, NativeRequestProjection,
         Certification7BRecord, Certification7ARecord, LegacySeamContract, LegacySeamRelease,
         SeamParityRecord, IbviAdsDelegationContext, IbviAdsDelegationContract,
-        ConsumerFeatureFlagContract, ConsumerDeploymentReadback,
-        Gate3FreshnessProfile, Gate3EvidencePacket, Gate3SelectionReceipt,
-        SmartAdsLiveReadActivationReceipt, ReservationReconciliationRecord, DecompositionForkAdjudication,
-        BusinessCalendar, AcceptanceProfile, DailyAcceptanceToken, WeeklyAcceptanceToken,
-        ShadowModeActivationResult, OperationalReadProofSet, ShadowAcceptanceRecord,
-        RollbackPrestateRecord, RollbackTestProtocol, RollbackToggleEvent, FeatureFlagAckRecord,
-        RollbackDrainRecord, FeatureFlagReadbackRecord, RollbackQueryLog, RollbackToggleResult,
-        RollbackTestReceipt,
-        WorkloadIdentityExecutionResult, DeploymentConfigExecutionResult, MigrationManifest, ManifestValidationRecord,
-        ReadinessAttestationPayload, ReadinessAttestation, Gate4FreshnessProfile, Gate4VerificationRecord,
-        CutoverExecutionResult, StabilizationHourBucket, StabilizationPeriodCompletionRecord,
-        IncidentRollbackResult, IncidentRollbackReceipt,
+        ConsumerFeatureFlagContract, ConsumerDeploymentReadback, *_s12_to_s16_p1_classes(),
     )
     effects = (AuthorizationReceipt, AuthorizationReservationRecord, ExecutionReceipt, AuthorizationConsumptionRecord, EffectProof)
     out: dict[str, Callable[[Mapping[str, Any], bool], Any]] = {c.SCHEMA: (lambda d, req, _c=c: _c.from_dict(d, require_signed=req)) for c in p1_classes}

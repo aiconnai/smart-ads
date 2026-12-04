@@ -49,8 +49,9 @@ _SIGNATURES = {
         "expected_clock_key_id", "expected_capability_registry_key_id",
     ),
     irv.verify_incident_rollback_receipt: (
-        "store", "receipt_locator", "clock", "previous_clock", "role_key_ids", "signature_verifier",
-        "require_signed", "allow_unpinned", "expected_clock_key_id", "expected_capability_registry_key_id",
+        "store", "receipt_locator", "observed_injected_query_ids", "clock", "previous_clock", "role_key_ids",
+        "signature_verifier", "require_signed", "allow_unpinned", "expected_clock_key_id",
+        "expected_capability_registry_key_id",
     ),
 }
 
@@ -295,7 +296,22 @@ def test_real_wheel_negatives_tamper_wrong_digest_and_wrong_role(
     head_param, role = fx.HEAD_PARAM[cmd]
     fx.tamper_object(tampered, ArtifactLocator.from_dict(head_world.params_for(cmd)[head_param]))
     rc_t, out_t = _run_cli(head_world, built_wheel, cmd, tmp_path / "t", root=tampered)
-    _expect_fail_closed(rc_t, out_t, capsys, "digest mismatch")
+    _expect_fail_closed(rc_t, out_t, capsys, "SHA-256 mismatch")
     wrong_w = fx.seed_s16_world(tmp_path / "wrong_signer", keys, include_completion=False, signer={cmd: "clock"})
     rc_w, out_w = _run_cli(wrong_w, built_wheel, cmd, tmp_path / "w")
     _expect_fail_closed(rc_w, out_w, capsys, f"role_key_ids[{role!r}]")
+
+
+def test_real_wheel_rejects_unhealthy_flag_and_completion_missing_rollback_arg(
+    head_world: fx.S16World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    params_h = fx.write_json(tmp_path / "uh.json", {**head_world.params_for("verify-stabilization-hour-bucket"), "require_healthy": False})
+    out_h = tmp_path / "uh_out.json"
+    rc_h = _invoke(["verify-stabilization-hour-bucket", "--wheel", str(built_wheel), "--store-root", str(head_world.root),
+                    "--params", str(params_h), "--out", str(out_h), "--key-registry-snapshot-digest", head_world.registry_digest])
+    _expect_fail_closed(rc_h, out_h, capsys, "CLI requires require_healthy=True")
+    comp_params = fx.write_json(tmp_path / "missing_obs.json", {"completion_locator": fx.loc("smart_ads/stabilization_period_completion_record/v1", "c").to_dict()})
+    out_c = tmp_path / "c_out.json"
+    rc_c = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(head_world.root),
+                    "--params", str(comp_params), "--out", str(out_c), "--allow-unpinned"])
+    _expect_fail_closed(rc_c, out_c, capsys, "observed_incident_rollback_locators")

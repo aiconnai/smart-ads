@@ -180,8 +180,9 @@ class IncidentRollbackTarget(_SubjectBase):
         if type(raw_disq) is not list:
             raise ClosedValidationError(f"{lbl}.disqualifying_evidence_locators: expected JSON array")
         kw["disqualifying_evidence_locators"] = tuple(
-            _subject_locator(item, field_name=f"{lbl}.disqualifying_evidence_locators[{i}]", expected_type=item.get("artifact_type") if isinstance(item, Mapping) else "")
-            if isinstance(item, ArtifactLocator) else _parse_locator(item, field_name=f"{lbl}.disqualifying_evidence_locators[{i}]", expected_type=None)
+            _typed_locator(item, field_name=f"{lbl}.disqualifying_evidence_locators[{i}]")
+            if isinstance(item, ArtifactLocator)
+            else _parse_locator(item, field_name=f"{lbl}.disqualifying_evidence_locators[{i}]", expected_type=None)
             for i, item in enumerate(raw_disq)
         )
         return cls(**kw)

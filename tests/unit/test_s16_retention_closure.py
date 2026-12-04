@@ -102,6 +102,7 @@ class _S16World:
     def _put_bucket(self, idx: int, *, healthy: bool, suffix: str = "ok") -> ArtifactLocator:
         base = {k: v for k, v in s16_cores()[StabilizationHourBucket.SCHEMA].items() if k != "integrity"}
         start, end = compute_stabilization_bucket_window(_CUTOVER_TS, idx)
+        mid = start.replace(".123456Z", ".623456Z")
         clk = self.clk_loc.to_dict()
         obs = [
             {
@@ -112,7 +113,7 @@ class _S16World:
                 "observed_at_utc": ts,
                 "clock_attestation_locator": clk,
             }
-            for o, ts in zip(base["flag_routing_evidence"], (start, end), strict=True)
+            for o, ts in zip(base["flag_routing_evidence"], (start, mid), strict=True)
         ]
         core = {
             **base,
@@ -134,7 +135,7 @@ class _S16World:
                 **base["monitor_heartbeat"],
                 "healthy": healthy,
                 "status_code": "healthy" if healthy else "unhealthy",
-                "heartbeat_at_utc": end,
+                "heartbeat_at_utc": mid,
                 "clock_attestation_locator": clk,
             },
             "slo_met": healthy,
@@ -304,3 +305,9 @@ def test_retention_fails_closed_on_dropped_pin_or_dangling_bucket(world: _S16Wor
     _, bad_comp_loc = _put_signed_envelope(world.store, StabilizationPeriodCompletionRecord.SCHEMA, bad_comp, world.key_reg)
     with pytest.raises(ClosedValidationError, match="missing object"):
         compute_retention_reachability_graph((bad_comp_loc,), store=world.store, parquet_codec=world.s13.codec)
+
+    from smart_ads.contracts.incident_rollback import INCIDENT_ROLLBACK_DAG_SLOT
+    from smart_ads.contracts.readiness_manifest import MANIFEST_PREREQUISITE_SLOTS
+    _expect(len(MANIFEST_PREREQUISITE_SLOTS) == 19, "19-slot pre-cutover manifest unchanged")
+    _expect(INCIDENT_ROLLBACK_DAG_SLOT not in MANIFEST_PREREQUISITE_SLOTS, "post-cutover incident slot excluded from manifest")
+    _expect(not any(s in set(S16_P1_TYPES) for s in MANIFEST_PREREQUISITE_SLOTS.values()), "S16 schemas excluded from manifest")

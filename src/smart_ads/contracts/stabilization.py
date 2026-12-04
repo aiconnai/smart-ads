@@ -85,8 +85,28 @@ def is_error_rate_below_slo(error_count: int, gateway_query_count: int) -> bool:
     return gw > 0 and err <= gw and err * STABILIZATION_SLO_DENOMINATOR < gw
 
 
+class _ClockedRecordBase(_SubjectBase):
+    """Shared nested record parser tying a sub-object to its `clock_attestation_locator`."""
+    __slots__ = ()
+    KEYS: ClassVar[frozenset[str]]
+    _LABEL: ClassVar[str]
+
+    @classmethod
+    def from_dict(cls, data: object, *, label: str | None = None) -> Any:
+        lbl = label or cls._LABEL
+        m = require_exact_keys(data, cls.KEYS, label=lbl)
+        return cls(**{
+            **m,
+            "clock_attestation_locator": _parse_locator(
+                m["clock_attestation_locator"],
+                field_name=f"{lbl}.clock_attestation_locator",
+                expected_type=CLOCK_ATTESTATION_SCHEMA,
+            ),
+        })
+
+
 @dataclass(frozen=True, slots=True)
-class FlagRoutingObservation(_SubjectBase):
+class FlagRoutingObservation(_ClockedRecordBase):
     """Independent post-cutover feature-flag and routing observation within one bucket (6 keys)."""
     KEYS: ClassVar[frozenset[str]] = frozenset({
         "source_ref", "observed_flag_key", "observed_flag_enabled",
@@ -99,19 +119,6 @@ class FlagRoutingObservation(_SubjectBase):
     observed_routing_target: str
     observed_at_utc: str
     clock_attestation_locator: ArtifactLocator
-
-    @classmethod
-    def from_dict(cls, data: object, *, label: str | None = None) -> FlagRoutingObservation:
-        lbl = label or cls._LABEL
-        m = require_exact_keys(data, cls.KEYS, label=lbl)
-        return cls(**{
-            **m,
-            "clock_attestation_locator": _parse_locator(
-                m["clock_attestation_locator"],
-                field_name=f"{lbl}.clock_attestation_locator",
-                expected_type=CLOCK_ATTESTATION_SCHEMA,
-            ),
-        })
 
     def __post_init__(self) -> None:
         lbl = self._LABEL
@@ -127,7 +134,7 @@ class FlagRoutingObservation(_SubjectBase):
 
 
 @dataclass(frozen=True, slots=True)
-class MonitorHeartbeat(_SubjectBase):
+class MonitorHeartbeat(_ClockedRecordBase):
     """Post-cutover independent monitor heartbeat observation (5 keys)."""
     KEYS: ClassVar[frozenset[str]] = frozenset({
         "monitor_ref", "healthy", "status_code", "heartbeat_at_utc", "clock_attestation_locator",
@@ -138,19 +145,6 @@ class MonitorHeartbeat(_SubjectBase):
     status_code: str
     heartbeat_at_utc: str
     clock_attestation_locator: ArtifactLocator
-
-    @classmethod
-    def from_dict(cls, data: object, *, label: str | None = None) -> MonitorHeartbeat:
-        lbl = label or cls._LABEL
-        m = require_exact_keys(data, cls.KEYS, label=lbl)
-        return cls(**{
-            **m,
-            "clock_attestation_locator": _parse_locator(
-                m["clock_attestation_locator"],
-                field_name=f"{lbl}.clock_attestation_locator",
-                expected_type=CLOCK_ATTESTATION_SCHEMA,
-            ),
-        })
 
     def __post_init__(self) -> None:
         lbl = self._LABEL
@@ -211,7 +205,7 @@ class _StabilizationEnvelopeBase(_Gate4EnvelopeBase):
 
 @dataclass(frozen=True, slots=True)
 class StabilizationHourBucket(_StabilizationEnvelopeBase):
-    """Closed P1 `smart_ads/stabilization_hour_bucket/v1` (24 core keys + `integrity`)."""
+    """Closed P1 `smart_ads/stabilization_hour_bucket/v1` (25 core keys + `integrity`)."""
     SCHEMA: ClassVar[str] = STABILIZATION_HOUR_BUCKET_SCHEMA
     P1_DOMAIN_PREFIX: ClassVar[str] = ADR_P1_DOMAIN_PREFIXES[SCHEMA]
     CORE_KEYS: ClassVar[frozenset[str]] = frozenset(
@@ -289,8 +283,8 @@ class StabilizationHourBucket(_StabilizationEnvelopeBase):
         obs = self._validate_observations(lbl, start_us, end_us)
         hb = _coerce_record(self.monitor_heartbeat, MonitorHeartbeat, field_name=f"{lbl}.monitor_heartbeat")
         hb_us = _utc6_micros(hb.heartbeat_at_utc, field_name=f"{lbl}.monitor_heartbeat.heartbeat_at_utc")
-        if not start_us <= hb_us <= end_us:
-            raise ClosedValidationError(f"{lbl}.monitor_heartbeat.heartbeat_at_utc: outside [bucket_start, bucket_end]")
+        if not start_us <= hb_us < end_us:
+            raise ClosedValidationError(f"{lbl}.monitor_heartbeat.heartbeat_at_utc: outside [bucket_start, bucket_end)")
         object.__setattr__(self, "monitor_heartbeat", hb)
         _require_strict_bool(self.slo_met, field_name=f"{lbl}.slo_met")
         expected = self._recomputed_slo_met(obs, hb)
@@ -306,8 +300,8 @@ class StabilizationHourBucket(_StabilizationEnvelopeBase):
             raise ClosedValidationError(f"{lbl}.flag_routing_evidence: source_ref must be pairwise distinct and ascending")
         for idx, item in enumerate(obs):
             obs_us = _utc6_micros(item.observed_at_utc, field_name=f"{lbl}.flag_routing_evidence[{idx}].observed_at_utc")
-            if not start_us <= obs_us <= end_us:
-                raise ClosedValidationError(f"{lbl}.flag_routing_evidence[{idx}].observed_at_utc: outside [bucket_start, bucket_end]")
+            if not start_us <= obs_us < end_us:
+                raise ClosedValidationError(f"{lbl}.flag_routing_evidence[{idx}].observed_at_utc: outside [bucket_start, bucket_end)")
         object.__setattr__(self, "flag_routing_evidence", obs)
         return obs
 

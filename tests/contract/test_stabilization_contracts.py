@@ -29,26 +29,27 @@ _SHA_A = "sha256:" + "a" * 64
 _SHA_B = "sha256:" + "b" * 64
 
 
-def _bucket_evidence(clk: dict[str, Any], start: str, end: str, *, healthy: bool) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _bucket_evidence(clk: dict[str, Any], start: str, mid: str, *, healthy: bool) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     evidence = [
         {"source_ref": "source:conductor-runtime", "observed_flag_key": "smart_ads_live_read_enabled",
          "observed_flag_enabled": True, "observed_routing_target": "/ibvi-ads", "observed_at_utc": start,
          "clock_attestation_locator": clk},
         {"source_ref": "source:hermes-edge-readback", "observed_flag_key": "smart_ads_live_read_enabled",
-         "observed_flag_enabled": True, "observed_routing_target": "/ibvi-ads", "observed_at_utc": end,
+         "observed_flag_enabled": True, "observed_routing_target": "/ibvi-ads", "observed_at_utc": mid,
          "clock_attestation_locator": clk},
     ]
     heartbeat = {"monitor_ref": "monitor:synthetic-health", "healthy": healthy,
-                 "status_code": "healthy" if healthy else "unhealthy", "heartbeat_at_utc": end,
+                 "status_code": "healthy" if healthy else "unhealthy", "heartbeat_at_utc": mid,
                  "clock_attestation_locator": clk}
     return evidence, heartbeat
 
 
 def _bucket_core(idx: int = 0, *, healthy: bool = True, err: int = 0, gw: int = 100_000) -> dict[str, Any]:
     start, end = compute_stabilization_bucket_window(_CUTOVER_TS, idx)
+    mid = start.replace(".123456Z", ".623456Z")
     clk = _loc("smart_ads/clock_attestation/v1", tag=f"clk-{idx}")
     cut_loc = _loc("smart_ads/cutover_execution_result/v1", tag="cut")
-    evidence, heartbeat = _bucket_evidence(clk, start, end, healthy=healthy)
+    evidence, heartbeat = _bucket_evidence(clk, start, mid, healthy=healthy)
     return {
         "$schema": STABILIZATION_HOUR_BUCKET_SCHEMA,
         "bucket_id": f"stab-bucket-{idx:03d}",
@@ -145,6 +146,8 @@ def test_stabilization_bucket_p1_roundtrip_and_negatives() -> None:
         lambda c: c.update({"slo_max_error_rate_ppm": 11}),
         lambda c: c["flag_routing_evidence"].reverse(),
         lambda c: c["flag_routing_evidence"][1].update({"source_ref": c["flag_routing_evidence"][0]["source_ref"]}),
+        lambda c: c["flag_routing_evidence"][1].update({"observed_at_utc": c["bucket_end_at_utc"]}),
+        lambda c: c["monitor_heartbeat"].update({"heartbeat_at_utc": c["bucket_end_at_utc"]}),
         lambda c: c.update({"evaluated_at_utc": _CUTOVER_TS}),
     ):
         bad = _bucket_core(1)

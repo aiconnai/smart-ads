@@ -5,18 +5,18 @@ cutover traffic, enforces cutover vs. incident-rollback signer independence, and
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final
 
 from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
 from smart_ads.application.predecessor_validators import _ts_us
-from smart_ads.application.readiness_attestation_verification import chain_record
+from smart_ads.application.readiness_attestation_verification import chain_record, outer_clock_bounds
 from smart_ads.application.readiness_manifest_slots import require_exact_predecessors
 from smart_ads.application.rollback_drill_checks import BoundClock, US_PER_MS, authenticate_bound_clock, require_equal, same_locator
 from smart_ads.application.stabilization_verification import (
-    _S16CheckContext, _make_s16_context, _verify_bucket_in_context, _verify_cutover_chain, _verify_outer_clock,
+    S16CheckContext, make_s16_check_context, verify_bucket_in_context, verify_s16_cutover_chain,
 )
 from smart_ads.contracts.consumer import ConsumerDeploymentReadback
 from smart_ads.contracts.effects import (
@@ -102,8 +102,26 @@ def _key_id(record: Mapping[str, Any]) -> str | None:
     return integ.key_id if integ is not None and integ.is_signed else None
 
 
+def _make_incident_context(
+    *, store: object, signature_verifier: object, require_signed: object, role_key_ids: object,
+    allow_unpinned: object, expected_clock_key_id: object, expected_capability_registry_key_id: object,
+) -> tuple[S16CheckContext, str | None]:
+    ctx = make_s16_check_context(
+        store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids,
+        allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id, required_roles=S16_INCIDENT_ROLLBACK_ROLE_KEYS,
+    )
+    cap_key = None if expected_capability_registry_key_id is None else validate_ed25519_key_id(
+        expected_capability_registry_key_id, field_name="expected_capability_registry_key_id")
+    if cap_key is not None:
+        if ctx.clock_key_id is not None and cap_key == ctx.clock_key_id:
+            raise ClosedValidationError("expected_capability_registry_key_id: must be distinct from expected_clock_key_id")
+        if ctx.role_key_ids is not None and cap_key in set(ctx.role_key_ids.values()):
+            raise ClosedValidationError("expected_capability_registry_key_id: must be distinct from role_key_ids")
+    return ctx, cap_key
+
+
 def _check_disqualifying(
-    ctx: _S16CheckContext, locs: tuple[ArtifactLocator, ...], cutover: CutoverExecutionResult, cut_loc: ArtifactLocator,
+    ctx: S16CheckContext, locs: tuple[ArtifactLocator, ...], cutover: CutoverExecutionResult, cut_loc: ArtifactLocator,
     *, cutover_us: int, auth_issued_us: int, cap_key: str | None,
 ) -> int:
     if ctx.require_signed and not ctx.allow_unpinned and cap_key is None and any(
@@ -114,7 +132,7 @@ def _check_disqualifying(
     for idx, d_loc in enumerate(locs):
         lbl = f"incident_rollback.disqualifying_evidence[{idx}]"
         if d_loc.artifact_type == StabilizationHourBucket.SCHEMA:
-            bucket, _, b_clk, slo_ok, identity_ok = _verify_bucket_in_context(
+            bucket, _, b_clk, slo_ok, identity_ok = verify_bucket_in_context(
                 ctx, d_loc, cutover, cut_loc, expected_index=None, outer_upper_us=None, max_eval_us=auth_issued_us,
                 require_healthy=False, label=lbl,
             )
@@ -127,8 +145,13 @@ def _check_disqualifying(
             inv = ctx.model(d_loc, CapabilityInvalidationTransition, label=lbl)
             if cap_key is not None and (inv.integrity is None or inv.integrity.key_id != cap_key):
                 raise ClosedValidationError(f"{lbl}.integrity.key_id: does not match expected_capability_registry_key_id")
-            if inv.invalidated_live_certification_head_locator is not None:
-                same_locator(inv.invalidated_live_certification_head_locator, cutover.live_certification_head_locator, field_name=f"{lbl}.head")
+            if (
+                inv.prior_state != "live_certified"
+                or inv.transition_kind != "invalidate_live_certified"
+                or inv.invalidated_live_certification_head_locator is None
+            ):
+                raise ClosedValidationError(f"{lbl}: capability invalidation must retire live_certified state for cutover head")
+            same_locator(inv.invalidated_live_certification_head_locator, cutover.live_certification_head_locator, field_name=f"{lbl}.head")
             ev_us = _ts_us(inv.transitioned_at_utc, field_name=f"{lbl}.transitioned_at_utc")
             if ev_us > auth_issued_us:
                 raise ClosedValidationError(f"{lbl}.transitioned_at_utc: later than authorization.issued_at_utc")
@@ -139,7 +162,7 @@ def _check_disqualifying(
 
 
 def _check_prestate(
-    ctx: _S16CheckContext, result: IncidentRollbackResult, cutover: CutoverExecutionResult, min_us: int, auth_issued_us: int,
+    ctx: S16CheckContext, result: IncidentRollbackResult, cutover: CutoverExecutionResult, min_us: int, auth_issued_us: int,
 ) -> BoundClock:
     lbl = "incident_rollback.prestate"
     pre = ctx.model(result.rollback_prestate_locator, RollbackPrestateRecord, label=lbl)
@@ -165,7 +188,7 @@ def _check_prestate(
 
 
 def _check_events(
-    ctx: _S16CheckContext, res: IncidentRollbackResult, inc_auth_loc: ArtifactLocator,
+    ctx: S16CheckContext, res: IncidentRollbackResult, inc_auth_loc: ArtifactLocator,
 ) -> tuple[tuple[RollbackToggleEvent, FeatureFlagAckRecord, RollbackDrainRecord, FeatureFlagReadbackRecord], tuple[BoundClock, ...]]:
     specs = (
         (RollbackToggleEvent, res.toggle_event_locator, "toggle_executor", "toggled_at_utc", "toggle_event"),
@@ -205,6 +228,7 @@ def _check_chronology(
     reserved_str, executed_str, consumed_str, verified_str = times
     valid_until_us = _ts_us(auth["valid_until_utc"], field_name="authorization.valid_until_utc")
     trans_us = utc_iso_to_epoch_ms(res.effective_legacy_path_transition_at_utc, field_name="effective_legacy_path_transition_at_utc") * US_PER_MS
+    exec_us = _ts_us(executed_str, field_name="execution.executed_at_utc")
     points = (
         ("prestate.recorded_at_utc", pre_clk.timestamp_us),
         ("authorization.issued_at_utc", _ts_us(auth["issued_at_utc"], field_name="authorization.issued_at_utc")),
@@ -212,19 +236,19 @@ def _check_chronology(
         ("toggle_epoch_ms", clks[0].timestamp_us), ("ack_epoch_ms", clks[1].timestamp_us),
         ("drain_epoch_ms", clks[2].timestamp_us), ("effective_legacy_path_transition_at_utc", trans_us),
         ("readback_epoch_ms", clks[3].timestamp_us), ("result.completed_at_utc", res_clk.timestamp_us),
-        ("execution.executed_at_utc", _ts_us(executed_str, field_name="execution.executed_at_utc")),
+        ("execution.executed_at_utc", exec_us),
         ("consumption.consumed_at_utc", _ts_us(consumed_str, field_name="consumption.consumed_at_utc")),
         ("effect_proof.verified_at_utc", _ts_us(verified_str, field_name="effect_proof.verified_at_utc")),
     )
     for (p_name, prev), (name, val) in zip(points, points[1:]):
-        if val < prev:
-            raise ClosedValidationError(f"incident_rollback: chronology violated ({p_name} > {name})")
-    if clks[0].timestamp_us > valid_until_us or points[9][1] >= valid_until_us:
+        if val <= prev:
+            raise ClosedValidationError(f"incident_rollback: chronology violated ({p_name} >= {name})")
+    if clks[0].timestamp_us >= valid_until_us or exec_us >= valid_until_us:
         raise ClosedValidationError("incident_rollback: toggle or execution exceeded authorization valid_until_utc")
 
 
 def _check_auth_independence(
-    ctx: _S16CheckContext, proof: Mapping[str, Any], inc_auth: Mapping[str, Any], cut_auth: Mapping[str, Any],
+    proof: Mapping[str, Any], inc_auth: Mapping[str, Any], cut_auth: Mapping[str, Any],
     result: IncidentRollbackResult, cut_loc: ArtifactLocator,
 ) -> ArtifactLocator:
     inc_auth_loc = ArtifactLocator.from_dict(proof["authorization_locator"], expected_type="smart_ads/authorization_receipt/v1")
@@ -242,7 +266,7 @@ def _check_auth_independence(
 
 
 def _verify_result_in_context(
-    ctx: _S16CheckContext, *, effect_proof_locator: object, result_locator: object,
+    ctx: S16CheckContext, *, effect_proof_locator: object, result_locator: object,
     outer_upper_us: int | None, cap_key: str | None,
 ) -> VerifiedIncidentRollbackResult:
     res_loc = _typed_locator(result_locator, field_name="incident_rollback_result_locator", expected_type=IncidentRollbackResult.SCHEMA)
@@ -261,12 +285,12 @@ def _verify_result_in_context(
         expected_key_ids=ctx.effect_keys(_INCIDENT_EFFECT_ROLES), allow_unpinned=ctx.allow_unpinned,
         max_verified_at_utc_us=outer_upper_us,
     )
-    cutover, cut_loc, _, _, cut_auth = _verify_cutover_chain(
+    cutover, cut_loc, _, _, cut_auth = verify_s16_cutover_chain(
         ctx, result.cutover_effect_proof_locator, result.cutover_execution_result_locator, label="incident_rollback_result",
     )
     for name in _PREDECESSOR_PARITY:
         require_equal(getattr(result, name), getattr(cutover, name), field_name=f"incident_rollback_result.{name}")
-    inc_auth_loc = _check_auth_independence(ctx, proof, inc_auth, cut_auth, result, cut_loc)
+    inc_auth_loc = _check_auth_independence(proof, inc_auth, cut_auth, result, cut_loc)
     cutover_us = _ts_us(cutover.effective_cutover_at_utc, field_name="effective_cutover_at_utc")
     auth_issued_us = _ts_us(inc_auth["issued_at_utc"], field_name="authorization.issued_at_utc")
     max_disq_us = _check_disqualifying(ctx, result.disqualifying_evidence_locators, cutover, cut_loc,
@@ -292,21 +316,34 @@ def verify_incident_rollback_result(
     expected_capability_registry_key_id: str | None = None,
 ) -> VerifiedIncidentRollbackResult:
     """Verify `incident_rollback_result/v1`, its post-cutover effect proof, disqualifying evidence, prestate & events."""
-    ctx = _make_s16_context(
+    ctx, cap_key = _make_incident_context(
         store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids,
-        allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id, required_roles=S16_INCIDENT_ROLLBACK_ROLE_KEYS,
+        allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id,
+        expected_capability_registry_key_id=expected_capability_registry_key_id,
     )
-    cap_key = None if expected_capability_registry_key_id is None else validate_ed25519_key_id(
-        expected_capability_registry_key_id, field_name="expected_capability_registry_key_id")
-    bounds = _verify_outer_clock(ctx, clock, previous_clock)
+    bounds = outer_clock_bounds(ctx, clock, previous_clock)  # type: ignore[arg-type]
     return _verify_result_in_context(
         ctx, effect_proof_locator=effect_proof_locator, result_locator=incident_rollback_result_locator,
         outer_upper_us=None if bounds is None else bounds[1], cap_key=cap_key,
     )
 
 
+def _validate_injected_ids(raw: object) -> tuple[str, ...]:
+    if isinstance(raw, (str, bytes, Mapping)) or not isinstance(raw, Sequence) or not raw:
+        raise ClosedValidationError("observed_injected_query_ids: expected non-empty sequence of non-empty str")
+    ids: list[str] = []
+    for idx, val in enumerate(raw):
+        if type(val) is not str or not val.strip():
+            raise ClosedValidationError(f"observed_injected_query_ids[{idx}]: expected non-empty str")
+        ids.append(val)
+    if len(set(ids)) != len(ids):
+        raise ClosedValidationError("observed_injected_query_ids: duplicate query_id")
+    return tuple(sorted(ids, key=sort_key_utf8))
+
+
 def _check_query_log(
-    ctx: _S16CheckContext, receipt: IncidentRollbackReceipt, verified: VerifiedIncidentRollbackResult, rcpt_completed_us: int,
+    ctx: S16CheckContext, receipt: IncidentRollbackReceipt, verified: VerifiedIncidentRollbackResult,
+    rcpt_completed_us: int, injected_ids: tuple[str, ...],
 ) -> None:
     lbl = "incident_rollback.query_log"
     log = ctx.model(receipt.rollback_query_log_locator, RollbackQueryLog, label=lbl)
@@ -324,12 +361,13 @@ def _check_query_log(
     drn = ctx.model(receipt.rollback_drain_locator, RollbackDrainRecord, label=f"{lbl}.drain")
     m_tog = log_clk.uncertainty_ms + verified.toggle_clock.uncertainty_ms
     m_drn = log_clk.uncertainty_ms + verified.drain_clock.uncertainty_ms
-    _check_log_phases(entries, tog, drn, (m_tog, m_drn), (verified, log_clk), receipt)
+    _check_log_phases(entries, tog, drn, (m_tog, m_drn), (verified, log_clk), receipt, injected_ids)
 
 
 def _check_log_phases(
     entries: tuple[RollbackQueryEntry, ...], tog: RollbackToggleEvent, drn: RollbackDrainRecord,
-    margins: tuple[int, int], clocks: tuple[VerifiedIncidentRollbackResult, BoundClock], receipt: IncidentRollbackReceipt,
+    margins: tuple[int, int], clocks: tuple[VerifiedIncidentRollbackResult, BoundClock],
+    receipt: IncidentRollbackReceipt, injected_ids: tuple[str, ...],
 ) -> None:
     m_tog, m_drn = margins
     verified, log_clk = clocks
@@ -342,7 +380,7 @@ def _check_log_phases(
         if tog_ms - m_tog <= d < tog_ms or drn_ms < d <= drn_ms + m_drn:
             raise ClosedValidationError(f"query_log[{e.query_id!r}]: dispatched inside cross-clock guard band")
         (pre if d < tog_ms - m_tog else trans if d <= drn_ms else post).append(e)
-    _check_partition_semantics(pre, trans, post, tog, verified, tog_ms, m_drn)
+    _check_partition_semantics(pre, trans, post, tog, verified, m_drn)
     if max(e.completion_epoch_ms for e in entries) * US_PER_MS > log_clk.timestamp_us:
         raise ClosedValidationError("query_log: query completion after log_captured_at_utc")
     for e in pre:
@@ -356,12 +394,12 @@ def _check_log_phases(
     for qid in exp_drain:
         if by_id[qid].completion_epoch_ms > drn_ms:
             raise ClosedValidationError(f"query_log[{qid!r}]: drained completion exceeds drain_epoch_ms")
-    _check_receipt_stats(receipt, pre, trans, post, entries, drn_ms - tog_ms)
+    _check_receipt_stats(receipt, pre, trans, post, entries, drn_ms - tog_ms, injected_ids, tog)
 
 
 def _check_partition_semantics(
     pre: list[RollbackQueryEntry], trans: list[RollbackQueryEntry], post: list[RollbackQueryEntry],
-    tog: RollbackToggleEvent, verified: VerifiedIncidentRollbackResult, tog_ms: int, m_drn: int,
+    tog: RollbackToggleEvent, verified: VerifiedIncidentRollbackResult, m_drn: int,
 ) -> None:
     if not pre or not trans or not post:
         raise ClosedValidationError("query_log: pre, transition and post partitions must all be non-empty")
@@ -386,16 +424,20 @@ def _check_partition_semantics(
 def _check_receipt_stats(
     receipt: IncidentRollbackReceipt, pre: list[RollbackQueryEntry], trans: list[RollbackQueryEntry],
     post: list[RollbackQueryEntry], entries: tuple[RollbackQueryEntry, ...], duration_ms: int,
+    injected_ids: tuple[str, ...], tog: RollbackToggleEvent,
 ) -> None:
     def _ids(items: list[RollbackQueryEntry] | tuple[RollbackQueryEntry, ...]) -> tuple[str, ...]:
         return tuple(sorted({e.query_id for e in items}, key=sort_key_utf8))
 
+    completed_ids = _ids(entries)
+    if not set(tog.boundary_query_ids) <= set(injected_ids) or set(injected_ids) != set(completed_ids):
+        raise ClosedValidationError("incident_rollback.query_log: injected vs completed query_id set mismatch")
     for name, expected in (
         ("gateway_id_set_digest", jcs_id_set_digest(_ids(pre))),
         ("transition_probe_id_set_digest", jcs_id_set_digest(_ids(trans))),
         ("legacy_id_set_digest", jcs_id_set_digest(_ids(post))),
-        ("injected_id_set_digest", jcs_id_set_digest(_ids(entries))),
-        ("completed_id_set_digest", jcs_id_set_digest(_ids(entries))),
+        ("injected_id_set_digest", jcs_id_set_digest(injected_ids)),
+        ("completed_id_set_digest", jcs_id_set_digest(completed_ids)),
         ("gateway_success_count", len(pre)),
         ("legacy_success_count", len(post)),
         ("transition_probe_count", len(trans)),
@@ -405,7 +447,7 @@ def _check_receipt_stats(
 
 
 def _check_final_readback(
-    ctx: _S16CheckContext, receipt: IncidentRollbackReceipt, verified: VerifiedIncidentRollbackResult, rcpt_completed_us: int,
+    ctx: S16CheckContext, receipt: IncidentRollbackReceipt, verified: VerifiedIncidentRollbackResult, rcpt_completed_us: int,
 ) -> ConsumerDeploymentReadback:
     lbl = "incident_rollback.final_legacy_readback"
     final_rb = ctx.model(receipt.final_legacy_readback_locator, ConsumerDeploymentReadback, label=lbl)
@@ -431,19 +473,20 @@ def _check_final_readback(
 
 
 def verify_incident_rollback_receipt(
-    *, store: CellObjectStorePort, receipt_locator: ArtifactLocator, clock: ClockAttestation | None = None,
-    previous_clock: ClockAttestation | None = None, role_key_ids: Mapping[str, str] | None = None,
-    signature_verifier: P1SignatureVerifierPort | None = None, require_signed: bool = True, allow_unpinned: bool = False,
-    expected_clock_key_id: str | None = None, expected_capability_registry_key_id: str | None = None,
+    *, store: CellObjectStorePort, receipt_locator: ArtifactLocator, observed_injected_query_ids: Sequence[str],
+    clock: ClockAttestation | None = None, previous_clock: ClockAttestation | None = None,
+    role_key_ids: Mapping[str, str] | None = None, signature_verifier: P1SignatureVerifierPort | None = None,
+    require_signed: bool = True, allow_unpinned: bool = False, expected_clock_key_id: str | None = None,
+    expected_capability_registry_key_id: str | None = None,
 ) -> VerifiedIncidentRollbackReceipt:
-    """Verify `incident_rollback_receipt/v1`, linked result/effect chain, query log and final legacy readback."""
-    ctx = _make_s16_context(
+    """Verify `incident_rollback_receipt/v1`, linked result/effect chain, independent query IDs & final readback."""
+    injected_ids = _validate_injected_ids(observed_injected_query_ids)
+    ctx, cap_key = _make_incident_context(
         store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids,
-        allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id, required_roles=S16_INCIDENT_ROLLBACK_ROLE_KEYS,
+        allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id,
+        expected_capability_registry_key_id=expected_capability_registry_key_id,
     )
-    cap_key = None if expected_capability_registry_key_id is None else validate_ed25519_key_id(
-        expected_capability_registry_key_id, field_name="expected_capability_registry_key_id")
-    bounds = _verify_outer_clock(ctx, clock, previous_clock)
+    bounds = outer_clock_bounds(ctx, clock, previous_clock)  # type: ignore[arg-type]
     rcpt_loc = _typed_locator(receipt_locator, field_name="receipt_locator", expected_type=IncidentRollbackReceipt.SCHEMA)
     receipt = ctx.model(rcpt_loc, IncidentRollbackReceipt, label="incident_rollback_receipt")
     same_locator(receipt.locator(), rcpt_loc, field_name="incident_rollback_receipt.locator")
@@ -462,7 +505,7 @@ def verify_incident_rollback_receipt(
     require_equal(receipt.rollback_toggle_event_locator, res.toggle_event_locator, field_name="incident_rollback_receipt.rollback_toggle_event_locator")
     if verified.verified_at_us > rcpt_clk.timestamp_us or _ts_us(res.completed_at_utc, field_name="res.completed") > rcpt_clk.timestamp_us:
         raise ClosedValidationError("incident_rollback_receipt.completed_at_utc: precedes result completion or effect proof")
-    _check_query_log(ctx, receipt, verified, rcpt_clk.timestamp_us)
+    _check_query_log(ctx, receipt, verified, rcpt_clk.timestamp_us, injected_ids)
     final_rb = _check_final_readback(ctx, receipt, verified, rcpt_clk.timestamp_us)
     return VerifiedIncidentRollbackReceipt(receipt, rcpt_loc, verified, final_rb, rcpt_clk.lower_us, rcpt_clk.upper_us,
                                            ctx.role_key_ids is not None)

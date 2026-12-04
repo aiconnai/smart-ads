@@ -136,6 +136,11 @@ def test_module_hygiene_and_domain_prefixes() -> None:
 
 def test_subject_result_and_receipt_roundtrip_and_negatives() -> None:
     subj = IncidentRollbackTarget.from_dict(_subject_core())
+    preparsed = IncidentRollbackTarget.from_dict({
+        **_subject_core(),
+        "disqualifying_evidence_locators": list(subj.disqualifying_evidence_locators),
+    })
+    _expect(preparsed == subj, "pre-parsed ArtifactLocator list accepted")
     res = IncidentRollbackResult.from_dict(_sign(_result_core()), require_signed=True)
     rcpt = IncidentRollbackReceipt.from_dict(_sign(_receipt_core()), require_signed=True)
     _expect(validate_incident_rollback_target_subject(subj, res).flag_key == res.flag_key, "subject matches result")

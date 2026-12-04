@@ -48,7 +48,6 @@ from tests.contract.test_packaging_boundary import scan_pure_layer_ast_violation
 from tests.unit import test_rollback_verification as rbt
 from tools.governance import p1 as gov_p1
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
 _EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 _T_CUT_US = int((datetime.datetime(2026, 12, 1, 10, 15, 30, 123456, tzinfo=datetime.timezone.utc) - _EPOCH).total_seconds() * 1_000_000)
 _CUTOVER_TS = "2026-12-01T10:15:30.123456Z"
@@ -225,62 +224,10 @@ def _add_cutover_effect(w: SimpleNamespace) -> ArtifactLocator:
     }, "readiness_builder")
 
 
-def _make_bucket(w: SimpleNamespace, idx: int, *, err: int = 0, gw: int = 100_001, healthy: bool = True,
-                 obs_flag: bool = True, route: str = CUTOVER_ROUTING_TARGET, clk_offset_us: int = 0,
-                 signer: str = "monitoring_verifier", suffix: str = "ok") -> ArtifactLocator:
-    start, end = compute_stabilization_bucket_window(_CUTOVER_TS, idx)
-    end_us = _T_CUT_US + (idx + 1) * 3_600_000_000
-    clk = _make_clk(w.store, w.keys, w.reg_loc, f"b-{idx}-{suffix}", end_us + clk_offset_us)
-    slo = bool(healthy and obs_flag and route == CUTOVER_ROUTING_TARGET and gw > 0 and err * 100_000 < gw)
-    core = {
-        "$schema": StabilizationHourBucket.SCHEMA,
-        "bucket_id": f"stab-{idx:03d}-{suffix}",
-        "migration_run_context_locator": w.run_loc.to_dict(),
-        "cutover_execution_result_locator": w.cut_loc.to_dict(),
-        "cutover_execution_result_digest": w.cut_loc.content_digest,
-        "tripartite_cutover_digest": _SHA_B,
-        "consumer_feature_flag_contract_locator": w.ff_loc.to_dict(),
-        "ibvi_ads_delegation_contract_locator": w.dg_loc.to_dict(),
-        "flag_key": "smart_ads_live_read_enabled",
-        "routing_target": route,
-        "effective_cutover_at_utc": _CUTOVER_TS,
-        "bucket_index": idx,
-        "bucket_start_at_utc": start,
-        "bucket_end_at_utc": end,
-        "gateway_query_count": gw,
-        "error_count": err,
-        "slo_max_error_rate_ppm": 10,
-        "expected_baseline_query_count": 90_000,
-        "baseline_source_ref": "baseline:hourly",
-        "telemetry_source_ref": "telemetry:prom",
-        "flag_routing_evidence": [
-            {"source_ref": "src:conductor", "observed_flag_key": "smart_ads_live_read_enabled",
-             "observed_flag_enabled": obs_flag, "observed_routing_target": route,
-             "observed_at_utc": start, "clock_attestation_locator": clk.to_dict()},
-            {"source_ref": "src:hermes", "observed_flag_key": "smart_ads_live_read_enabled",
-             "observed_flag_enabled": True, "observed_routing_target": route,
-             "observed_at_utc": end, "clock_attestation_locator": clk.to_dict()},
-        ],
-        "monitor_heartbeat": {
-            "monitor_ref": "mon:health", "healthy": healthy,
-            "status_code": "healthy" if healthy else "unhealthy", "heartbeat_at_utc": end,
-            "clock_attestation_locator": clk.to_dict(),
-        },
-        "slo_met": slo,
-        "evaluated_at_utc": end,
-        "clock_attestation_locator": clk.to_dict(),
-    }
-    return _sign_put(w.store, w.keys, w.reg_loc, core, signer)
-
-
 @pytest.fixture(scope="module")
 def stab_world(s16_keys: dict[str, rbt._Key]) -> SimpleNamespace:
     w = _make_cutover_base(s16_keys)
     w.cut_proof = _add_cutover_effect(w)
-    # Build 336 signed buckets sharing one valid covering clock per batch? No, clocks are tiny (~300B) and fast!
-    # Wait: compute_stabilization_bucket_window uses start..end; to make each bucket clock contain both [start, end]
-    # and end in 1 clock per bucket, `_make_clk` uses `ts_us = end_us` so `end` is inside `[now-unc, now+unc]`,
-    # and what about `observed_at_utc = start`? GOOD CATCH!!
     buckets = [_make_bucket_wide_clk(w, i) for i in range(336)]
     end = compute_stabilization_coverage_end_utc(_CUTOVER_TS)
     end_us = _T_CUT_US + 336 * 3_600_000_000
@@ -318,6 +265,7 @@ def _make_bucket_wide_clk(w: SimpleNamespace, idx: int, *, err: int = 0, gw: int
     start, end = compute_stabilization_bucket_window(_CUTOVER_TS, idx)
     start_us = _T_CUT_US + idx * 3_600_000_000
     end_us = start_us + 3_600_000_000
+    mid = _iso_us(start_us + 1_000)
     clk_start = _make_clk(w.store, w.keys, w.reg_loc, f"bs-{idx}-{suffix}", start_us)
     clk_end = _make_clk(w.store, w.keys, w.reg_loc, f"be-{idx}-{suffix}", end_us)
     slo = bool(healthy and obs_flag and gw > 0 and err * 100_000 < gw)
@@ -348,12 +296,12 @@ def _make_bucket_wide_clk(w: SimpleNamespace, idx: int, *, err: int = 0, gw: int
              "observed_at_utc": start, "clock_attestation_locator": clk_start.to_dict()},
             {"source_ref": "src:hermes", "observed_flag_key": "smart_ads_live_read_enabled",
              "observed_flag_enabled": True, "observed_routing_target": route,
-             "observed_at_utc": end, "clock_attestation_locator": clk_end.to_dict()},
+             "observed_at_utc": mid, "clock_attestation_locator": clk_start.to_dict()},
         ],
         "monitor_heartbeat": {
             "monitor_ref": "mon:health", "healthy": healthy,
-            "status_code": "healthy" if healthy else "unhealthy", "heartbeat_at_utc": end,
-            "clock_attestation_locator": clk_end.to_dict(),
+            "status_code": "healthy" if healthy else "unhealthy", "heartbeat_at_utc": mid,
+            "clock_attestation_locator": clk_start.to_dict(),
         },
         "slo_met": slo,
         "evaluated_at_utc": end,
@@ -416,6 +364,7 @@ def test_verify_stabilization_completion_pass_and_negatives(stab_world: SimpleNa
     clk_key = stab_world.keys["clock"].key_id
     comp = verify_stabilization_period_completion(
         store=stab_world.store, completion_locator=stab_world.comp_loc,
+        observed_incident_rollback_locators=(),
         role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key,
     )
     _expect(comp.bucket_count_verified == 336 and comp.role_keys_pinned, "336-hour completion PASS")
@@ -424,37 +373,26 @@ def test_verify_stabilization_completion_pass_and_negatives(stab_world: SimpleNa
     swapped[4], swapped[5] = swapped[5], swapped[4]
     swapped_loc = _sign_put(stab_world.store, stab_world.keys, stab_world.reg_loc, {**comp_doc, "bucket_locators": swapped}, "stabilization_verifier")
     _raises("bucket_index", lambda: verify_stabilization_period_completion(
-        store=stab_world.store, completion_locator=swapped_loc,
+        store=stab_world.store, completion_locator=swapped_loc, observed_incident_rollback_locators=(),
         role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key,
     ))
     inc_res = _sign_put(stab_world.store, stab_world.keys, stab_world.reg_loc, {
-        "$schema": "smart_ads/incident_rollback_result/v1",
-        "incident_rollback_result_id": "inc-window-01",
-        "migration_run_context_locator": stab_world.run_loc.to_dict(),
-        "cutover_effect_proof_locator": stab_world.cut_proof.to_dict(),
-        "cutover_execution_result_locator": stab_world.cut_loc.to_dict(),
-        "cutover_execution_result_digest": stab_world.cut_loc.content_digest,
-        "tripartite_cutover_digest": _SHA_B,
-        "effective_cutover_at_utc": _CUTOVER_TS,
+        "$schema": "smart_ads/incident_rollback_result/v1", "incident_rollback_result_id": "inc-window-01",
+        "migration_run_context_locator": stab_world.run_loc.to_dict(), "cutover_effect_proof_locator": stab_world.cut_proof.to_dict(),
+        "cutover_execution_result_locator": stab_world.cut_loc.to_dict(), "cutover_execution_result_digest": stab_world.cut_loc.content_digest,
+        "tripartite_cutover_digest": _SHA_B, "effective_cutover_at_utc": _CUTOVER_TS,
         "disqualifying_evidence_locators": [stab_world.buckets[1].to_dict()],
         "rollback_prestate_locator": _loc("smart_ads/rollback_prestate_record/v1", "p").to_dict(),
         "toggle_event_locator": _loc("smart_ads/rollback_toggle_event/v1", "t").to_dict(),
         "feature_flag_ack_locator": _loc("smart_ads/feature_flag_ack_record/v1", "a").to_dict(),
         "rollback_drain_locator": _loc("smart_ads/rollback_drain_record/v1", "d").to_dict(),
         "feature_flag_readback_locator": _loc("smart_ads/feature_flag_readback_record/v1", "r").to_dict(),
-        "consumer_repository": CONSUMER_REPOSITORY,
-        "consumer_commit_sha": _HEX40,
-        "consumer_deployment_readback_locator": stab_world.rb_loc.to_dict(),
-        "consumer_deployment_readback_digest": stab_world.rb_loc.content_digest,
-        "consumer_feature_flag_contract_locator": stab_world.ff_loc.to_dict(),
-        "ibvi_ads_delegation_contract_locator": stab_world.dg_loc.to_dict(),
-        "flag_key": "smart_ads_live_read_enabled",
-        "routing_target": CUTOVER_ROUTING_TARGET,
-        "final_flag_enabled": False,
-        "write_plane_and_ibvi_ads_preserved": True,
-        "effective_legacy_path_transition_at_utc": "2026-12-02T12:00:00.000000Z",
-        "completed_at_utc": "2026-12-02T12:00:01.000000Z",
-        "clock_attestation_locator": stab_world.cut_core["pre_io_clock_attestation_locator"],
+        "consumer_repository": CONSUMER_REPOSITORY, "consumer_commit_sha": _HEX40,
+        "consumer_deployment_readback_locator": stab_world.rb_loc.to_dict(), "consumer_deployment_readback_digest": stab_world.rb_loc.content_digest,
+        "consumer_feature_flag_contract_locator": stab_world.ff_loc.to_dict(), "ibvi_ads_delegation_contract_locator": stab_world.dg_loc.to_dict(),
+        "flag_key": "smart_ads_live_read_enabled", "routing_target": CUTOVER_ROUTING_TARGET, "final_flag_enabled": False,
+        "write_plane_and_ibvi_ads_preserved": True, "effective_legacy_path_transition_at_utc": "2026-12-02T12:00:00.000000Z",
+        "completed_at_utc": "2026-12-02T12:00:01.000000Z", "clock_attestation_locator": stab_world.cut_core["pre_io_clock_attestation_locator"],
     }, "rollback_executor")
     _raises("incident rollback detected", lambda: verify_stabilization_period_completion(
         store=stab_world.store, completion_locator=stab_world.comp_loc,

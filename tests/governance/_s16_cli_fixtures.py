@@ -238,6 +238,7 @@ def _put_bucket(
     err: int = 0, gw: int = 100_001, signer: str = "monitoring_verifier", suffix: str = "ok",
 ) -> ArtifactLocator:
     start, end = compute_stabilization_bucket_window(CUTOVER_TS, idx)
+    mid = iso_us(T_CUT_US + idx * 3_600_000_000 + 1_000)
     clk_start, clk_end = bclks
     slo = bool(gw > 0 and err * 100_000 < gw)
     core = {
@@ -254,10 +255,10 @@ def _put_bucket(
             {"source_ref": "src:conductor", "observed_flag_key": "smart_ads_live_read_enabled", "observed_flag_enabled": True,
              "observed_routing_target": CUTOVER_ROUTING_TARGET, "observed_at_utc": start, "clock_attestation_locator": clk_start.to_dict()},
             {"source_ref": "src:hermes", "observed_flag_key": "smart_ads_live_read_enabled", "observed_flag_enabled": True,
-             "observed_routing_target": CUTOVER_ROUTING_TARGET, "observed_at_utc": end, "clock_attestation_locator": clk_end.to_dict()},
+             "observed_routing_target": CUTOVER_ROUTING_TARGET, "observed_at_utc": mid, "clock_attestation_locator": clk_start.to_dict()},
         ],
         "monitor_heartbeat": {"monitor_ref": "mon:health", "healthy": True, "status_code": "healthy",
-                              "heartbeat_at_utc": end, "clock_attestation_locator": clk_end.to_dict()},
+                              "heartbeat_at_utc": mid, "clock_attestation_locator": clk_start.to_dict()},
         "slo_met": slo, "evaluated_at_utc": end, "clock_attestation_locator": clk_end.to_dict(),
     }
     return _sign_put(store, keys, reg, core, signer)
@@ -426,19 +427,21 @@ class S16World:
             if cmd == "verify-stabilization-hour-bucket":
                 return {**common, "role_key_ids": roles, "bucket_locator": self.locs["bucket_0"].to_dict(),
                         "cutover_effect_proof_locator": self.locs["cut_proof"].to_dict()}
-            return {**common, "role_key_ids": roles, "completion_locator": self.locs["comp"].to_dict()}
+            return {**common, "role_key_ids": roles, "completion_locator": self.locs["comp"].to_dict(),
+                    "observed_incident_rollback_locators": []}
         roles = {r: self.keys[r].key_id for r in S16_INCIDENT_ROLLBACK_ROLE_KEYS}
         if cmd == "verify-incident-rollback-result":
             return {**common, "role_key_ids": roles, "effect_proof_locator": self.locs["inc_proof"].to_dict(),
                     "incident_rollback_result_locator": self.locs["inc_res"].to_dict()}
-        return {**common, "role_key_ids": roles, "receipt_locator": self.locs["inc_rcpt"].to_dict()}
+        return {**common, "role_key_ids": roles, "receipt_locator": self.locs["inc_rcpt"].to_dict(),
+                "observed_injected_query_ids": ["b-000", "g-000", "g-001", "l-000"]}
 
 
 def seed_s16_world(
-    tmp: Path, keys: Mapping[str, Key], *, include_completion: bool = True,
+    tmp: Path, keys: Mapping[str, Key], *, include_completion: bool = True, include_incident: bool = True,
     signer: Mapping[str, str] | None = None, key_until: Mapping[str, str] | None = None,
 ) -> S16World:
-    """Seed one complete signed S16 store (`include_completion=False` builds only bucket[0] + incident branch)."""
+    """Seed a signed S16 store (`include_completion` / `include_incident` select clean stabilization or incident branch)."""
     root = tmp / "store"
     store = FilesystemCellObjectStore(root)
     reg = _put_registry(store, keys, tmp / "anchor_keys", key_until=key_until)
@@ -476,8 +479,9 @@ def seed_s16_world(
             "completed_at_utc": end, "clock_attestation_locator": bclks[336].to_dict(),
         }, swaps.get("verify-stabilization-period-completion", "stabilization_verifier"))
         locs["comp"] = comp_loc
-    bad_bucket = _put_bucket(store, keys, reg, refs, cut_loc, (bclks[0], bclks[1]), 0, err=1, gw=100_000, suffix="disq")
-    locs.update(_put_incident_branch(store, keys, reg, refs, cut_loc, cut_proof, bad_bucket, swaps))
+    if include_incident:
+        bad_bucket = _put_bucket(store, keys, reg, refs, cut_loc, (bclks[0], bclks[1]), 0, err=1, gw=100_000, suffix="disq")
+        locs.update(_put_incident_branch(store, keys, reg, refs, cut_loc, cut_proof, bad_bucket, swaps))
     return S16World(root, keys, reg, locs)
 
 

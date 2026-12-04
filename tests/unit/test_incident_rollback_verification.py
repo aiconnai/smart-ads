@@ -49,7 +49,6 @@ from tests.contract.test_packaging_boundary import scan_pure_layer_ast_violation
 from tests.unit import test_rollback_verification as rbt
 from tests.unit import test_stabilization_verification as stv
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
 _EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 # Cutover at 2026-12-01T10:15:30.123456Z; incident rollback starts at 2026-12-01T15:00:00.000000Z.
 _T_TOG_MS = int((datetime.datetime(2026, 12, 1, 15, 0, 0, tzinfo=datetime.timezone.utc) - _EPOCH).total_seconds() * 1000)
@@ -203,15 +202,21 @@ def _put_inc_chain(
     return res_loc, proof_loc, evs
 
 
-def _put_disq(w: SimpleNamespace, *, cap_invalidation: bool, healthy_bucket: bool) -> ArtifactLocator:
+def _put_disq(
+    w: SimpleNamespace, *, cap_invalidation: bool, healthy_bucket: bool,
+    fixture_cap: bool = False, alt_head: bool = False,
+) -> ArtifactLocator:
     if not cap_invalidation:
         return stv._make_bucket_wide_clk(w, 2, healthy=healthy_bucket, suffix="disq")
     old_snap = stv._loc("smart_ads/private_registry_snapshot/v1", "old-snap")
     new_snap = stv._loc("smart_ads/private_registry_snapshot/v1", "new-snap")
+    head = None if fixture_cap else (stv._loc("smart_ads/live_certification_head/v1", "other-head") if alt_head else w.head_loc)
     inv = CapabilityInvalidationTransition(
-        "transition:cap-01", "cap:provider-read", old_snap, old_snap.content_digest, "live_certified",
-        new_snap, new_snap.content_digest, "invalidated", "invalidate_live_certified",
-        (stv._loc("smart_ads/stabilization_hour_bucket/v1", "ev"),), w.head_loc, "latency_breach",
+        "transition:cap-01", "cap:provider-read", old_snap, old_snap.content_digest,
+        "fixture_certified" if fixture_cap else "live_certified",
+        new_snap, new_snap.content_digest, "invalidated",
+        "invalidate_fixture_certified" if fixture_cap else "invalidate_live_certified",
+        (stv._loc("smart_ads/stabilization_hour_bucket/v1", "ev"),), head, "latency_breach",
         "principal:cap-auth", stv._iso_us((_T_TOG_MS - 60_000) * 1000, secs=True), 1,
     )
     return stv._sign_put(w.store, w.keys, w.reg_loc, inv.to_dict(), "cap_auth")
@@ -251,8 +256,9 @@ def _put_receipt(
 
 def _build_incident(
     keys: dict[str, rbt._Key], *, healthy_bucket: bool = False, cap_invalidation: bool = False,
-    auth_role: str = "incident_rollback_authorizer", nonce: str = "nonce-inc-0001", drain_delta_ms: int = 200,
-    mode: str = "incident_rollback", duplicate_log: bool = False, extra_pred: bool = False,
+    fixture_cap: bool = False, alt_head: bool = False, auth_role: str = "incident_rollback_authorizer",
+    nonce: str = "nonce-inc-0001", drain_delta_ms: int = 200, mode: str = "incident_rollback",
+    duplicate_log: bool = False, extra_pred: bool = False,
 ) -> SimpleNamespace:
     w = stv._make_cutover_base(keys)
     w.rb_loc = _put_readback(w, "cut", stv._T_CUT_US // 1000 - 20_000)
@@ -260,7 +266,9 @@ def _build_incident(
     w.cut_core["consumer_deployment_readback_digest"] = w.rb_loc.content_digest
     w.cut_loc = stv._sign_put(w.store, keys, w.reg_loc, w.cut_core, "cutover_executor")
     w.cut_proof = stv._add_cutover_effect(w)
-    disqs = sort_artifact_locators((_put_disq(w, cap_invalidation=cap_invalidation, healthy_bucket=healthy_bucket),), field_name="disq")
+    disq_loc = _put_disq(w, cap_invalidation=cap_invalidation, healthy_bucket=healthy_bucket,
+                         fixture_cap=fixture_cap, alt_head=alt_head)
+    disqs = sort_artifact_locators((disq_loc,), field_name="disq")
     pre_loc = _put_prestate(w, mode)
     subj = IncidentRollbackTarget(
         "incident_rollback_target", w.run_loc, w.cut_proof, w.cut_loc, w.cut_loc.content_digest, _SHA_B,
@@ -285,23 +293,28 @@ def test_module_hygiene_and_exports() -> None:
 
 def test_incident_rollback_result_and_receipt_pass(s16_keys: dict[str, rbt._Key]) -> None:
     inc = _build_incident(s16_keys)
+    ids = ("b-000", "g-000", "g-001", "l-000")
     r1 = verify_incident_rollback_result(
         store=inc.w.store, effect_proof_locator=inc.proof_loc, incident_rollback_result_locator=inc.res_loc,
         role_key_ids=inc.roles, signature_verifier=inc.w.verifier, expected_clock_key_id=s16_keys["clock"].key_id,
     )
     r2 = verify_incident_rollback_receipt(
-        store=inc.w.store, receipt_locator=inc.rcpt_loc, role_key_ids=inc.roles,
+        store=inc.w.store, receipt_locator=inc.rcpt_loc, observed_injected_query_ids=ids, role_key_ids=inc.roles,
         signature_verifier=inc.w.verifier, expected_clock_key_id=s16_keys["clock"].key_id,
     )
     _expect(r1.role_keys_pinned and r2.final_legacy_readback.live_default_enabled is False, "result & receipt PASS")
+    stv._raises("injected vs completed", lambda: verify_incident_rollback_receipt(
+        store=inc.w.store, receipt_locator=inc.rcpt_loc, observed_injected_query_ids=(*ids, "l-missing"),
+        role_key_ids=inc.roles, signature_verifier=inc.w.verifier, expected_clock_key_id=s16_keys["clock"].key_id,
+    ))
 
 
 def test_incident_rollback_capability_invalidation_and_negatives(s16_keys: dict[str, rbt._Key]) -> None:
-    clk_key = s16_keys["clock"].key_id
+    clk_key, ids = s16_keys["clock"].key_id, ("b-000", "g-000", "g-001", "l-000")
     cap_inc = _build_incident(s16_keys, cap_invalidation=True)
     ok_cap = verify_incident_rollback_receipt(
-        store=cap_inc.w.store, receipt_locator=cap_inc.rcpt_loc, role_key_ids=cap_inc.roles,
-        signature_verifier=cap_inc.w.verifier, expected_clock_key_id=clk_key,
+        store=cap_inc.w.store, receipt_locator=cap_inc.rcpt_loc, observed_injected_query_ids=ids,
+        role_key_ids=cap_inc.roles, signature_verifier=cap_inc.w.verifier, expected_clock_key_id=clk_key,
         expected_capability_registry_key_id=s16_keys["cap_auth"].key_id,
     )
     _expect(ok_cap.role_keys_pinned, "capability invalidation incident rollback PASS")
@@ -309,12 +322,16 @@ def test_incident_rollback_capability_invalidation_and_negatives(s16_keys: dict[
         store=cap_inc.w.store, effect_proof_locator=cap_inc.proof_loc, incident_rollback_result_locator=cap_inc.res_loc,
         role_key_ids=cap_inc.roles, signature_verifier=cap_inc.w.verifier, expected_clock_key_id=clk_key,
     ))
-    vac = _build_incident(s16_keys, healthy_bucket=True)
-    stv._raises("healthy non-drifting bucket", lambda: verify_incident_rollback_result(
-        store=vac.w.store, effect_proof_locator=vac.proof_loc, incident_rollback_result_locator=vac.res_loc,
-        role_key_ids=vac.roles, signature_verifier=vac.w.verifier, expected_clock_key_id=clk_key,
-    ))
+    for bad_key in (clk_key, cap_inc.roles["rollback_verifier"]):
+        stv._raises("must be distinct", lambda bk=bad_key: verify_incident_rollback_result(
+            store=cap_inc.w.store, effect_proof_locator=cap_inc.proof_loc, incident_rollback_result_locator=cap_inc.res_loc,
+            role_key_ids=cap_inc.roles, signature_verifier=cap_inc.w.verifier, expected_clock_key_id=clk_key,
+            expected_capability_registry_key_id=bk,
+        ))
     for label, kw in (
+        ("retire live_certified", {"cap_invalidation": True, "fixture_cap": True}),
+        ("disqualifying_evidence[0].head", {"cap_invalidation": True, "alt_head": True}),
+        ("healthy non-drifting bucket", {"healthy_bucket": True}),
         ("authorization", {"auth_role": "cutover_authorizer"}),
         ("rollback_mode", {"mode": "rollback_test"}),
         ("500 ms", {"drain_delta_ms": 490}),
@@ -322,14 +339,15 @@ def test_incident_rollback_capability_invalidation_and_negatives(s16_keys: dict[
         ("unexpected predecessor", {"extra_pred": True}),
     ):
         bad = _build_incident(s16_keys, **kw)
+        cap_id = s16_keys["cap_auth"].key_id if kw.get("cap_invalidation") else None
         fn = (
             (lambda: verify_incident_rollback_receipt(store=bad.w.store, receipt_locator=bad.rcpt_loc,
-                                                      role_key_ids=bad.roles, signature_verifier=bad.w.verifier,
-                                                      expected_clock_key_id=clk_key))
+                                                      observed_injected_query_ids=ids, role_key_ids=bad.roles,
+                                                      signature_verifier=bad.w.verifier, expected_clock_key_id=clk_key))
             if label == "duplicate query_id"
             else (lambda: verify_incident_rollback_result(store=bad.w.store, effect_proof_locator=bad.proof_loc,
                                                             incident_rollback_result_locator=bad.res_loc,
                                                             role_key_ids=bad.roles, signature_verifier=bad.w.verifier,
-                                                            expected_clock_key_id=clk_key))
+                                                            expected_clock_key_id=clk_key, expected_capability_registry_key_id=cap_id))
         )
         stv._raises(label, fn)

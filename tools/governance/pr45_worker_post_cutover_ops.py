@@ -248,6 +248,8 @@ def _post_cutover_run_verifier(fn: Callable[..., Any], name: str, ctx: Mapping[s
 
 
 def _op_verify_stabilization_hour_bucket(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    if ctx["params"].get("require_healthy") is False:
+        raise ClosedValidationError("verify_stabilization_hour_bucket: CLI requires require_healthy=True")
     return _post_cutover_run_verifier(verify_stabilization_hour_bucket, "stabilization_hour_bucket", ctx)
 
 
