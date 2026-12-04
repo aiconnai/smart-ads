@@ -1,13 +1,4 @@
-"""Store-backed readiness-attestation verifier (Subprojeto 15; ADR-0001 §§12.3, 12.6; Spec v3 §3.4).
-
-`verify_readiness_attestation` authenticates the signed `readiness_attestation/v1` (``readiness_attestor``), its
-`readiness_attestation_payload/v1` (``readiness_validator``) and the S13 non-PR4 `readiness_attestation_sign` effect
-chain, independently re-runs `verify_manifest_validation_record` (and therefore the full 19-slot manifest), and binds
-them: JCS-exact authorization predecessors (M10), attestation/proof/target locator parity (M9), exact digest parity
-with the verifier-recomputed manifest identity and M3 digests, and one-way causal chronology (M9). The optional
-caller ``clock`` (with ``previous_clock`` monotonicity) bounds every instant. Signed, pinned runs require the re-resolved
-live certification (M-1) and the exact `S15_CERT_7B_ROLE_KEYS` pins (M-3). Rejections raise ``ClosedValidationError``.
-"""
+"""Store-backed readiness-attestation and Gate-4/S16 readiness-chain verifiers (ADR-0001 §§12.3, 12.6; Spec v3 §3.4)."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -18,40 +9,25 @@ from typing import Any, Final
 from smart_ads.application.consumer_verification import _recompute_readback_replay_digest, _verify_consumer_git_artifact
 from smart_ads.application.gate3_verification import authenticate_clock_attestation, verify_clock_monotonicity
 from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
-from smart_ads.application.predecessor_validators import _ts_us, _verify_algorithm_with_sig
-from smart_ads.application.readiness_manifest_slots import (
-    S15_MANIFEST_ROLE_KEYS, S15CheckContext, dict_locator, make_s15_check_context, require_exact_predecessors,
-)
-from smart_ads.application.readiness_manifest_verification import (
-    ExpectedValidatorIdentity, ManifestReplayInputs, VerifiedManifestValidation, VerifiedMigrationManifest,
-    compute_manifest_derived_digests, compute_profile_inventory_digest, require_resolved_live_certification,
-    verify_manifest_validation_record,
-)
+from smart_ads.application.predecessor_validators import _ts_us, _verify_algorithm_with_sig, verify_stored_migration_run_context
+from smart_ads.application.readiness_manifest_slots import S15_MANIFEST_ROLE_KEYS, S15CheckContext, dict_locator, make_s15_check_context, require_exact_predecessors
+from smart_ads.application.readiness_manifest_verification import ExpectedValidatorIdentity, ManifestReplayInputs, VerifiedManifestValidation, VerifiedMigrationManifest, check_validator_identity, compute_manifest_derived_digests, require_resolved_live_certification, verify_manifest_validation_record
+from smart_ads.application.reconciliation_and_fork_verification import verify_live_read_activation_receipt
 from smart_ads.application.rollback_drill_checks import BoundClock, authenticate_bound_clock, require_equal, same_locator
-from smart_ads.contracts.consumer import ConsumerDeploymentReadback, ConsumerFeatureFlagContract, IbviAdsDelegationContract
-from smart_ads.contracts.effects import (
-    AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, sort_artifact_locators,
-)
-from smart_ads.contracts.effects import _typed_locator
+from smart_ads.application.rollback_verification import verify_rollback_test_receipt
+from smart_ads.application.shadow_proof_verification import verify_shadow_acceptance_record
+from smart_ads.contracts.consumer import ConsumerDeploymentReadback, ConsumerFeatureFlagContract, IbviAdsDelegationContract, compute_consumer_contract_digest
+from smart_ads.contracts.effects import AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, _typed_locator, sort_artifact_locators
 from smart_ads.contracts.gate3 import MAXIMUM_CLOCK_UNCERTAINTY_MS
-from smart_ads.contracts.gate4_cutover import (
-    GATE4_MAXIMUM_AGE_SECONDS, GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS, Gate4VerificationRecord,
-)
+from smart_ads.contracts.gate4_cutover import GATE4_MAXIMUM_AGE_SECONDS, GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS, Gate4VerificationRecord
 from smart_ads.contracts.git_provenance import GitArtifactProvenance, verify_git_provenance_against_bytes
-from smart_ads.contracts.jcs import (
-    ADR_P1_DOMAIN_PREFIXES, SUPPLEMENTAL_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity, canonicalize_jcs,
-    domain_jcs_sha256, jcs_sha256,
-)
-from smart_ads.contracts.pre_cutover_effects import (
-    DEPLOYMENT_RESULT_VERIFIED_STATUS, DeploymentConfigExecutionResult, DeploymentTarget, validate_deployment_subject,
-)
-from smart_ads.contracts.readiness_attestation import ReadinessAttestation, ReadinessAttestationPayload, ReadinessAttestationTarget
-from smart_ads.contracts.readiness_attestation import validate_readiness_attestation_subject
+from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs
+from smart_ads.contracts.pre_cutover_effects import DEPLOYMENT_RESULT_VERIFIED_STATUS, DeploymentConfigExecutionResult, DeploymentTarget, validate_deployment_subject
+from smart_ads.contracts.readiness_attestation import ReadinessAttestation, ReadinessAttestationPayload, ReadinessAttestationTarget, validate_readiness_attestation_subject
 from smart_ads.contracts.readiness_manifest import ManifestValidationRecord, MigrationManifest
 from smart_ads.contracts.scalars import ClosedValidationError, require_mapping
-from smart_ads.contracts.schemas import CORE_SCHEMA_DESCRIPTORS, compute_schema_bundle_digest
-from smart_ads.contracts.seam import LegacySeamRelease
-from smart_ads.contracts.shadow_proof_set import OperationalReadProofSet
+from smart_ads.contracts.seam import LegacySeamRelease, SeamParityRecord
+from smart_ads.contracts.shadow_proof_set import OperationalReadProofSet, ShadowAcceptanceRecord
 from smart_ads.ports.cell_runtime import ClockAttestation, ResolvedLiveCertificationState
 from smart_ads.ports.consumer import P1SignatureVerifierPort
 from smart_ads.ports.storage import CellObjectStorePort, ParquetLandingCodecPort
@@ -284,7 +260,7 @@ def _s16_key_id(obj: object) -> str | None:
 
 def _check_mvr_and_pay_for_g4(
     ctx: Any, g4: Gate4VerificationRecord, g4_clk_ts_us: int, man_gen_us: int, cert_until_us: int, *, label: str,
-) -> tuple[ManifestValidationRecord, ReadinessAttestationPayload, ReadinessAttestation, int]:
+) -> tuple[ManifestValidationRecord, ReadinessAttestationPayload, ReadinessAttestation, BoundClock]:
     mvr = ctx.model(g4.manifest_validation_record_locator, ManifestValidationRecord, label=f"{label}.manifest_validation_record")
     same_locator(mvr.locator(), g4.manifest_validation_record_locator, field_name=f"{label}.mvr.locator")
     ctx.require_signer(mvr, "readiness_validator", label=f"{label}.manifest_validation_record")
@@ -315,24 +291,56 @@ def _check_mvr_and_pay_for_g4(
     require_equal(att.decision, "ready", field_name=f"{label}.readiness_attestation.decision")
     require_equal(att.payload_locator, g4.readiness_attestation_payload_locator, field_name=f"{label}.readiness_attestation.payload_locator")
     require_equal(att.payload_digest, g4.readiness_attestation_payload_locator.content_digest, field_name=f"{label}.readiness_attestation.payload_digest")
-    return mvr, pay, att, mvr_clk.timestamp_us
+    return mvr, pay, att, mvr_clk
 
 
-def _check_s16_mvr_inventories(mvr: ManifestValidationRecord, *, label: str) -> None:
-    s16_only = frozenset((
-        "smart_ads/stabilization_hour_bucket/v1", "smart_ads/stabilization_period_completion_record/v1",
-        "smart_ads/incident_rollback_result/v1", "smart_ads/incident_rollback_receipt/v1",
-    ))
-    s15_schema = domain_jcs_sha256(
-        SUPPLEMENTAL_DOMAIN_PREFIXES["schema_bundle"], [d for d in CORE_SCHEMA_DESCRIPTORS if d["schema_id"] not in s16_only])
-    s15_prof = jcs_sha256([[s, ADR_P1_DOMAIN_PREFIXES[s]] for s in sorted(ADR_P1_DOMAIN_PREFIXES) if s not in s16_only])
-    allowed = {(compute_schema_bundle_digest(), compute_profile_inventory_digest()), (s15_schema, s15_prof)}
-    if (mvr.schema_bundle_digest, mvr.profile_inventory_digest) not in allowed:
-        raise ClosedValidationError(f"{label}.mvr: schema_bundle_digest/profile_inventory_digest pair mismatch")
+def _shadow_operator_keys(ctx: Any, sa_loc: ArtifactLocator, *, label: str) -> dict[str, str] | None:
+    if not ctx.require_signed:
+        return None
+    sa_rec = ctx.model(sa_loc, ShadowAcceptanceRecord, label=f"{label}.shadow_acceptance")
+    op_keys: dict[str, str] = {}
+    for idx, t_loc in enumerate((*sa_rec.daily_token_locators, *sa_rec.weekly_token_locators)):
+        t_doc = ctx.store.get_json_artifact(t_loc)
+        ref, kid = t_doc.get("operator_principal_ref"), _s16_key_id(t_doc)
+        if type(ref) is not str or kid is None or (ref in op_keys and op_keys[ref] != kid):
+            raise ClosedValidationError(f"{label}.shadow_acceptance.tokens[{idx}]: invalid or inconsistent operator signer key_id")
+        op_keys[ref] = kid
+    return op_keys
+
+
+def _verify_s16_readiness_semantics(
+    ctx: Any, g4: Gate4VerificationRecord, manifest: MigrationManifest, release: LegacySeamRelease, man_gen_us: int, mvr_clock: ClockAttestation, *, label: str,
+) -> None:
+    slot, run = manifest.slot_locator, manifest.migration_run_context_locator
+    verify_stored_migration_run_context(ctx.store, run, signature_verifier=ctx.verifier, require_signed=ctx.require_signed)
+    verify_live_read_activation_receipt(store=ctx.store, activation_locator=slot("legacy_live_read_activation"), expected_run_context_locator=run, signature_verifier=ctx.verifier, require_signed=ctx.require_signed)
+    sp = ctx.model(slot("seam_parity"), SeamParityRecord, label=f"{label}.seam_parity")
+    require_equal(sp.parity_status, "PASS", field_name=f"{label}.seam_parity.parity_status")
+    for name, exp in (("migration_run_context_locator", run), ("legacy_seam_release_locator", release.locator()), ("decomposition_manifest_locator", slot("decomposition_manifest")), ("seam_contract_locator", release.seam_contract_locator), ("wheel_digest", manifest.tripartite_target.canonical_side.wheel_digest)):
+        same_locator(getattr(sp, name), exp, field_name=f"{label}.seam_parity.{name}") if isinstance(exp, ArtifactLocator) else require_equal(getattr(sp, name), exp, field_name=f"{label}.seam_parity.{name}")
+    if _ts_us(sp.evaluated_at_utc, field_name=f"{label}.seam_parity.evaluated_at_utc") > man_gen_us:
+        raise ClosedValidationError(f"{label}.seam_parity.evaluated_at_utc: after manifest.generated_at_utc")
+    sa = verify_shadow_acceptance_record(
+        store=ctx.store, record_locator=slot("shadow_acceptance"), clock=mvr_clock, resolved_live_certification=None, require_live_certification_state=False,
+        current_live_certification_head_bytes=ctx.store.get_bytes(g4.live_certification_head_locator.object_ref),
+        current_live_certification_head_locator=g4.live_certification_head_locator,
+        expected_operator_key_ids=_shadow_operator_keys(ctx, slot("shadow_acceptance"), label=label), expected_effect_key_ids=None,
+        signature_verifier=ctx.verifier, require_signed=ctx.require_signed, allow_unpinned=True)
+    for name, obs, exp in (("effect_proof", sa.record.shadow_mode_effect_proof_locator, slot("shadow_mode_effect_proof")), ("proof_set", sa.record.operational_read_proof_set_locator, slot("operational_read_proof_set")), ("run", sa.record.migration_run_context_locator, run), ("head", sa.record.live_certification_head_locator, g4.live_certification_head_locator), ("seam_parity", sa.activation.activation.seam_parity_record_locator, slot("seam_parity")), ("seam_release", sa.activation.activation.legacy_seam_release_locator, release.locator())):
+        same_locator(obs, exp, field_name=f"{label}.shadow_acceptance.{name}")
+    require_equal(sa.record.live_certification_head_epoch, g4.live_certification_head_epoch, field_name=f"{label}.shadow_acceptance.head_epoch")
+    require_equal(sa.record.certified_fingerprint_digest, g4.certified_fingerprint_digest, field_name=f"{label}.shadow_acceptance.certified_fingerprint_digest")
+    if _ts_us(sa.record.accepted_at_utc, field_name=f"{label}.shadow_acceptance.accepted_at_utc") > man_gen_us:
+        raise ClosedValidationError(f"{label}.shadow_acceptance.accepted_at_utc: after manifest.generated_at_utc")
+    rb = verify_rollback_test_receipt(store=ctx.store, receipt_locator=slot("rollback_test_receipt"), clock=mvr_clock, expected_role_key_ids=None, signature_verifier=ctx.verifier, require_signed=ctx.require_signed, allow_unpinned=True, expected_clock_key_id=ctx.clock_key_id)
+    for name, obs, exp in (("effect_proof", rb.receipt.rollback_test_effect_proof_locator, slot("rollback_test_effect_proof")), ("toggle_effect", rb.toggle_result_verified.effect_proof_locator, slot("rollback_test_effect_proof")), ("shadow_acceptance", rb.receipt.shadow_acceptance_locator, slot("shadow_acceptance")), ("run", rb.receipt.migration_run_context_locator, run)):
+        same_locator(obs, exp, field_name=f"{label}.rollback_test_receipt.{name}")
+    if _ts_us(rb.receipt.completed_at_utc, field_name=f"{label}.rollback_test_receipt.completed_at_utc") > man_gen_us:
+        raise ClosedValidationError(f"{label}.rollback_test_receipt.completed_at_utc: after manifest.generated_at_utc")
 
 
 def _verify_g4_release_and_closure(
-    ctx: Any, g4: Gate4VerificationRecord, manifest: MigrationManifest, mvr: ManifestValidationRecord, *, label: str,
+    ctx: Any, g4: Gate4VerificationRecord, manifest: MigrationManifest, mvr: ManifestValidationRecord, man_gen_us: int, mvr_clock: ClockAttestation, *, label: str,
 ) -> LegacySeamRelease:
     release = ctx.model(g4.legacy_seam_release_locator, LegacySeamRelease, label=f"{label}.legacy_seam_release")
     same_locator(release.locator(), g4.legacy_seam_release_locator, field_name=f"{label}.legacy_seam_release.locator")
@@ -343,11 +351,13 @@ def _verify_g4_release_and_closure(
     same_locator(release.decomposition_manifest_locator, manifest.slot_locator("decomposition_manifest"), field_name=f"{label}.legacy_seam_release.decomposition_manifest_locator")
     same_locator(release.seam_contract_locator, leg.seam_contract_locator, field_name=f"{label}.legacy_seam_release.seam_contract_locator")
     require_equal(release.seam_contract_digest, leg.seam_contract_digest, field_name=f"{label}.legacy_seam_release.seam_contract_digest")
+    require_equal(release.protected_release_identity.commit_sha, leg.commit_sha, field_name=f"{label}.legacy_seam_release.commit_sha")
+    require_equal(release.seam_git_artifact, leg.seam_git_artifact, field_name=f"{label}.legacy_seam_release.seam_git_artifact")
+    _verify_s16_readiness_semantics(ctx, g4, manifest, release, man_gen_us, mvr_clock, label=label)
     proof_set = ctx.model(manifest.slot_locator("operational_read_proof_set"), OperationalReadProofSet, label=f"{label}.operational_read_proof_set")
     same_locator(proof_set.locator(), manifest.slot_locator("operational_read_proof_set"), field_name=f"{label}.operational_read_proof_set.locator")
-    derived = compute_manifest_derived_digests(
-        ctx, manifest, g4.manifest_locator, operational_read_effect_proof_locators=proof_set.operational_read_effect_proof_locators)
-    _check_s16_mvr_inventories(mvr, label=label)
+    derived = compute_manifest_derived_digests(ctx, manifest, g4.manifest_locator, operational_read_effect_proof_locators=proof_set.operational_read_effect_proof_locators)
+    check_validator_identity(mvr, None)
     if [canonicalize_jcs(loc.to_dict()) for loc in mvr.resolved_locator_set] != [canonicalize_jcs(loc.to_dict()) for loc in derived.resolved_locator_set]:
         raise ClosedValidationError(f"{label}.mvr.resolved_locator_set: differs from recomputed manifest closure")
     for attr in ("resolved_graph_digest", "tripartite_equality_digest", "effect_proof_set_digest", "rollback_receipt_digest"):
@@ -360,9 +370,10 @@ def verify_gate4_readiness_predecessors(
     g4_clk_ts_us: int, man_gen_us: int, cert_until_us: int, *, label: str,
 ) -> None:
     """Verify Gate-4 readiness chain predecessors, resolved input set, and cross-effect authorization/nonce non-reuse."""
-    mvr, pay, att, mvr_ts_us = _check_mvr_and_pay_for_g4(ctx, g4, g4_clk_ts_us, man_gen_us, cert_until_us, label=label)
+    mvr, pay, att, mvr_clk = _check_mvr_and_pay_for_g4(ctx, g4, g4_clk_ts_us, man_gen_us, cert_until_us, label=label)
+    mvr_ts_us = mvr_clk.timestamp_us
     require_equal(g4.manifest_validation_record_digest, mvr.locator().content_digest, field_name=f"{label}.mvr.locator_digest")
-    release = _verify_g4_release_and_closure(ctx, g4, manifest, mvr, label=label)
+    release = _verify_g4_release_and_closure(ctx, g4, manifest, mvr, man_gen_us, mvr_clk.clock, label=label)
     att_proof, att_auth, _ = verify_non_pr4_four_record_effect_proof(
         store=ctx.store, effect_proof_locator=g4.readiness_attestation_effect_proof_locator, expected_action=_ACTION,
         expected_dag_slot=_SLOT, expected_result_schema=ReadinessAttestation.SCHEMA, expected_result_locator=att.locator(),
@@ -520,6 +531,11 @@ def verify_s16_cutover_readback(
     ):
         require_equal(getattr(ff, ff_name), exp, field_name=f"{label}.feature_flag_contract.{ff_name}")
     dep_res_loc, dep_res = verify_manifest_deployment_config_slot(ctx, manifest, expected_repo=cut.consumer_repository, expected_commit_sha=cut.consumer_commit_sha, label=label)
+    cs = manifest.tripartite_target.consumer_side
+    require_equal(ff.adapter_git_artifact, cs.adapter_git_artifact, field_name=f"{label}.tripartite_consumer.adapter_git_artifact")
+    require_equal(ff.feature_flag_git_artifact, cs.feature_flag_git_artifact, field_name=f"{label}.tripartite_consumer.feature_flag_git_artifact")
+    exp_cons_dig = compute_consumer_contract_digest(adapter_git_artifact=cs.adapter_git_artifact, feature_flag_git_artifact=cs.feature_flag_git_artifact, resolved_feature_flag_contract_envelope=ctx.store.get_json_artifact(cs.feature_flag_contract_locator), resolved_delegation_contract_envelope=ctx.store.get_json_artifact(cs.ibvi_ads_delegation_contract_locator))
+    require_equal(cs.consumer_contract_digest, exp_cons_dig, field_name=f"{label}.tripartite_consumer.consumer_contract_digest")
     check_s16_readback_parity(cut_rb, cut, ff, dep_res_loc, dep_res, label="cutover_readback")
     verify_s16_readback_evidence(ctx, cut, ff, cut_rb, None, label=label)
     return cut_rb, ff, dep_res_loc, dep_res

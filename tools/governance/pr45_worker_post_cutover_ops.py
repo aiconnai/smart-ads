@@ -105,6 +105,7 @@ _POST_CUTOVER_SIGN_ROLES = {
     "smart_ads/readiness_attestation_payload/v1": "readiness_validator", "smart_ads/readiness_attestation/v1": "readiness_attestor",
     "smart_ads/deployment_config_execution_result/v1": "deployment_verifier",
     "smart_ads/legacy_seam_release/v1": "protected_release_verifier", "smart_ads/ibvi_ads_delegation_contract/v1": "consumer_routing_verifier",
+    "smart_ads/private_registry_snapshot/v1": "capability_registry_authority",
 }
 _POST_CUTOVER_SCHEMA_TS_FIELDS = {
     "smart_ads/stabilization_hour_bucket/v1": ("evaluated_at_utc",), "smart_ads/stabilization_period_completion_record/v1": ("completed_at_utc",),
@@ -160,7 +161,7 @@ _INC_PIN_GRANTS = {
     "hermes_runtime": (("smart_ads/feature_flag_ack_record/v1", "incident_rollback"), ("smart_ads/feature_flag_readback_record/v1", "incident_rollback")),
     "routing_runtime": (("smart_ads/rollback_drain_record/v1", "incident_rollback"),),
     "rollback_verifier": (("smart_ads/rollback_prestate_record/v1", "incident_rollback"), ("smart_ads/rollback_query_log/v1", "incident_rollback"), ("smart_ads/incident_rollback_receipt/v1", "sign")),
-    "capability_registry_authority": (("smart_ads/capability_invalidation_transition/v1", "sign"),),
+    "capability_registry_authority": (("smart_ads/capability_invalidation_transition/v1", "sign"), ("smart_ads/private_registry_snapshot/v1", "sign")),
 }
 
 

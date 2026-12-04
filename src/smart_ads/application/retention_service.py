@@ -370,6 +370,11 @@ def _verify_bare_binary_refs(parsed: Any, *, store: CellObjectStorePort, raw_bin
             (parsed.live_adapter_object_ref, parsed.live_adapter_artifact.file_content_sha256),
             (parsed.live_feature_flag_object_ref, parsed.live_feature_flag_artifact.file_content_sha256),
         )
+    elif isinstance(parsed, IbviAdsDelegationContract):
+        prov = GitArtifactProvenance.from_dict(
+            store.get_json_artifact(parsed.host_conductor_git_provenance_locator), require_signed=False
+        )
+        pairs = ((f"cell-object:{prov.file_content_sha256}", prov.file_content_sha256),)
     else:
         return
     for ref, exp_sha in pairs:

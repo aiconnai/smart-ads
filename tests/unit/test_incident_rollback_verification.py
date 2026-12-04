@@ -31,6 +31,7 @@ from smart_ads.contracts.rollback_events import (
 )
 from smart_ads.contracts.rollback_protocol import RollbackPrestateRecord, jcs_id_set_digest
 from smart_ads.domain.capabilities import CapabilityInvalidationTransition
+from smart_ads.domain.registry import AuthorizedScopeRelation, DriverCapabilityEntry, PrivateRegistrySnapshot, RegistryBinding
 from smart_ads.ports.cell_runtime import ClockAttestation
 from tests.contract._s16_instances import _expect, expect_line_budgets, expect_no_asserts
 from tests.contract.test_packaging_boundary import scan_pure_layer_ast_violations
@@ -144,7 +145,7 @@ def _put_prestate(w: SimpleNamespace, mode: str, *, flag_probe_ms: int | None = 
 def _put_inc_chain(
     w: SimpleNamespace, subj: dict[str, Any], disqs: tuple[ArtifactLocator, ...], pre_loc: ArtifactLocator,
     *, auth_role: str, nonce: str, drain_delta_ms: int, mode: str, extra_pred: bool,
-    tog_center_off: int = 0, drn_center_off: int = 0, ack_delta_ms: int = 100,
+    tog_center_off: int = 0, drn_center_off: int = 0, ack_delta_ms: int = 100, eff_off_ms: int | None = None,
 ) -> tuple[ArtifactLocator, ArtifactLocator, dict[str, ArtifactLocator]]:
     preds = [w.cut_proof, w.cut_loc, pre_loc, *disqs] + ([w.ff_loc] if extra_pred else [])
     base = {"migration_run_context_locator": w.run_loc.to_dict(), "action": "incident_rollback", "dag_slot": "incident_rollback_effect_proof"}
@@ -156,15 +157,17 @@ def _put_inc_chain(
     }, auth_role)
     evs = _put_events(w, auth_loc, pre_loc, drain_delta_ms=drain_delta_ms, mode=mode,
                       tog_center_off=tog_center_off, drn_center_off=drn_center_off, ack_delta_ms=ack_delta_ms)
-    res_clk = stv._make_clk(w.store, w.keys, w.reg_loc, "res", (_T_TOG_MS + drain_delta_ms + 150) * 1000)
+    eff_ms = _T_TOG_MS + (drain_delta_ms + 50 if eff_off_ms is None else eff_off_ms)
+    res_ms = _T_TOG_MS + drain_delta_ms + 150 if eff_off_ms is None else max(_T_TOG_MS + drain_delta_ms + 150, eff_ms + 115)
+    res_clk = stv._make_clk(w.store, w.keys, w.reg_loc, "res", res_ms * 1000)
     s_no = {k: v for k, v in subj.items() if k != "subject_kind"}
     res_loc = stv._sign_put(w.store, w.keys, w.reg_loc, {
         "$schema": IncidentRollbackResult.SCHEMA, "incident_rollback_result_id": "inc-res-01", **s_no,
         "toggle_event_locator": evs["tog"].to_dict(), "feature_flag_ack_locator": evs["ack"].to_dict(),
         "rollback_drain_locator": evs["drn"].to_dict(), "feature_flag_readback_locator": evs["rbk"].to_dict(),
         "final_flag_enabled": False,
-        "effective_legacy_path_transition_at_utc": _ms_iso(_T_TOG_MS + drain_delta_ms + 50),
-        "completed_at_utc": _ms_iso(_T_TOG_MS + drain_delta_ms + 150), "clock_attestation_locator": res_clk.to_dict(),
+        "effective_legacy_path_transition_at_utc": _ms_iso(eff_ms),
+        "completed_at_utc": _ms_iso(res_ms), "clock_attestation_locator": res_clk.to_dict(),
     }, "rollback_executor")
     link = {"authorization_locator": auth_loc.to_dict(), "single_use_nonce": nonce, "subject": subj}
     resv = stv._sign_put(w.store, w.keys, w.reg_loc, {
@@ -174,18 +177,18 @@ def _put_inc_chain(
     }, "reservation_service")
     exe = stv._sign_put(w.store, w.keys, w.reg_loc, {
         "$schema": ExecutionReceipt.SCHEMA, **base, **link, "execution_id": "exec:inc-01", "reservation_locator": resv.to_dict(),
-        "execution_status": "succeeded", "action_result_locator": res_loc.to_dict(), "executed_at_utc": _ms_iso(_T_TOG_MS + drain_delta_ms + 200),
+        "execution_status": "succeeded", "action_result_locator": res_loc.to_dict(), "executed_at_utc": _ms_iso(res_ms + 50),
     }, "rollback_executor")
     cons = stv._sign_put(w.store, w.keys, w.reg_loc, {
         "$schema": AuthorizationConsumptionRecord.SCHEMA, **base, "consumption_id": "cons:inc-01",
         "authorization_locator": auth_loc.to_dict(), "authorization_receipt_digest": auth_loc.content_digest,
         "reservation_locator": resv.to_dict(), "execution_locator": exe.to_dict(), "single_use_nonce": nonce,
-        "consumption_status": "consumed", "consumed_at_utc": _ms_iso(_T_TOG_MS + drain_delta_ms + 250),
+        "consumption_status": "consumed", "consumed_at_utc": _ms_iso(res_ms + 100),
     }, "consumption_ledger")
     proof_loc = stv._sign_put(w.store, w.keys, w.reg_loc, {
         "$schema": EffectProof.SCHEMA, **base, "effect_proof_id": "proof:inc-01", "authorization_locator": auth_loc.to_dict(),
         "reservation_locator": resv.to_dict(), "execution_locator": exe.to_dict(), "consumption_locator": cons.to_dict(),
-        "action_result_locator": res_loc.to_dict(), "verified_at_utc": _ms_iso(_T_TOG_MS + drain_delta_ms + 300),
+        "action_result_locator": res_loc.to_dict(), "verified_at_utc": _ms_iso(res_ms + 150),
     }, "readiness_builder")
     return res_loc, proof_loc, evs
 
@@ -193,18 +196,25 @@ def _put_inc_chain(
 def _put_disq(
     w: SimpleNamespace, *, cap_invalidation: bool, healthy_bucket: bool,
     fixture_cap: bool = False, alt_head: bool = False,
+    cap_new_state: str = "invalidated", cap_ev_healthy: bool = False,
 ) -> ArtifactLocator:
     if not cap_invalidation:
         return stv._make_bucket_wide_clk(w, 1, healthy=healthy_bucket, suffix="disq")
-    old_snap = stv._loc("smart_ads/private_registry_snapshot/v1", "old-snap")
-    new_snap = stv._loc("smart_ads/private_registry_snapshot/v1", "new-snap")
+    ev_b = stv._make_bucket_wide_clk(w, 1, healthy=cap_ev_healthy, suffix="capev")
+    bnd = RegistryBinding("binding:meta-primary", "account:ibvi-01", "provider:pipeboard", "meta", "BRL", "pipeboard_hosted")
+    scp = AuthorizedScopeRelation("front:pinna", "profile:pinna", "binding:meta-primary", "scope:campaigns-active")
+    drv = stv._loc("smart_ads/pipeboard_phase1_contract/v1", "cap-drv")
+    snaps = [stv._sign_put(w.store, w.keys, w.reg_loc, PrivateRegistrySnapshot(
+        f"registry-snapshot:s{i}", w.cut_core["tenant_ref"], stv._iso_us((_T_TOG_MS - off) * 1000, secs=True),
+        "2028-01-01T00:00:00Z", "hmac-sha256-b32-v1", "key:tenant-ibvi-hmac-v1", (bnd,), (scp,),
+        (DriverCapabilityEntry("cap:provider-read", "1.0.0", "pipeboard_hosted", drv, drv.content_digest, "scope:campaigns-active", st, ("metric:spend",)),),  # type: ignore[arg-type]
+    ).to_dict(), "capability_registry_authority") for i, (off, st) in enumerate(((120_000, "live_certified"), (90_000, cap_new_state)), 1)]
+    w.cap_refs = (snaps[0], snaps[1], ev_b)
     head = None if fixture_cap else (stv._loc("smart_ads/live_certification_head/v1", "other-head") if alt_head else w.head_loc)
     inv = CapabilityInvalidationTransition(
-        "transition:cap-01", "cap:provider-read", old_snap, old_snap.content_digest,
-        "fixture_certified" if fixture_cap else "live_certified",
-        new_snap, new_snap.content_digest, "invalidated",
-        "invalidate_fixture_certified" if fixture_cap else "invalidate_live_certified",
-        (stv._loc("smart_ads/stabilization_hour_bucket/v1", "ev"),), head, "latency_breach",
+        "transition:cap-01", "cap:provider-read", snaps[0], snaps[0].content_digest,
+        "fixture_certified" if fixture_cap else "live_certified", snaps[1], snaps[1].content_digest, "invalidated",
+        "invalidate_fixture_certified" if fixture_cap else "invalidate_live_certified", (ev_b,), head, "latency_breach",
         "principal:cap-auth", stv._iso_us((_T_TOG_MS - 60_000) * 1000, secs=True), 1,
     )
     return stv._sign_put(w.store, w.keys, w.reg_loc, inv.to_dict(), "capability_registry_authority")
@@ -252,6 +262,7 @@ def _build_incident(
     tog_center_off: int = 0, drn_center_off: int = 0, ack_delta_ms: int = 100, b_comp_off_ms: int = 150,
     g_comp_off_ms: int = 50, final_legacy_route: str | None = None, cut_rb_commit: str | None = None,
     cut_rb_stale_own: bool = False, dep_release_id: str | None = None,
+    cap_new_state: str = "invalidated", cap_ev_healthy: bool = False, eff_off_ms: int | None = None,
 ) -> SimpleNamespace:
     w = stv._clone_world(base)
     sign_fn = lambda d, r: stv._sign_put(w.store, keys, w.reg_loc, d, r)
@@ -271,7 +282,7 @@ def _build_incident(
         w.cut_core.update(consumer_deployment_readback_locator=w.rb_loc.to_dict(), consumer_deployment_readback_digest=w.rb_loc.content_digest)
         w.cut_loc = sign_fn(w.cut_core, "cutover_executor")
         w.cut_proof = rewire_cut_effect(w.store, sign_fn, w)
-    disq_loc = _put_disq(w, cap_invalidation=cap_invalidation, healthy_bucket=healthy_bucket, fixture_cap=fixture_cap, alt_head=alt_head)
+    disq_loc = _put_disq(w, cap_invalidation=cap_invalidation, healthy_bucket=healthy_bucket, fixture_cap=fixture_cap, alt_head=alt_head, cap_new_state=cap_new_state, cap_ev_healthy=cap_ev_healthy)
     disqs = sort_artifact_locators((disq_loc,), field_name="disq")
     pre_loc = _put_prestate(w, mode, flag_probe_ms=flag_probe_ms, fb_probe_ms=fb_probe_ms)
     subj = IncidentRollbackTarget(
@@ -281,7 +292,7 @@ def _build_incident(
     ).to_dict()
     res_loc, proof_loc, evs = _put_inc_chain(
         w, subj, disqs, pre_loc, auth_role=auth_role, nonce=nonce, drain_delta_ms=drain_delta_ms, mode=mode,
-        extra_pred=extra_pred, tog_center_off=tog_center_off, drn_center_off=drn_center_off, ack_delta_ms=ack_delta_ms,
+        extra_pred=extra_pred, tog_center_off=tog_center_off, drn_center_off=drn_center_off, ack_delta_ms=ack_delta_ms, eff_off_ms=eff_off_ms,
     )
     rcpt_loc = _put_receipt(w, disqs, pre_loc, evs, res_loc, proof_loc, drain_delta_ms=drain_delta_ms, duplicate_log=duplicate_log,
                             b_comp_off_ms=b_comp_off_ms, g_comp_off_ms=g_comp_off_ms, final_legacy_route=final_legacy_route)
@@ -426,20 +437,38 @@ def _clone_store_json(base: SimpleNamespace, loc: ArtifactLocator) -> dict[str, 
 def test_incident_rollback_cutover_readback_and_cond_missing(
     s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace,
 ) -> None:
-    clk_key, ids = s16_keys["clock"].key_id, ("b-000", "g-000", "g-001", "l-000")
+    clk_key, cap_kid, ids = s16_keys["clock"].key_id, s16_keys["capability_registry_authority"].key_id, ("b-000", "g-000", "g-001", "l-000")
     miss_res = _build_incident(s15_base, s16_keys)
     miss_res.w.store._blobs.pop(s15_base.rb_loc.object_ref)
     stv._raises("missing", lambda: verify_incident_rollback_result(
         store=miss_res.w.store, effect_proof_locator=miss_res.proof_loc, incident_rollback_result_locator=miss_res.res_loc,
         role_key_ids=miss_res.roles, signature_verifier=miss_res.w.verifier, expected_clock_key_id=clk_key,
     ))
-    for pop_ref in (
-        s15_base.cond_ref, s15_base.rb_loc.object_ref, s15_base.ff_loc.object_ref,
-        s15_base.dg_loc.object_ref, s15_base.dep_loc.object_ref,
-    ):
+    for pop_ref in (s15_base.cond_ref, s15_base.rb_loc.object_ref, s15_base.ff_loc.object_ref, s15_base.dg_loc.object_ref, s15_base.dep_loc.object_ref):
         miss = _build_incident(s15_base, s16_keys)
         miss.w.store._blobs.pop(pop_ref)
         stv._raises("missing", lambda m=miss: verify_incident_rollback_receipt(
             store=m.w.store, receipt_locator=m.rcpt_loc, observed_injected_query_ids=ids,
             role_key_ids=m.roles, signature_verifier=m.w.verifier, expected_clock_key_id=clk_key,
         ))
+    for idx in range(3):
+        cap_m = _build_incident(s15_base, s16_keys, cap_invalidation=True)
+        cap_m.w.store._blobs.pop(cap_m.w.cap_refs[idx].object_ref)
+        stv._raises("missing", lambda m=cap_m: verify_incident_rollback_result(
+            store=m.w.store, effect_proof_locator=m.proof_loc, incident_rollback_result_locator=m.res_loc,
+            role_key_ids=m.roles, signature_verifier=m.w.verifier, expected_clock_key_id=clk_key, expected_capability_registry_key_id=cap_kid,
+        ))
+    for bad_kw, frag in (
+        ({"cap_invalidation": True, "cap_new_state": "live_certified"}, "must have state 'invalidated'"),
+        ({"cap_invalidation": True, "cap_ev_healthy": True}, "healthy non-drifting bucket is not disqualifying evidence"),
+    ):
+        bad_c = _build_incident(s15_base, s16_keys, **bad_kw)
+        stv._raises(frag, lambda b=bad_c: verify_incident_rollback_result(
+            store=b.w.store, effect_proof_locator=b.proof_loc, incident_rollback_result_locator=b.res_loc,
+            role_key_ids=b.roles, signature_verifier=b.w.verifier, expected_clock_key_id=clk_key, expected_capability_registry_key_id=cap_kid,
+        ))
+    late_eff = _build_incident(s15_base, s16_keys, drain_delta_ms=480, eff_off_ms=515)
+    stv._raises("exceeds 500 ms transition bound", lambda: verify_incident_rollback_result(
+        store=late_eff.w.store, effect_proof_locator=late_eff.proof_loc, incident_rollback_result_locator=late_eff.res_loc,
+        role_key_ids=late_eff.roles, signature_verifier=late_eff.w.verifier, expected_clock_key_id=clk_key,
+    ))

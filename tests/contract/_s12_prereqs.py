@@ -257,6 +257,7 @@ def build_activation(
 ) -> ArtifactLocator:
     """Store the referenced seam/delegation/flag/wheel artifacts and the real activation receipt."""
     prov_loc = _prov(put_model, "aiconnai/smart-ads", "src/smart_ads/contracts/seam.py")
+    put_bytes(b"aiconnai/smart-ads:src/smart_ads/contracts/seam.py")
     prov = _wheel_provenance(run_loc, put_bytes)
     wheel_loc = put_env(_WHEEL_SCHEMA, {"$schema": _WHEEL_SCHEMA, **prov})
     seam_loc = _seam_release(run_loc, prov_loc, put_model, put_env, put_bytes)

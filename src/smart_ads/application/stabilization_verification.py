@@ -13,13 +13,14 @@ from smart_ads.application.readiness_attestation_verification import chain_recor
 from smart_ads.application.readiness_manifest_slots import require_exact_predecessors
 from smart_ads.application.rollback_drill_checks import BoundClock, authenticate_bound_clock, require_equal, same_locator
 from smart_ads.contracts.effects import AuthorizationReservationRecord, EffectProof, ExecutionReceipt, _typed_locator
-from smart_ads.contracts.gate4_cutover import (CutoverExecutionResult, CutoverTarget, Gate4FreshnessProfile, Gate4VerificationRecord, compute_gate4_valid_until_utc, validate_cutover_target_subject)
+from smart_ads.contracts.gate4_cutover import CutoverExecutionResult, CutoverTarget, Gate4FreshnessProfile, Gate4VerificationRecord, compute_gate4_valid_until_utc, validate_cutover_target_subject
 from smart_ads.contracts.incident_rollback import INCIDENT_ROLLBACK_ACTION, IncidentRollbackReceipt, IncidentRollbackResult
 from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs, loads_strict_json, p1_content_digest
 from smart_ads.contracts.readiness_manifest import MigrationManifest
+from smart_ads.contracts.rollback_events import FeatureFlagAckRecord, RollbackDrainRecord, RollbackToggleEvent
 from smart_ads.contracts.scalars import ClosedValidationError, require_mapping, validate_ed25519_key_id
 from smart_ads.contracts.shadow_proof_set import LIVE_CERTIFICATION_CERTIFICATE_SCHEMA
-from smart_ads.contracts.stabilization import (STABILIZATION_BUCKET_COUNT, StabilizationHourBucket, StabilizationPeriodCompletionRecord, compute_stabilization_bucket_window, compute_stabilization_coverage_end_utc, is_error_rate_below_slo)
+from smart_ads.contracts.stabilization import STABILIZATION_BUCKET_COUNT, StabilizationHourBucket, StabilizationPeriodCompletionRecord, compute_stabilization_bucket_window, compute_stabilization_coverage_end_utc, is_error_rate_below_slo
 from smart_ads.ports.cell_runtime import ClockAttestation
 from smart_ads.ports.consumer import P1SignatureVerifierPort
 from smart_ads.ports.storage import CellObjectStorePort, ParquetLandingCodecPort
@@ -82,12 +83,10 @@ class S16CheckContext:
     parquet_codec: ParquetLandingCodecPort | None = None
 
     def model(self, locator: object, cls: type[_T], *, label: str) -> _T:
-        checked = _typed_locator(locator, field_name=label, expected_type=cls.SCHEMA)  # type: ignore[attr-defined]
-        return _load_verified_p1_model(self.store, checked, cls, signature_verifier=self.verifier, require_signed=self.require_signed, label=label)
+        return _load_verified_p1_model(self.store, _typed_locator(locator, field_name=label, expected_type=cls.SCHEMA), cls, signature_verifier=self.verifier, require_signed=self.require_signed, label=label)  # type: ignore[attr-defined]
 
     def load_dict(self, locator: object, schema: str, core_keys: frozenset[str] | None, *, label: str) -> dict[str, Any]:
-        checked = _typed_locator(locator, field_name=label, expected_type=schema)
-        return _load_verified_p1_dict(self.store, checked, expected_schema=schema, core_keys=core_keys, signature_verifier=self.verifier, require_signed=self.require_signed, label=label)
+        return _load_verified_p1_dict(self.store, _typed_locator(locator, field_name=label, expected_type=schema), expected_schema=schema, core_keys=core_keys, signature_verifier=self.verifier, require_signed=self.require_signed, label=label)
 
     def require_signer(self, record: Any, role: str, *, label: str) -> None:
         integrity = getattr(record, "integrity", None)
@@ -147,7 +146,7 @@ def _verify_g4_manifest(ctx: S16CheckContext, g4: Gate4VerificationRecord, targe
     ctx.require_signer(manifest, "readiness_builder", label=m_lbl)
     require_equal(p1_content_digest(manifest.to_dict()), g4.manifest_digest, field_name=f"{label}.manifest_digest")
     con, leg = manifest.tripartite_target.consumer_side, manifest.tripartite_target.legacy_side
-    checks = (
+    for attr, obs, exp in (
         ("migration_run_context_locator", manifest.migration_run_context_locator, g4.migration_run_context_locator),
         ("live_certification_head_locator", manifest.live_certification_head_locator, g4.live_certification_head_locator),
         ("live_certification_certificate_locator", manifest.slot_locator("live_certification_certificate"), g4.live_certification_certificate_locator),
@@ -156,8 +155,7 @@ def _verify_g4_manifest(ctx: S16CheckContext, g4: Gate4VerificationRecord, targe
         ("consumer_repository", con.repository, target.consumer_repository), ("consumer_commit_sha", con.commit_sha, target.consumer_commit_sha),
         ("consumer_feature_flag_contract_locator", con.feature_flag_contract_locator, target.consumer_feature_flag_contract_locator),
         ("ibvi_ads_delegation_contract_locator", con.ibvi_ads_delegation_contract_locator, target.ibvi_ads_delegation_contract_locator),
-    )
-    for attr, obs, exp in checks:
+    ):
         _same_val(obs, exp, field_name=f"{m_lbl}.{attr}")
     gen_us = _ts_us(manifest.generated_at_utc, field_name=f"{m_lbl}.generated_at_utc")
     if gen_us > g4_clk.timestamp_us or gen_us >= cert_until_us:
@@ -409,31 +407,45 @@ def _incident_ref(ctx: S16CheckContext, loc: ArtifactLocator, *, label: str) -> 
     return obj.migration_run_context_locator, obj.effective_legacy_path_transition_at_utc
 
 
+def _load_raw_model(store: CellObjectStorePort, locator: object, cls: type[_T]) -> _T:
+    loc = ArtifactLocator.from_dict(locator, expected_type=cls.SCHEMA) if isinstance(locator, Mapping) else _typed_locator(locator, field_name=cls.__name__, expected_type=cls.SCHEMA)  # type: ignore[attr-defined]
+    raw = store.get_bytes(loc.object_ref)
+    doc = loads_strict_json(raw)
+    if ArtifactLocator.for_canonical_bytes(cls.SCHEMA, raw) != loc or not isinstance(doc, Mapping) or canonicalize_jcs(doc) != raw:  # type: ignore[attr-defined]
+        raise ClosedValidationError("digest or canonical json mismatch")
+    return cls.from_dict(doc, require_signed=False)  # type: ignore[attr-defined]
+
+
 def _raw_incident_outside_window(
     ctx: S16CheckContext, schema: str, doc: Mapping[str, Any], run_jcs: bytes, window: tuple[int, int],
 ) -> bool:
-    start_us, end_us = window
+    _, end_us = window
     try:
         if schema == EffectProof.SCHEMA:
             if set(doc) not in (set(EffectProof.CORE_KEYS), set(EffectProof.CORE_KEYS | {"integrity"})) or doc.get("action") != INCIDENT_ROLLBACK_ACTION:
                 return False
-            res_loc = ArtifactLocator.from_dict(doc.get("action_result_locator"), expected_type=IncidentRollbackResult.SCHEMA)
-            res_raw = ctx.store.get_bytes(res_loc.object_ref)
-            if ArtifactLocator.for_canonical_bytes(IncidentRollbackResult.SCHEMA, res_raw) != res_loc:
-                return False
-            res_doc = loads_strict_json(res_raw)
-            if not isinstance(res_doc, Mapping) or canonicalize_jcs(res_doc) != res_raw:
-                return False
-            parsed: Any = IncidentRollbackResult.from_dict(res_doc, require_signed=False)
+            parsed: Any = _load_raw_model(ctx.store, doc.get("action_result_locator"), IncidentRollbackResult)
         else:
-            cls: Any = IncidentRollbackResult if schema == IncidentRollbackResult.SCHEMA else IncidentRollbackReceipt
-            parsed = cls.from_dict(doc, require_signed=False)
+            parsed = (IncidentRollbackResult if schema == IncidentRollbackResult.SCHEMA else IncidentRollbackReceipt).from_dict(doc, require_signed=False)
         if canonicalize_jcs(parsed.migration_run_context_locator.to_dict()) != run_jcs:
             return False
-        ts_us = _ts_us(parsed.effective_legacy_path_transition_at_utc, field_name="store_incident.ts")
+        tog_loc = parsed.toggle_event_locator if hasattr(parsed, "toggle_event_locator") else parsed.rollback_toggle_event_locator
+        specs = ((RollbackToggleEvent, tog_loc, "toggled_at_utc"), (FeatureFlagAckRecord, parsed.feature_flag_ack_locator, "acked_at_utc"), (RollbackDrainRecord, parsed.rollback_drain_locator, "drained_at_utc"))
+        times: list[tuple[int, int]] = []
+        for cls, loc, attr in specs:
+            ev = _load_raw_model(ctx.store, loc, cls)
+            if canonicalize_jcs(ev.migration_run_context_locator.to_dict()) != run_jcs or ev.rollback_mode != "incident_rollback" or (cls is not RollbackToggleEvent and ev.toggle_event_locator != tog_loc):
+                return False
+            clk = _load_raw_model(ctx.store, ev.clock_attestation_locator, ClockAttestation)
+            ev_us = _ts_us(getattr(ev, attr), field_name=attr)
+            if _ts_us(clk.now_utc, field_name="clk.ts") != ev_us:
+                return False
+            times.append((ev_us, ev_us - clk.uncertainty_ms * 1_000))
+        eff_us, comp_us = _ts_us(parsed.effective_legacy_path_transition_at_utc, field_name="eff.ts"), _ts_us(parsed.completed_at_utc, field_name="comp.ts")
     except (ClosedValidationError, ValueError, UnicodeDecodeError):
         return False
-    return not (start_us <= ts_us < end_us)
+    (t_ts, t_low), (a_ts, a_low), (d_ts, d_low) = times
+    return t_ts <= a_ts <= d_ts <= eff_us <= comp_us and min(t_ts, t_low, a_ts, a_low, d_ts, d_low, eff_us, comp_us) >= end_us
 
 
 def _observed_outside_window(ctx: S16CheckContext, loc: ArtifactLocator, run_jcs: bytes, window: tuple[int, int]) -> bool:
@@ -441,10 +453,8 @@ def _observed_outside_window(ctx: S16CheckContext, loc: ArtifactLocator, run_jcs
         return False
     try:
         raw = ctx.store.get_bytes(loc.object_ref)
-        if ArtifactLocator.for_canonical_bytes(loc.artifact_type, raw) != loc:
-            return False
         doc = loads_strict_json(raw)
-        if not isinstance(doc, Mapping) or canonicalize_jcs(doc) != raw:
+        if ArtifactLocator.for_canonical_bytes(loc.artifact_type, raw) != loc or not isinstance(doc, Mapping) or canonicalize_jcs(doc) != raw:
             return False
     except (ClosedValidationError, ValueError, UnicodeDecodeError):
         return False
@@ -452,8 +462,7 @@ def _observed_outside_window(ctx: S16CheckContext, loc: ArtifactLocator, run_jcs
 
 
 def _check_store_scan_ref(
-    ctx: S16CheckContext, ref: str, cutover: CutoverExecutionResult, cut_loc: ArtifactLocator,
-    jcs_pins: tuple[bytes, bytes, frozenset[bytes]], window: tuple[int, int],
+    ctx: S16CheckContext, ref: str, cutover: CutoverExecutionResult, cut_loc: ArtifactLocator, jcs_pins: tuple[bytes, bytes, frozenset[bytes]], window: tuple[int, int],
 ) -> None:
     run_jcs, cut_jcs, selected_jcs = jcs_pins
     raw = ctx.store.get_bytes(ref)
@@ -474,19 +483,15 @@ def _check_store_scan_ref(
                 slo_ok, parity_issues = _recompute_bucket_slo_and_parity(cand_b, cutover, cut_loc)
                 if not slo_ok or parity_issues:
                     raise ClosedValidationError(f"stabilization_period_completion_record: disqualifying bucket detected in store at {ref}")
-        return
-    if schema in (IncidentRollbackResult.SCHEMA, IncidentRollbackReceipt.SCHEMA) or (schema == EffectProof.SCHEMA and doc.get("action") == INCIDENT_ROLLBACK_ACTION):
+    elif schema in (IncidentRollbackResult.SCHEMA, IncidentRollbackReceipt.SCHEMA) or (schema == EffectProof.SCHEMA and doc.get("action") == INCIDENT_ROLLBACK_ACTION):
         doc_run = doc.get("migration_run_context_locator")
         if isinstance(doc_run, Mapping) and canonicalize_jcs(doc_run) == run_jcs and not _raw_incident_outside_window(ctx, str(schema), doc, run_jcs, window):
-            r_run, r_ts = _incident_ref(ctx, ArtifactLocator.for_canonical_bytes(str(schema), raw), label=f"store_incident[{ref}]")
-            if canonicalize_jcs(r_run.to_dict()) == run_jcs and window[0] <= _ts_us(r_ts, field_name=f"store_incident[{ref}].ts") < window[1]:
+            r_run, _ = _incident_ref(ctx, ArtifactLocator.for_canonical_bytes(str(schema), raw), label=f"store_incident[{ref}]")
+            if canonicalize_jcs(r_run.to_dict()) == run_jcs:
                 raise ClosedValidationError(f"stabilization_period_completion_record: incident rollback detected in store at {ref}")
 
 
-def _check_no_incident_rollback(
-    ctx: S16CheckContext, observed: object, cutover: CutoverExecutionResult, cut_loc: ArtifactLocator,
-    selected_jcs: frozenset[bytes], window: tuple[int, int],
-) -> None:
+def _check_no_incident_rollback(ctx: S16CheckContext, observed: object, cutover: CutoverExecutionResult, cut_loc: ArtifactLocator, selected_jcs: frozenset[bytes], window: tuple[int, int]) -> None:
     if isinstance(observed, (str, bytes, Mapping)) or not isinstance(observed, Sequence):
         raise ClosedValidationError("observed_incident_rollback_locators: expected sequence of ArtifactLocator")
     iter_fn = getattr(ctx.store, "iter_object_refs", None)
@@ -497,8 +502,8 @@ def _check_no_incident_rollback(
     for idx, item in enumerate(observed):
         loc = _typed_locator(item, field_name=f"observed_incident_rollback_locators[{idx}]")
         if not _observed_outside_window(ctx, loc, run_jcs, window):
-            r_run, r_ts = _incident_ref(ctx, loc, label=f"observed_incident[{idx}]")
-            if canonicalize_jcs(r_run.to_dict()) == run_jcs and window[0] <= _ts_us(r_ts, field_name=f"observed_incident[{idx}].effective_legacy_path_transition_at_utc") < window[1]:
+            r_run, _ = _incident_ref(ctx, loc, label=f"observed_incident[{idx}]")
+            if canonicalize_jcs(r_run.to_dict()) == run_jcs:
                 raise ClosedValidationError(f"stabilization_period_completion_record: incident rollback detected at observed[{idx}]")
     for ref in iter_fn():
         _check_store_scan_ref(ctx, ref, cutover, cut_loc, jcs_pins, window)
@@ -511,8 +516,7 @@ def verify_stabilization_period_completion(
     require_signed: bool = True, allow_unpinned: bool = False, expected_clock_key_id: str | None = None,
 ) -> VerifiedStabilizationCompletion:
     """Verify `stabilization_period_completion_record/v1` across all 336 contiguous buckets and explicit rollback check."""
-    ctx = make_s16_check_context(store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids,
-                                allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id, required_roles=S16_STABILIZATION_ROLE_KEYS)
+    ctx = make_s16_check_context(store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids, allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id, required_roles=S16_STABILIZATION_ROLE_KEYS)
     bounds, rec_loc = outer_clock_bounds(ctx, clock, previous_clock), _typed_locator(completion_locator, field_name="completion_locator", expected_type=StabilizationPeriodCompletionRecord.SCHEMA)  # type: ignore[arg-type]
     record = ctx.model(rec_loc, StabilizationPeriodCompletionRecord, label="stabilization_period_completion_record")
     same_locator(record.locator(), rec_loc, field_name="stabilization_period_completion_record.locator")
@@ -538,6 +542,4 @@ def verify_stabilization_period_completion(
 
 __all__ = [
     "S16CheckContext", "S16_STABILIZATION_ROLE_KEYS", "VerifiedStabilizationBucket", "VerifiedStabilizationCompletion",
-    "make_s16_check_context", "verify_bucket_in_context", "verify_s16_cutover_chain", "verify_stabilization_hour_bucket",
-    "verify_stabilization_period_completion",
-]
+    "make_s16_check_context", "verify_bucket_in_context", "verify_s16_cutover_chain", "verify_stabilization_hour_bucket", "verify_stabilization_period_completion"]

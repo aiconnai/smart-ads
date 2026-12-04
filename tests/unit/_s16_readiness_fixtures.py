@@ -13,12 +13,14 @@ from smart_ads.application.incident_rollback_verification import S16_INCIDENT_RO
 from smart_ads.application.readiness_manifest_verification import compute_manifest_derived_digests
 from smart_ads.application.stabilization_verification import S16_STABILIZATION_ROLE_KEYS
 from smart_ads.contracts import ArtifactLocator, ConsumerDeploymentReadback
-from smart_ads.contracts.consumer import ConsumerFeatureFlagContract
+from smart_ads.contracts.consumer import ConsumerFeatureFlagContract, TripartiteTarget
 from smart_ads.contracts.effects import sort_artifact_locators
 from smart_ads.contracts.jcs import p1_content_digest
 from smart_ads.contracts.readiness_manifest import MigrationManifest
+from smart_ads.contracts.rollback_events import FeatureFlagAckRecord, RollbackDrainRecord, RollbackToggleEvent
 from smart_ads.contracts.seam import SeamParityRecord
 from smart_ads.contracts.shadow_proof_set import OperationalReadProofSet
+from smart_ads.ports.cell_runtime import ClockAttestation
 from tests.governance import _pr45_pr4_fixtures as pr4, _pr45_pr5_seam_fixtures as seam, _s14_cli_fixtures as s14
 from tests.governance import _s15_pass_upstream as up, _s15_pass_world as s15w
 from tests.governance._pr45_fixtures import all_pr45_actions, build_key_registry_entry
@@ -68,7 +70,7 @@ S16_ROLE_ACTIONS: dict[str, tuple[tuple[str, str], ...]] = {
     "hermes_deployment_surface_verifier": ((_SA + "consumer_deployment_readback/v1", "sign"),),
     "protected_release_verifier": ((_SA + "legacy_seam_release/v1", "sign"),),
     "clock": ((_SA + "clock_attestation/v1", "sign"),),
-    "capability_registry_authority": ((_SA + "capability_invalidation_transition/v1", "sign"),),
+    "capability_registry_authority": ((_SA + "capability_invalidation_transition/v1", "sign"), (_SA + "private_registry_snapshot/v1", "sign")),
     "consumer_routing_verifier": ((_SA + "consumer_feature_flag_contract/v1", "sign"), (_SA + "ibvi_ads_delegation_contract/v1", "sign")),
     "candidate_execution": ((_E_EXE, "provider_call_7b_candidate"),),
     "reference_execution": ((_E_EXE, "provider_call_7b_reference"),),
@@ -113,6 +115,7 @@ _SCHEMA_SIGNER_ROLE = {
     _SA + "ibvi_ads_delegation_contract/v1": "consumer_routing_verifier",
     _SA + "deployment_config_execution_result/v1": "deployment_verifier",
     _SA + "legacy_seam_release/v1": "protected_release_verifier",
+    _SA + "private_registry_snapshot/v1": "capability_registry_authority",
 }
 
 
@@ -126,14 +129,17 @@ def _wrap_store_sign(orig_fn: Any, keys: Mapping[str, Any]) -> Any:
     return _inner
 
 
+def _s16_role_for(doc: Any, role: str) -> str:
+    if type(doc) is SeamParityRecord:
+        return "upstream"
+    sch = doc.get("$schema") if isinstance(doc, Mapping) else getattr(doc, "SCHEMA", None)
+    return _SCHEMA_SIGNER_ROLE.get(str(sch), role)
+
+
 def seed_s15_cutover_world(root: Path, store: Any, keys: Mapping[str, Any], reg: ArtifactLocator) -> dict[str, Any]:
     """Seed the real stub-free S11–S15 closure + cutover into `store`, signed by `keys` under `reg`."""
     env = up.Env(root, store, keys, reg)
-    orig_env_sign, orig_cons_fn = env.sign, seam.build_consumer_artifacts
-
-    def _sign_patched(doc: Any, role: str = "upstream") -> ArtifactLocator:
-        actual = "upstream" if type(doc) is SeamParityRecord else role
-        return orig_env_sign(doc, actual)
+    orig_env_sign, orig_env_sdict, orig_cons_fn = env.sign, env.signed_dict, seam.build_consumer_artifacts
 
     def _build_consumer(st: Any, sg_: Any, run_loc: ArtifactLocator) -> dict[str, Any]:
         res = orig_cons_fn(st, sg_, run_loc)
@@ -156,7 +162,8 @@ def seed_s15_cutover_world(root: Path, store: Any, keys: Mapping[str, Any], reg:
         return orig_env_sign(rb, "hermes_deployment_surface_verifier")
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(env, "sign", _sign_patched)
+        mp.setattr(env, "sign", lambda doc, role="upstream": orig_env_sign(doc, _s16_role_for(doc, role)))
+        mp.setattr(env, "signed_dict", lambda doc, role="upstream": orig_env_sdict(doc, _s16_role_for(doc, role)))
         mp.setattr(pr4, "sign_and_store_envelope", _wrap_store_sign(pr4.sign_and_store_envelope, keys))
         mp.setattr(seam, "sign_and_store_envelope", _wrap_store_sign(seam.sign_and_store_envelope, keys))
         mp.setattr(seam, "build_consumer_artifacts", _build_consumer)
@@ -329,3 +336,38 @@ def rewire_from_manifest(
     w.pay_loc = sign_fn(pay_doc, "readiness_validator")
     _rewire_att_chain(store, sign_fn, w, man_dig, mvr_doc)
     _rewire_g4_and_cut(store, sign_fn, w, man_dig, mvr_doc, g4_patch)
+
+
+def make_inc_events_stub(
+    sign_fn: Any, run_loc: ArtifactLocator, fk: str, rt: str, *,
+    tog_iso: str, ack_iso: str, drn_iso: str, tag: str, unc_ms: int = 0,
+    tog_ms: int, ack_ms: int, drn_ms: int,
+) -> dict[str, ArtifactLocator]:
+    """Store signed incident-rollback toggle/ack/drain events and their bound clocks for completion scan tests."""
+    common = {"migration_run_context_locator": run_loc.to_dict(), "rollback_mode": "incident_rollback"}
+    c = {
+        k: sign_fn(ClockAttestation(f"clock:{tag}-{k}", iso, unc_ms, "2025-01-01T00:00:00Z", "2028-01-01T00:00:00Z", 600).to_dict(), "clock")
+        for k, iso in (("tog", tog_iso), ("ack", ack_iso), ("drn", drn_iso))
+    }
+    auth = s14.ArtifactLocator.for_canonical_bytes("smart_ads/authorization_receipt/v1", b'{"a":"' + tag.encode() + b'"}')
+    tog = sign_fn({"$schema": RollbackToggleEvent.SCHEMA, **common, "authorization_locator": auth.to_dict(), "flag_key": fk,
+                   "target_flag_enabled": False, "routing_target": rt, "boundary_query_ids": ["b-000"],
+                   "toggled_at_utc": tog_iso, "toggle_epoch_ms": tog_ms, "clock_attestation_locator": c["tog"].to_dict()}, "toggle_executor")
+    ack = sign_fn({"$schema": FeatureFlagAckRecord.SCHEMA, **common, "toggle_event_locator": tog.to_dict(), "flag_key": fk,
+                   "observed_flag_enabled": False, "routing_target": rt, "observed_boundary_query_ids": ["b-000"],
+                   "acked_at_utc": ack_iso, "ack_epoch_ms": ack_ms, "clock_attestation_locator": c["ack"].to_dict()}, "hermes_runtime")
+    drn = sign_fn({"$schema": RollbackDrainRecord.SCHEMA, **common, "toggle_event_locator": tog.to_dict(),
+                   "drained_query_ids": ["b-000"], "all_inflight_drained": True, "drained_at_utc": drn_iso,
+                   "drain_epoch_ms": drn_ms, "clock_attestation_locator": c["drn"].to_dict()}, "routing_runtime")
+    return {"tog": tog, "ack": ack, "drn": drn}
+
+
+def mutate_consumer_adapter(store: Any, sign_fn: Any, w: Any) -> None:
+    """Mutate `manifest.tripartite_target.consumer_side.adapter_git_artifact` while keeping digests consistent."""
+    man = _strip(store.get_json_artifact(w.man_loc))
+    tt = MigrationManifest.from_dict(store.get_json_artifact(w.man_loc), require_signed=True).tripartite_target
+    new_cs = replace(tt.consumer_side, adapter_git_artifact=replace(tt.consumer_side.adapter_git_artifact, source_path="other/adapter.py"))
+    new_tt = TripartiteTarget(tt.legacy_side, tt.canonical_side, new_cs, "")
+    man["tripartite_target"] = new_tt.to_dict()
+    w.man_loc = sign_fn(man, "readiness_builder")
+    w.cut_core["tripartite_cutover_digest"] = new_tt.tripartite_digest

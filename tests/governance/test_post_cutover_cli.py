@@ -19,6 +19,7 @@ from tests.contract import test_packaging_boundary as boundary
 from tests.governance import _s16_cli_fixtures as fx
 from tests.governance._pr45_fixtures import REPO_ROOT, build_clean_wheel
 from tests.security import test_ratified_tooling_completeness as completeness
+from tests.unit._s16_readiness_fixtures import make_inc_events_stub
 from tools.governance import cli as gov_cli, gov1_wheel, p1 as gov_p1, post_cutover_cli, pr45_worker_post_cutover_ops
 from tools.governance.jcs import loads_strict
 from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES, invoke_pr45_worker
@@ -415,16 +416,21 @@ def test_real_wheel_completion_ignores_post_window_effect_proof_under_new_regist
     reg_b = fx._put_registry(store, keys, tmp_path / "anchor_b")
     after_ms = fx.T_CUT_US // 1000 + 337 * 3_600_000
     cut = store.get_json_artifact(w.locs["cut_loc"])
-    inc_res = fx._sign_put(store, keys, reg_b, {
+    sign_b = lambda d, r: fx._sign_put(store, keys, reg_b, d, r)
+    evs = make_inc_events_stub(
+        sign_b, ArtifactLocator.from_dict(cut["migration_run_context_locator"]), cut["flag_key"], cut["routing_target"],
+        tog_iso=fx.iso_ms(after_ms - 50), ack_iso=fx.iso_ms(after_ms - 30), drn_iso=fx.iso_ms(after_ms - 10),
+        tag="cli-b", unc_ms=0, tog_ms=after_ms - 50, ack_ms=after_ms - 30, drn_ms=after_ms - 10,
+    )
+    inc_res = sign_b({
         "$schema": "smart_ads/incident_rollback_result/v1", "incident_rollback_result_id": "inc-after-b",
         "migration_run_context_locator": cut["migration_run_context_locator"], "cutover_effect_proof_locator": w.locs["cut_proof"].to_dict(),
         "cutover_execution_result_locator": w.locs["cut_loc"].to_dict(), "cutover_execution_result_digest": w.locs["cut_loc"].content_digest,
         "tripartite_cutover_digest": cut["tripartite_cutover_digest"], "effective_cutover_at_utc": fx.CUTOVER_TS,
         "disqualifying_evidence_locators": [w.locs["bucket_0"].to_dict()],
         "rollback_prestate_locator": fx.loc("smart_ads/rollback_prestate_record/v1", "pb").to_dict(),
-        "toggle_event_locator": fx.loc("smart_ads/rollback_toggle_event/v1", "tb").to_dict(),
-        "feature_flag_ack_locator": fx.loc("smart_ads/feature_flag_ack_record/v1", "ab").to_dict(),
-        "rollback_drain_locator": fx.loc("smart_ads/rollback_drain_record/v1", "db").to_dict(),
+        "toggle_event_locator": evs["tog"].to_dict(), "feature_flag_ack_locator": evs["ack"].to_dict(),
+        "rollback_drain_locator": evs["drn"].to_dict(),
         "feature_flag_readback_locator": fx.loc("smart_ads/feature_flag_readback_record/v1", "rb").to_dict(),
         "consumer_repository": cut["consumer_repository"], "consumer_commit_sha": cut["consumer_commit_sha"],
         "consumer_deployment_readback_locator": cut["consumer_deployment_readback_locator"],

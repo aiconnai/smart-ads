@@ -278,6 +278,15 @@ def test_stabilization_and_incident_rollback_closures_pin_all_s16_artifacts(worl
     signed_root, _ = _put_signed_model(world.store, unsigned_root, world.key_reg)
     verified = verify_retention_root(signed_root, store=world.store, parquet_codec=world.s13.codec)
     _expect(set(signed_root.pinned_object_refs) == set(verified.reachable_object_refs) | {world.key_reg.object_ref}, "root pin mismatch")
+    dg = IbviAdsDelegationContract.from_dict(world.store.get_json_artifact(world.w14.refs[IbviAdsDelegationContract.SCHEMA]), require_signed=True)
+    cond_ref = f"cell-object:{world.store.get_json_artifact(dg.host_conductor_git_provenance_locator)['file_content_sha256']}"
+    _expect(cond_ref in inc_refs, "conductor raw bytes pinned in retention closure")
+    broken_blobs = dict(world.store._blobs)
+    broken_blobs.pop(cond_ref)
+    broken_store = type(world.store)()
+    broken_store._blobs.update(broken_blobs)
+    with pytest.raises(ClosedValidationError, match="missing"):
+        compute_retention_reachability_graph((world.rcpt_loc,), store=broken_store, parquet_codec=world.s13.codec)
 
 
 def test_retention_fails_closed_on_dropped_pin_or_dangling_bucket(world: _S16World) -> None:

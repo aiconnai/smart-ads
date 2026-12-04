@@ -18,7 +18,7 @@ from smart_ads.contracts.consumer import ConsumerDeploymentReadback, ConsumerFea
 from smart_ads.contracts.effects import (AuthorizationConsumptionRecord, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, _typed_locator)
 from smart_ads.contracts.gate4_cutover import (CutoverExecutionResult, Gate4VerificationRecord)
 from smart_ads.contracts.incident_rollback import (INCIDENT_ROLLBACK_ACTION, INCIDENT_ROLLBACK_DAG_SLOT, IncidentRollbackReceipt, IncidentRollbackResult, validate_incident_rollback_target_subject)
-from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs
+from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity, canonicalize_jcs
 from smart_ads.contracts.readiness_manifest import MigrationManifest
 from smart_ads.contracts.rollback_events import (FeatureFlagAckRecord, FeatureFlagReadbackRecord, RollbackDrainRecord, RollbackToggleEvent)
 from smart_ads.contracts.rollback_execution import RollbackQueryEntry, RollbackQueryLog
@@ -26,6 +26,7 @@ from smart_ads.contracts.rollback_protocol import (MAX_TRANSITION_DURATION_MS, R
 from smart_ads.contracts.scalars import ClosedValidationError, validate_ed25519_key_id
 from smart_ads.contracts.stabilization import StabilizationHourBucket
 from smart_ads.domain.capabilities import CapabilityInvalidationTransition
+from smart_ads.domain.registry import PrivateRegistrySnapshot
 from smart_ads.ports.cell_runtime import ClockAttestation
 from smart_ads.ports.consumer import P1SignatureVerifierPort
 from smart_ads.ports.storage import CellObjectStorePort
@@ -98,6 +99,44 @@ def _make_incident_context(
     return ctx, cap_key
 
 
+def _verify_capability_invalidation(
+    ctx: S16CheckContext, d_loc: ArtifactLocator, cutover: CutoverExecutionResult, cut_loc: ArtifactLocator, cap_key: str | None, *, label: str,
+) -> int:
+    inv = ctx.model(d_loc, CapabilityInvalidationTransition, label=label)
+    if cap_key is not None and (inv.integrity is None or inv.integrity.key_id != cap_key):
+        raise ClosedValidationError(f"{label}.integrity.key_id: does not match expected_capability_registry_key_id")
+    if inv.prior_state != "live_certified" or inv.transition_kind != "invalidate_live_certified" or inv.invalidated_live_certification_head_locator is None:
+        raise ClosedValidationError(f"{label}: capability invalidation must retire live_certified state for cutover head")
+    same_locator(inv.invalidated_live_certification_head_locator, cutover.live_certification_head_locator, field_name=f"{label}.head")
+    inv_ts_us = _ts_us(inv.transitioned_at_utc, field_name=f"{label}.transitioned_at_utc")
+    prior_snap = ctx.model(inv.prior_snapshot_locator, PrivateRegistrySnapshot, label=f"{label}.prior_snapshot")
+    new_snap = ctx.model(inv.new_snapshot_locator, PrivateRegistrySnapshot, label=f"{label}.new_snapshot")
+    for s_lbl, snap, exp_state in (("prior_snapshot", prior_snap, "live_certified"), ("new_snapshot", new_snap, "invalidated")):
+        if cap_key is not None and (snap.integrity is None or snap.integrity.key_id != cap_key):
+            raise ClosedValidationError(f"{label}.{s_lbl}.integrity.key_id: does not match expected_capability_registry_key_id")
+        require_equal(snap.tenant_ref, cutover.tenant_ref, field_name=f"{label}.{s_lbl}.tenant_ref")
+        cap = next((c for c in snap.capabilities if c.capability_ref == inv.capability_ref), None)
+        if cap is None or cap.state != exp_state:
+            raise ClosedValidationError(f"{label}.{s_lbl}: capability {inv.capability_ref!r} must have state {exp_state!r}")
+    if not _ts_us(prior_snap.issued_at_utc, field_name=f"{label}.prior_snapshot.issued_at_utc") <= _ts_us(new_snap.issued_at_utc, field_name=f"{label}.new_snapshot.issued_at_utc") <= inv_ts_us:
+        raise ClosedValidationError(f"{label}: snapshot chronology violated")
+    for ev_idx, ev_loc in enumerate(inv.disqualifying_evidence_locators):
+        ev_lbl = f"{label}.evidence[{ev_idx}]"
+        if ev_loc.artifact_type == CapabilityInvalidationTransition.SCHEMA:
+            raise ClosedValidationError(f"{ev_lbl}: recursive capability invalidation forbidden")
+        if ev_loc.artifact_type == StabilizationHourBucket.SCHEMA:
+            ev_b, _, _, slo_ok, identity_ok = verify_bucket_in_context(ctx, ev_loc, cutover, cut_loc, expected_index=None, outer_upper_us=None, max_eval_us=inv_ts_us, require_healthy=False, label=ev_lbl)
+            if slo_ok and identity_ok:
+                raise ClosedValidationError(f"{ev_lbl}: healthy non-drifting bucket is not disqualifying evidence")
+            require_equal(ev_b.migration_run_context_locator, cutover.migration_run_context_locator, field_name=f"{ev_lbl}.run")
+            same_locator(ev_b.cutover_execution_result_locator, cut_loc, field_name=f"{ev_lbl}.cutover_execution_result_locator")
+        else:
+            if ev_loc.artifact_type not in ADR_P1_DOMAIN_PREFIXES:
+                raise ClosedValidationError(f"{ev_lbl}: unsupported evidence schema {ev_loc.artifact_type!r}")
+            ctx.load_dict(ev_loc, ev_loc.artifact_type, None, label=ev_lbl)
+    return inv_ts_us
+
+
 def _check_disqualifying(
     ctx: S16CheckContext, locs: tuple[ArtifactLocator, ...], cutover: CutoverExecutionResult, cut_loc: ArtifactLocator,
     *, cutover_upper_us: int, auth_issued_us: int, cap_key: str | None,
@@ -120,13 +159,7 @@ def _check_disqualifying(
             require_equal(bucket.migration_run_context_locator, cutover.migration_run_context_locator, field_name=f"{lbl}.run")
             same_locator(bucket.cutover_execution_result_locator, cut_loc, field_name=f"{lbl}.cutover_execution_result_locator")
         else:
-            inv = ctx.model(d_loc, CapabilityInvalidationTransition, label=lbl)
-            if cap_key is not None and (inv.integrity is None or inv.integrity.key_id != cap_key):
-                raise ClosedValidationError(f"{lbl}.integrity.key_id: does not match expected_capability_registry_key_id")
-            if inv.prior_state != "live_certified" or inv.transition_kind != "invalidate_live_certified" or inv.invalidated_live_certification_head_locator is None:
-                raise ClosedValidationError(f"{lbl}: capability invalidation must retire live_certified state for cutover head")
-            same_locator(inv.invalidated_live_certification_head_locator, cutover.live_certification_head_locator, field_name=f"{lbl}.head")
-            ev_low_us = ev_up_us = _ts_us(inv.transitioned_at_utc, field_name=f"{lbl}.transitioned_at_utc")
+            ev_low_us = ev_up_us = _verify_capability_invalidation(ctx, d_loc, cutover, cut_loc, cap_key, label=lbl)
         if ev_up_us > auth_issued_us:
             raise ClosedValidationError(f"{lbl}: later than authorization.issued_at_utc")
         if ev_low_us < cutover_upper_us:
@@ -221,6 +254,8 @@ def _check_chronology(
     for (p_name, _, prev_up), (name, low, _) in zip(points, points[1:]):
         if low <= prev_up:
             raise ClosedValidationError(f"incident_rollback: chronology violated ({p_name} >= {name})")
+    if trans_us - clks[0].lower_us > MAX_TRANSITION_DURATION_MS * US_PER_MS:
+        raise ClosedValidationError(f"incident_rollback: effective_legacy_path_transition_at_utc exceeds {MAX_TRANSITION_DURATION_MS} ms transition bound")
     if clks[0].upper_us >= valid_until_us or exec_us >= valid_until_us:
         raise ClosedValidationError("incident_rollback: toggle or execution exceeded authorization valid_until_utc")
 

@@ -1,8 +1,4 @@
-"""Store-backed migration-manifest and manifest-validation verifiers (Subprojeto 15; ADR-0001 §12.5; Spec v3 §3.3).
-
-Resolves the 19 prerequisite slots via the cell store and S11–S14 verifiers; enforces M9 chronology, B3/M4 identity and M3 digests, and
-always recomputes the 7B record from signer-pinned evidence (M-3) via an injected or packaged pinned projector. Rejects: ``ClosedValidationError``.
-"""
+"""Store-backed migration-manifest and manifest-validation verifiers (Subprojeto 15; ADR-0001 §12.5; Spec v3 §3.3)."""
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -11,13 +7,8 @@ from typing import TYPE_CHECKING, Any, Final
 
 from smart_ads.application.consumer_verification import verify_tripartite_target
 from smart_ads.application.gate3_verification import authenticate_clock_attestation
-from smart_ads.application.predecessor_validators import PREDECESSOR_P1_DOMAIN_PREFIXES, _load_verified_p1_dict, _load_verified_p1_model, _ts_us
-from smart_ads.application.predecessor_validators import verify_stored_decomposition_tip, verify_stored_migration_run_context
-from smart_ads.application.readiness_manifest_slots import (
-    S15CheckContext, Verified7BPair, VerifiedLiveCertBundle, VerifiedPreCutoverEffect, make_s15_check_context, verify_delivery_mode_decision,
-    verify_live_certification_head_chain, verify_slot_deployment_config, verify_slot_gate3_selection, verify_slot_workload_identity,
-    verify_slots_7b_pair,
-)
+from smart_ads.application.predecessor_validators import PREDECESSOR_P1_DOMAIN_PREFIXES, _load_verified_p1_dict, _load_verified_p1_model, _ts_us, verify_stored_decomposition_tip, verify_stored_migration_run_context
+from smart_ads.application.readiness_manifest_slots import S15CheckContext, Verified7BPair, VerifiedLiveCertBundle, VerifiedPreCutoverEffect, make_s15_check_context, verify_delivery_mode_decision, verify_live_certification_head_chain, verify_slot_deployment_config, verify_slot_gate3_selection, verify_slot_workload_identity, verify_slots_7b_pair
 from smart_ads.application.retention_service import _compute_reachability
 from smart_ads.application.reconciliation_and_fork_verification import verify_live_read_activation_receipt
 from smart_ads.application.rollback_drill_checks import authenticate_bound_clock, require_equal, same_locator
@@ -27,10 +18,10 @@ from smart_ads.application.shadow_proof_verification import VerifiedShadowAccept
 from smart_ads.contracts.consumer import ConsumerDeploymentReadback, compute_tripartite_digest
 from smart_ads.contracts.effects import _typed_locator
 from smart_ads.contracts.gate3 import MAXIMUM_CLOCK_UNCERTAINTY_MS
-from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, canonicalize_jcs, jcs_sha256, p1_content_digest
+from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, SUPPLEMENTAL_DOMAIN_PREFIXES, ArtifactLocator, canonicalize_jcs, domain_jcs_sha256, jcs_sha256, p1_content_digest
 from smart_ads.contracts.readiness_manifest import ManifestValidationRecord, MigrationManifest, compute_effect_proof_set_digest, compute_resolved_graph_digest
 from smart_ads.contracts.scalars import ClosedValidationError, validate_sha256_prefixed
-from smart_ads.contracts.schemas import AdmittedCollection, CanonicalQueryContract, CollectionResult, compute_schema_bundle_digest
+from smart_ads.contracts.schemas import CORE_SCHEMA_DESCRIPTORS, AdmittedCollection, CanonicalQueryContract, CollectionResult, compute_schema_bundle_digest
 from smart_ads.contracts.seam import LegacySeamRelease, SeamParityRecord
 from smart_ads.contracts.shadow_proof_set import ShadowModeActivationResult
 from smart_ads.domain.pipeboard_contract import PipeboardPhase1Contract
@@ -45,13 +36,11 @@ _MANIFEST: Final[str] = "migration_manifest"
 _RECORD: Final[str] = "manifest_validation_record"
 _MANIFEST_EFFECT_SLOTS: Final[tuple[str, ...]] = (
     "workload_identity_effect_proof", "deployment_config_effect_proof", "candidate_live_call_7b_effect_proof",
-    "reference_live_call_7b_effect_proof", "shadow_mode_effect_proof", "rollback_test_effect_proof",
-)
+    "reference_live_call_7b_effect_proof", "shadow_mode_effect_proof", "rollback_test_effect_proof")
 _DERIVED_FIELDS: Final[tuple[str, ...]] = ("resolved_graph_digest", "tripartite_equality_digest", "effect_proof_set_digest", "rollback_receipt_digest")
 _7B: Final[str] = "certification_7b_record"
 _PINNED_ONLY: Final[str] = "required when require_signed=True and allow_unpinned=False"
-_CONTEXT_KEYS: Final[tuple[str, ...]] = ("store", "signature_verifier", "require_signed", "role_key_ids", "rollback_role_key_ids", "allow_unpinned",
-                                         "shadow_operator_key_ids", "shadow_effect_key_ids", "expected_clock_key_id", "parquet_codec", "cert_7b_role_key_ids")
+_CONTEXT_KEYS: Final[tuple[str, ...]] = ("store", "signature_verifier", "require_signed", "role_key_ids", "rollback_role_key_ids", "allow_unpinned", "shadow_operator_key_ids", "shadow_effect_key_ids", "expected_clock_key_id", "parquet_codec", "cert_7b_role_key_ids")
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,10 +121,23 @@ class ExpectedValidatorIdentity:
             validate_sha256_prefixed(getattr(self, name), field_name=f"expected_validator_identity.{name}")
 
 
+_S16_ONLY_SCHEMAS: Final[frozenset[str]] = frozenset((
+    "smart_ads/stabilization_hour_bucket/v1", "smart_ads/stabilization_period_completion_record/v1",
+    "smart_ads/incident_rollback_result/v1", "smart_ads/incident_rollback_receipt/v1",
+))
+
+
+def allowed_inventory_digest_pairs() -> frozenset[tuple[str, str]]:
+    """Return allowed `(schema_bundle_digest, profile_inventory_digest)` pairs (current S16 and historical S15)."""
+    s15_schema = domain_jcs_sha256(SUPPLEMENTAL_DOMAIN_PREFIXES["schema_bundle"], [d for d in CORE_SCHEMA_DESCRIPTORS if d["schema_id"] not in _S16_ONLY_SCHEMAS])
+    s15_prof = jcs_sha256([[s, ADR_P1_DOMAIN_PREFIXES[s]] for s in sorted(ADR_P1_DOMAIN_PREFIXES) if s not in _S16_ONLY_SCHEMAS])
+    return frozenset({(compute_schema_bundle_digest(), compute_profile_inventory_digest()), (s15_schema, s15_prof)})
+
+
 def check_validator_identity(record: Any, expected: ExpectedValidatorIdentity | None) -> None:
-    """Schema bundle and profile inventory recomputed from the packaged contracts, plus the optional exact build pin."""
-    require_equal(record.schema_bundle_digest, compute_schema_bundle_digest(), field_name=f"{_RECORD}.schema_bundle_digest")
-    require_equal(record.profile_inventory_digest, compute_profile_inventory_digest(), field_name=f"{_RECORD}.profile_inventory_digest")
+    """Schema bundle and profile inventory recomputed from the packaged contracts (or historical S15), plus optional build pin."""
+    if (record.schema_bundle_digest, record.profile_inventory_digest) not in allowed_inventory_digest_pairs():
+        raise ClosedValidationError(f"{_RECORD}: schema_bundle_digest/profile_inventory_digest pair mismatch")
     if expected is None:
         return
     if type(expected) is not ExpectedValidatorIdentity:
@@ -541,6 +543,5 @@ def verify_manifest_validation_record(
 
 __all__ = [
     "DerivedManifestDigests", "ExpectedValidatorIdentity", "ManifestReplayInputs", "VerifiedManifestValidation", "VerifiedMigrationManifest",
-    "check_validator_identity", "compute_manifest_derived_digests", "compute_profile_inventory_digest", "require_resolved_live_certification",
-    "verify_manifest_validation_record", "verify_migration_manifest",
-]
+    "allowed_inventory_digest_pairs", "check_validator_identity", "compute_manifest_derived_digests", "compute_profile_inventory_digest",
+    "require_resolved_live_certification", "verify_manifest_validation_record", "verify_migration_manifest"]
