@@ -39,21 +39,25 @@ _NEW_MODULES = (
 _SIGNATURES = {
     stv.verify_stabilization_hour_bucket: (
         "store", "bucket_locator", "cutover_effect_proof_locator", "cutover_execution_result_locator",
-        "clock", "previous_clock", "role_key_ids", "signature_verifier", "require_signed",
+        "clock", "previous_clock", "role_key_ids", "rollback_role_key_ids", "shadow_operator_key_ids",
+        "shadow_effect_key_ids", "cert_7b_role_key_ids", "signature_verifier", "require_signed",
         "allow_unpinned", "expected_clock_key_id", "require_healthy",
     ),
     stv.verify_stabilization_period_completion: (
         "store", "completion_locator", "observed_incident_rollback_locators", "cutover_effect_proof_locator",
-        "clock", "previous_clock", "role_key_ids", "signature_verifier", "require_signed",
+        "clock", "previous_clock", "role_key_ids", "rollback_role_key_ids", "shadow_operator_key_ids",
+        "shadow_effect_key_ids", "cert_7b_role_key_ids", "signature_verifier", "require_signed",
         "allow_unpinned", "expected_clock_key_id",
     ),
     irv.verify_incident_rollback_result: (
         "store", "effect_proof_locator", "incident_rollback_result_locator", "clock", "previous_clock",
-        "role_key_ids", "signature_verifier", "require_signed", "allow_unpinned",
+        "role_key_ids", "rollback_role_key_ids", "shadow_operator_key_ids", "shadow_effect_key_ids",
+        "cert_7b_role_key_ids", "signature_verifier", "require_signed", "allow_unpinned",
         "expected_clock_key_id", "expected_capability_registry_key_id",
     ),
     irv.verify_incident_rollback_receipt: (
         "store", "receipt_locator", "observed_injected_query_ids", "clock", "previous_clock", "role_key_ids",
+        "rollback_role_key_ids", "shadow_operator_key_ids", "shadow_effect_key_ids", "cert_7b_role_key_ids",
         "signature_verifier", "require_signed", "allow_unpinned", "expected_clock_key_id",
         "expected_capability_registry_key_id",
     ),

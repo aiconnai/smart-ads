@@ -9,7 +9,8 @@ from typing import Any, Final
 from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
 from smart_ads.application.predecessor_validators import _ts_us
 from smart_ads.application.readiness_attestation_verification import (
-    chain_record, check_s16_readback_parity, outer_clock_bounds, verify_manifest_deployment_config_slot, verify_s16_readback_evidence,
+    chain_record, check_s16_readback_parity, outer_clock_bounds, resolve_cutover_certified_driver, verify_disqualifying_collection_result,
+    verify_manifest_deployment_config_slot, verify_s16_readback_evidence,
 )
 from smart_ads.application.readiness_manifest_slots import require_exact_predecessors
 from smart_ads.application.rollback_drill_checks import BoundClock, US_PER_MS, authenticate_bound_clock, require_equal, same_locator
@@ -18,12 +19,13 @@ from smart_ads.contracts.consumer import ConsumerDeploymentReadback, ConsumerFea
 from smart_ads.contracts.effects import (AuthorizationConsumptionRecord, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, _typed_locator)
 from smart_ads.contracts.gate4_cutover import (CutoverExecutionResult, Gate4VerificationRecord)
 from smart_ads.contracts.incident_rollback import (INCIDENT_ROLLBACK_ACTION, INCIDENT_ROLLBACK_DAG_SLOT, IncidentRollbackReceipt, IncidentRollbackResult, validate_incident_rollback_target_subject)
-from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity, canonicalize_jcs
+from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs
 from smart_ads.contracts.readiness_manifest import MigrationManifest
 from smart_ads.contracts.rollback_events import (FeatureFlagAckRecord, FeatureFlagReadbackRecord, RollbackDrainRecord, RollbackToggleEvent)
 from smart_ads.contracts.rollback_execution import RollbackQueryEntry, RollbackQueryLog
 from smart_ads.contracts.rollback_protocol import (MAX_TRANSITION_DURATION_MS, RollbackPrestateRecord, jcs_id_set_digest, sort_key_utf8, utc_iso_to_epoch_ms)
 from smart_ads.contracts.scalars import ClosedValidationError, validate_ed25519_key_id
+from smart_ads.contracts.schemas import CollectionResult
 from smart_ads.contracts.stabilization import StabilizationHourBucket
 from smart_ads.domain.capabilities import CapabilityInvalidationTransition
 from smart_ads.domain.registry import PrivateRegistrySnapshot
@@ -34,10 +36,11 @@ from smart_ads.ports.storage import CellObjectStorePort
 S16_INCIDENT_ROLLBACK_ROLE_KEYS: Final[tuple[str, ...]] = (
     "incident_rollback_authorizer", "cutover_authorizer", "cutover_executor", "reservation_service",
     "rollback_executor", "consumption_ledger", "readiness_builder", "readiness_validator", "readiness_authorizer",
-    "readiness_attestation_executor", "readiness_attestor", "deployment_verifier", "gate4_policy_owner", "gate4_verifier",
-    "certification_head_service", "certification_transition_authority", "protected_release_verifier", "toggle_executor",
-    "hermes_runtime", "routing_runtime", "rollback_verifier", "monitoring_verifier",
-    "hermes_deployment_surface_verifier", "consumer_routing_verifier")
+    "readiness_attestation_executor", "readiness_attestor", "deployment_verifier", "workload_identity_verifier",
+    "delivery_decision_owner", "registry_publisher", "gate4_policy_owner", "gate4_verifier", "certification_head_service",
+    "certification_transition_authority", "protected_release_verifier", "toggle_executor", "hermes_runtime",
+    "routing_runtime", "rollback_verifier", "monitoring_verifier", "hermes_deployment_surface_verifier",
+    "consumer_routing_verifier")
 _INCIDENT_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (("authorization", "incident_rollback_authorizer"), ("reservation", "reservation_service"), ("execution", "rollback_executor"), ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"))
 _PREDECESSOR_PARITY: Final[tuple[str, ...]] = ("migration_run_context_locator", "tripartite_cutover_digest", "effective_cutover_at_utc", "consumer_repository", "consumer_commit_sha", "consumer_feature_flag_contract_locator", "ibvi_ads_delegation_contract_locator", "flag_key", "routing_target")
 _RECEIPT_RESULT_PARITY: Final[tuple[str, ...]] = ("migration_run_context_locator", "cutover_effect_proof_locator", "cutover_execution_result_locator", "cutover_execution_result_digest", "tripartite_cutover_digest", "effective_cutover_at_utc", "disqualifying_evidence_locators", "rollback_prestate_locator", "feature_flag_ack_locator", "rollback_drain_locator", "feature_flag_readback_locator", "final_flag_enabled", "write_plane_and_ibvi_ads_preserved", "effective_legacy_path_transition_at_utc")
@@ -83,11 +86,14 @@ def _key_id(record: Mapping[str, Any]) -> str | None:
 
 def _make_incident_context(
     *, store: object, signature_verifier: object, require_signed: object, role_key_ids: object,
+    rollback_role_key_ids: object, shadow_operator_key_ids: object, shadow_effect_key_ids: object, cert_7b_role_key_ids: object,
     allow_unpinned: object, expected_clock_key_id: object, expected_capability_registry_key_id: object,
 ) -> tuple[S16CheckContext, str | None]:
     ctx = make_s16_check_context(
         store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids,
         allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id, required_roles=S16_INCIDENT_ROLLBACK_ROLE_KEYS,
+        rollback_role_key_ids=rollback_role_key_ids, shadow_operator_key_ids=shadow_operator_key_ids,
+        shadow_effect_key_ids=shadow_effect_key_ids, cert_7b_role_key_ids=cert_7b_role_key_ids,
     )
     cap_key = None if expected_capability_registry_key_id is None else validate_ed25519_key_id(
         expected_capability_registry_key_id, field_name="expected_capability_registry_key_id")
@@ -100,7 +106,8 @@ def _make_incident_context(
 
 
 def _verify_capability_invalidation(
-    ctx: S16CheckContext, d_loc: ArtifactLocator, cutover: CutoverExecutionResult, cut_loc: ArtifactLocator, cap_key: str | None, *, label: str,
+    ctx: S16CheckContext, d_loc: ArtifactLocator, cutover: CutoverExecutionResult, cut_loc: ArtifactLocator, cap_key: str | None,
+    *, cutover_upper_us: int, label: str,
 ) -> int:
     inv = ctx.model(d_loc, CapabilityInvalidationTransition, label=label)
     if cap_key is not None and (inv.integrity is None or inv.integrity.key_id != cap_key):
@@ -108,32 +115,33 @@ def _verify_capability_invalidation(
     if inv.prior_state != "live_certified" or inv.transition_kind != "invalidate_live_certified" or inv.invalidated_live_certification_head_locator is None:
         raise ClosedValidationError(f"{label}: capability invalidation must retire live_certified state for cutover head")
     same_locator(inv.invalidated_live_certification_head_locator, cutover.live_certification_head_locator, field_name=f"{label}.head")
+    cert7b, adm = resolve_cutover_certified_driver(ctx, cutover, label=label)
+    if inv.capability_ref not in adm.requested_capabilities:
+        raise ClosedValidationError(f"{label}.capability_ref: not requested by cutover admitted collection")
     inv_ts_us = _ts_us(inv.transitioned_at_utc, field_name=f"{label}.transitioned_at_utc")
     prior_snap = ctx.model(inv.prior_snapshot_locator, PrivateRegistrySnapshot, label=f"{label}.prior_snapshot")
     new_snap = ctx.model(inv.new_snapshot_locator, PrivateRegistrySnapshot, label=f"{label}.new_snapshot")
     for s_lbl, snap, exp_state in (("prior_snapshot", prior_snap, "live_certified"), ("new_snapshot", new_snap, "invalidated")):
-        if cap_key is not None and (snap.integrity is None or snap.integrity.key_id != cap_key):
-            raise ClosedValidationError(f"{label}.{s_lbl}.integrity.key_id: does not match expected_capability_registry_key_id")
+        ctx.require_signer(snap, "registry_publisher", label=f"{label}.{s_lbl}")
         require_equal(snap.tenant_ref, cutover.tenant_ref, field_name=f"{label}.{s_lbl}.tenant_ref")
-        cap = next((c for c in snap.capabilities if c.capability_ref == inv.capability_ref), None)
-        if cap is None or cap.state != exp_state:
-            raise ClosedValidationError(f"{label}.{s_lbl}: capability {inv.capability_ref!r} must have state {exp_state!r}")
+        cap = snap.get_capability(inv.capability_ref, adm.resource_scope_ref)
+        require_equal(cap.state, exp_state, field_name=f"{label}.{s_lbl}.capability.state")
+        require_equal(cap.driver_id, cert7b.candidate_execution.driver_id, field_name=f"{label}.{s_lbl}.driver_id")
+        require_equal(cap.driver_contract_digest, cert7b.candidate_execution.driver_contract_digest, field_name=f"{label}.{s_lbl}.driver_contract_digest")
     if not _ts_us(prior_snap.issued_at_utc, field_name=f"{label}.prior_snapshot.issued_at_utc") <= _ts_us(new_snap.issued_at_utc, field_name=f"{label}.new_snapshot.issued_at_utc") <= inv_ts_us:
         raise ClosedValidationError(f"{label}: snapshot chronology violated")
     for ev_idx, ev_loc in enumerate(inv.disqualifying_evidence_locators):
         ev_lbl = f"{label}.evidence[{ev_idx}]"
-        if ev_loc.artifact_type == CapabilityInvalidationTransition.SCHEMA:
-            raise ClosedValidationError(f"{ev_lbl}: recursive capability invalidation forbidden")
         if ev_loc.artifact_type == StabilizationHourBucket.SCHEMA:
-            ev_b, _, _, slo_ok, identity_ok = verify_bucket_in_context(ctx, ev_loc, cutover, cut_loc, expected_index=None, outer_upper_us=None, max_eval_us=inv_ts_us, require_healthy=False, label=ev_lbl)
-            if slo_ok and identity_ok:
-                raise ClosedValidationError(f"{ev_lbl}: healthy non-drifting bucket is not disqualifying evidence")
+            ev_b, _, ev_clk, slo_ok, identity_ok = verify_bucket_in_context(ctx, ev_loc, cutover, cut_loc, expected_index=None, outer_upper_us=None, max_eval_us=inv_ts_us, require_healthy=False, label=ev_lbl)
+            if (slo_ok and identity_ok) or ev_clk.lower_us < cutover_upper_us or ev_clk.upper_us > inv_ts_us:
+                raise ClosedValidationError(f"{ev_lbl}: bucket is healthy or outside [effective_cutover_at_utc, transitioned_at_utc]")
             require_equal(ev_b.migration_run_context_locator, cutover.migration_run_context_locator, field_name=f"{ev_lbl}.run")
             same_locator(ev_b.cutover_execution_result_locator, cut_loc, field_name=f"{ev_lbl}.cutover_execution_result_locator")
+        elif ev_loc.artifact_type == CollectionResult.SCHEMA:
+            verify_disqualifying_collection_result(ctx, ev_loc, cutover, adm, inv.capability_ref, cutover_upper_us=cutover_upper_us, inv_ts_us=inv_ts_us, label=ev_lbl)
         else:
-            if ev_loc.artifact_type not in ADR_P1_DOMAIN_PREFIXES:
-                raise ClosedValidationError(f"{ev_lbl}: unsupported evidence schema {ev_loc.artifact_type!r}")
-            ctx.load_dict(ev_loc, ev_loc.artifact_type, None, label=ev_lbl)
+            raise ClosedValidationError(f"{ev_lbl}: unsupported disqualifying evidence schema {ev_loc.artifact_type!r}")
     return inv_ts_us
 
 
@@ -159,7 +167,7 @@ def _check_disqualifying(
             require_equal(bucket.migration_run_context_locator, cutover.migration_run_context_locator, field_name=f"{lbl}.run")
             same_locator(bucket.cutover_execution_result_locator, cut_loc, field_name=f"{lbl}.cutover_execution_result_locator")
         else:
-            ev_low_us = ev_up_us = _verify_capability_invalidation(ctx, d_loc, cutover, cut_loc, cap_key, label=lbl)
+            ev_low_us = ev_up_us = _verify_capability_invalidation(ctx, d_loc, cutover, cut_loc, cap_key, cutover_upper_us=cutover_upper_us, label=lbl)
         if ev_up_us > auth_issued_us:
             raise ClosedValidationError(f"{lbl}: later than authorization.issued_at_utc")
         if ev_low_us < cutover_upper_us:
@@ -324,13 +332,17 @@ def _verify_result_in_context(
 def verify_incident_rollback_result(
     *, store: CellObjectStorePort, effect_proof_locator: ArtifactLocator, incident_rollback_result_locator: ArtifactLocator,
     clock: ClockAttestation | None = None, previous_clock: ClockAttestation | None = None,
-    role_key_ids: Mapping[str, str] | None = None, signature_verifier: P1SignatureVerifierPort | None = None,
+    role_key_ids: Mapping[str, str] | None = None, rollback_role_key_ids: Mapping[str, str] | None = None,
+    shadow_operator_key_ids: Mapping[str, str] | None = None, shadow_effect_key_ids: Mapping[str, str] | None = None,
+    cert_7b_role_key_ids: Mapping[str, str] | None = None, signature_verifier: P1SignatureVerifierPort | None = None,
     require_signed: bool = True, allow_unpinned: bool = False, expected_clock_key_id: str | None = None,
     expected_capability_registry_key_id: str | None = None,
 ) -> VerifiedIncidentRollbackResult:
     """Verify `incident_rollback_result/v1`, its post-cutover effect proof, disqualifying evidence, prestate & events."""
     ctx, cap_key = _make_incident_context(
         store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids,
+        rollback_role_key_ids=rollback_role_key_ids, shadow_operator_key_ids=shadow_operator_key_ids,
+        shadow_effect_key_ids=shadow_effect_key_ids, cert_7b_role_key_ids=cert_7b_role_key_ids,
         allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id,
         expected_capability_registry_key_id=expected_capability_registry_key_id,
     )
@@ -482,7 +494,9 @@ def _check_final_readback(
 def verify_incident_rollback_receipt(
     *, store: CellObjectStorePort, receipt_locator: ArtifactLocator, observed_injected_query_ids: Sequence[str],
     clock: ClockAttestation | None = None, previous_clock: ClockAttestation | None = None,
-    role_key_ids: Mapping[str, str] | None = None, signature_verifier: P1SignatureVerifierPort | None = None,
+    role_key_ids: Mapping[str, str] | None = None, rollback_role_key_ids: Mapping[str, str] | None = None,
+    shadow_operator_key_ids: Mapping[str, str] | None = None, shadow_effect_key_ids: Mapping[str, str] | None = None,
+    cert_7b_role_key_ids: Mapping[str, str] | None = None, signature_verifier: P1SignatureVerifierPort | None = None,
     require_signed: bool = True, allow_unpinned: bool = False, expected_clock_key_id: str | None = None,
     expected_capability_registry_key_id: str | None = None,
 ) -> VerifiedIncidentRollbackReceipt:
@@ -490,6 +504,8 @@ def verify_incident_rollback_receipt(
     injected_ids = _validate_injected_ids(observed_injected_query_ids)
     ctx, cap_key = _make_incident_context(
         store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids,
+        rollback_role_key_ids=rollback_role_key_ids, shadow_operator_key_ids=shadow_operator_key_ids,
+        shadow_effect_key_ids=shadow_effect_key_ids, cert_7b_role_key_ids=cert_7b_role_key_ids,
         allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id,
         expected_capability_registry_key_id=expected_capability_registry_key_id,
     )

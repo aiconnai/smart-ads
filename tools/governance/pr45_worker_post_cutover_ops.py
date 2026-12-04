@@ -50,7 +50,7 @@ _EFFECT_SCHEMAS = frozenset({
     "smart_ads/execution_receipt/v1", "smart_ads/authorization_consumption_record/v1", "smart_ads/effect_proof/v1",
 })
 _UPSTREAM_EFFECT_ACTIONS = frozenset({
-    "workload_identity_provision", "provider_call_7b_candidate", "provider_call_7b_reference",
+    "provider_call_7b_candidate", "provider_call_7b_reference",
     "provider_operational_read", "retention_release", "retention_root_admission", "shadow_mode_enable", "rollback_toggle",
 })
 _POST_CUTOVER_TIMELESS_SCHEMAS = frozenset({
@@ -64,26 +64,21 @@ _POST_CUTOVER_TIMELESS_SCHEMAS = frozenset({
     "smart_ads/analysis_result_schema/v1",
 })
 _POST_CUTOVER_EFFECT_ROLES = {
-    ("smart_ads/authorization_receipt/v1", "cutover_execution"): "cutover_authorizer",
-    ("smart_ads/authorization_receipt/v1", "incident_rollback"): "incident_rollback_authorizer",
-    ("smart_ads/authorization_receipt/v1", "readiness_attestation_sign"): "readiness_authorizer",
-    ("smart_ads/authorization_receipt/v1", "deployment_config_apply"): "readiness_authorizer",
-    ("smart_ads/authorization_reservation_record/v1", "cutover_execution"): "reservation_service",
-    ("smart_ads/authorization_reservation_record/v1", "incident_rollback"): "reservation_service",
-    ("smart_ads/authorization_reservation_record/v1", "readiness_attestation_sign"): "reservation_service",
-    ("smart_ads/authorization_reservation_record/v1", "deployment_config_apply"): "reservation_service",
-    ("smart_ads/execution_receipt/v1", "cutover_execution"): "cutover_executor",
-    ("smart_ads/execution_receipt/v1", "incident_rollback"): "rollback_executor",
-    ("smart_ads/execution_receipt/v1", "readiness_attestation_sign"): "readiness_attestation_executor",
-    ("smart_ads/execution_receipt/v1", "deployment_config_apply"): "deployment_verifier",
-    ("smart_ads/authorization_consumption_record/v1", "cutover_execution"): "consumption_ledger",
-    ("smart_ads/authorization_consumption_record/v1", "incident_rollback"): "consumption_ledger",
-    ("smart_ads/authorization_consumption_record/v1", "readiness_attestation_sign"): "consumption_ledger",
-    ("smart_ads/authorization_consumption_record/v1", "deployment_config_apply"): "consumption_ledger",
-    ("smart_ads/effect_proof/v1", "cutover_execution"): "readiness_builder",
-    ("smart_ads/effect_proof/v1", "incident_rollback"): "readiness_builder",
-    ("smart_ads/effect_proof/v1", "readiness_attestation_sign"): "readiness_builder",
-    ("smart_ads/effect_proof/v1", "deployment_config_apply"): "readiness_builder",
+    ("smart_ads/authorization_receipt/v1", "cutover_execution"): "cutover_authorizer", ("smart_ads/authorization_receipt/v1", "incident_rollback"): "incident_rollback_authorizer",
+    ("smart_ads/authorization_receipt/v1", "readiness_attestation_sign"): "readiness_authorizer", ("smart_ads/authorization_receipt/v1", "deployment_config_apply"): "readiness_authorizer",
+    ("smart_ads/authorization_receipt/v1", "workload_identity_provision"): "readiness_authorizer",
+    ("smart_ads/authorization_reservation_record/v1", "cutover_execution"): "reservation_service", ("smart_ads/authorization_reservation_record/v1", "incident_rollback"): "reservation_service",
+    ("smart_ads/authorization_reservation_record/v1", "readiness_attestation_sign"): "reservation_service", ("smart_ads/authorization_reservation_record/v1", "deployment_config_apply"): "reservation_service",
+    ("smart_ads/authorization_reservation_record/v1", "workload_identity_provision"): "reservation_service",
+    ("smart_ads/execution_receipt/v1", "cutover_execution"): "cutover_executor", ("smart_ads/execution_receipt/v1", "incident_rollback"): "rollback_executor",
+    ("smart_ads/execution_receipt/v1", "readiness_attestation_sign"): "readiness_attestation_executor", ("smart_ads/execution_receipt/v1", "deployment_config_apply"): "deployment_verifier",
+    ("smart_ads/execution_receipt/v1", "workload_identity_provision"): "workload_identity_verifier",
+    ("smart_ads/authorization_consumption_record/v1", "cutover_execution"): "consumption_ledger", ("smart_ads/authorization_consumption_record/v1", "incident_rollback"): "consumption_ledger",
+    ("smart_ads/authorization_consumption_record/v1", "readiness_attestation_sign"): "consumption_ledger", ("smart_ads/authorization_consumption_record/v1", "deployment_config_apply"): "consumption_ledger",
+    ("smart_ads/authorization_consumption_record/v1", "workload_identity_provision"): "consumption_ledger",
+    ("smart_ads/effect_proof/v1", "cutover_execution"): "readiness_builder", ("smart_ads/effect_proof/v1", "incident_rollback"): "readiness_builder",
+    ("smart_ads/effect_proof/v1", "readiness_attestation_sign"): "readiness_builder", ("smart_ads/effect_proof/v1", "deployment_config_apply"): "readiness_builder",
+    ("smart_ads/effect_proof/v1", "workload_identity_provision"): "readiness_builder",
 }
 _POST_CUTOVER_MODE_ROLES = {
     "smart_ads/rollback_prestate_record/v1": "rollback_verifier",
@@ -103,9 +98,9 @@ _POST_CUTOVER_SIGN_ROLES = {
     "smart_ads/capability_invalidation_transition/v1": "capability_registry_authority", "smart_ads/consumer_feature_flag_contract/v1": "consumer_routing_verifier",
     "smart_ads/migration_manifest/v1": "readiness_builder", "smart_ads/manifest_validation_record/v1": "readiness_validator",
     "smart_ads/readiness_attestation_payload/v1": "readiness_validator", "smart_ads/readiness_attestation/v1": "readiness_attestor",
-    "smart_ads/deployment_config_execution_result/v1": "deployment_verifier",
-    "smart_ads/legacy_seam_release/v1": "protected_release_verifier", "smart_ads/ibvi_ads_delegation_contract/v1": "consumer_routing_verifier",
-    "smart_ads/private_registry_snapshot/v1": "capability_registry_authority",
+    "smart_ads/deployment_config_execution_result/v1": "deployment_verifier", "smart_ads/workload_identity_execution_result/v1": "workload_identity_verifier",
+    "smart_ads/delivery_mode_decision_receipt/v1": "delivery_decision_owner", "smart_ads/legacy_seam_release/v1": "protected_release_verifier",
+    "smart_ads/ibvi_ads_delegation_contract/v1": "consumer_routing_verifier",
 }
 _POST_CUTOVER_SCHEMA_TS_FIELDS = {
     "smart_ads/stabilization_hour_bucket/v1": ("evaluated_at_utc",), "smart_ads/stabilization_period_completion_record/v1": ("completed_at_utc",),
@@ -127,12 +122,12 @@ _POST_CUTOVER_SCHEMA_TS_FIELDS = {
 }
 _COMMON_PIN_GRANTS = {
     "cutover_authorizer": (("smart_ads/authorization_receipt/v1", "cutover_execution"),),
-    "reservation_service": (("smart_ads/authorization_reservation_record/v1", "cutover_execution"), ("smart_ads/authorization_reservation_record/v1", "readiness_attestation_sign"), ("smart_ads/authorization_reservation_record/v1", "deployment_config_apply")),
+    "reservation_service": (("smart_ads/authorization_reservation_record/v1", "cutover_execution"), ("smart_ads/authorization_reservation_record/v1", "readiness_attestation_sign"), ("smart_ads/authorization_reservation_record/v1", "deployment_config_apply"), ("smart_ads/authorization_reservation_record/v1", "workload_identity_provision")),
     "cutover_executor": (("smart_ads/execution_receipt/v1", "cutover_execution"), ("smart_ads/cutover_execution_result/v1", "sign")),
-    "consumption_ledger": (("smart_ads/authorization_consumption_record/v1", "cutover_execution"), ("smart_ads/authorization_consumption_record/v1", "readiness_attestation_sign"), ("smart_ads/authorization_consumption_record/v1", "deployment_config_apply")),
-    "readiness_builder": (("smart_ads/effect_proof/v1", "cutover_execution"), ("smart_ads/effect_proof/v1", "readiness_attestation_sign"), ("smart_ads/effect_proof/v1", "deployment_config_apply"), ("smart_ads/migration_manifest/v1", "sign")),
+    "consumption_ledger": (("smart_ads/authorization_consumption_record/v1", "cutover_execution"), ("smart_ads/authorization_consumption_record/v1", "readiness_attestation_sign"), ("smart_ads/authorization_consumption_record/v1", "deployment_config_apply"), ("smart_ads/authorization_consumption_record/v1", "workload_identity_provision")),
+    "readiness_builder": (("smart_ads/effect_proof/v1", "cutover_execution"), ("smart_ads/effect_proof/v1", "readiness_attestation_sign"), ("smart_ads/effect_proof/v1", "deployment_config_apply"), ("smart_ads/effect_proof/v1", "workload_identity_provision"), ("smart_ads/migration_manifest/v1", "sign")),
     "readiness_validator": (("smart_ads/manifest_validation_record/v1", "sign"), ("smart_ads/readiness_attestation_payload/v1", "sign")),
-    "readiness_authorizer": (("smart_ads/authorization_receipt/v1", "readiness_attestation_sign"), ("smart_ads/authorization_receipt/v1", "deployment_config_apply")),
+    "readiness_authorizer": (("smart_ads/authorization_receipt/v1", "readiness_attestation_sign"), ("smart_ads/authorization_receipt/v1", "deployment_config_apply"), ("smart_ads/authorization_receipt/v1", "workload_identity_provision")),
     "readiness_attestation_executor": (("smart_ads/execution_receipt/v1", "readiness_attestation_sign"),),
     "readiness_attestor": (("smart_ads/readiness_attestation/v1", "sign"),),
     "gate4_policy_owner": (("smart_ads/gate4_freshness_profile/v1", "sign"),),
@@ -142,6 +137,9 @@ _COMMON_PIN_GRANTS = {
     "monitoring_verifier": (("smart_ads/stabilization_hour_bucket/v1", "sign"),),
     "protected_release_verifier": (("smart_ads/legacy_seam_release/v1", "sign"),),
     "deployment_verifier": (("smart_ads/execution_receipt/v1", "deployment_config_apply"), ("smart_ads/deployment_config_execution_result/v1", "sign")),
+    "workload_identity_verifier": (("smart_ads/execution_receipt/v1", "workload_identity_provision"), ("smart_ads/workload_identity_execution_result/v1", "sign")),
+    "delivery_decision_owner": (("smart_ads/delivery_mode_decision_receipt/v1", "sign"),),
+    "registry_publisher": (("smart_ads/private_registry_snapshot/v1", "private_registry_snapshot_issue"),),
     "hermes_deployment_surface_verifier": (("smart_ads/consumer_deployment_readback/v1", "sign"),),
     "consumer_routing_verifier": (("smart_ads/consumer_feature_flag_contract/v1", "sign"), ("smart_ads/ibvi_ads_delegation_contract/v1", "sign")),
     "clock": (("smart_ads/clock_attestation/v1", "sign"),),
@@ -161,7 +159,7 @@ _INC_PIN_GRANTS = {
     "hermes_runtime": (("smart_ads/feature_flag_ack_record/v1", "incident_rollback"), ("smart_ads/feature_flag_readback_record/v1", "incident_rollback")),
     "routing_runtime": (("smart_ads/rollback_drain_record/v1", "incident_rollback"),),
     "rollback_verifier": (("smart_ads/rollback_prestate_record/v1", "incident_rollback"), ("smart_ads/rollback_query_log/v1", "incident_rollback"), ("smart_ads/incident_rollback_receipt/v1", "sign")),
-    "capability_registry_authority": (("smart_ads/capability_invalidation_transition/v1", "sign"), ("smart_ads/private_registry_snapshot/v1", "sign")),
+    "capability_registry_authority": (("smart_ads/capability_invalidation_transition/v1", "sign"),),
 }
 
 
@@ -175,6 +173,8 @@ _PIN_GRANTS_BY_VERIFIED = {
 
 def _post_cutover_expected_role_action(envelope: Mapping[str, Any]) -> tuple[str | None, str]:
     schema_id = envelope["$schema"]
+    if schema_id == "smart_ads/private_registry_snapshot/v1":
+        return "registry_publisher", "private_registry_snapshot_issue"
     if schema_id in _POST_CUTOVER_SIGN_ROLES:
         return _POST_CUTOVER_SIGN_ROLES[schema_id], "sign"
     if schema_id in _POST_CUTOVER_MODE_ROLES:

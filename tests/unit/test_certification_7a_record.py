@@ -28,7 +28,7 @@ from smart_ads.domain.resource_ref import TenantResourceKeyHandle
 from smart_ads.ports.cell_runtime import CellRuntimePorts, ClockAttestation, ResolvedClockState, ResolvedPrerequisiteBundle, ResolvedRegistryState, TimezoneRuleSnapshot
 from smart_ads.ports.provider import ExternalIOCounters
 import smart_ads.reconciliation as reconciliation_pkg
-from smart_ads.reconciliation.certification_7a import ADAPTER_ARTIFACT_PATHS, CERTIFICATION_7A_RECORD_SCHEMA, CORPUS_GIT_PATH, MAPPING_ARTIFACT_PATHS, PARSER_ARTIFACT_PATHS, PIPEBOARD_7A_CORPUS_SCHEMA, Certification7ACapabilityBinding, Certification7AFixtureCase, Certification7AFixtureEvidence, Certification7ARecord, _EXPECTED_PACKAGED_MODULES, _extract_verified_wheel_members, compute_7a_case_execution_binding_digest, compute_adapter_code_digest, compute_mapping_rules_digest, compute_parser_code_digest, verify_certification_7a_record
+from smart_ads.reconciliation.certification_7a import ADAPTER_ARTIFACT_PATHS, CERTIFICATION_7A_RECORD_SCHEMA, CORPUS_GIT_PATH, MAPPING_ARTIFACT_PATHS, PARSER_ARTIFACT_PATHS, PIPEBOARD_7A_CORPUS_SCHEMA, Certification7ACapabilityBinding, Certification7AFixtureCase, Certification7AFixtureEvidence, Certification7ARecord, _EXPECTED_PACKAGED_MODULES, _HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST, _S16_ONLY_MODULES, _expected_packaged_modules_for_schema_bundle, _extract_verified_wheel_members, compute_7a_case_execution_binding_digest, compute_adapter_code_digest, compute_mapping_rules_digest, compute_parser_code_digest, verify_certification_7a_record
 from tests.unit.test_negative_security_7a import _DENIAL_OBSERVATIONS, _SPEC_17_KEYS, _make_readback, _resource_run_specs
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -717,3 +717,27 @@ def test_verifier_rejects_corpus_or_legacy_d26_blob_tampering() -> None:
         corrupt_d26 = {**w.resolved_d26_blobs, rel_path: w.resolved_d26_blobs[rel_path] + b"\n"}
         with pytest.raises(ClosedValidationError):
             _verify_world(w, resolved_d26_blobs=corrupt_d26)
+
+
+def test_r12_historical_s15_101_module_wheel_replay_and_s16_105_enforcement() -> None:
+    s16_rel = {f"{m.replace('.', '/')}.py" for m in _S16_ONLY_MODULES}
+    hist_src = sorted(p for p in (REPO_ROOT / "src" / "smart_ads").rglob("*.py") if p.relative_to(REPO_ROOT / "src").as_posix() not in s16_rel)
+    members: dict[str, bytes] = {p.relative_to(REPO_ROOT / "src").as_posix(): p.read_bytes() for p in hist_src}
+    members["smart_ads-0.1.0.dist-info/METADATA"] = b"Metadata-Version: 2.1\nName: smart-ads\nVersion: 0.1.0\n"
+    members["smart_ads-0.1.0.dist-info/WHEEL"] = b"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+    rec_lines = [f"{rel},sha256={base64.urlsafe_b64encode(hashlib.sha256(raw).digest()).rstrip(b'=').decode('ascii')},{len(raw)}" for rel, raw in sorted(members.items())]
+    rec_lines.append(f"{_RECORD_REL_PATH},,")
+    members[_RECORD_REL_PATH] = ("\n".join(rec_lines) + "\n").encode("utf-8")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w") as zf:
+        for rel, raw in sorted(members.items()):
+            zi = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = 0o100644 << 16
+            zf.writestr(zi, raw)
+    hist_whl = buf.getvalue()
+    _, _, _, mods = _extract_verified_wheel_members(hist_whl, expected_modules=_expected_packaged_modules_for_schema_bundle(_HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST))
+    if len(mods) != 101:
+        raise AssertionError(f"expected 101 S15 modules, got {len(mods)}")
+    with pytest.raises(ClosedValidationError, match="105 modules"):
+        _extract_verified_wheel_members(hist_whl, expected_modules=_expected_packaged_modules_for_schema_bundle(compute_schema_bundle_digest()))

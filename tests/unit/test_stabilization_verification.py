@@ -20,9 +20,9 @@ from smart_ads.application.stabilization_verification import (
     S16_STABILIZATION_ROLE_KEYS, verify_stabilization_hour_bucket, verify_stabilization_period_completion,
 )
 from smart_ads.contracts import (
-    ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, ClosedValidationError, P1Integrity, StabilizationHourBucket,
-    StabilizationPeriodCompletionRecord, canonicalize_jcs, compute_stabilization_bucket_window,
-    compute_stabilization_coverage_end_utc,
+    ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, ClosedValidationError, ConsumerDeploymentReadback, CutoverExecutionResult,
+    P1Integrity, StabilizationHourBucket, StabilizationPeriodCompletionRecord, canonicalize_jcs,
+    compute_stabilization_bucket_window, compute_stabilization_coverage_end_utc,
 )
 from smart_ads.contracts.activation_reconciliation import CONSUMER_REPOSITORY
 from smart_ads.contracts.effects import (
@@ -36,10 +36,12 @@ from smart_ads.ports.cell_runtime import ClockAttestation
 from tests.contract._s16_instances import _expect, expect_line_budgets, expect_no_asserts
 from tests.contract.test_packaging_boundary import scan_pure_layer_ast_violations
 from tests.governance import _s14_cli_fixtures as s14
+from tests.governance._pr45_fixtures import _resolve_p1_prefix
 from tests.unit import test_rollback_verification as rbt
 from tests.unit._s16_readiness_fixtures import (
-    S16_ALL_SIGNER_NAMES, _strip, build_s16_registry_entries, make_inc_events_stub, mutate_consumer_adapter,
-    rewire_cut_effect, rewire_from_manifest, seed_s15_cutover_world,
+    S16_ALL_SIGNER_NAMES, _strip, build_s16_registry_entries, clone_alt_cutover_stub, make_inc_events_stub,
+    mutate_consumer_adapter, mutate_feature_flag_bytes, put_inc_auth_stub, rewire_cut_effect, rewire_from_manifest,
+    s16_pins, seed_s15_cutover_world,
 )
 from tools.governance import p1 as gov_p1
 
@@ -161,7 +163,7 @@ def _sign_put(store: Any, keys: Mapping[str, rbt._Key], reg_loc: ArtifactLocator
     key = keys[role]
     body = _strip(doc)
     integ = P1Integrity(key.key_id, reg_loc).to_dict()
-    signed = gov_p1.sign_envelope({**body, "integrity": integ}, ADR_P1_DOMAIN_PREFIXES[schema], key.pem)
+    signed = gov_p1.sign_envelope({**body, "integrity": integ}, _resolve_p1_prefix(schema), key.pem)
     return store.put_json_artifact(schema, signed)
 
 
@@ -224,6 +226,7 @@ def stab_world(s15_base: SimpleNamespace, s16_keys: dict[str, rbt._Key]) -> Simp
     w.buckets = buckets
     w.comp_loc = _sign_put(w.store, s16_keys, w.reg_loc, comp_core, "stabilization_verifier")
     w.roles = {role: s16_keys[role].key_id for role in S16_STABILIZATION_ROLE_KEYS}
+    w.pins = s16_pins(s16_keys, stab=True)
     return w
 
 
@@ -237,8 +240,7 @@ def test_module_hygiene_and_exports() -> None:
 
 
 def test_verify_stabilization_hour_bucket_pass_and_negatives(stab_world: SimpleNamespace) -> None:
-    clk_key = stab_world.keys["clock"].key_id
-    res = verify_stabilization_hour_bucket(store=stab_world.store, bucket_locator=stab_world.buckets[0], cutover_effect_proof_locator=stab_world.cut_proof, role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key)
+    res = verify_stabilization_hour_bucket(store=stab_world.store, bucket_locator=stab_world.buckets[0], cutover_effect_proof_locator=stab_world.cut_proof, signature_verifier=stab_world.verifier, **stab_world.pins)
     _expect(res.slo_ok and res.identity_ok and res.role_keys_pinned, "bucket 0 PASS")
     neg_w = SimpleNamespace(**{**vars(stab_world), "store": _clone_store(stab_world.store)})
     for name, b_loc in (
@@ -248,27 +250,31 @@ def test_verify_stabilization_hour_bucket_pass_and_negatives(stab_world: SimpleN
         ("flag_off", _make_bucket_wide_clk(neg_w, 2, obs_flag=False, suffix="fo")),
         ("route_drift", _make_bucket_wide_clk(neg_w, 2, route="/legacy", suffix="rd")),
     ):
-        _raises("stabilization", lambda loc=b_loc: verify_stabilization_hour_bucket(store=neg_w.store, bucket_locator=loc, cutover_effect_proof_locator=neg_w.cut_proof, role_key_ids=neg_w.roles, signature_verifier=neg_w.verifier, expected_clock_key_id=clk_key))
-        checked = verify_stabilization_hour_bucket(store=neg_w.store, bucket_locator=b_loc, cutover_effect_proof_locator=neg_w.cut_proof, role_key_ids=neg_w.roles, signature_verifier=neg_w.verifier, expected_clock_key_id=clk_key, require_healthy=False)
+        _raises("stabilization", lambda loc=b_loc: verify_stabilization_hour_bucket(store=neg_w.store, bucket_locator=loc, cutover_effect_proof_locator=neg_w.cut_proof, signature_verifier=neg_w.verifier, **neg_w.pins))
+        checked = verify_stabilization_hour_bucket(store=neg_w.store, bucket_locator=b_loc, cutover_effect_proof_locator=neg_w.cut_proof, signature_verifier=neg_w.verifier, require_healthy=False, **neg_w.pins)
         _expect((not checked.slo_ok) or (not checked.identity_ok), f"{name} marked disqualifying")
     wrong_role = _make_bucket_wide_clk(neg_w, 3, signer="cutover_executor", suffix="wr")
-    _raises("role_key_ids", lambda: verify_stabilization_hour_bucket(store=neg_w.store, bucket_locator=wrong_role, cutover_effect_proof_locator=neg_w.cut_proof, role_key_ids=neg_w.roles, signature_verifier=neg_w.verifier, expected_clock_key_id=clk_key))
-    _raises("expected_clock_key_id: required", lambda: verify_stabilization_hour_bucket(store=stab_world.store, bucket_locator=stab_world.buckets[0], cutover_effect_proof_locator=stab_world.cut_proof, role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier))
-    _raises("must be distinct", lambda: verify_stabilization_hour_bucket(store=stab_world.store, bucket_locator=stab_world.buckets[0], cutover_effect_proof_locator=stab_world.cut_proof, role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=stab_world.roles["monitoring_verifier"]))
+    _raises("role_key_ids", lambda: verify_stabilization_hour_bucket(store=neg_w.store, bucket_locator=wrong_role, cutover_effect_proof_locator=neg_w.cut_proof, signature_verifier=neg_w.verifier, **neg_w.pins))
+    _raises("expected_clock_key_id: required", lambda: verify_stabilization_hour_bucket(store=stab_world.store, bucket_locator=stab_world.buckets[0], cutover_effect_proof_locator=stab_world.cut_proof, **{**stab_world.pins, "expected_clock_key_id": None}, signature_verifier=stab_world.verifier))
+    _raises("must be distinct", lambda: verify_stabilization_hour_bucket(store=stab_world.store, bucket_locator=stab_world.buckets[0], cutover_effect_proof_locator=stab_world.cut_proof, **{**stab_world.pins, "expected_clock_key_id": stab_world.roles["monitoring_verifier"]}, signature_verifier=stab_world.verifier))
 
 
 def _inc_stub(stab_world: SimpleNamespace, store: InMemoryCellObjectStore, trans_utc: str, comp_utc: str, tag: str,
-              *, reg_loc: ArtifactLocator | None = None, ev_utc: str | None = None) -> ArtifactLocator:
+              *, reg_loc: ArtifactLocator | None = None, ev_utc: str | None = None,
+              cut_loc: ArtifactLocator | None = None, cut_ts: str | None = None,
+              unc_ms: int = 0, clk_offset_ms: int = 0) -> ArtifactLocator:
     reg, ev_ts = reg_loc or stab_world.reg_loc, ev_utc or trans_utc
     clk = _make_clk(store, stab_world.keys, reg, f"stub-{tag}", stab_world.cut_ts_us + 337 * 3_600_000_000)
     ev_ms = int((datetime.datetime.fromisoformat(ev_ts.replace("Z", "+00:00")) - _EPOCH).total_seconds() * 1000)
+    c_loc = cut_loc or stab_world.cut_loc
+    auth_loc = put_inc_auth_stub(lambda d, r: _sign_put(store, stab_world.keys, reg, d, r), stab_world.run_loc, c_loc, tag=tag, issued_utc=ev_ts, valid_until_utc=_iso_us((ev_ms + 600_000) * 1000))
     evs = make_inc_events_stub(lambda d, r: _sign_put(store, stab_world.keys, reg, d, r), stab_world.run_loc, stab_world.flag_key, stab_world.routing_target,
-                               tog_iso=ev_ts, ack_iso=ev_ts, drn_iso=ev_ts, tag=tag, unc_ms=0, tog_ms=ev_ms, ack_ms=ev_ms, drn_ms=ev_ms)
+                               tog_iso=ev_ts, ack_iso=ev_ts, drn_iso=ev_ts, tag=tag, unc_ms=unc_ms, tog_ms=ev_ms, ack_ms=ev_ms, drn_ms=ev_ms, auth_loc=auth_loc, clk_offset_ms=clk_offset_ms)
     return _sign_put(store, stab_world.keys, reg, {
         "$schema": "smart_ads/incident_rollback_result/v1", "incident_rollback_result_id": f"inc-{tag}",
         "migration_run_context_locator": stab_world.run_loc.to_dict(), "cutover_effect_proof_locator": stab_world.cut_proof.to_dict(),
-        "cutover_execution_result_locator": stab_world.cut_loc.to_dict(), "cutover_execution_result_digest": stab_world.cut_loc.content_digest,
-        "tripartite_cutover_digest": stab_world.tri_digest, "effective_cutover_at_utc": stab_world.cut_ts,
+        "cutover_execution_result_locator": c_loc.to_dict(), "cutover_execution_result_digest": c_loc.content_digest,
+        "tripartite_cutover_digest": stab_world.tri_digest, "effective_cutover_at_utc": cut_ts or stab_world.cut_ts,
         "disqualifying_evidence_locators": [stab_world.buckets[1].to_dict()],
         "rollback_prestate_locator": _loc("smart_ads/rollback_prestate_record/v1", "p").to_dict(),
         "toggle_event_locator": evs["tog"].to_dict(), "feature_flag_ack_locator": evs["ack"].to_dict(), "rollback_drain_locator": evs["drn"].to_dict(),
@@ -283,51 +289,34 @@ def _inc_stub(stab_world: SimpleNamespace, store: InMemoryCellObjectStore, trans
 
 
 def test_verify_stabilization_completion_pass_and_negatives(stab_world: SimpleNamespace) -> None:
-    clk_key = stab_world.keys["clock"].key_id
-    comp = verify_stabilization_period_completion(
-        store=stab_world.store, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(),
-        role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key,
-    )
+    comp = verify_stabilization_period_completion(store=stab_world.store, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **stab_world.pins)
     _expect(comp.bucket_count_verified == 336 and comp.role_keys_pinned, "336-hour completion PASS")
     comp_doc = stab_world.store.get_json_artifact(stab_world.comp_loc)
     swapped = list(comp_doc["bucket_locators"])
     swapped[4], swapped[5] = swapped[5], swapped[4]
     swapped_loc = _sign_put(stab_world.store, stab_world.keys, stab_world.reg_loc, {**comp_doc, "bucket_locators": swapped}, "stabilization_verifier")
-    _raises("bucket_index", lambda: verify_stabilization_period_completion(
-        store=stab_world.store, completion_locator=swapped_loc, observed_incident_rollback_locators=(),
-        role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key,
-    ))
+    _raises("bucket_index", lambda: verify_stabilization_period_completion(store=stab_world.store, completion_locator=swapped_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **stab_world.pins))
     s_win = _clone_store(stab_world.store)
     inc_res = _inc_stub(stab_world, s_win, "2026-12-02T12:00:00.000000Z", "2026-12-02T12:00:01.000000Z", "w01")
-    _raises("incident rollback detected", lambda: verify_stabilization_period_completion(
-        store=s_win, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(inc_res,),
-        role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key,
-    ))
+    _raises("incident rollback detected", lambda: verify_stabilization_period_completion(store=s_win, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(inc_res,), signature_verifier=stab_world.verifier, **stab_world.pins))
     w_bad = SimpleNamespace(**{**vars(stab_world), "store": _clone_store(stab_world.store)})
     _make_bucket_wide_clk(w_bad, 2, healthy=False, suffix="coexist-fail")
-    _raises("disqualifying bucket detected in store", lambda: verify_stabilization_period_completion(
-        store=w_bad.store, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(),
-        role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key,
-    ))
+    _raises("disqualifying bucket detected in store", lambda: verify_stabilization_period_completion(store=w_bad.store, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **stab_world.pins))
 
 
 def test_completion_window_half_open_and_post_window_rollback(stab_world: SimpleNamespace) -> None:
-    clk_key, end_us = stab_world.keys["clock"].key_id, stab_world.cut_ts_us + 336 * 3_600_000_000
+    end_us = stab_world.cut_ts_us + 336 * 3_600_000_000
     at_end_us, after_end_us, inside_end_us = end_us, end_us + 3_600_000_000, end_us - 1_000
     s_post = _clone_store(stab_world.store)
     at_end = _inc_stub(stab_world, s_post, _iso_us(at_end_us), _iso_us(after_end_us), "at-end")
     after_end = _inc_stub(stab_world, s_post, _iso_us(after_end_us), _iso_us(after_end_us + 1_000_000), "after-end")
-    ok = verify_stabilization_period_completion(store=s_post, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(at_end, after_end),
-                                              role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key)
+    ok = verify_stabilization_period_completion(store=s_post, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(at_end, after_end), signature_verifier=stab_world.verifier, **stab_world.pins)
     _expect(ok.bucket_count_verified == 336, "post-window incident rollbacks do not invalidate completed window")
     s_in = _clone_store(stab_world.store)
     inside_end = _inc_stub(stab_world, s_in, _iso_us(inside_end_us), _iso_us(after_end_us), "inside-end")
     for obs, frag in (((inside_end,), "incident rollback detected"), ((), "incident rollback detected in store")):
-        _raises(frag, lambda o=obs: verify_stabilization_period_completion(
-            store=s_in, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=o,
-            role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key))
-    other_reg = s_post.put_json_artifact("smart_ads/key_authorization_registry/v1", {
-        "$schema": "smart_ads/key_authorization_registry/v1", "keys": [k.key_id for k in stab_world.keys.values()], "epoch": 2})
+        _raises(frag, lambda o=obs: verify_stabilization_period_completion(store=s_in, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=o, signature_verifier=stab_world.verifier, **stab_world.pins))
+    other_reg = s_post.put_json_artifact("smart_ads/key_authorization_registry/v1", {"$schema": "smart_ads/key_authorization_registry/v1", "keys": [k.key_id for k in stab_world.keys.values()], "epoch": 2})
     other_run, after_doc = _loc("smart_ads/migration_run_context/v1", "other-run"), s_post.get_json_artifact(after_end)
     _sign_put(s_post, stab_world.keys, other_reg, {**after_doc, "migration_run_context_locator": other_run.to_dict()}, "rollback_executor")
     same_run_other_reg = _sign_put(s_post, stab_world.keys, other_reg, {**after_doc, "incident_rollback_result_id": "inc-same-run-after-new-reg"}, "rollback_executor")
@@ -338,26 +327,18 @@ def test_completion_window_half_open_and_post_window_rollback(stab_world: Simple
                 raise ClosedValidationError("pinned registry mismatch")
             stab_world.verifier.verify_p1_envelope_signature(envelope=envelope, domain_prefix=domain_prefix, store=store)
 
-    ok_cross = verify_stabilization_period_completion(store=s_post, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(same_run_other_reg,),
-                                                    role_key_ids=stab_world.roles, signature_verifier=_PinVer(), expected_clock_key_id=clk_key)
+    ok_cross = verify_stabilization_period_completion(store=s_post, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(same_run_other_reg,), signature_verifier=_PinVer(), **stab_world.pins)
     _expect(ok_cross.bucket_count_verified == 336, "explicit post-window incident under other registry handled symmetrically")
     s_in_new_reg = _clone_store(stab_world.store)
     _sign_put(s_in_new_reg, stab_world.keys, other_reg, {**s_in.get_json_artifact(inside_end), "incident_rollback_result_id": "inc-in-new-reg"}, "rollback_executor")
-    _raises("pinned registry mismatch", lambda: verify_stabilization_period_completion(
-        store=s_in_new_reg, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(),
-        role_key_ids=stab_world.roles, signature_verifier=_PinVer(), expected_clock_key_id=clk_key))
+    _raises("pinned registry mismatch", lambda: verify_stabilization_period_completion(store=s_in_new_reg, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=_PinVer(), **stab_world.pins))
     s_bad_chron = _clone_store(stab_world.store)
-    _sign_put(s_bad_chron, stab_world.keys, stab_world.reg_loc, {
-        **after_doc, "incident_rollback_result_id": "inc-bad-chron", "completed_at_utc": _iso_us(after_end_us - 60_000_000),
-    }, "rollback_executor")
-    _raises("must not precede", lambda: verify_stabilization_period_completion(
-        store=s_bad_chron, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(),
-        role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key))
+    _sign_put(s_bad_chron, stab_world.keys, stab_world.reg_loc, {**after_doc, "incident_rollback_result_id": "inc-bad-chron", "completed_at_utc": _iso_us(after_end_us - 60_000_000)}, "rollback_executor")
+    _raises("must not precede", lambda: verify_stabilization_period_completion(store=s_bad_chron, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **stab_world.pins))
     s_post.put_bytes(Path(sv.__file__).read_bytes())
     s_post.put_bytes(b'{not-json "$schema":"smart_ads/incident_rollback_result/v1"}')
     s_post.put_bytes(b'{"$schema":"smart_ads/incident_rollback_result/v1"}')
-    ok_raw = verify_stabilization_period_completion(store=s_post, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(),
-                                                  role_key_ids=stab_world.roles, signature_verifier=_PinVer(), expected_clock_key_id=clk_key)
+    ok_raw = verify_stabilization_period_completion(store=s_post, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=_PinVer(), **stab_world.pins)
     _expect(ok_raw.bucket_count_verified == 336, "non-JSON and headerless raw JSON objects ignored")
 
 
@@ -422,37 +403,28 @@ def _mutate_live_cert_chain(w: SimpleNamespace, sign_fn: Any, ctx: S15CheckConte
 def test_s16_cutover_chain_and_previous_clock_negatives(
     s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace, stab_world: SimpleNamespace,
 ) -> None:
-    clk_key, roles = s16_keys["clock"].key_id, stab_world.roles
     for label, mode in (
         ("predecessor_locators", "preds_empty"), ("verified_at_utc", "ver_early"), ("exceeds profile", "prof_until"),
-        ("cert_valid_until_utc", "cert_until"), ("certificate window", "cert_late"), ("certified_fingerprint_digest", "cert_fp"),
+        ("cert_valid_until_utc", "cert_until"), ("finalized <= issued <= published", "cert_late"), ("certified_fingerprint_digest", "cert_fp"),
         ("head.certificate_locator", "head_alt_cert"), ("missing", "pop_trn"), ("expected JSON object mapping", "trn_null_7b"),
         ("gate3_selection_locator", "trn_alt_g3"), ("single_use_nonce", "nonce_reuse"), ("missing", "pop_mvr"),
         ("missing", "pop_seam"), ("missing", "pop_rb"), ("missing", "pop_cond"), ("missing", "pop_ff"),
         ("missing", "pop_dep_res"), ("missing", "pop_dg"), ("differs from recomputed manifest closure", "mvr_trunc"),
     ):
         w, proof = _mutate_chain(s15_base, mode)
-        _raises(label, lambda w_=w, p_=proof: verify_stabilization_hour_bucket(
-            store=w_.store, bucket_locator=_make_bucket_wide_clk(w_, 0, suffix=mode), cutover_effect_proof_locator=p_,
-            role_key_ids=roles, signature_verifier=w_.verifier, expected_clock_key_id=clk_key))
+        _raises(label, lambda w_=w, p_=proof: verify_stabilization_hour_bucket(store=w_.store, bucket_locator=_make_bucket_wide_clk(w_, 0, suffix=mode), cutover_effect_proof_locator=p_, signature_verifier=w_.verifier, **stab_world.pins))
     bad_head_w = _clone_world(s15_base)
     bad_head_w.cut_core["reservation_observed_head_locator"] = _loc("smart_ads/live_certification_head/v1", "alt-head").to_dict()
     bad_head_w.cut_loc = _sign_put(bad_head_w.store, s16_keys, bad_head_w.reg_loc, bad_head_w.cut_core, "cutover_executor")
     bad_head_proof = rewire_cut_effect(bad_head_w.store, lambda d, r: _sign_put(bad_head_w.store, s16_keys, bad_head_w.reg_loc, d, r), bad_head_w)
-    _raises("observed_head", lambda: verify_stabilization_hour_bucket(
-        store=bad_head_w.store, bucket_locator=_make_bucket_wide_clk(bad_head_w, 0, suffix="bh"),
-        cutover_effect_proof_locator=bad_head_proof, role_key_ids=roles, signature_verifier=bad_head_w.verifier, expected_clock_key_id=clk_key,
-    ))
+    _raises("observed_head", lambda: verify_stabilization_hour_bucket(store=bad_head_w.store, bucket_locator=_make_bucket_wide_clk(bad_head_w, 0, suffix="bh"), cutover_effect_proof_locator=bad_head_proof, signature_verifier=bad_head_w.verifier, **stab_world.pins))
     ts_cur, ts_prev = stab_world.cut_ts_us + 400 * 3_600_000_000, stab_world.cut_ts_us + 399 * 3_600_000_000
     cur_clk = ClockAttestation.from_dict(stab_world.store.get_json_artifact(_make_clk(stab_world.store, s16_keys, stab_world.reg_loc, "oc", ts_cur)), require_signed=True)
     bad_prev_loc = _sign_put(stab_world.store, s16_keys, stab_world.reg_loc, ClockAttestation(
         "clock:op", _iso_us(ts_prev), 10, _iso_us(ts_prev - 60_000_000, secs=True), _iso_us(ts_prev + 120_000_000, secs=True), 600,
     ).to_dict(), "monitoring_verifier")
     bad_prev = ClockAttestation.from_dict(stab_world.store.get_json_artifact(bad_prev_loc), require_signed=True)
-    _raises("previous_clock.integrity.key_id", lambda: verify_stabilization_hour_bucket(
-        store=stab_world.store, bucket_locator=stab_world.buckets[0], cutover_effect_proof_locator=stab_world.cut_proof,
-        clock=cur_clk, previous_clock=bad_prev, role_key_ids=roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key,
-    ))
+    _raises("previous_clock.integrity.key_id", lambda: verify_stabilization_hour_bucket(store=stab_world.store, bucket_locator=stab_world.buckets[0], cutover_effect_proof_locator=stab_world.cut_proof, clock=cur_clk, previous_clock=bad_prev, signature_verifier=stab_world.verifier, **stab_world.pins))
 
 
 def test_cutover_rejects_pre_io_before_reservation_within_overlapping_clocks(
@@ -486,16 +458,13 @@ def test_cutover_rejects_pre_io_before_reservation_within_overlapping_clocks(
     proof = sf({"$schema": EffectProof.SCHEMA, **base, "effect_proof_id": "proof:ov", "authorization_locator": auth.to_dict(),
                 "reservation_locator": resv.to_dict(), "execution_locator": exe.to_dict(), "consumption_locator": cons.to_dict(),
                 "action_result_locator": w.cut_loc.to_dict(), "verified_at_utc": _iso_us(t + 30_000)}, "readiness_builder")
-    ctx = sv.make_s16_check_context(store=w.store, signature_verifier=w.verifier, require_signed=True, allow_unpinned=False,
-                                   role_key_ids={r: s16_keys[r].key_id for r in S16_STABILIZATION_ROLE_KEYS},
-                                   expected_clock_key_id=s16_keys["clock"].key_id, required_roles=S16_STABILIZATION_ROLE_KEYS)
+    ctx = sv.make_s16_check_context(store=w.store, signature_verifier=w.verifier, require_signed=True, allow_unpinned=False, required_roles=S16_STABILIZATION_ROLE_KEYS, **s16_pins(s16_keys, stab=True))
     _raises("reservation.reserved_at_utc later than effective_cutover_at_utc", lambda: sv.verify_s16_cutover_chain(ctx, proof, w.cut_loc, label="ov"))
 
 
 def test_s16_s15_mvr_compat_seam_signer_and_completion_readback(
     s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace, stab_world: SimpleNamespace,
 ) -> None:
-    clk_key, roles = s16_keys["clock"].key_id, stab_world.roles
     s15_schema = "sha256:a0f5b65d9a1ca05a3f82b0fb256dca027d3cc68e0afa3befa544127ae3006e83"
     s15_prof = "sha256:5a5e282e70231b2c8b1268382099a3047551f0837d6ef0f403e694a6c9bff2e8"
     for schema_dig, prof_dig, expect_err in ((s15_schema, s15_prof, None), (s15_schema, None, "pair mismatch")):
@@ -503,23 +472,22 @@ def test_s16_s15_mvr_compat_seam_signer_and_completion_readback(
         sf = lambda d, r, w_=w: _sign_put(w_.store, w_.keys, w_.reg_loc, d, r)
         rewire_from_manifest(w.store, sf, S15CheckContext(w.store, w.verifier, True, False, None, None, None, None, None, StdlibParquetLandingCodec(), None),
                              w, recompute_mvr=False, mvr_patch={"schema_bundle_digest": schema_dig, **({"profile_inventory_digest": prof_dig} if prof_dig else {})})
-        fn = lambda w_=w: verify_stabilization_hour_bucket(store=w_.store, bucket_locator=_make_bucket_wide_clk(w_, 0, suffix="mvr"), cutover_effect_proof_locator=w_.cut_proof, role_key_ids=roles, signature_verifier=w_.verifier, expected_clock_key_id=clk_key)
+        fn = lambda w_=w: verify_stabilization_hour_bucket(store=w_.store, bucket_locator=_make_bucket_wide_clk(w_, 0, suffix="mvr"), cutover_effect_proof_locator=w_.cut_proof, signature_verifier=w_.verifier, **stab_world.pins)
         _raises(expect_err, fn) if expect_err else _expect(fn().role_keys_pinned, "historical S15 mvr pair accepted")
-    _raises("protected_release_verifier", lambda: verify_stabilization_hour_bucket(store=stab_world.store, bucket_locator=stab_world.buckets[0], cutover_effect_proof_locator=stab_world.cut_proof, role_key_ids={**roles, "protected_release_verifier": s16_keys["upstream"].key_id}, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key))
+    _raises("protected_release_verifier", lambda: verify_stabilization_hour_bucket(store=stab_world.store, bucket_locator=stab_world.buckets[0], cutover_effect_proof_locator=stab_world.cut_proof, signature_verifier=stab_world.verifier, **{**stab_world.pins, "role_key_ids": {**stab_world.roles, "protected_release_verifier": s16_keys["upstream"].key_id}}))
     s_no_rb = _clone_store(stab_world.store)
     s_no_rb._blobs.pop(stab_world.rb_loc.object_ref)
-    _raises("missing", lambda: verify_stabilization_period_completion(store=s_no_rb, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), role_key_ids=roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key))
+    _raises("missing", lambda: verify_stabilization_period_completion(store=s_no_rb, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **stab_world.pins))
 
 
 def test_s16_readiness_semantics_and_delayed_rollback_negatives(
     s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace, stab_world: SimpleNamespace,
 ) -> None:
-    clk_key, roles = s16_keys["clock"].key_id, stab_world.roles
     w_cs = _clone_world(s15_base)
     sf_cs = lambda d, r: _sign_put(w_cs.store, w_cs.keys, w_cs.reg_loc, d, r)
     mutate_consumer_adapter(w_cs.store, sf_cs, w_cs)
     rewire_from_manifest(w_cs.store, sf_cs, S15CheckContext(w_cs.store, w_cs.verifier, True, False, None, None, None, None, None, StdlibParquetLandingCodec(), None), w_cs, recompute_mvr=True)
-    _raises("tripartite_consumer.adapter_git_artifact", lambda: verify_stabilization_hour_bucket(store=w_cs.store, bucket_locator=_make_bucket_wide_clk(w_cs, 0, suffix="cs"), cutover_effect_proof_locator=w_cs.cut_proof, role_key_ids=roles, signature_verifier=w_cs.verifier, expected_clock_key_id=clk_key))
+    _raises("tripartite_consumer.adapter_git_artifact", lambda: verify_stabilization_hour_bucket(store=w_cs.store, bucket_locator=_make_bucket_wide_clk(w_cs, 0, suffix="cs"), cutover_effect_proof_locator=w_cs.cut_proof, signature_verifier=w_cs.verifier, **stab_world.pins))
     w_rb = _clone_world(s15_base)
     sf_rb = lambda d, r: _sign_put(w_rb.store, w_rb.keys, w_rb.reg_loc, d, r)
     man_rb = _strip(w_rb.store.get_json_artifact(w_rb.man_loc))
@@ -528,11 +496,46 @@ def test_s16_readiness_semantics_and_delayed_rollback_negatives(
     man_rb["prerequisite_locators"] = [{"slot": s["slot"], "locator": rb_new.to_dict()} if s["slot"] == "rollback_test_receipt" else s for s in man_rb["prerequisite_locators"]]
     w_rb.man_loc = sf_rb(man_rb, "readiness_builder")
     rewire_from_manifest(w_rb.store, sf_rb, S15CheckContext(w_rb.store, w_rb.verifier, True, False, None, None, None, None, None, StdlibParquetLandingCodec(), None), w_rb, recompute_mvr=True)
-    _raises("completed_id_set_digest", lambda: verify_stabilization_hour_bucket(store=w_rb.store, bucket_locator=_make_bucket_wide_clk(w_rb, 0, suffix="rb"), cutover_effect_proof_locator=w_rb.cut_proof, role_key_ids=roles, signature_verifier=w_rb.verifier, expected_clock_key_id=clk_key))
+    _raises("completed_id_set_digest", lambda: verify_stabilization_hour_bucket(store=w_rb.store, bucket_locator=_make_bucket_wide_clk(w_rb, 0, suffix="rb"), cutover_effect_proof_locator=w_rb.cut_proof, signature_verifier=w_rb.verifier, **stab_world.pins))
     end_us = stab_world.cut_ts_us + 336 * 3_600_000_000
-    for suffix, rm_tog in (("delay", False), ("miss-tog", True)):
+    for suffix, pop_key, frag in (("delay", None, "incident rollback detected"), ("miss-tog", "toggle_event_locator", "incident rollback detected|missing object"), ("miss-drn", "rollback_drain_locator", "incident rollback detected")):
         s_del = _clone_store(stab_world.store)
         inc_loc = _inc_stub(stab_world, s_del, _iso_us(end_us + 5_000_000), _iso_us(end_us + 10_000_000), suffix, ev_utc=_iso_us(end_us - 5_000_000 if suffix == "delay" else end_us + 1_000_000))
-        if rm_tog:
-            s_del._blobs.pop(ArtifactLocator.from_dict(s_del.get_json_artifact(inc_loc)["toggle_event_locator"]).object_ref)
-        _raises("incident rollback detected", lambda sc=s_del: verify_stabilization_period_completion(store=sc, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), role_key_ids=roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key))
+        if pop_key is not None:
+            s_del._blobs.pop(ArtifactLocator.from_dict(s_del.get_json_artifact(inc_loc)[pop_key]).object_ref)
+        with pytest.raises(ClosedValidationError, match=frag):
+            verify_stabilization_period_completion(store=s_del, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **stab_world.pins)
+
+
+def test_r12_stab_security_prereq_routing_window_and_interrupted_regressions(
+    s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace, stab_world: SimpleNamespace,
+) -> None:
+    _raises("expected_operator_key_ids", lambda: verify_stabilization_hour_bucket(store=stab_world.store, bucket_locator=stab_world.buckets[0], cutover_effect_proof_locator=stab_world.cut_proof, signature_verifier=stab_world.verifier, **{**stab_world.pins, "shadow_operator_key_ids": {"principal:ops-01": s16_keys["upstream"].key_id}}))
+    w2 = _clone_world(s15_base)
+    sf2 = lambda d, r: _sign_put(w2.store, w2.keys, w2.reg_loc, d, r)
+    man2 = _strip(w2.store.get_json_artifact(w2.man_loc))
+    dec_loc = ArtifactLocator.from_dict(next(s["locator"] for s in man2["prerequisite_locators"] if s["slot"] == "delivery_mode_decision"))
+    other_run = sf2({**_strip(w2.store.get_json_artifact(w2.run_loc)), "run_id": "run:other-r2"}, "upstream")
+    other_dec = sf2({**_strip(w2.store.get_json_artifact(dec_loc)), "run_context_locator": other_run.to_dict()}, "delivery_decision_owner")
+    man2["prerequisite_locators"] = [{"slot": s["slot"], "locator": other_dec.to_dict()} if s["slot"] == "delivery_mode_decision" else s for s in man2["prerequisite_locators"]]
+    w2.man_loc = sf2(man2, "readiness_builder")
+    rewire_from_manifest(w2.store, sf2, S15CheckContext(w2.store, w2.verifier, True, False, None, None, None, None, None, StdlibParquetLandingCodec(), None), w2, recompute_mvr=True)
+    _raises("run_context_locator", lambda: verify_stabilization_hour_bucket(store=w2.store, bucket_locator=_make_bucket_wide_clk(w2, 0, suffix="r2"), cutover_effect_proof_locator=w2.cut_proof, signature_verifier=w2.verifier, **stab_world.pins))
+    w3 = _clone_world(s15_base)
+    sf3 = lambda d, r: _sign_put(w3.store, w3.keys, w3.reg_loc, d, r)
+    mutate_feature_flag_bytes(w3.store, sf3, w3)
+    ctx3 = sv.make_s16_check_context(store=w3.store, signature_verifier=w3.verifier, require_signed=True, allow_unpinned=False, required_roles=S16_STABILIZATION_ROLE_KEYS, **stab_world.pins)
+    cut3, rb3 = ctx3.model(w3.cut_loc, CutoverExecutionResult, label="r3.cut"), ctx3.model(w3.rb_loc, ConsumerDeploymentReadback, label="r3.rb")
+    _raises("default_enabled", lambda: app_pkg.verify_s16_readback_evidence(ctx3, cut3, w3.ff_s, rb3, label="r3"))
+    end_us, pre_us = stab_world.cut_ts_us + 336 * 3_600_000_000, stab_world.cut_ts_us - 60_000_000
+    s_ok = _clone_store(stab_world.store)
+    alt_cut = clone_alt_cutover_stub(s_ok, lambda d, r: _sign_put(s_ok, s16_keys, stab_world.reg_loc, d, r), stab_world)
+    _inc_stub(stab_world, s_ok, _iso_us(pre_us), _iso_us(pre_us + 100_000), "pre-earlier", cut_loc=alt_cut, cut_ts=_iso_us(pre_us - 120_000_000))
+    _inc_stub(stab_world, s_ok, _iso_us(end_us + 50_000), _iso_us(end_us + 60_000), "post-unc", ev_utc=_iso_us(end_us + 20_000), unc_ms=10, clk_offset_ms=5)
+    _expect(verify_stabilization_period_completion(store=s_ok, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **stab_world.pins).bucket_count_verified == 336, "earlier-cutover & post-window uncertainty exempted")
+    s_int = _clone_store(stab_world.store)
+    in_ms = stab_world.cut_ts_us // 1000 + 5_000_000
+    in_iso = _iso_us(in_ms * 1000)
+    a_loc = put_inc_auth_stub(lambda d, r: _sign_put(s_int, s16_keys, stab_world.reg_loc, d, r), stab_world.run_loc, stab_world.cut_loc, tag="int", issued_utc=in_iso, valid_until_utc=_iso_us((in_ms + 60_000) * 1000))
+    make_inc_events_stub(lambda d, r: _sign_put(s_int, s16_keys, stab_world.reg_loc, d, r), stab_world.run_loc, stab_world.flag_key, stab_world.routing_target, tog_iso=in_iso, ack_iso=in_iso, drn_iso=in_iso, tag="int", unc_ms=0, tog_ms=in_ms, ack_ms=in_ms, drn_ms=in_ms, auth_loc=a_loc)
+    _raises("incident rollback detected in store", lambda: verify_stabilization_period_completion(store=s_int, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **stab_world.pins))

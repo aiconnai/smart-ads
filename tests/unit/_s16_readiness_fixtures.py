@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
+import datetime
 import hashlib
 from pathlib import Path
 from typing import Any
@@ -13,11 +14,14 @@ from smart_ads.application.incident_rollback_verification import S16_INCIDENT_RO
 from smart_ads.application.readiness_manifest_verification import compute_manifest_derived_digests
 from smart_ads.application.stabilization_verification import S16_STABILIZATION_ROLE_KEYS
 from smart_ads.contracts import ArtifactLocator, ConsumerDeploymentReadback
-from smart_ads.contracts.consumer import ConsumerFeatureFlagContract, TripartiteTarget
-from smart_ads.contracts.effects import sort_artifact_locators
-from smart_ads.contracts.jcs import p1_content_digest
+from smart_ads.contracts.consumer import ConsumerFeatureFlagContract, TripartiteConsumerSide, TripartiteGitArtifactRef, TripartiteTarget, compute_consumer_contract_digest
+from smart_ads.contracts.effects import AuthorizationReceipt, sort_artifact_locators
+from smart_ads.contracts.gate4_cutover import CutoverExecutionResult
+from smart_ads.contracts.git_provenance import compute_git_blob_oid
+from smart_ads.contracts.jcs import canonicalize_jcs, p1_content_digest
 from smart_ads.contracts.readiness_manifest import MigrationManifest
 from smart_ads.contracts.rollback_events import FeatureFlagAckRecord, RollbackDrainRecord, RollbackToggleEvent
+from smart_ads.contracts.schemas import CollectionResult, TransportOutcome
 from smart_ads.contracts.seam import SeamParityRecord
 from smart_ads.contracts.shadow_proof_set import OperationalReadProofSet
 from smart_ads.ports.cell_runtime import ClockAttestation
@@ -70,7 +74,8 @@ S16_ROLE_ACTIONS: dict[str, tuple[tuple[str, str], ...]] = {
     "hermes_deployment_surface_verifier": ((_SA + "consumer_deployment_readback/v1", "sign"),),
     "protected_release_verifier": ((_SA + "legacy_seam_release/v1", "sign"),),
     "clock": ((_SA + "clock_attestation/v1", "sign"),),
-    "capability_registry_authority": ((_SA + "capability_invalidation_transition/v1", "sign"), (_SA + "private_registry_snapshot/v1", "sign")),
+    "capability_registry_authority": ((_SA + "capability_invalidation_transition/v1", "sign"),),
+    "registry_publisher": ((_SA + "private_registry_snapshot/v1", "private_registry_snapshot_issue"),),
     "consumer_routing_verifier": ((_SA + "consumer_feature_flag_contract/v1", "sign"), (_SA + "ibvi_ads_delegation_contract/v1", "sign")),
     "candidate_execution": ((_E_EXE, "provider_call_7b_candidate"),),
     "reference_execution": ((_E_EXE, "provider_call_7b_reference"),),
@@ -115,8 +120,25 @@ _SCHEMA_SIGNER_ROLE = {
     _SA + "ibvi_ads_delegation_contract/v1": "consumer_routing_verifier",
     _SA + "deployment_config_execution_result/v1": "deployment_verifier",
     _SA + "legacy_seam_release/v1": "protected_release_verifier",
-    _SA + "private_registry_snapshot/v1": "capability_registry_authority",
+    _SA + "private_registry_snapshot/v1": "registry_publisher",
 }
+
+
+def s16_nested_pins(keys: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    """Return nested S13/S14/7B pin mappings for S16 verifiers from a seeded S16 keyring."""
+    ids = {name: k.key_id for name, k in keys.items()}
+    return {
+        "rollback_role_key_ids": {r: ids[r if r in up.SHARED_ROLLBACK else f"rb_{r}"] for r in s14.ROLLBACK_ROLE_KEYS},
+        "shadow_operator_key_ids": {up.OPERATOR: ids["shadow_operator"]},
+        "shadow_effect_key_ids": {slot: ids[role] for slot, role in up.SHADOW_EFFECT.items()},
+        "cert_7b_role_key_ids": {r: ids[r] for r in up.S15_CERT_7B_ROLE_KEYS},
+    }
+
+
+def s16_pins(keys: Mapping[str, Any], *, stab: bool = True) -> dict[str, Any]:
+    """Return full pinned keyword args (`role_key_ids`, `expected_clock_key_id`, nested S13/S14/7B maps)."""
+    role_names = S16_STABILIZATION_ROLE_KEYS if stab else S16_INCIDENT_ROLLBACK_ROLE_KEYS
+    return {"role_key_ids": {r: keys[r].key_id for r in role_names}, "expected_clock_key_id": keys["clock"].key_id, **s16_nested_pins(keys)}
 
 
 def _wrap_store_sign(orig_fn: Any, keys: Mapping[str, Any]) -> Any:
@@ -341,15 +363,19 @@ def rewire_from_manifest(
 def make_inc_events_stub(
     sign_fn: Any, run_loc: ArtifactLocator, fk: str, rt: str, *,
     tog_iso: str, ack_iso: str, drn_iso: str, tag: str, unc_ms: int = 0,
-    tog_ms: int, ack_ms: int, drn_ms: int,
+    tog_ms: int, ack_ms: int, drn_ms: int, auth_loc: ArtifactLocator | None = None,
+    clk_offset_ms: int = 0,
 ) -> dict[str, ArtifactLocator]:
     """Store signed incident-rollback toggle/ack/drain events and their bound clocks for completion scan tests."""
     common = {"migration_run_context_locator": run_loc.to_dict(), "rollback_mode": "incident_rollback"}
-    c = {
-        k: sign_fn(ClockAttestation(f"clock:{tag}-{k}", iso, unc_ms, "2025-01-01T00:00:00Z", "2028-01-01T00:00:00Z", 600).to_dict(), "clock")
-        for k, iso in (("tog", tog_iso), ("ack", ack_iso), ("drn", drn_iso))
-    }
-    auth = s14.ArtifactLocator.for_canonical_bytes("smart_ads/authorization_receipt/v1", b'{"a":"' + tag.encode() + b'"}')
+    c: dict[str, ArtifactLocator] = {}
+    for k, iso in (("tog", tog_iso), ("ack", ack_iso), ("drn", drn_iso)):
+        dt = datetime.datetime.fromisoformat(iso.replace("Z", "+00:00")) + datetime.timedelta(milliseconds=clk_offset_ms)
+        now_iso = dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        iss = (dt - datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        exp = (dt + datetime.timedelta(seconds=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        c[k] = sign_fn(ClockAttestation(f"clock:{tag}-{k}", now_iso, unc_ms, iss, exp, 600).to_dict(), "clock")
+    auth = auth_loc or s14.ArtifactLocator.for_canonical_bytes("smart_ads/authorization_receipt/v1", b'{"a":"' + tag.encode() + b'"}')
     tog = sign_fn({"$schema": RollbackToggleEvent.SCHEMA, **common, "authorization_locator": auth.to_dict(), "flag_key": fk,
                    "target_flag_enabled": False, "routing_target": rt, "boundary_query_ids": ["b-000"],
                    "toggled_at_utc": tog_iso, "toggle_epoch_ms": tog_ms, "clock_attestation_locator": c["tog"].to_dict()}, "toggle_executor")
@@ -360,6 +386,86 @@ def make_inc_events_stub(
                    "drained_query_ids": ["b-000"], "all_inflight_drained": True, "drained_at_utc": drn_iso,
                    "drain_epoch_ms": drn_ms, "clock_attestation_locator": c["drn"].to_dict()}, "routing_runtime")
     return {"tog": tog, "ack": ack, "drn": drn}
+
+
+def put_inc_auth_stub(
+    sign_fn: Any, run_loc: ArtifactLocator, subj_cut_loc: ArtifactLocator, *, tag: str,
+    issued_utc: str = "2026-12-01T14:59:40Z", valid_until_utc: str = "2026-12-01T15:10:00Z",
+) -> ArtifactLocator:
+    """Store a signed minimal `incident_rollback` `AuthorizationReceipt` targeting `subj_cut_loc`."""
+    return sign_fn({
+        "$schema": AuthorizationReceipt.SCHEMA, "migration_run_context_locator": run_loc.to_dict(),
+        "action": "incident_rollback", "dag_slot": "incident_rollback_effect_proof",
+        "authorization_id": f"auth:{tag}", "subject": {"cutover_execution_result_locator": subj_cut_loc.to_dict()},
+        "parameters_digest": "sha256:" + "c" * 64, "predecessor_locators": [], "approving_principal_ref": "principal:inc-01",
+        "single_use_nonce": f"nonce-{tag}", "issued_at_utc": issued_utc, "valid_until_utc": valid_until_utc,
+    }, "incident_rollback_authorizer")
+
+
+def cutover_driver_cap_scope(store: Any, cut_core: Mapping[str, Any]) -> tuple[str, str, str, str]:
+    """Resolve `(driver_id, driver_contract_digest, capability_ref, resource_scope_ref)` from a seeded cutover."""
+    head = store.get_json_artifact(ArtifactLocator.from_dict(cut_core["live_certification_head_locator"]))
+    trn = store.get_json_artifact(ArtifactLocator.from_dict(head["transition_locator"]))
+    cand = store.get_json_artifact(ArtifactLocator.from_dict(trn["certification_7b_locator"]))["candidate_execution"]
+    adm = store.get_json_artifact(ArtifactLocator.from_dict(cand["admitted_collection_locator"]))
+    return cand["driver_id"], cand["driver_contract_digest"], adm["requested_capabilities"][0], adm["resource_scope_ref"]
+
+
+def mutate_feature_flag_bytes(store: Any, sign_fn: Any, w: Any) -> None:
+    """Flip live feature-flag bytes to `default_enabled=True` while keeping contract/readback metadata self-consistent."""
+    flg_bytes = canonicalize_jcs({
+        "flag_key": w.flag_key, "default_enabled": True,
+        "disabled_legacy_route": w.disabled_legacy_route, "enabled_smart_ads_route": w.routing_target,
+    })
+    store.put_bytes(flg_bytes)
+    flg_sha = "sha256:" + hashlib.sha256(flg_bytes).hexdigest()
+    old_prov = _strip(store.get_json_artifact(w.ff_s.feature_flag_git_artifact.git_provenance_locator))
+    prov_loc = sign_fn({**old_prov, "file_content_sha256": flg_sha, "git_blob_oid": compute_git_blob_oid(flg_bytes)}, "upstream")
+    flg_art = replace(w.ff_s.feature_flag_git_artifact, git_blob_oid=compute_git_blob_oid(flg_bytes),
+                      file_content_sha256=flg_sha, git_provenance_locator=prov_loc)
+    w.ff_loc = sign_fn({**_strip(store.get_json_artifact(w.ff_loc)), "feature_flag_git_artifact": flg_art.to_dict()}, "consumer_routing_verifier")
+    w.ff_s = ConsumerFeatureFlagContract.from_dict(store.get_json_artifact(w.ff_loc), require_signed=True)
+    rb_body = replace(
+        w.rb_s, feature_flag_contract_locator=w.ff_loc, feature_flag_contract_digest=w.ff_loc.content_digest,
+        live_feature_flag_artifact=flg_art, live_feature_flag_object_ref=f"cell-object:{flg_sha}",
+        capture_replay_digest="", integrity=None,
+    ).to_dict()
+    w.rb_loc = sign_fn(rb_body, "hermes_deployment_surface_verifier")
+    man = _strip(store.get_json_artifact(w.man_loc))
+    tt = MigrationManifest.from_dict(store.get_json_artifact(w.man_loc), require_signed=True).tripartite_target
+    cs = tt.consumer_side
+    cons_dig = compute_consumer_contract_digest(
+        adapter_git_artifact=cs.adapter_git_artifact, feature_flag_git_artifact=flg_art,
+        resolved_feature_flag_contract_envelope=store.get_json_artifact(w.ff_loc),
+        resolved_delegation_contract_envelope=store.get_json_artifact(w.dg_loc),
+    )
+    new_cs = replace(cs, feature_flag_git_artifact=flg_art, feature_flag_contract_locator=w.ff_loc, consumer_contract_digest=cons_dig)
+    new_tt = TripartiteTarget(tt.legacy_side, tt.canonical_side, new_cs, "")
+    man["tripartite_target"] = new_tt.to_dict()
+    w.man_loc = sign_fn(man, "readiness_builder")
+    w.cut_core.update(
+        tripartite_cutover_digest=new_tt.tripartite_digest, consumer_feature_flag_contract_locator=w.ff_loc.to_dict(),
+        consumer_deployment_readback_locator=w.rb_loc.to_dict(), consumer_deployment_readback_digest=w.rb_loc.content_digest,
+    )
+    w.cut_loc = sign_fn(w.cut_core, "cutover_executor")
+
+
+def make_failing_collection_result(store: Any, sign_fn: Any, cut_core: Mapping[str, Any], *, retrieved_at_utc: str) -> ArtifactLocator:
+    """Store a signed failing `collection_result/v1` bound to the cutover's admitted collection & capability."""
+    head = store.get_json_artifact(ArtifactLocator.from_dict(cut_core["live_certification_head_locator"]))
+    trn = store.get_json_artifact(ArtifactLocator.from_dict(head["transition_locator"]))
+    c7b = store.get_json_artifact(ArtifactLocator.from_dict(trn["certification_7b_locator"]))
+    ep = store.get_json_artifact(ArtifactLocator.from_dict(c7b["candidate_execution"]["effect_proof_locator"]))
+    orig = CollectionResult.from_dict(store.get_json_artifact(ArtifactLocator.from_dict(ep["action_result_locator"])), require_signed=False)
+    failed = replace(orig, retrieval_context=replace(orig.retrieval_context, retrieved_at_utc=retrieved_at_utc),
+                     transport_outcome=TransportOutcome(False, 503, False, False, False, False, False, False, False, False, False),
+                     candidates=(), normalized_fact_set=None, normalized_fact_set_digest=None, integrity=None)
+    return sign_fn(failed.to_dict(), "upstream")
+
+
+def clone_alt_cutover_stub(store: Any, sign_fn: Any, w: Any) -> ArtifactLocator:
+    """Create a distinct signed `cutover_execution_result/v1` in the same run (different tag/digest) for earlier-cutover tests."""
+    return sign_fn({**_strip(w.cut_core), "cutover_execution_id": "cutover:earlier-01"}, "cutover_executor")
 
 
 def mutate_consumer_adapter(store: Any, sign_fn: Any, w: Any) -> None:

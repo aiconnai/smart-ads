@@ -9,8 +9,10 @@ import pytest
 
 from smart_ads.application import retention_service
 from smart_ads.application.retention_service import (
+    RetentionRootSetService,
     build_retention_root,
     compute_retention_reachability_graph,
+    head_pinned_object_refs,
     verify_retention_root,
 )
 from smart_ads.contracts import (
@@ -24,6 +26,8 @@ from smart_ads.contracts import (
     IncidentRollbackResult,
     IncidentRollbackTarget,
     P1Integrity,
+    RetentionRoot,
+    RetentionRootSetHead,
     RollbackDrainRecord,
     RollbackPrestateRecord,
     RollbackQueryLog,
@@ -32,6 +36,7 @@ from smart_ads.contracts import (
     StabilizationPeriodCompletionRecord,
     canonicalize_jcs,
     compute_object_ref_set_digest,
+    compute_root_locator_set_digest,
     compute_stabilization_bucket_window,
     compute_stabilization_coverage_end_utc,
     validate_incident_rollback_target_subject,
@@ -321,3 +326,29 @@ def test_retention_fails_closed_on_dropped_pin_or_dangling_bucket(world: _S16Wor
     _expect(len(manifest_slots) == 19, "19-slot pre-cutover manifest unchanged")
     _expect(INCIDENT_ROLLBACK_DAG_SLOT not in manifest_slots, "post-cutover incident slot excluded from manifest")
     _expect(not any(s in {c.SCHEMA for c in S16_P1_TYPES} for s in manifest_slots.values()), "S16 schemas excluded from manifest")
+
+
+def test_r12_historical_pre_s16_root_coexists_with_conductor_pin_successor(world: _S16World) -> None:
+    dg = IbviAdsDelegationContract.from_dict(world.store.get_json_artifact(world.w14.refs[IbviAdsDelegationContract.SCHEMA]), require_signed=True)
+    cond_ref = f"cell-object:{world.store.get_json_artifact(dg.host_conductor_git_provenance_locator)['file_content_sha256']}"
+    hist_cl = retention_service._compute_reachability((world.rcpt_loc, world.run), store=world.store, parquet_codec=world.s13.codec, require_signed=False, conductor_blob_mode="none")
+    _expect(cond_ref not in hist_cl.reachable_object_refs, "historical closure omits conductor blob")
+    hist_root = RetentionRoot("root:pre-s16-hist", world.w15.rw.cell_ref, world.run, world.rcpt_loc, hist_cl.reachable_object_refs, _DONE_TS)
+    hist_loc = world.store.put_json_artifact(RetentionRoot.SCHEMA, hist_root.to_dict())
+    verify_retention_root(hist_root, store=world.store, parquet_codec=world.s13.codec)
+    gen_head = RetentionRootSetHead("head:gen-coexist", world.w15.rw.cell_ref, 0, (), None, _DONE_TS, compute_root_locator_set_digest((), allow_empty=True))
+    gen_loc = world.store.put_json_artifact(RetentionRootSetHead.SCHEMA, gen_head.to_dict())
+    head0 = RetentionRootSetHead("head:hist-only", world.w15.rw.cell_ref, 1, (hist_loc,), gen_loc, _DONE_TS, compute_root_locator_set_digest((hist_loc,), allow_empty=False))
+    head0_loc = world.store.put_json_artifact(RetentionRootSetHead.SCHEMA, head0.to_dict())
+    RetentionRootSetService(world.store, head0_loc, parquet_codec=world.s13.codec)
+    pinned0, _ = head_pinned_object_refs(head0, store=world.store, parquet_codec=world.s13.codec)
+    _expect(cond_ref not in pinned0, "pre-S16 head verifies without conductor blob pin")
+    curr_root, curr_loc = build_retention_root(root_id="root:s16-curr", cell_ref=world.w15.rw.cell_ref, migration_run_context_locator=world.run, target_artifact_locator=world.completion_loc, created_at_utc="2026-12-15T10:20:00Z", store=world.store, parquet_codec=world.s13.codec)
+    _expect(cond_ref in curr_root.pinned_object_refs, "new S16 root pins conductor blob")
+    head1_roots = tuple(sorted((hist_loc, curr_loc), key=lambda loc: canonicalize_jcs(loc.to_dict())))
+    head1 = RetentionRootSetHead("head:coexist", world.w15.rw.cell_ref, 2, head1_roots, head0_loc, "2026-12-15T10:21:00Z", compute_root_locator_set_digest(head1_roots, allow_empty=False))
+    retention_service._verify_admission_roots_and_closures(b_head=head0, admitted_locs=(curr_loc,), run_loc=world.run, store=world.store, parquet_codec=world.s13.codec, require_signed=False)
+    pinned1, _ = head_pinned_object_refs(head1, store=world.store, parquet_codec=world.s13.codec)
+    _expect(cond_ref in pinned1, "historical and S16 successor roots coexist cleanly")
+    with pytest.raises(ClosedValidationError, match="must pin current reachability closure"):
+        retention_service._verify_admission_roots_and_closures(b_head=gen_head, admitted_locs=(hist_loc,), run_loc=world.run, store=world.store, parquet_codec=world.s13.codec, require_signed=False)

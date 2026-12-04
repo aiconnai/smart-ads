@@ -28,7 +28,7 @@ from smart_ads.ports.cell_runtime import ClockAttestation
 from tests.governance import _s14_cli_fixtures as s14
 from tests.governance._pr45_fixtures import make_ed25519_keypair, sign_and_store_envelope
 from tests.unit._s16_readiness_fixtures import (
-    S16_ALL_SIGNER_NAMES, build_s16_registry_entries, seed_s15_cutover_world,
+    S16_ALL_SIGNER_NAMES, build_s16_registry_entries, s16_nested_pins, seed_s15_cutover_world,
 )
 from tools.governance import p1
 from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES
@@ -289,7 +289,7 @@ class S16World:
 
     def params_for(self, cmd: str) -> dict[str, Any]:
         outer_us = T_CUT_US + 400 * 3_600_000_000
-        common = {"expected_clock_key_id": self.keys["clock"].key_id,
+        common = {"expected_clock_key_id": self.keys["clock"].key_id, **s16_nested_pins(self.keys),
                   "previous_clock": self.sign_clock("outer-prev", outer_us - 60_000_000), "clock": self.sign_clock("outer-cur", outer_us)}
         if cmd in ("verify-stabilization-hour-bucket", "verify-stabilization-period-completion"):
             roles = {r: self.keys[r].key_id for r in S16_STABILIZATION_ROLE_KEYS}
