@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
+import os
+from pathlib import Path
 import re
 import sys
 from typing import Any, Final
@@ -117,6 +119,16 @@ def _resolve_trust_flags(args: argparse.Namespace) -> tuple[bool, bool, str | No
     return require_signed, allow_unpinned, digest
 
 
+def _reject_out_inside_store(out_raw: object, store_root: Path) -> None:
+    if out_raw is None:
+        return
+    store_real = store_root.resolve()
+    raw = Path(os.path.abspath(str(out_raw)))
+    for cand in (raw.resolve(), raw.parent.resolve() / raw.name):
+        if cand == store_real or cand.is_relative_to(store_real):
+            raise ValueError("post_cutover_cli: --out must not point inside --store-root")
+
+
 def run_post_cutover_command(args: argparse.Namespace) -> int:
     """Validate inputs, run the isolated S16 worker action, and emit the canonical JCS result."""
     cmd = getattr(args, "command", None)
@@ -128,6 +140,7 @@ def run_post_cutover_command(args: argparse.Namespace) -> int:
     wheel_path = validate_regular_non_symlink_path(args.wheel, expect_dir=False, label="wheel")
     store_root = validate_regular_non_symlink_path(args.store_root, expect_dir=True, label="store_root")
     validate_regular_non_symlink_path(store_root / "sha256", expect_dir=True, label="store_root.sha256")
+    _reject_out_inside_store(out_raw, store_root)
     worker_timeout = normalize_worker_timeout(getattr(args, "worker_timeout", 60))
     require_signed, allow_unpinned, digest = _resolve_trust_flags(args)
     allowed_statuses = ("PASS",) if (require_signed and digest is not None and not allow_unpinned) else ("UNANCHORED_DIAGNOSTIC",)

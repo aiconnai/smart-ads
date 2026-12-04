@@ -431,6 +431,8 @@ def _check_cutover_readback_clock(
     pre_clk = authenticate_bound_clock(ctx, cut.pre_io_clock_attestation_locator, cut.effective_cutover_at_utc, label="cutover.pre_io")  # type: ignore[arg-type]
     issued_us = _ts_us(rb_clk.clock.issued_at_utc, field_name="cutover_readback.clock.issued_at_utc")
     max_age_us = GATE4_MAXIMUM_AGE_SECONDS * 1_000_000
+    if (rb_clk.upper_us - issued_us) > max_age_us or (rb_clk.upper_us - rb_clk.timestamp_us) > max_age_us:
+        raise ClosedValidationError("cutover_readback: capture age exceeds max_capture_age_seconds")
     if rb_clk.timestamp_us > pre_clk.upper_us or rb_clk.lower_us > pre_clk.upper_us or issued_us > pre_clk.upper_us:
         raise ClosedValidationError("cutover_readback: future readback or clock relative to pre_io clock")
     if (pre_clk.upper_us - rb_clk.timestamp_us) > max_age_us or (pre_clk.upper_us - issued_us) > max_age_us:
@@ -448,6 +450,7 @@ def _check_final_readback(
     if not (verified.readback_clock.upper_us <= rb_clk.lower_us and rb_clk.upper_us <= rcpt_lower_us):
         raise ClosedValidationError(f"{lbl}.captured_at_utc: interval outside [feature_flag_readback, receipt.completed_at_utc]")
     cut_rb = ctx.model(cut.consumer_deployment_readback_locator, ConsumerDeploymentReadback, label="cutover_readback")
+    same_locator(cut_rb.locator(), cut.consumer_deployment_readback_locator, field_name="cutover_readback.locator")
     ctx.require_signer(cut_rb, "hermes_deployment_surface_verifier", label="cutover_readback")
     _check_cutover_readback_clock(ctx, cut_rb, cut)
     ff = ctx.model(cut.consumer_feature_flag_contract_locator, ConsumerFeatureFlagContract, label=f"{lbl}.feature_flag_contract")
@@ -460,29 +463,25 @@ def _check_final_readback(
         ("flag_key", cut.flag_key), ("enabled_smart_ads_route", cut.routing_target), ("default_enabled", False),
     ):
         require_equal(getattr(ff, ff_name), exp, field_name=f"{lbl}.feature_flag_contract.{ff_name}")
-    for rb_lbl, rb_obj in (("cutover_readback", cut_rb), (lbl, final_rb)):
-        for rb_f, ff_f in (
-            ("live_disabled_legacy_route", "disabled_legacy_route"),
-            ("live_adapter_artifact", "adapter_git_artifact"),
-            ("live_feature_flag_artifact", "feature_flag_git_artifact"),
-        ):
-            require_equal(getattr(rb_obj, rb_f), getattr(ff, ff_f), field_name=f"{rb_lbl}.{rb_f}")
-        for oref, osha, olbl in (
-            (rb_obj.live_adapter_object_ref, rb_obj.live_adapter_artifact.file_content_sha256, "live_adapter"),
-            (rb_obj.live_feature_flag_object_ref, rb_obj.live_feature_flag_artifact.file_content_sha256, "live_feature_flag"),
-        ):
-            if "sha256:" + hashlib.sha256(ctx.store.get_bytes(oref)).hexdigest() != osha:
-                raise ClosedValidationError(f"{rb_lbl}.{olbl}: live object SHA-256 mismatch")
-    for name, expected in (
+    cut_parity = (
         ("migration_run_context_locator", cut.migration_run_context_locator),
         ("consumer_repository", cut.consumer_repository), ("consumer_commit_sha", cut.consumer_commit_sha),
-        ("deployed_release_id", cut_rb.deployed_release_id), ("runtime_binary_sha256", cut_rb.runtime_binary_sha256),
-        ("deployment_config_result_locator", cut_rb.deployment_config_result_locator),
         ("feature_flag_contract_locator", cut.consumer_feature_flag_contract_locator),
         ("ibvi_ads_delegation_contract_locator", cut.ibvi_ads_delegation_contract_locator),
         ("live_flag_key", cut.flag_key), ("live_enabled_smart_ads_route", cut.routing_target), ("live_default_enabled", False),
-    ):
-        require_equal(getattr(final_rb, name), expected, field_name=f"{lbl}.{name}")
+    )
+    for rb_lbl, rb_obj in (("cutover_readback", cut_rb), (lbl, final_rb)):
+        for name, exp in cut_parity:
+            require_equal(getattr(rb_obj, name), exp, field_name=f"{rb_lbl}.{name}")
+        for rb_f, ff_f in (("live_disabled_legacy_route", "disabled_legacy_route"), ("live_adapter_artifact", "adapter_git_artifact"),
+                           ("live_feature_flag_artifact", "feature_flag_git_artifact")):
+            require_equal(getattr(rb_obj, rb_f), getattr(ff, ff_f), field_name=f"{rb_lbl}.{rb_f}")
+        for oref, osha, olbl in ((rb_obj.live_adapter_object_ref, rb_obj.live_adapter_artifact.file_content_sha256, "live_adapter"),
+                                 (rb_obj.live_feature_flag_object_ref, rb_obj.live_feature_flag_artifact.file_content_sha256, "live_feature_flag")):
+            if "sha256:" + hashlib.sha256(ctx.store.get_bytes(oref)).hexdigest() != osha:
+                raise ClosedValidationError(f"{rb_lbl}.{olbl}: live object SHA-256 mismatch")
+    for name in ("deployed_release_id", "runtime_binary_sha256", "deployment_config_result_locator"):
+        require_equal(getattr(final_rb, name), getattr(cut_rb, name), field_name=f"{lbl}.{name}")
     return final_rb
 
 

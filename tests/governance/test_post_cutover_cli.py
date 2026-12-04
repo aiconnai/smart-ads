@@ -369,3 +369,17 @@ def test_real_wheel_unpinned_diagnostic_status_and_rotated_key_history(
     rot_w = fx.seed_s16_world(tmp_path / "rotated", keys, include_completion=False, key_from={"rollback_verifier": "2026-12-01T14:00:00Z"})
     rc_r, out_r = _run_cli(rot_w, built_wheel, "verify-incident-rollback-receipt", tmp_path / "rot")
     _expect(rc_r == 0 and loads_strict(out_r.read_text(encoding="utf-8"))["status"] == "PASS", "historical cutover ref ignored on rotated key")
+
+
+def test_real_wheel_rejects_out_inside_store_root(
+    head_world: fx.S16World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    ro_store = fx.copy_store(head_world.root, tmp_path / "ro_store")
+    cas_file = ro_store / "sha256" / head_world.locs["bucket_0"].content_digest.split(":", 1)[1]
+    orig_bytes = cas_file.read_bytes()
+    params_path = fx.write_json(tmp_path / "params.json", head_world.params_for("verify-stabilization-hour-bucket"))
+    rc = _invoke(["verify-stabilization-hour-bucket", "--wheel", str(built_wheel), "--store-root", str(ro_store),
+                  "--params", str(params_path), "--out", str(cas_file), "--allow-overwrite",
+                  "--key-registry-snapshot-digest", head_world.registry_digest])
+    _expect(rc == 1 and "--store-root" in capsys.readouterr().err, "reject --out targeting --store-root")
+    _expect(cas_file.read_bytes() == orig_bytes, "CAS object inside store_root untouched")

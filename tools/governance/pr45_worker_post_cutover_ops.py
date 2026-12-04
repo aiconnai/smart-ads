@@ -95,6 +95,7 @@ _POST_CUTOVER_SIGN_ROLES = {
     "smart_ads/clock_attestation/v1": "clock",
     "smart_ads/capability_invalidation_transition/v1": "capability_registry_authority",
     "smart_ads/consumer_feature_flag_contract/v1": "consumer_routing_verifier",
+    "smart_ads/migration_manifest/v1": "readiness_builder",
 }
 _POST_CUTOVER_SCHEMA_TS_FIELDS = {
     "smart_ads/stabilization_hour_bucket/v1": ("evaluated_at_utc",),
@@ -121,13 +122,14 @@ _POST_CUTOVER_SCHEMA_TS_FIELDS = {
     "smart_ads/consumer_deployment_readback/v1": ("captured_at_utc",),
     "smart_ads/clock_attestation/v1": ("now_utc", "issued_at_utc"),
     "smart_ads/capability_invalidation_transition/v1": ("transitioned_at_utc",),
+    "smart_ads/migration_manifest/v1": ("generated_at_utc",),
 }
 _COMMON_PIN_GRANTS = {
     "cutover_authorizer": (("smart_ads/authorization_receipt/v1", "cutover_execution"),),
     "reservation_service": (("smart_ads/authorization_reservation_record/v1", "cutover_execution"),),
     "cutover_executor": (("smart_ads/execution_receipt/v1", "cutover_execution"), ("smart_ads/cutover_execution_result/v1", "sign")),
     "consumption_ledger": (("smart_ads/authorization_consumption_record/v1", "cutover_execution"),),
-    "readiness_builder": (("smart_ads/effect_proof/v1", "cutover_execution"),),
+    "readiness_builder": (("smart_ads/effect_proof/v1", "cutover_execution"), ("smart_ads/migration_manifest/v1", "sign")),
     "gate4_policy_owner": (("smart_ads/gate4_freshness_profile/v1", "sign"),),
     "gate4_verifier": (("smart_ads/gate4_verification_record/v1", "sign"),),
     "certification_head_service": (("smart_ads/live_certification_head/v1", "sign"),),

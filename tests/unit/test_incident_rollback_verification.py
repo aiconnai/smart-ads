@@ -60,35 +60,37 @@ def _ms_iso(ms: int) -> str:
     return (_EPOCH + datetime.timedelta(milliseconds=ms)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _put_ff_contract(w: SimpleNamespace) -> ArtifactLocator:
-    adp_sha = w.store.put_bytes(b"# smart_ads adapter\n").split(":", 1)[1]
-    flg_sha = w.store.put_bytes(b"# smart_ads flag\n").split(":", 1)[1]
+def _build_ff(store: Any, keys: Any, reg_loc: ArtifactLocator, refs: dict[str, ArtifactLocator]) -> tuple[ArtifactLocator, TripartiteGitArtifactRef, TripartiteGitArtifactRef]:
+    adp_sha = store.put_bytes(b"# smart_ads adapter\n").split(":", 1)[1]
+    flg_sha = store.put_bytes(b"# smart_ads flag\n").split(":", 1)[1]
     adp = TripartiteGitArtifactRef("adapters/smart_ads.py", "a" * 40, adp_sha, stv._loc("smart_ads/git_artifact_provenance/v1", "ga"))
     flg = TripartiteGitArtifactRef("flags/smart_ads.py", "b" * 40, flg_sha, stv._loc("smart_ads/git_artifact_provenance/v1", "gf"))
-    w._adp_ref, w._flg_ref = adp, flg
     alg = AlgorithmProvenanceIdentity(
         "algorithm:consumer-routing-verifier", "1.0.0", stv._loc("smart_ads/git_artifact_provenance/v1", "grv"),
         CONSUMER_REPOSITORY, _HEX40, "tools/routing.py", "d" * 40, "sha256:" + "9" * 64, "cpython-3.12", ConsumerFeatureFlagContract.SCHEMA,
     )
     ff = ConsumerFeatureFlagContract(
-        w.run_loc, CONSUMER_REPOSITORY, _HEX40, adp, flg, "smart_ads_live_read_enabled", False, "/legacy", "/ibvi-ads",
-        (ReadEntrypointSelector("get_ads", "smart_ads.queries.get_ad_performance_v1"),), alg, w.dg_loc,
+        refs["run"], CONSUMER_REPOSITORY, _HEX40, adp, flg, "smart_ads_live_read_enabled", False, "/legacy", "/ibvi-ads",
+        (ReadEntrypointSelector("get_ads", "smart_ads.queries.get_ad_performance_v1"),), alg, refs["dg"],
     )
-    return stv._sign_put(w.store, w.keys, w.reg_loc, ff.to_dict(), "consumer_routing_verifier")
+    return stv._sign_put(store, keys, reg_loc, ff.to_dict(), "consumer_routing_verifier"), adp, flg
 
 
-def _put_readback(w: SimpleNamespace, tag: str, ts_ms: int, *, disabled_route: str = "/legacy") -> ArtifactLocator:
+def _put_readback(
+    w: SimpleNamespace, tag: str, ts_ms: int, *, disabled_route: str = "/legacy", commit_sha: str = _HEX40,
+    clk_loc: ArtifactLocator | None = None, captured_iso: str | None = None,
+) -> ArtifactLocator:
     dep_loc = stv._loc("smart_ads/deployment_config_execution_result/v1", "dep")
-    clk = stv._make_clk(w.store, w.keys, w.reg_loc, f"rbk-{tag}", ts_ms * 1000)
+    clk = stv._make_clk(w.store, w.keys, w.reg_loc, f"rbk-{tag}", ts_ms * 1000) if clk_loc is None else clk_loc
     adp, flg = w._adp_ref, w._flg_ref
     alg = AlgorithmProvenanceIdentity(
         "algorithm:consumer-readback-capture", "1.0.0", stv._loc("smart_ads/git_artifact_provenance/v1", "cap"),
-        CONSUMER_REPOSITORY, _HEX40, "tools/capture.py", "c" * 40, "sha256:" + "8" * 64,
+        CONSUMER_REPOSITORY, commit_sha, "tools/capture.py", "c" * 40, "sha256:" + "8" * 64,
         "cpython-3.12", ConsumerDeploymentReadback.SCHEMA,
     )
     rb = ConsumerDeploymentReadback(
-        w.run_loc, CONSUMER_REPOSITORY, _HEX40, dep_loc, "rel-s16-01", "sha256:" + "f" * 64,
-        clk, _ms_iso(ts_ms), alg, "sha256:" + "7" * 64, adp, f"cell-object:{adp.file_content_sha256}",
+        w.run_loc, CONSUMER_REPOSITORY, commit_sha, dep_loc, "rel-s16-01", "sha256:" + "f" * 64,
+        clk, captured_iso or _ms_iso(ts_ms), alg, "sha256:" + "7" * 64, adp, f"cell-object:{adp.file_content_sha256}",
         flg, f"cell-object:{flg.file_content_sha256}", "smart_ads_live_read_enabled", False, disabled_route, "/ibvi-ads",
         w.ff_loc, w.ff_loc.content_digest, w.dg_loc, w.dg_loc.content_digest,
     )
@@ -256,7 +258,7 @@ def _put_receipt(
         "$schema": IncidentRollbackReceipt.SCHEMA, "incident_rollback_receipt_id": "inc-rcpt-01",
         "migration_run_context_locator": w.run_loc.to_dict(), "cutover_effect_proof_locator": w.cut_proof.to_dict(),
         "cutover_execution_result_locator": w.cut_loc.to_dict(), "cutover_execution_result_digest": w.cut_loc.content_digest,
-        "tripartite_cutover_digest": _SHA_B, "effective_cutover_at_utc": _CUTOVER_TS,
+        "tripartite_cutover_digest": w.tri_digest, "effective_cutover_at_utc": _CUTOVER_TS,
         "disqualifying_evidence_locators": [d.to_dict() for d in disqs],
         "rollback_prestate_locator": pre_loc.to_dict(), "rollback_toggle_event_locator": evs["tog"].to_dict(),
         "feature_flag_ack_locator": evs["ack"].to_dict(), "rollback_drain_locator": evs["drn"].to_dict(),
@@ -280,15 +282,19 @@ def _build_incident(
     keys: dict[str, rbt._Key], *, healthy_bucket: bool = False, cap_invalidation: bool = False,
     fixture_cap: bool = False, alt_head: bool = False, auth_role: str = "incident_rollback_authorizer",
     nonce: str = "nonce-inc-0001", drain_delta_ms: int = 200, mode: str = "incident_rollback",
-    duplicate_log: bool = False, extra_pred: bool = False, cut_digest: str = _SHA_B,
+    duplicate_log: bool = False, extra_pred: bool = False, cut_digest: str | None = None,
     cut_ts: str = _CUTOVER_TS, flag_probe_ms: int | None = None, fb_probe_ms: int | None = None,
     tog_center_off: int = 0, drn_center_off: int = 0, ack_delta_ms: int = 100, b_comp_off_ms: int = 150,
-    g_comp_off_ms: int = 50, final_legacy_route: str = "/legacy",
+    g_comp_off_ms: int = 50, final_legacy_route: str = "/legacy", cut_rb_commit: str = _HEX40, cut_rb_stale_own: bool = False,
 ) -> SimpleNamespace:
-    w = stv._make_cutover_base(keys)
-    w.ff_loc = _put_ff_contract(w)
-    w.rb_loc = _put_readback(w, "cut", stv._T_CUT_US // 1000 - 20_000)
-    w.cut_core["consumer_feature_flag_contract_locator"] = w.ff_loc.to_dict()
+    w = stv._make_cutover_base(keys, build_ff=_build_ff)
+    rb_clk, cap_iso = None, None
+    if cut_rb_stale_own:
+        pre_up = stv._T_CUT_US + 10_000
+        clk_doc = ClockAttestation("clock:rbk-own", stv._iso_us(pre_up), 900, stv._iso_us(pre_up - 299_133_456, secs=True),
+                                   stv._iso_us(pre_up + 60_866_544, secs=True), 600).to_dict()
+        rb_clk, cap_iso = stv._sign_put(w.store, keys, w.reg_loc, clk_doc, "clock"), stv._iso_us(pre_up)
+    w.rb_loc = _put_readback(w, "cut", stv._T_CUT_US // 1000 - 20_000, commit_sha=cut_rb_commit, clk_loc=rb_clk, captured_iso=cap_iso)
     w.cut_core["consumer_deployment_readback_locator"] = w.rb_loc.to_dict()
     w.cut_core["consumer_deployment_readback_digest"] = w.rb_loc.content_digest
     w.cut_loc = stv._sign_put(w.store, keys, w.reg_loc, w.cut_core, "cutover_executor")
@@ -298,9 +304,9 @@ def _build_incident(
     disqs = sort_artifact_locators((disq_loc,), field_name="disq")
     pre_loc = _put_prestate(w, mode, flag_probe_ms=flag_probe_ms, fb_probe_ms=fb_probe_ms)
     subj = IncidentRollbackTarget(
-        "incident_rollback_target", w.run_loc, w.cut_proof, w.cut_loc, w.cut_loc.content_digest, cut_digest,
-        cut_ts, disqs, pre_loc, CONSUMER_REPOSITORY, _HEX40, w.rb_loc, w.rb_loc.content_digest,
-        w.ff_loc, w.dg_loc, "smart_ads_live_read_enabled", "/ibvi-ads", True,
+        "incident_rollback_target", w.run_loc, w.cut_proof, w.cut_loc, w.cut_loc.content_digest,
+        w.tri_digest if cut_digest is None else cut_digest, cut_ts, disqs, pre_loc, CONSUMER_REPOSITORY, _HEX40,
+        w.rb_loc, w.rb_loc.content_digest, w.ff_loc, w.dg_loc, "smart_ads_live_read_enabled", "/ibvi-ads", True,
     ).to_dict()
     res_loc, proof_loc, evs = _put_inc_chain(
         w, subj, disqs, pre_loc, auth_role=auth_role, nonce=nonce, drain_delta_ms=drain_delta_ms,
@@ -398,6 +404,8 @@ def test_incident_rollback_ambiguous_inflight_and_disabled_route_negatives(s16_k
         ("ambiguous completion in [tog - m_tog, tog + m_tog]", {"g_comp_off_ms": 0}),
         ("ambiguous completion in [tog - m_tog, tog + m_tog]", {"g_comp_off_ms": 30}),
         ("live_disabled_legacy_route", {"final_legacy_route": "/other"}),
+        ("cutover_readback.consumer_commit_sha", {"cut_rb_commit": "b" * 40}),
+        ("cutover_readback: capture age exceeds max_capture_age_seconds", {"cut_rb_stale_own": True}),
     ):
         bad = _build_incident(s16_keys, **kw)
         stv._raises(label, lambda b=bad: verify_incident_rollback_receipt(
