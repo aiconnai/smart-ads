@@ -499,10 +499,10 @@ def _run_post_cutover_worker_main(action_handlers: Mapping[str, Callable[[dict[s
             "duckdb_timeout": req.get("duckdb_timeout", 30),
         }
         result = action_handlers[action](ctx)
-        sys.stdout.write(canonicalize_jcs(result).decode("utf-8") + "\\n")
+        print(canonicalize_jcs(result).decode("utf-8"))
         return 0
     except (ClosedValidationError, ValueError, KeyError, TypeError) as exc:
-        sys.stdout.write(canonicalize_jcs({"status": "FAIL", "error": str(exc)}).decode("utf-8") + "\\n")
+        print(canonicalize_jcs({"status": "FAIL", "error": str(exc)}).decode("utf-8"))
         return 1
 
 
