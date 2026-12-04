@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from smart_ads.application import incident_rollback_verification as irv, stabilization_verification as stv
+from smart_ads.contracts.jcs import ArtifactLocator
 from smart_ads.reconciliation.certification_7a import _EXPECTED_PACKAGED_MODULES
 from tests.contract import test_packaging_boundary as boundary
 from tests.governance import _s16_cli_fixtures as fx
@@ -292,7 +293,7 @@ def test_real_wheel_negatives_tamper_wrong_digest_and_wrong_role(
     _expect_fail_closed(rc, out, capsys, "does not match the pinned digest")
     tampered = fx.copy_store(head_world.root, tmp_path / "tampered_store")
     head_param, role = fx.HEAD_PARAM[cmd]
-    fx.tamper_object(tampered, head_world.params_for(cmd)[head_param]["content_digest"])
+    fx.tamper_object(tampered, ArtifactLocator.from_dict(head_world.params_for(cmd)[head_param]))
     rc_t, out_t = _run_cli(head_world, built_wheel, cmd, tmp_path / "t", root=tampered)
     _expect_fail_closed(rc_t, out_t, capsys, "digest mismatch")
     wrong_w = fx.seed_s16_world(tmp_path / "wrong_signer", keys, include_completion=False, signer={cmd: "clock"})
