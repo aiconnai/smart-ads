@@ -317,9 +317,10 @@ def test_retention_fails_closed_on_dropped_pin_or_dangling_bucket(world: _S16Wor
 def test_r12_historical_pre_s16_root_coexists_with_conductor_pin_successor(world: _S16World) -> None:
     dg = IbviAdsDelegationContract.from_dict(world.store.get_json_artifact(world.w14.refs[IbviAdsDelegationContract.SCHEMA]), require_signed=True)
     cond_ref = f"cell-object:{world.store.get_json_artifact(dg.host_conductor_git_provenance_locator)['file_content_sha256']}"
-    hist_cl = retention_service._compute_reachability((world.rcpt_loc, world.run), store=world.store, parquet_codec=world.s13.codec, require_signed=False, conductor_blob_mode="none")
+    rb_loc = world.w14.refs[ConsumerDeploymentReadback.SCHEMA]
+    hist_cl = retention_service._compute_reachability((rb_loc, world.run), store=world.store, parquet_codec=world.s13.codec, require_signed=False, conductor_blob_mode="none")
     _expect(cond_ref not in hist_cl.reachable_object_refs, "historical closure omits conductor blob")
-    hist_root = RetentionRoot("root:pre-s16-hist", world.w15.rw.cell_ref, world.run, world.rcpt_loc, hist_cl.reachable_object_refs, _DONE_TS)
+    hist_root = RetentionRoot("root:pre-s16-hist", world.w15.rw.cell_ref, world.run, rb_loc, hist_cl.reachable_object_refs, _DONE_TS)
     hist_loc = world.store.put_json_artifact(RetentionRoot.SCHEMA, hist_root.to_dict())
     verify_retention_root(hist_root, store=world.store, parquet_codec=world.s13.codec)
     gen_head = RetentionRootSetHead("head:gen-coexist", world.w15.rw.cell_ref, 0, (), None, _DONE_TS, compute_root_locator_set_digest((), allow_empty=True))
@@ -344,8 +345,9 @@ def test_r13_retention_admission_proof_replay_vs_mixed_or_incomplete_batch(world
     st = type(world.store)()
     st._blobs.update(world.store._blobs)
     ts = "2026-12-15T10:25:00Z"
-    hist_cl = retention_service._compute_reachability((world.rcpt_loc, world.run), store=st, parquet_codec=world.s13.codec, require_signed=False, conductor_blob_mode="none")
-    r_hist = RetentionRoot("root:pre-s16-adm", world.w15.rw.cell_ref, world.run, world.rcpt_loc, hist_cl.reachable_object_refs, _DONE_TS)
+    rb_loc = world.w14.refs[ConsumerDeploymentReadback.SCHEMA]
+    hist_cl = retention_service._compute_reachability((rb_loc, world.run), store=st, parquet_codec=world.s13.codec, require_signed=False, conductor_blob_mode="none")
+    r_hist = RetentionRoot("root:pre-s16-adm", world.w15.rw.cell_ref, world.run, rb_loc, hist_cl.reachable_object_refs, _DONE_TS)
     r_hist_loc = st.put_json_artifact(RetentionRoot.SCHEMA, r_hist.to_dict())
     r_curr, r_curr_loc = build_retention_root(root_id="root:curr-comp", cell_ref=world.w15.rw.cell_ref, migration_run_context_locator=world.run, target_artifact_locator=world.completion_loc, created_at_utc=ts, store=st, parquet_codec=world.s13.codec)
     r_curr2, r_curr2_loc = build_retention_root(root_id="root:curr-rcpt", cell_ref=world.w15.rw.cell_ref, migration_run_context_locator=world.run, target_artifact_locator=world.rcpt_loc, created_at_utc=ts, store=st, parquet_codec=world.s13.codec)
@@ -421,3 +423,47 @@ def test_r13_s15_manifest_closure_preserves_none_while_s16_requires_cas_blob(wor
     _expect(cond_ref not in cl_none.reachable_object_refs, "none mode omits conductor blob")
     with pytest.raises(ClosedValidationError, match="missing"):
         retention_service._compute_reachability((rb_loc,), store=st_nc, parquet_codec=world.s13.codec, require_signed=False, conductor_blob_mode="require")
+
+def test_r15_s16_roots_never_legacy(world: _S16World) -> None:
+    st = type(world.store)()
+    st._blobs.update(world.store._blobs)
+    for tgt, tag in ((world.rcpt_loc, "rcpt"), (world.completion_loc, "comp")):
+        ncl = retention_service._compute_reachability((tgt, world.run), store=st, parquet_codec=world.s13.codec, require_signed=False, conductor_blob_mode="none")
+        bad_r = RetentionRoot(f"root:s16-no-cond-{tag}", world.w15.rw.cell_ref, world.run, tgt, ncl.reachable_object_refs, _DONE_TS)
+        pr = (st.put_json_artifact(RetentionRoot.SCHEMA, bad_r.to_dict()),)
+        with pytest.raises(ClosedValidationError, match="mismatch"): verify_retention_root(bad_r, store=st, parquet_codec=world.s13.codec)
+        gen_l = st.put_json_artifact(RetentionRootSetHead.SCHEMA, RetentionRootSetHead(f"head:g-{tag}", world.w15.rw.cell_ref, 0, (), None, _DONE_TS, compute_root_locator_set_digest((), allow_empty=True)).to_dict())
+        aft_l = st.put_json_artifact(RetentionRootSetHead.SCHEMA, RetentionRootSetHead(f"head:a-{tag}", world.w15.rw.cell_ref, 1, pr, gen_l, _DONE_TS, compute_root_locator_set_digest(pr, allow_empty=False)).to_dict())
+        with pytest.raises(ClosedValidationError, match="mismatch"): head_pinned_object_refs(RetentionRootSetHead.from_dict(st.get_json_artifact(aft_l), require_signed=False), store=st, parquet_codec=world.s13.codec)
+        t_o = RetentionRootAdmissionTarget(world.run, world.w15.rw.cell_ref, gen_l, 0, gen_l.content_digest, pr, bad_r.pinned_object_refs, "sha256:" + "0" * 64, "sha256:" + "0" * 64, compute_root_locator_set_digest(pr, allow_empty=False))
+        au = st.put_json_artifact(AuthorizationReceipt.SCHEMA, AuthorizationReceipt(f"au:{tag}", world.run, "retention_root_admission", "retention_root_admission_effect_proof", t_o, "sha256:" + "1" * 64, (), "principal:op", _DONE_TS, "2026-12-16T00:00:00Z", f"n-{tag}").to_dict())
+        rv = st.put_json_artifact(AuthorizationReservationRecord.SCHEMA, AuthorizationReservationRecord(f"rv:{tag}", world.run, au, au.content_digest, f"n-{tag}", "retention_root_admission", "retention_root_admission_effect_proof", t_o, "consumed", None, _DONE_TS).to_dict())
+        ca = st.put_json_artifact(RetentionRootSetCasReceipt.SCHEMA, RetentionRootSetCasReceipt(f"ca:{tag}", world.w15.rw.cell_ref, "admit_roots", RetentionRootSetCasRequestProjection("admit_roots", 0, gen_l.content_digest, pr, compute_root_locator_set_digest(pr, allow_empty=False)), gen_l, gen_l.content_digest, 0, aft_l, aft_l.content_digest, 1, "committed", f"l-{tag}", _DONE_TS).to_dict())
+        ar = st.put_json_artifact(RetentionRootAdmissionResult.SCHEMA, RetentionRootAdmissionResult(world.run, world.w15.rw.cell_ref, ca, ca.content_digest, f"l-{tag}", gen_l, gen_l.content_digest, aft_l, aft_l.content_digest, pr, bad_r.pinned_object_refs, "admitted", _DONE_TS).to_dict())
+        ex = st.put_json_artifact(ExecutionReceipt.SCHEMA, ExecutionReceipt(f"ex:{tag}", world.run, au, rv, f"n-{tag}", "retention_root_admission", "retention_root_admission_effect_proof", t_o, "succeeded", ar, _DONE_TS).to_dict())
+        cn = st.put_json_artifact(AuthorizationConsumptionRecord.SCHEMA, AuthorizationConsumptionRecord(f"cn:{tag}", world.run, au, au.content_digest, rv, ex, f"n-{tag}", "retention_root_admission", "retention_root_admission_effect_proof", "consumed", _DONE_TS).to_dict())
+        ef = st.put_json_artifact(EffectProof.SCHEMA, EffectProof(f"ef:{tag}", world.run, "retention_root_admission", "retention_root_admission_effect_proof", au, rv, ex, cn, ar, _DONE_TS).to_dict())
+        _, bdig = head_pinned_object_refs(RetentionRootSetHead.from_dict(st.get_json_artifact(gen_l), require_signed=False), store=st, parquet_codec=world.s13.codec)
+        with pytest.raises(ClosedValidationError, match="closure policy|mismatch|missing"): retention_service.verify_retention_root_admission_proof(RetentionRootAdmissionProof(world.run, world.w15.rw.cell_ref, ef, ar, ca, gen_l, aft_l, pr, bad_r.pinned_object_refs, bdig, bdig, _DONE_TS), store=st, parquet_codec=world.s13.codec, require_signed=False)
+
+def test_r15_mixed_roots_compute_graph_matches_head_and_service(world: _S16World) -> None:
+    dg_loc = world.w14.refs[IbviAdsDelegationContract.SCHEMA]
+    dg = IbviAdsDelegationContract.from_dict(world.store.get_json_artifact(dg_loc), require_signed=True)
+    cond_b_ref = f"cell-object:{world.store.get_json_artifact(dg.host_conductor_git_provenance_locator)['file_content_sha256']}"
+    st, ts = type(world.store)(), "2026-12-15T10:25:00Z"
+    st._blobs.update(world.store._blobs)
+    leg_sha = "sha256:" + __import__("hashlib").sha256(b"# deleted legacy conductor\n").hexdigest()
+    cond_a = f"cell-object:{leg_sha}"
+    _, leg_prov = _put_signed_envelope(st, "smart_ads/git_artifact_provenance/v1", {**{k: v for k, v in st.get_json_artifact(dg.host_conductor_git_provenance_locator).items() if k != "integrity"}, "file_content_sha256": leg_sha}, world.key_reg)
+    _, dg_leg = _put_signed_envelope(st, IbviAdsDelegationContract.SCHEMA, {**{k: v for k, v in st.get_json_artifact(dg_loc).items() if k != "integrity"}, "host_conductor_git_provenance_locator": leg_prov.to_dict()}, world.key_reg)
+    _, ff_leg = _put_signed_envelope(st, ConsumerFeatureFlagContract.SCHEMA, {**{k: v for k, v in st.get_json_artifact(world.w14.refs[ConsumerFeatureFlagContract.SCHEMA]).items() if k != "integrity"}, "ibvi_ads_delegation_contract_locator": dg_leg.to_dict()}, world.key_reg)
+    _, rb_leg = _put_signed_envelope(st, ConsumerDeploymentReadback.SCHEMA, __import__("dataclasses").replace(ConsumerDeploymentReadback.from_dict(st.get_json_artifact(world.w14.refs[ConsumerDeploymentReadback.SCHEMA]), require_signed=True), feature_flag_contract_locator=ff_leg, feature_flag_contract_digest=ff_leg.content_digest, ibvi_ads_delegation_contract_locator=dg_leg, ibvi_ads_delegation_contract_digest=dg_leg.content_digest, capture_replay_digest="", integrity=None).to_dict(), world.key_reg)
+    leg_cl = retention_service._compute_reachability((rb_leg, world.run), store=st, parquet_codec=world.s13.codec, require_signed=False, conductor_blob_mode="none")
+    leg_loc = st.put_json_artifact(RetentionRoot.SCHEMA, RetentionRoot("root:leg-mix", world.w15.rw.cell_ref, world.run, rb_leg, leg_cl.reachable_object_refs, _DONE_TS).to_dict())
+    _, s16_b_loc = build_retention_root(root_id="root:s16-mix", cell_ref=world.w15.rw.cell_ref, migration_run_context_locator=world.run, target_artifact_locator=world.buckets[0], created_at_utc=ts, store=st, parquet_codec=world.s13.codec)
+    mix_roots = tuple(sorted((leg_loc, s16_b_loc), key=lambda l: canonicalize_jcs(l.to_dict())))
+    mix_cl = compute_retention_reachability_graph(mix_roots, store=st, parquet_codec=world.s13.codec)
+    gen_h = st.put_json_artifact(RetentionRootSetHead.SCHEMA, RetentionRootSetHead("head:mix-0", world.w15.rw.cell_ref, 0, (), None, ts, compute_root_locator_set_digest((), allow_empty=True)).to_dict())
+    mix_head = RetentionRootSetHead("head:mix", world.w15.rw.cell_ref, 1, mix_roots, gen_h, ts, compute_root_locator_set_digest(mix_roots, allow_empty=False))
+    hp_refs, hp_dig = head_pinned_object_refs(mix_head, store=st, parquet_codec=world.s13.codec)
+    _expect(frozenset(mix_cl.reachable_object_refs) == hp_refs and mix_cl.reachability_graph_digest == hp_dig and cond_b_ref in hp_refs and cond_a not in hp_refs, "mixed compute_retention_reachability_graph matches head_pinned_object_refs")

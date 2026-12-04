@@ -105,25 +105,20 @@ class S16CheckContext:
 
 def _check_extra_pins(checked_req: bool, allow_unpinned: bool, roles: Mapping[str, str] | None, clock_key: str | None, alg: object, inc: object, req_inc: bool) -> tuple[Mapping[str, str] | None, Mapping[str, str] | None]:
     if alg is None:
-        if checked_req and not allow_unpinned:
-            raise ClosedValidationError("cert_7b_algorithm_digests: required when require_signed=True and allow_unpinned=False")
+        if checked_req and not allow_unpinned: raise ClosedValidationError("cert_7b_algorithm_digests: required when require_signed=True and allow_unpinned=False")
         alg_map = None
     else:
-        if not isinstance(alg, Mapping) or set(alg) != {"candidate", "reference"}:
-            raise ClosedValidationError("cert_7b_algorithm_digests: expected exactly {'candidate', 'reference'}")
+        if not isinstance(alg, Mapping) or set(alg) != {"candidate", "reference"}: raise ClosedValidationError("cert_7b_algorithm_digests: expected exactly {'candidate', 'reference'}")
         alg_map = MappingProxyType({k: validate_sha256_prefixed(alg[k], field_name=f"cert_7b_algorithm_digests[{k!r}]") for k in ("candidate", "reference")})
     if inc is None:
-        if req_inc and checked_req and not allow_unpinned:
-            raise ClosedValidationError("incident_role_key_ids: required when require_signed=True and allow_unpinned=False")
+        if req_inc and checked_req and not allow_unpinned: raise ClosedValidationError("incident_role_key_ids: required when require_signed=True and allow_unpinned=False")
         return alg_map, None
-    if not isinstance(inc, Mapping) or set(inc) != set(S16_INCIDENT_EXEMPTION_ROLE_KEYS):
-        raise ClosedValidationError(f"incident_role_key_ids: must pin exactly {list(S16_INCIDENT_EXEMPTION_ROLE_KEYS)!r}")
+    if not isinstance(inc, Mapping) or set(inc) != set(S16_INCIDENT_EXEMPTION_ROLE_KEYS): raise ClosedValidationError(f"incident_role_key_ids: must pin exactly {list(S16_INCIDENT_EXEMPTION_ROLE_KEYS)!r}")
     checked_inc = {r: validate_ed25519_key_id(inc[r], field_name=f"incident_role_key_ids[{r!r}]") for r in S16_INCIDENT_EXEMPTION_ROLE_KEYS}
     vals = list(checked_inc.values())
     if len(set(vals)) != len(vals) or (clock_key is not None and clock_key in vals) or (roles is not None and set(vals) & set(roles.values())):
         raise ClosedValidationError("incident_role_key_ids: keys must be pairwise distinct from role_key_ids and expected_clock_key_id")
     return alg_map, MappingProxyType(checked_inc)
-
 
 def make_s16_check_context(
     *, store: object, signature_verifier: object, require_signed: object, role_key_ids: object,
@@ -132,25 +127,19 @@ def make_s16_check_context(
     cert_7b_role_key_ids: object = None, cert_7b_algorithm_digests: object = None, incident_role_key_ids: object = None, require_incident_roles: bool = False,
 ) -> S16CheckContext:
     checked_store, checked_ver, checked_req = _check_store_and_verifier(store, signature_verifier, require_signed)
-    if type(allow_unpinned) is not bool:
-        raise ClosedValidationError("allow_unpinned: expected bool")
-    if role_key_ids is None and checked_req and not allow_unpinned:
-        raise ClosedValidationError("role_key_ids: required when require_signed=True and allow_unpinned=False")
+    if type(allow_unpinned) is not bool: raise ClosedValidationError("allow_unpinned: expected bool")
+    if role_key_ids is None and checked_req and not allow_unpinned: raise ClosedValidationError("role_key_ids: required when require_signed=True and allow_unpinned=False")
     maps = check_s15_role_map(role_key_ids, required_roles=required_roles, rollback_role_key_ids=rollback_role_key_ids, shadow_operator_key_ids=shadow_operator_key_ids, shadow_effect_key_ids=shadow_effect_key_ids, require_signed=checked_req, allow_unpinned=allow_unpinned, cert_7b_role_key_ids=cert_7b_role_key_ids)
     clock_key = None
-    if expected_clock_key_id is None and checked_req and not allow_unpinned:
-        raise ClosedValidationError("expected_clock_key_id: required when require_signed=True and allow_unpinned=False")
+    if expected_clock_key_id is None and checked_req and not allow_unpinned: raise ClosedValidationError("expected_clock_key_id: required when require_signed=True and allow_unpinned=False")
     if expected_clock_key_id is not None:
         clock_key = validate_ed25519_key_id(expected_clock_key_id, field_name="expected_clock_key_id")
-        if maps.roles is not None and clock_key in set(maps.roles.values()):
-            raise ClosedValidationError("expected_clock_key_id: must be distinct from role_key_ids")
+        if maps.roles is not None and clock_key in set(maps.roles.values()): raise ClosedValidationError("expected_clock_key_id: must be distinct from role_key_ids")
     alg_map, inc_map = _check_extra_pins(checked_req, allow_unpinned, maps.roles, clock_key, cert_7b_algorithm_digests, incident_role_key_ids, require_incident_roles)
     return S16CheckContext(checked_store, checked_ver, checked_req, allow_unpinned, maps.roles, clock_key, None, maps.rollback, maps.shadow_operator, maps.shadow_effect, maps.cert_7b, alg_map, inc_map)
 
-
 def _same_val(observed: object, expected: object, *, field_name: str) -> None:
     same_locator(_typed_locator(observed, field_name=field_name), expected, field_name=field_name) if isinstance(expected, ArtifactLocator) else require_equal(observed, expected, field_name=field_name)
-
 
 def _verify_g4_manifest(ctx: S16CheckContext, g4: Gate4VerificationRecord, target: CutoverTarget, g4_clk: BoundClock, cert_until_us: int, *, label: str) -> tuple[MigrationManifest, int]:
     m_lbl = f"{label}.manifest"
@@ -162,45 +151,37 @@ def _verify_g4_manifest(ctx: S16CheckContext, g4: Gate4VerificationRecord, targe
     for attr, obs, exp in (("migration_run_context_locator", manifest.migration_run_context_locator, g4.migration_run_context_locator), ("live_certification_head_locator", manifest.live_certification_head_locator, g4.live_certification_head_locator), ("live_certification_certificate_locator", manifest.slot_locator("live_certification_certificate"), g4.live_certification_certificate_locator), ("tripartite_equality_digest", manifest.tripartite_target.tripartite_digest, g4.tripartite_equality_digest), ("legacy_seam_release_locator", leg.legacy_seam_release_locator, g4.legacy_seam_release_locator), ("consumer_repository", con.repository, target.consumer_repository), ("consumer_commit_sha", con.commit_sha, target.consumer_commit_sha), ("consumer_feature_flag_contract_locator", con.feature_flag_contract_locator, target.consumer_feature_flag_contract_locator), ("ibvi_ads_delegation_contract_locator", con.ibvi_ads_delegation_contract_locator, target.ibvi_ads_delegation_contract_locator)):
         _same_val(obs, exp, field_name=f"{m_lbl}.{attr}")
     gen_us = _ts_us(manifest.generated_at_utc, field_name=f"{m_lbl}.generated_at_utc")
-    if gen_us > g4_clk.timestamp_us or gen_us >= cert_until_us:
-        raise ClosedValidationError(f"{m_lbl}.generated_at_utc: after Gate-4 clock or not before certificate valid_until_utc")
+    if gen_us > g4_clk.timestamp_us or gen_us >= cert_until_us: raise ClosedValidationError(f"{m_lbl}.generated_at_utc: after Gate-4 clock or not before certificate valid_until_utc")
     return manifest, gen_us
-
 
 def _verify_g4_profile_and_cert(ctx: S16CheckContext, g4: Gate4VerificationRecord, g4_clk: BoundClock, target: CutoverTarget, *, label: str) -> tuple[tuple[int, int, int, int, int, int], int, MigrationManifest]:
     prof = ctx.model(g4.gate4_freshness_profile_locator, Gate4FreshnessProfile, label=f"{label}.profile")
     same_locator(prof.locator(), g4.gate4_freshness_profile_locator, field_name=f"{label}.profile.locator")
     ctx.require_signer(prof, "gate4_policy_owner", label=f"{label}.profile")
     p_issued, p_until = _ts_us(prof.issued_at_utc, field_name=f"{label}.profile.issued_at_utc"), _ts_us(prof.valid_until_utc, field_name=f"{label}.profile.valid_until_utc")
-    if g4_clk.lower_us < p_issued or g4_clk.upper_us > p_until or g4_clk.uncertainty_ms > prof.maximum_clock_uncertainty_ms:
-        raise ClosedValidationError(f"{label}.gate4: clock outside profile window or uncertainty limit")
+    if g4_clk.lower_us < p_issued or g4_clk.upper_us > p_until or g4_clk.uncertainty_ms > prof.maximum_clock_uncertainty_ms: raise ClosedValidationError(f"{label}.gate4: clock outside profile window or uncertainty limit")
     manifest, man_gen_us = _verify_g4_manifest(ctx, g4, target, g4_clk, _ts_us(target.live_certification_certificate_valid_until_utc, field_name=f"{label}.target.cert_valid_until_utc"), label=label)
     hb = verify_live_certification_head_chain(ctx, g4.live_certification_head_locator, expected_run=g4.migration_run_context_locator, expected_transition_loc=manifest.slot_locator("live_certification_transition"), expected_certificate_loc=g4.live_certification_certificate_locator, expected_selection_loc=manifest.slot_locator("gate3_selection"), expected_7b_loc=manifest.slot_locator("certification_7b"), expected_fingerprint=g4.certified_fingerprint_digest, resolved_state=None, expected_effect_proof_locs=(manifest.slot_locator("candidate_live_call_7b_effect_proof"), manifest.slot_locator("reference_live_call_7b_effect_proof")))  # type: ignore[arg-type]
     require_equal(hb.head_epoch, g4.live_certification_head_epoch, field_name=f"{label}.head.head_epoch")
     cert_doc = ctx.load_dict(g4.live_certification_certificate_locator, LIVE_CERTIFICATION_CERTIFICATE_SCHEMA, _CERT_CORE_KEYS, label=f"{label}.cert")
-    if g4_clk.lower_us < hb.certificate_issued_us or g4_clk.upper_us >= hb.certificate_valid_until_us or g4_clk.lower_us < hb.latest_us or hb.latest_us > man_gen_us:
-        raise ClosedValidationError(f"{label}.cert: window or head publication chronology violated")
+    if g4_clk.lower_us < hb.certificate_issued_us or g4_clk.upper_us >= hb.certificate_valid_until_us or g4_clk.lower_us < hb.latest_us or hb.latest_us > man_gen_us: raise ClosedValidationError(f"{label}.cert: window or head publication chronology violated")
     require_equal(_ts_us(target.live_certification_certificate_valid_until_utc, field_name=f"{label}.target.cert_valid_until_utc"), hb.certificate_valid_until_us, field_name=f"{label}.cert_valid_until_utc")
     require_equal(g4.valid_until_utc, compute_gate4_valid_until_utc(g4.verified_at_utc, str(cert_doc["valid_until_utc"])), field_name=f"{label}.gate4.valid_until_utc")
     return (max(hb.certificate_issued_us, hb.latest_us), hb.certificate_valid_until_us, p_issued, p_until, prof.maximum_clock_uncertainty_ms, prof.maximum_cutover_dispatch_deadline_seconds), man_gen_us, manifest
 
-
 def _verify_cutover_gate4(ctx: S16CheckContext, target: CutoverTarget, proof: Mapping[str, Any], auth: Mapping[str, Any], *, label: str) -> tuple[BoundClock, int, tuple[int, int, int, int, int, int], MigrationManifest]:
     expected_preds = (target.manifest_locator, target.manifest_validation_record_locator, target.readiness_attestation_locator, target.readiness_attestation_effect_proof_locator, target.gate4_verification_record_locator, target.legacy_seam_release_locator)
-    if require_exact_predecessors(auth, expected_preds, label=f"{label}.cutover_authorization") != {canonicalize_jcs(loc.to_dict()) for loc in expected_preds}:
-        raise ClosedValidationError(f"{label}.cutover_authorization.predecessor_locators: unexpected predecessor")
+    if require_exact_predecessors(auth, expected_preds, label=f"{label}.cutover_authorization") != {canonicalize_jcs(loc.to_dict()) for loc in expected_preds}: raise ClosedValidationError(f"{label}.cutover_authorization.predecessor_locators: unexpected predecessor")
     g4 = ctx.model(target.gate4_verification_record_locator, Gate4VerificationRecord, label=f"{label}.gate4")
     same_locator(g4.locator(), target.gate4_verification_record_locator, field_name=f"{label}.gate4.locator")
     ctx.require_signer(g4, "gate4_verifier", label=f"{label}.gate4")
     g4_clk = authenticate_bound_clock(ctx, g4.clock_attestation_locator, g4.verified_at_utc, label=f"{label}.gate4")  # type: ignore[arg-type]
-    for name in _G4_TARGET_PARITY:
-        _same_val(getattr(target, name), getattr(g4, name), field_name=f"{label}.gate4.{name}")
+    for name in _G4_TARGET_PARITY: _same_val(getattr(target, name), getattr(g4, name), field_name=f"{label}.gate4.{name}")
     require_equal(target.tripartite_cutover_digest, g4.tripartite_equality_digest, field_name=f"{label}.tripartite_cutover_digest")
     require_equal(target.gate4_valid_until_utc, g4.valid_until_utc, field_name=f"{label}.gate4_valid_until_utc")
     pc, man_gen_us, manifest = _verify_g4_profile_and_cert(ctx, g4, g4_clk, target, label=label)
     verify_gate4_readiness_predecessors(ctx, g4, manifest, target, proof, auth, g4_clk.timestamp_us, man_gen_us, pc[1], label=f"{label}.readiness")
     return g4_clk, _ts_us(g4.valid_until_utc, field_name=f"{label}.gate4.valid_until_utc"), pc, manifest
-
 
 def _verify_cutover_boundaries(
     ctx: S16CheckContext, cutover: CutoverExecutionResult, target: CutoverTarget,
@@ -209,33 +190,23 @@ def _verify_cutover_boundaries(
     g4_clk, g4_until_us, (cert_issued_us, cert_until_us, prof_issued_us, prof_until_us, max_unc_ms, max_dispatch_s) = g4_bounds
     resv = chain_record(ctx, proof, "reservation_locator", AuthorizationReservationRecord, label="cutover_effect_proof")  # type: ignore[arg-type]
     exec_r = chain_record(ctx, proof, "execution_locator", ExecutionReceipt, label="cutover_effect_proof")  # type: ignore[arg-type]
-    issued = _ts_us(auth["issued_at_utc"], field_name="cutover.authorization.issued_at_utc")
-    reserved = _ts_us(resv["reserved_at_utc"], field_name="cutover.reservation.reserved_at_utc")
-    if not g4_clk.timestamp_us <= issued <= reserved:
-        raise ClosedValidationError(f"{label}: gate4.verified_at_utc <= cutover authorization.issued_at_utc <= reserved violated")
-    if g4_clk.upper_us >= cert_until_us:
-        raise ClosedValidationError(f"{label}: gate4 clock upper bound not before certificate valid_until_utc")
+    issued, reserved = _ts_us(auth["issued_at_utc"], field_name="cutover.authorization.issued_at_utc"), _ts_us(resv["reserved_at_utc"], field_name="cutover.reservation.reserved_at_utc")
+    if not g4_clk.timestamp_us <= issued <= reserved: raise ClosedValidationError(f"{label}: gate4.verified_at_utc <= cutover authorization.issued_at_utc <= reserved violated")
+    if g4_clk.upper_us >= cert_until_us: raise ClosedValidationError(f"{label}: gate4 clock upper bound not before certificate valid_until_utc")
     res_clk = authenticate_bound_clock(ctx, cutover.reservation_clock_attestation_locator, resv["reserved_at_utc"], label=f"{label}.res_boundary")  # type: ignore[arg-type]
-    if canonicalize_jcs(cutover.reservation_clock_attestation_locator.to_dict()) == canonicalize_jcs(cutover.pre_io_clock_attestation_locator.to_dict()):
-        raise ClosedValidationError(f"{label}: pre_io_clock must differ from reservation_clock")
+    if canonicalize_jcs(cutover.reservation_clock_attestation_locator.to_dict()) == canonicalize_jcs(cutover.pre_io_clock_attestation_locator.to_dict()): raise ClosedValidationError(f"{label}: pre_io_clock must differ from reservation_clock")
     pre_clk = authenticate_bound_clock(ctx, cutover.pre_io_clock_attestation_locator, cutover.effective_cutover_at_utc, label=f"{label}.pre_io_boundary")  # type: ignore[arg-type]
-    if reserved > pre_clk.timestamp_us:
-        raise ClosedValidationError(f"{label}: reservation.reserved_at_utc later than effective_cutover_at_utc")
+    if reserved > pre_clk.timestamp_us: raise ClosedValidationError(f"{label}: reservation.reserved_at_utc later than effective_cutover_at_utc")
     verify_clock_monotonicity(res_clk.clock, pre_clk.clock)
-    if pre_clk.upper_us - res_clk.lower_us > max_dispatch_s * 1_000_000:
-        raise ClosedValidationError(f"{label}: cutover dispatch deadline exceeded between reservation and pre_io clocks")
+    if pre_clk.upper_us - res_clk.lower_us > max_dispatch_s * 1_000_000: raise ClosedValidationError(f"{label}: cutover dispatch deadline exceeded between reservation and pre_io clocks")
     for b_lbl, clk in (("reservation", res_clk), ("pre_io", pre_clk)):
-        if clk.uncertainty_ms > max_unc_ms:
-            raise ClosedValidationError(f"{label}.{b_lbl}: clock uncertainty exceeds gate4_freshness_profile maximum")
-        if clk.lower_us < cert_issued_us or clk.lower_us < prof_issued_us:
-            raise ClosedValidationError(f"{label}.{b_lbl}: clock lower bound precedes certificate or profile issued_at_utc")
-        if clk.upper_us > prof_until_us or clk.upper_us > g4_until_us or clk.upper_us >= cert_until_us:
-            raise ClosedValidationError(f"{label}.{b_lbl}: clock upper bound exceeds profile, gate4, or certificate valid_until_utc")
+        if clk.uncertainty_ms > max_unc_ms: raise ClosedValidationError(f"{label}.{b_lbl}: clock uncertainty exceeds gate4_freshness_profile maximum")
+        if clk.lower_us < cert_issued_us or clk.lower_us < prof_issued_us: raise ClosedValidationError(f"{label}.{b_lbl}: clock lower bound precedes certificate or profile issued_at_utc")
+        if clk.upper_us > prof_until_us or clk.upper_us > g4_until_us or clk.upper_us >= cert_until_us: raise ClosedValidationError(f"{label}.{b_lbl}: clock upper bound exceeds profile, gate4, or certificate valid_until_utc")
     for obs_h, obs_c in ((cutover.reservation_observed_head_locator, cutover.reservation_observed_certificate_locator), (cutover.pre_io_observed_head_locator, cutover.pre_io_observed_certificate_locator)):
         same_locator(obs_h, cutover.live_certification_head_locator, field_name=f"{label}.observed_head")
         same_locator(obs_c, target.live_certification_certificate_locator, field_name=f"{label}.observed_cert")
-    if pre_clk.timestamp_us > _ts_us(exec_r["executed_at_utc"], field_name="cutover.execution.executed_at_utc"):
-        raise ClosedValidationError(f"{label}: effective_cutover_at_utc later than cutover execution.executed_at_utc")
+    if pre_clk.timestamp_us > _ts_us(exec_r["executed_at_utc"], field_name="cutover.execution.executed_at_utc"): raise ClosedValidationError(f"{label}: effective_cutover_at_utc later than cutover execution.executed_at_utc")
     return pre_clk
 
 
@@ -337,18 +308,31 @@ def _check_inc_subj_fields(subj: IncidentRollbackTarget, parsed: Any) -> None:
         _same_val(getattr(subj, name), getattr(parsed, name), field_name=f"incident_rollback.subject.{name}")
 
 
-def _verify_typed_inc_auth(ctx: S16CheckContext, auth_loc: ArtifactLocator, run_loc: ArtifactLocator, expected_cut_loc: ArtifactLocator | None, *, label: str) -> tuple[Mapping[str, Any], IncidentRollbackTarget, int, int, BoundClock]:
+def _verify_auth_cutover_link(ctx: S16CheckContext, subj: IncidentRollbackTarget, iss_us: int, pre_clk: BoundClock, cut_pins: tuple[CutoverExecutionResult, ArtifactLocator, ArtifactLocator], *, label: str) -> None:
+    cutover, cut_loc, proof_loc = cut_pins
+    require_equal(subj.cutover_execution_result_digest, subj.cutover_execution_result_locator.content_digest, field_name=f"{label}.auth.cut_digest")
+    if canonicalize_jcs(subj.cutover_execution_result_locator.to_dict()) == canonicalize_jcs(cut_loc.to_dict()):
+        same_locator(subj.cutover_effect_proof_locator, proof_loc, field_name=f"{label}.auth.cut_proof")
+        require_equal(subj.tripartite_cutover_digest, cutover.tripartite_cutover_digest, field_name=f"{label}.auth.tri")
+        require_equal(subj.effective_cutover_at_utc, cutover.effective_cutover_at_utc, field_name=f"{label}.auth.eff")
+        return
+    if canonicalize_jcs(subj.cutover_effect_proof_locator.to_dict()) == canonicalize_jcs(proof_loc.to_dict()):
+        raise ClosedValidationError(f"{label}.auth.cut_proof: earlier cutover cannot reuse current cutover proof")
+    ecut, _, _, _, _, epre_clk = verify_s16_cutover_chain(ctx, subj.cutover_effect_proof_locator, subj.cutover_execution_result_locator, max_proof_verified_us=iss_us, label=f"{label}.earlier_cutover")
+    require_equal(subj.tripartite_cutover_digest, ecut.tripartite_cutover_digest, field_name=f"{label}.auth.tri")
+    require_equal(subj.effective_cutover_at_utc, ecut.effective_cutover_at_utc, field_name=f"{label}.auth.eff")
+    if pre_clk.lower_us < epre_clk.upper_us: raise ClosedValidationError(f"{label}.prestate: must not precede earlier cutover")
+
+def _verify_typed_inc_auth(ctx: S16CheckContext, auth_loc: ArtifactLocator, run_loc: ArtifactLocator, expected_cut_loc: ArtifactLocator | None, cut_pins: tuple[CutoverExecutionResult, ArtifactLocator, ArtifactLocator], *, label: str) -> tuple[Mapping[str, Any], IncidentRollbackTarget, int, int, BoundClock]:
     auth = ctx.load_dict(auth_loc, AuthorizationReceipt.SCHEMA, AuthorizationReceipt.CORE_KEYS, label=f"{label}.auth")
     ctx.require_dict_signer(auth, "incident_rollback_authorizer", label=f"{label}.auth", pins="incident_role_key_ids")
     require_equal(auth["action"], INCIDENT_ROLLBACK_ACTION, field_name=f"{label}.auth.action")
     require_equal(auth["dag_slot"], INCIDENT_ROLLBACK_DAG_SLOT, field_name=f"{label}.auth.dag_slot")
     same_locator(ArtifactLocator.from_dict(auth["migration_run_context_locator"], expected_type=RUN_CONTEXT_SCHEMA), run_loc, field_name=f"{label}.auth.run")
     subj = IncidentRollbackTarget.from_dict(auth["subject"])
-    if expected_cut_loc is not None:
-        same_locator(subj.cutover_execution_result_locator, expected_cut_loc, field_name=f"{label}.auth.cutover")
+    if expected_cut_loc is not None: same_locator(subj.cutover_execution_result_locator, expected_cut_loc, field_name=f"{label}.auth.cutover")
     iss_us, unt_us = _ts_us(auth["issued_at_utc"], field_name=f"{label}.auth.issued_at_utc"), _ts_us(auth["valid_until_utc"], field_name=f"{label}.auth.valid_until_utc")
-    if iss_us >= unt_us:
-        raise ClosedValidationError(f"{label}.auth.valid_until_utc: must exceed issued_at_utc")
+    if iss_us >= unt_us: raise ClosedValidationError(f"{label}.auth.valid_until_utc: must exceed issued_at_utc")
     preds = (subj.cutover_effect_proof_locator, subj.cutover_execution_result_locator, subj.rollback_prestate_locator, *subj.disqualifying_evidence_locators)
     if require_exact_predecessors(auth, preds, label=f"{label}.auth") != {canonicalize_jcs(p.to_dict()) for p in preds}:
         raise ClosedValidationError(f"{label}.auth.predecessor_locators: unexpected predecessor locator")
@@ -359,33 +343,41 @@ def _verify_typed_inc_auth(ctx: S16CheckContext, auth_loc: ArtifactLocator, run_
         _same_val(getattr(pre, nm), getattr(subj, nm), field_name=f"{label}.prestate.{nm}")
     if pre.flag_readback_probe.flag_key != subj.flag_key or pre.flag_readback_probe.observed_enabled is not True:
         raise ClosedValidationError(f"{label}.prestate.flag_readback_probe: mismatch")
-    for d_i, d_l in enumerate(subj.disqualifying_evidence_locators):
-        ctx.load_dict(d_l, d_l.artifact_type, None, label=f"{label}.disq[{d_i}]")
+    for d_i, d_l in enumerate(subj.disqualifying_evidence_locators): ctx.load_dict(d_l, d_l.artifact_type, None, label=f"{label}.disq[{d_i}]")
     pre_clk = authenticate_bound_clock(ctx, pre.clock_attestation_locator, pre.recorded_at_utc, label=f"{label}.prestate")  # type: ignore[arg-type]
-    if pre_clk.upper_us >= iss_us:
-        raise ClosedValidationError(f"{label}.prestate.recorded_at_utc: must precede authorization.issued_at_utc")
+    if pre_clk.upper_us >= iss_us: raise ClosedValidationError(f"{label}.prestate.recorded_at_utc: must precede authorization.issued_at_utc")
+    _verify_auth_cutover_link(ctx, subj, iss_us, pre_clk, cut_pins, label=label)
     return auth, subj, iss_us, unt_us, pre_clk
 
-
-def _incident_exempt_after_auth(ctx: S16CheckContext, loc: ArtifactLocator, jcs_pins: tuple[bytes, bytes], window: tuple[int, int], *, label: str) -> bool:
-    run_jcs, cut_jcs = jcs_pins
-    ep_exec_us: int | None = None
+def _resolve_incident_ep(ctx: S16CheckContext, loc: ArtifactLocator, ep_by_res: Mapping[bytes, ArtifactLocator], run_jcs: bytes, *, label: str) -> tuple[Any, ArtifactLocator, int, IncidentRollbackResult]:
     if loc.artifact_type == EffectProof.SCHEMA:
         ep = ctx.load_dict(loc, EffectProof.SCHEMA, EffectProof.CORE_KEYS, label=label)
-        if canonicalize_jcs(ep["migration_run_context_locator"]) != run_jcs:
-            raise ClosedValidationError(f"{label}: migration_run_context_locator mismatch")
-        parsed = ctx.model(ArtifactLocator.from_dict(ep["action_result_locator"], expected_type=IncidentRollbackResult.SCHEMA), IncidentRollbackResult, label=f"{label}.result")
-        proof, _, _ = verify_non_pr4_four_record_effect_proof(store=ctx.store, effect_proof_locator=loc, expected_action=INCIDENT_ROLLBACK_ACTION, expected_dag_slot=INCIDENT_ROLLBACK_DAG_SLOT, expected_result_schema=IncidentRollbackResult.SCHEMA, expected_result_locator=parsed.locator(), subject_validator=lambda s: validate_incident_rollback_target_subject(s, parsed), signature_verifier=ctx.verifier, require_signed=ctx.require_signed, expected_key_ids=ctx.effect_keys(_INC_EXEMPT_EFFECT_ROLES), allow_unpinned=ctx.allow_unpinned)
-        ep_auth = ArtifactLocator.from_dict(proof["authorization_locator"], expected_type=AuthorizationReceipt.SCHEMA)
-        ep_exec_us = _ts_us(chain_record(ctx, proof, "execution_locator", ExecutionReceipt, label=label)["executed_at_utc"], field_name=f"{label}.executed_at_utc")
-    else:
-        cls = {IncidentRollbackResult.SCHEMA: IncidentRollbackResult, IncidentRollbackReceipt.SCHEMA: IncidentRollbackReceipt}.get(loc.artifact_type)
-        if cls is None:
-            raise ClosedValidationError(f"{label}: unsupported schema {loc.artifact_type!r}")
-        parsed, ep_auth = ctx.model(loc, cls, label=label), None
+        if canonicalize_jcs(ep["migration_run_context_locator"]) != run_jcs: raise ClosedValidationError(f"{label}: migration_run_context_locator mismatch")
+        parsed = res_obj = ctx.model(ArtifactLocator.from_dict(ep["action_result_locator"], expected_type=IncidentRollbackResult.SCHEMA), IncidentRollbackResult, label=f"{label}.result")
+        ep_loc = loc
+    elif loc.artifact_type == IncidentRollbackResult.SCHEMA:
+        parsed = res_obj = ctx.model(loc, IncidentRollbackResult, label=label)
+        ep_loc = ep_by_res.get(canonicalize_jcs(loc.to_dict()))
+        if ep_loc is None: raise ClosedValidationError(f"{label}: incomplete incident rollback result missing EffectProof")
+    elif loc.artifact_type == IncidentRollbackReceipt.SCHEMA:
+        parsed = ctx.model(loc, IncidentRollbackReceipt, label=label)
+        res_obj = ctx.model(parsed.incident_rollback_result_locator, IncidentRollbackResult, label=f"{label}.result")
+        same_locator(res_obj.locator(), parsed.incident_rollback_result_locator, field_name=f"{label}.result.locator")
+        ep_loc = parsed.incident_rollback_effect_proof_locator
+        ep = ctx.load_dict(ep_loc, EffectProof.SCHEMA, EffectProof.CORE_KEYS, label=f"{label}.effect_proof")
+        same_locator(ArtifactLocator.from_dict(ep["action_result_locator"], expected_type=IncidentRollbackResult.SCHEMA), res_obj.locator(), field_name=f"{label}.effect_proof.action_result_locator")
+    else: raise ClosedValidationError(f"{label}: unsupported schema {loc.artifact_type!r}")
+    ctx.require_signer(res_obj, "rollback_executor", label=f"{label}.result", pins="incident_role_key_ids")
+    proof, _, _ = verify_non_pr4_four_record_effect_proof(store=ctx.store, effect_proof_locator=ep_loc, expected_action=INCIDENT_ROLLBACK_ACTION, expected_dag_slot=INCIDENT_ROLLBACK_DAG_SLOT, expected_result_schema=IncidentRollbackResult.SCHEMA, expected_result_locator=res_obj.locator(), subject_validator=lambda s: validate_incident_rollback_target_subject(s, res_obj), signature_verifier=ctx.verifier, require_signed=ctx.require_signed, expected_key_ids=ctx.effect_keys(_INC_EXEMPT_EFFECT_ROLES), allow_unpinned=ctx.allow_unpinned)
+    ep_auth = ArtifactLocator.from_dict(proof["authorization_locator"], expected_type=AuthorizationReceipt.SCHEMA)
+    ep_exec_us = _ts_us(chain_record(ctx, proof, "execution_locator", ExecutionReceipt, label=label)["executed_at_utc"], field_name=f"{label}.executed_at_utc")
+    return parsed, ep_auth, ep_exec_us, res_obj
+
+def _incident_exempt_after_auth(ctx: S16CheckContext, loc: ArtifactLocator, jcs_pins: tuple[bytes, bytes], cut_pins: tuple[CutoverExecutionResult, ArtifactLocator, ArtifactLocator], ep_by_res: Mapping[bytes, ArtifactLocator], window: tuple[int, int], *, label: str) -> bool:
+    run_jcs, cut_jcs = jcs_pins
+    parsed, ep_auth, ep_exec_us, res_obj = _resolve_incident_ep(ctx, loc, ep_by_res, run_jcs, label=label)
     ctx.require_signer(parsed, "rollback_executor" if parsed.SCHEMA == IncidentRollbackResult.SCHEMA else "rollback_verifier", label=label, pins="incident_role_key_ids")
-    if canonicalize_jcs(parsed.migration_run_context_locator.to_dict()) != run_jcs:
-        raise ClosedValidationError(f"{label}: migration_run_context_locator mismatch")
+    if canonicalize_jcs(parsed.migration_run_context_locator.to_dict()) != run_jcs: raise ClosedValidationError(f"{label}: migration_run_context_locator mismatch")
     res_clk = authenticate_bound_clock(ctx, parsed.clock_attestation_locator, parsed.completed_at_utc, label=label)  # type: ignore[arg-type]
     tog_loc = parsed.toggle_event_locator if hasattr(parsed, "toggle_event_locator") else parsed.rollback_toggle_event_locator
     recs, clks = [], []
@@ -397,30 +389,28 @@ def _incident_exempt_after_auth(ctx: S16CheckContext, loc: ArtifactLocator, jcs_
         clks.append(authenticate_bound_clock(ctx, ev.clock_attestation_locator, getattr(ev, attr), label=f"{label}.{cls.__name__}"))  # type: ignore[arg-type]
         recs.append(ev)
     tog, ack, drn, rbk = recs
-    if (ep_auth is not None and ep_auth != tog.authorization_locator) or ack.toggle_event_locator != tog_loc or drn.toggle_event_locator != tog_loc or rbk.drain_record_locator != parsed.rollback_drain_locator or tuple(ack.observed_boundary_query_ids) != tuple(tog.boundary_query_ids) or any((o.flag_key, o.routing_target) != (parsed.flag_key, parsed.routing_target) for o in (tog, ack, rbk)):
+    if ep_auth != tog.authorization_locator or ack.toggle_event_locator != tog_loc or drn.toggle_event_locator != tog_loc or rbk.drain_record_locator != parsed.rollback_drain_locator or tuple(ack.observed_boundary_query_ids) != tuple(tog.boundary_query_ids) or any((o.flag_key, o.routing_target) != (parsed.flag_key, parsed.routing_target) for o in (tog, ack, rbk)):
         raise ClosedValidationError(f"{label}: broken incident event link or identity")
-    _, subj, iss_us, unt_us, pre_clk = _verify_typed_inc_auth(ctx, tog.authorization_locator, parsed.migration_run_context_locator, parsed.cutover_execution_result_locator, label=label)
+    _, subj, iss_us, unt_us, pre_clk = _verify_typed_inc_auth(ctx, tog.authorization_locator, parsed.migration_run_context_locator, parsed.cutover_execution_result_locator, cut_pins, label=label)
     _check_inc_subj_fields(subj, parsed)
+    if res_obj is not parsed: _check_inc_subj_fields(subj, res_obj)
     eff_us, comp_us = _ts_us(parsed.effective_legacy_path_transition_at_utc, field_name="eff.ts"), res_clk.timestamp_us
-    if not (pre_clk.upper_us < iss_us <= clks[0].timestamp_us <= clks[1].timestamp_us <= clks[2].timestamp_us <= eff_us <= clks[3].timestamp_us <= comp_us) or clks[0].upper_us >= unt_us or (ep_exec_us is not None and ep_exec_us >= unt_us):
+    if not (pre_clk.upper_us < iss_us <= clks[0].timestamp_us <= clks[1].timestamp_us <= clks[2].timestamp_us <= eff_us <= clks[3].timestamp_us <= comp_us) or clks[0].upper_us >= unt_us or ep_exec_us >= unt_us:
         raise ClosedValidationError(f"{label}: transition chronology or authorization validity violated")
     span_low, span_up = min(pre_clk.lower_us, iss_us, *(c.lower_us for c in (*clks, res_clk))), max(iss_us, *(c.upper_us for c in (*clks, res_clk)), eff_us)
     return span_low >= window[1] or (span_up < window[0] and canonicalize_jcs(parsed.cutover_execution_result_locator.to_dict()) != cut_jcs)
 
-
-def _check_store_incident_event(ctx: S16CheckContext, ref: str, ev_loc: ArtifactLocator, is_tog: bool, jcs_pins: tuple[bytes, bytes], window: tuple[int, int]) -> None:
+def _check_store_incident_event(ctx: S16CheckContext, ref: str, ev_loc: ArtifactLocator, is_tog: bool, jcs_pins: tuple[bytes, bytes], cut_pins: tuple[CutoverExecutionResult, ArtifactLocator, ArtifactLocator], window: tuple[int, int]) -> None:
     run_jcs, cut_jcs = jcs_pins
     ev = ctx.model(ev_loc, RollbackToggleEvent if is_tog else FeatureFlagAckRecord, label=f"store_event[{ref}]")
     ctx.require_signer(ev, "toggle_executor" if is_tog else "hermes_runtime", label=f"store_event[{ref}]", pins="incident_role_key_ids")
     ev_clk = authenticate_bound_clock(ctx, ev.clock_attestation_locator, ev.toggled_at_utc if is_tog else ev.acked_at_utc, label=f"store_event[{ref}]")  # type: ignore[arg-type]
     tog = ev if is_tog else ctx.model(ev.toggle_event_locator, RollbackToggleEvent, label=f"store_event[{ref}].toggle")
-    if not is_tog:
-        ctx.require_signer(tog, "toggle_executor", label=f"store_event[{ref}].toggle", pins="incident_role_key_ids")
+    if not is_tog: ctx.require_signer(tog, "toggle_executor", label=f"store_event[{ref}].toggle", pins="incident_role_key_ids")
     require_equal(tog.rollback_mode, INCIDENT_ROLLBACK_ACTION, field_name=f"store_event[{ref}].toggle.rollback_mode")
-    if canonicalize_jcs(tog.migration_run_context_locator.to_dict()) != run_jcs:
-        raise ClosedValidationError(f"store_event[{ref}].toggle: run mismatch")
+    if canonicalize_jcs(tog.migration_run_context_locator.to_dict()) != run_jcs: raise ClosedValidationError(f"store_event[{ref}].toggle: run mismatch")
     t_clk = ev_clk if is_tog else authenticate_bound_clock(ctx, tog.clock_attestation_locator, tog.toggled_at_utc, label=f"store_event[{ref}].toggle")  # type: ignore[arg-type]
-    _, subj, iss_us, unt_us, pre_clk = _verify_typed_inc_auth(ctx, tog.authorization_locator, tog.migration_run_context_locator, None, label=f"store_event[{ref}]")
+    _, subj, iss_us, unt_us, pre_clk = _verify_typed_inc_auth(ctx, tog.authorization_locator, tog.migration_run_context_locator, None, cut_pins, label=f"store_event[{ref}]")
     if (tog.flag_key, tog.routing_target, tog.target_flag_enabled) != (subj.flag_key, subj.routing_target, False) or (not is_tog and ((ev.flag_key, ev.routing_target) != (subj.flag_key, subj.routing_target) or tuple(ev.observed_boundary_query_ids) != tuple(tog.boundary_query_ids))):
         raise ClosedValidationError(f"store_event[{ref}]: toggle/ack deviates from authorized target")
     if not (iss_us <= t_clk.timestamp_us <= ev_clk.timestamp_us) or ev_clk.upper_us >= unt_us or t_clk.upper_us >= unt_us:
@@ -463,42 +453,47 @@ def _verify_incident_stream_checkpoint(ctx: S16CheckContext, cp: Mapping[str, An
     require_equal(raw["event_stream_digest"], jcs_sha256({"migration_run_context_locator": cutover.migration_run_context_locator.to_dict(), "cutover_execution_result_locator": cut_loc.to_dict(), "coverage_start_at_utc": record.coverage_start_at_utc, "coverage_end_at_utc": record.coverage_end_at_utc, "observed_incident_rollback_locators": [x.to_dict() for x in cp_obs]}), field_name=f"{lbl}.event_stream_digest")
 
 
-def _check_store_scan_ref(ctx: S16CheckContext, ref: str, cutover: CutoverExecutionResult, cut_loc: ArtifactLocator, jcs_pins: tuple[bytes, bytes, frozenset[bytes]], window: tuple[int, int]) -> None:
+def _check_store_scan_ref(ctx: S16CheckContext, ref: str, cut_pins: tuple[CutoverExecutionResult, ArtifactLocator, ArtifactLocator], ep_by_res: Mapping[bytes, ArtifactLocator], jcs_pins: tuple[bytes, bytes, frozenset[bytes]], window: tuple[int, int]) -> None:
+    cutover, cut_loc, _ = cut_pins
     run_jcs, cut_jcs, selected_jcs = jcs_pins
     raw = ctx.store.get_bytes(ref)
     if not raw.startswith(b"{") or all(m not in raw for m in (b'"$schema":"smart_ads/incident_rollback_', b'"action":"incident_rollback"', b'"$schema":"smart_ads/stabilization_hour_bucket/v1"', b'"$schema":"smart_ads/rollback_toggle_event/v1"', b'"$schema":"smart_ads/feature_flag_ack_record/v1"')):
         return
-    try:
-        doc = loads_strict_json(raw)
-    except (ClosedValidationError, UnicodeDecodeError, ValueError):
-        return
+    try: doc = loads_strict_json(raw)
+    except (ClosedValidationError, UnicodeDecodeError, ValueError): return
     schema = doc.get("$schema") if isinstance(doc, Mapping) else None
     if schema == StabilizationHourBucket.SCHEMA and isinstance((dc := doc.get("cutover_execution_result_locator")), Mapping) and canonicalize_jcs(dc) == cut_jcs and canonicalize_jcs(ArtifactLocator.for_canonical_bytes(StabilizationHourBucket.SCHEMA, raw).to_dict()) not in selected_jcs:
         cand_b = ctx.model(ArtifactLocator.for_canonical_bytes(StabilizationHourBucket.SCHEMA, raw), StabilizationHourBucket, label=f"store_bucket[{ref}]")
         ctx.require_signer(cand_b, "monitoring_verifier", label=f"store_bucket[{ref}]")
         slo_ok, parity_issues = _recompute_bucket_slo_and_parity(cand_b, cutover, cut_loc)
-        if not slo_ok or parity_issues:
-            raise ClosedValidationError(f"stabilization_period_completion_record: disqualifying bucket detected in store at {ref}")
+        if not slo_ok or parity_issues: raise ClosedValidationError(f"stabilization_period_completion_record: disqualifying bucket detected in store at {ref}")
     elif schema in (RollbackToggleEvent.SCHEMA, FeatureFlagAckRecord.SCHEMA) and doc.get("rollback_mode") == INCIDENT_ROLLBACK_ACTION and isinstance((dr := doc.get("migration_run_context_locator")), Mapping) and canonicalize_jcs(dr) == run_jcs:
-        _check_store_incident_event(ctx, ref, ArtifactLocator.for_canonical_bytes(str(schema), raw), schema == RollbackToggleEvent.SCHEMA, (run_jcs, cut_jcs), window)
+        _check_store_incident_event(ctx, ref, ArtifactLocator.for_canonical_bytes(str(schema), raw), schema == RollbackToggleEvent.SCHEMA, (run_jcs, cut_jcs), cut_pins, window)
     elif (schema in (IncidentRollbackResult.SCHEMA, IncidentRollbackReceipt.SCHEMA) or (schema == EffectProof.SCHEMA and doc.get("action") == INCIDENT_ROLLBACK_ACTION)) and isinstance((dr := doc.get("migration_run_context_locator")), Mapping) and canonicalize_jcs(dr) == run_jcs:
-        if not _incident_exempt_after_auth(ctx, ArtifactLocator.for_canonical_bytes(str(schema), raw), (run_jcs, cut_jcs), window, label=f"store_incident[{ref}]"):
+        if not _incident_exempt_after_auth(ctx, ArtifactLocator.for_canonical_bytes(str(schema), raw), (run_jcs, cut_jcs), cut_pins, ep_by_res, window, label=f"store_incident[{ref}]"):
             raise ClosedValidationError(f"stabilization_period_completion_record: incident rollback detected in store at {ref}")
 
-
-def _check_no_incident_rollback(ctx: S16CheckContext, observed: object, cutover: CutoverExecutionResult, cut_loc: ArtifactLocator, selected_jcs: frozenset[bytes], window: tuple[int, int]) -> tuple[ArtifactLocator, ...]:
+def _check_no_incident_rollback(ctx: S16CheckContext, observed: object, cut_pins: tuple[CutoverExecutionResult, ArtifactLocator, ArtifactLocator], selected_jcs: frozenset[bytes], window: tuple[int, int]) -> tuple[ArtifactLocator, ...]:
     if isinstance(observed, (str, bytes, Mapping)) or not isinstance(observed, Sequence):
         raise ClosedValidationError("observed_incident_rollback_locators: expected sequence of ArtifactLocator")
     iter_fn = getattr(ctx.store, "iter_object_refs", None)
-    if not callable(iter_fn):
-        raise ClosedValidationError("stabilization_period_completion_record: store must support iter_object_refs() for complete incident scan")
+    if not callable(iter_fn): raise ClosedValidationError("stabilization_period_completion_record: store must support iter_object_refs() for complete incident scan")
+    cutover, cut_loc, _ = cut_pins
     run_jcs, cut_jcs = canonicalize_jcs(cutover.migration_run_context_locator.to_dict()), canonicalize_jcs(cut_loc.to_dict())
+    refs, ep_by_res = tuple(iter_fn()), {}
+    for ref in refs:
+        raw = ctx.store.get_bytes(ref)
+        if raw.startswith(b"{") and b'"action":"incident_rollback"' in raw and b'"$schema":"smart_ads/effect_proof/v1"' in raw:
+            try: d = loads_strict_json(raw)
+            except (ClosedValidationError, UnicodeDecodeError, ValueError): continue
+            if isinstance(d, Mapping) and d.get("$schema") == EffectProof.SCHEMA and d.get("action") == INCIDENT_ROLLBACK_ACTION and isinstance((ar := d.get("action_result_locator")), Mapping) and isinstance((mr := d.get("migration_run_context_locator")), Mapping) and canonicalize_jcs(mr) == run_jcs:
+                ep_by_res.setdefault(canonicalize_jcs(ar), ArtifactLocator.for_canonical_bytes(EffectProof.SCHEMA, raw))
     locs = tuple(_typed_locator(item, field_name=f"observed_incident_rollback_locators[{idx}]") for idx, item in enumerate(observed))
     for idx, loc in enumerate(locs):
-        if not _incident_exempt_after_auth(ctx, loc, (run_jcs, cut_jcs), window, label=f"observed_incident[{idx}]"):
+        if not _incident_exempt_after_auth(ctx, loc, (run_jcs, cut_jcs), cut_pins, ep_by_res, window, label=f"observed_incident[{idx}]"):
             raise ClosedValidationError(f"stabilization_period_completion_record: incident rollback detected at observed[{idx}]")
-    for ref in iter_fn():
-        _check_store_scan_ref(ctx, ref, cutover, cut_loc, (run_jcs, cut_jcs, selected_jcs), window)
+    for ref in refs:
+        _check_store_scan_ref(ctx, ref, cut_pins, ep_by_res, (run_jcs, cut_jcs, selected_jcs), window)
     return locs
 
 
@@ -530,7 +525,7 @@ def verify_stabilization_period_completion(
     for idx, b_loc in enumerate(record.bucket_locators):
         verify_bucket_in_context(ctx, b_loc, cutover, cut_loc, expected_index=idx, outer_upper_us=outer_up, max_eval_us=rec_clk.timestamp_us, require_healthy=True, label=f"stabilization_period_completion_record.bucket[{idx}]")
     window = (_ts_us(record.coverage_start_at_utc, field_name="coverage_start_at_utc"), _ts_us(record.coverage_end_at_utc, field_name="coverage_end_at_utc"))
-    obs_locs = _check_no_incident_rollback(ctx, observed_incident_rollback_locators, cutover, cut_loc, frozenset(canonicalize_jcs(b_loc.to_dict()) for b_loc in record.bucket_locators), window)
+    obs_locs = _check_no_incident_rollback(ctx, observed_incident_rollback_locators, (cutover, cut_loc, proof_loc), frozenset(canonicalize_jcs(b_loc.to_dict()) for b_loc in record.bucket_locators), window)
     _verify_incident_stream_checkpoint(ctx, incident_event_stream_checkpoint, cutover, cut_loc, record, obs_locs, window, outer_up)
     return VerifiedStabilizationCompletion(record, rec_loc, cutover, cut_loc, proof_loc, STABILIZATION_BUCKET_COUNT, rec_clk.lower_us, rec_clk.upper_us, ctx.role_key_ids is not None)
 

@@ -22,12 +22,7 @@ from smart_ads.contracts import (
 )
 from smart_ads.contracts.jcs import _KEY_REGISTRY_SCHEMA, decode_strict_base64
 from smart_ads.contracts.scalars import validate_ed25519_key_id
-from smart_ads.contracts.consumer import (
-    ConsumerDeploymentReadback,
-    ConsumerFeatureFlagContract,
-    IbviAdsDelegationContext,
-    IbviAdsDelegationContract,
-)
+from smart_ads.contracts.consumer import ConsumerDeploymentReadback, ConsumerFeatureFlagContract, IbviAdsDelegationContext, IbviAdsDelegationContract
 from smart_ads.contracts.effects import (
     EFFECT_ACTION_MATRIX, AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord,
     EffectProof, ExecutionReceipt, ReservationStatus, RetentionReleaseTarget, RetentionRootAdmissionTarget,
@@ -55,6 +50,7 @@ _T = TypeVar("_T")
 _RUN_CONTEXT_SCHEMA: Final[str] = "smart_ads/migration_run_context/v1"
 _GRAPH_PROJECTION_SCHEMA: Final[str] = "smart_ads/retention_reachability_graph_projection/v1"
 _MAX_SCAN_DEPTH: Final[int] = 128
+_S16_SCHEMAS: Final[frozenset[str]] = frozenset(f"smart_ads/{n}/v1" for n in ("stabilization_hour_bucket", "stabilization_period_completion_record", "incident_rollback_result", "incident_rollback_receipt", "incident_event_stream_checkpoint"))
 _OTHER_ADR_EFFECT_SPECS: Final[Mapping[str, tuple[str, str, str]]] = MappingProxyType({
     "workload_identity_provision": ("workload_identity_target", "smart_ads/workload_identity_execution_result/v1", "workload_identity_effect_proof"),
     "deployment_config_apply": ("deployment_target", "smart_ads/deployment_config_execution_result/v1", "deployment_config_effect_proof"),
@@ -342,8 +338,8 @@ def _root_seed_locators(target_loc: ArtifactLocator, run_loc: ArtifactLocator, i
     return _dedup_sorted_locators([target_loc, run_loc, *(() if integrity is None else (integrity.key_registry_snapshot_locator,))], field_name="retention_root.seeds")
 
 def _verify_visited_retention_root(
-    root: RetentionRoot, outer_loc: ArtifactLocator, adjacency: Mapping[bytes, tuple[tuple[ArtifactLocator, ...], tuple[str, ...]]],
-    cond_adj: Mapping[bytes, tuple[str, ...]], store: CellObjectStorePort,
+    root: RetentionRoot, outer_loc: ArtifactLocator, visited: Mapping[bytes, ArtifactLocator],
+    adjacency: Mapping[bytes, tuple[tuple[ArtifactLocator, ...], tuple[str, ...]]], cond_adj: Mapping[bytes, tuple[str, ...]], store: CellObjectStorePort,
 ) -> None:
     stack = list(_root_seed_locators(root.target_artifact_locator, root.migration_run_context_locator, root.integrity))
     seen_keys: set[bytes] = set()
@@ -358,19 +354,17 @@ def _verify_visited_retention_root(
             base_refs.update((cur.object_ref, *bins))
             cond_refs.update(cond_adj.get(ck, ()))
             stack.extend(children)
-    if outer_loc.object_ref in (base_refs | cond_refs):
-        raise ClosedValidationError("retention_root: outer self-referential cycle detected")
+    if outer_loc.object_ref in (base_refs | cond_refs): raise ClosedValidationError("retention_root: outer self-referential cycle detected")
+    legacy_eligible = not any(visited[ck].artifact_type in _S16_SCHEMAS for ck in seen_keys)
     base_ord = sort_cell_object_refs(base_refs, allow_empty=False, field_name="retention_root.pinned_object_refs")
     exp_ord = sort_cell_object_refs(base_refs | cond_refs, allow_empty=False, field_name="retention_root.pinned_object_refs")
-    hist_ok = root.pinned_object_refs == base_ord and root.pinned_object_set_digest == compute_object_ref_set_digest(base_ord, allow_empty=False)
+    hist_ok = legacy_eligible and root.pinned_object_refs == base_ord and root.pinned_object_set_digest == compute_object_ref_set_digest(base_ord, allow_empty=False)
     curr_ok = root.pinned_object_refs == exp_ord and root.pinned_object_set_digest == compute_object_ref_set_digest(exp_ord, allow_empty=False)
-    if not hist_ok and not curr_ok:
-        raise ClosedValidationError("retention_root: pinned_object_refs or digest mismatch against transitive closure")
+    if not hist_ok and not curr_ok: raise ClosedValidationError("retention_root: pinned_object_refs or digest mismatch against transitive closure")
     if curr_ok and not hist_ok:
         for cref in cond_refs - base_refs:
             raw = store.get_bytes(cref)
-            if len(raw) < 1 or "sha256:" + hashlib.sha256(raw).hexdigest() != cref.removeprefix("cell-object:"):
-                raise ClosedValidationError(f"retention_reachability_graph: missing, empty, or SHA-256-mismatched blob {cref!r}")
+            if len(raw) < 1 or "sha256:" + hashlib.sha256(raw).hexdigest() != cref.removeprefix("cell-object:"): raise ClosedValidationError(f"retention_reachability_graph: missing, empty, or SHA-256-mismatched blob {cref!r}")
 
 def _verify_bare_binary_refs(
     parsed: Any, *, store: CellObjectStorePort, raw_bins: list[str], cond_bins: list[str],
@@ -440,7 +434,7 @@ def _visit_locator(
     if loc.artifact_type == EffectProof.SCHEMA:
         _verify_visited_effect_proof(loc, parsed, store=store, require_signed=require_signed)
     elif isinstance(parsed, RetentionRoot):
-        _verify_visited_retention_root(parsed, loc, adjacency, cond_adj, store)
+        _verify_visited_retention_root(parsed, loc, visited, adjacency, cond_adj, store)
     elif isinstance(parsed, RetentionRootSetHead) and parsed.predecessor_head_locator is not None:
         pred = _load_p1(store, parsed.predecessor_head_locator, RetentionRootSetHead, field_name="head.predecessor_head_locator", require_signed=require_signed)
         if (pred.cell_ref, pred.head_epoch) != (parsed.cell_ref, parsed.head_epoch - 1):
@@ -479,16 +473,21 @@ def _compute_reachability(
 
 def compute_retention_reachability_graph(target_locators: Sequence[ArtifactLocator], *, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort | None = None) -> ReachabilityClosure:
     """Compute the verified transitive reachability closure of `target_locators` in `store`."""
-    return _compute_reachability(target_locators, store=_check_store_and_codec(store, parquet_codec), parquet_codec=parquet_codec, require_signed=False)
-
+    checked = _check_store_and_codec(store, parquet_codec)
+    if isinstance(target_locators, (str, bytes)) or not isinstance(target_locators, Sequence): raise ClosedValidationError("target_locators: expected Sequence of ArtifactLocator")
+    ordered = _dedup_sorted_locators(target_locators, field_name="target_locators")
+    if ordered and all(loc.artifact_type == RetentionRoot.SCHEMA for loc in ordered):
+        roots = [_load_p1(checked, loc, RetentionRoot, field_name="target_locators[]", require_signed=False) for loc in ordered]
+        flt = frozenset({loc.object_ref for loc in ordered} | {ref for r in roots for ref in r.pinned_object_refs})
+        return _compute_reachability(ordered, store=checked, parquet_codec=parquet_codec, require_signed=False, conductor_blob_mode="matching", pinned_cond_filter=flt)
+    return _compute_reachability(ordered, store=checked, parquet_codec=parquet_codec, require_signed=False)
 
 def build_retention_root(
     *, root_id: str, cell_ref: str, migration_run_context_locator: ArtifactLocator, target_artifact_locator: ArtifactLocator,
     created_at_utc: str, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort | None = None, integrity: P1Integrity | None = None,
 ) -> tuple[RetentionRoot, ArtifactLocator]:
     """Verify full transitive closure, exclude outer self-ref, and store `RetentionRoot`."""
-    checked_store = _check_store_and_codec(store, parquet_codec)
-    checked_int = _validate_optional_integrity(integrity, label="integrity")
+    checked_store, checked_int = _check_store_and_codec(store, parquet_codec), _validate_optional_integrity(integrity, label="integrity")
     run_loc = _typed_locator(migration_run_context_locator, field_name="migration_run_context_locator", expected_type=_RUN_CONTEXT_SCHEMA)
     target_loc = _typed_locator(target_artifact_locator, field_name="target_artifact_locator")
     if target_loc.artifact_type == RetentionRoot.SCHEMA or target_loc.artifact_type == ArtifactLocator.SCHEMA or target_loc.artifact_type in _BINARY_LOCATOR_SCHEMAS or target_loc.artifact_type not in _schema_parsers():
@@ -496,23 +495,19 @@ def build_retention_root(
     req_signed = bool(checked_int is not None and checked_int.is_signed)
     closure = _compute_reachability(_root_seed_locators(target_loc, run_loc, checked_int), store=checked_store, parquet_codec=parquet_codec, require_signed=req_signed)
     root = RetentionRoot(root_id, cell_ref, run_loc, target_loc, closure.reachable_object_refs, created_at_utc, integrity=checked_int)
-    if root.locator().object_ref in root.pinned_object_refs or target_loc.object_ref not in root.pinned_object_refs:
-        raise ClosedValidationError("retention_root: self-referential cycle or missing 0-hop target ref")
+    if root.locator().object_ref in root.pinned_object_refs or target_loc.object_ref not in root.pinned_object_refs: raise ClosedValidationError("retention_root: self-referential cycle or missing 0-hop target ref")
     stored_loc = checked_store.put_json_artifact(RetentionRoot.SCHEMA, root.to_dict())
     verify_retention_root(root, store=checked_store, parquet_codec=parquet_codec, require_signed=req_signed)
     return root, stored_loc
-
 
 def verify_retention_root(root: RetentionRoot, *, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort | None = None, require_signed: bool = False) -> ReachabilityClosure:
     """Verify `RetentionRoot` 0-hop inclusion, outer self-exclusion, and exact closure equality (historical or current)."""
     checked_store = _check_store_and_codec(store, parquet_codec, require_signed)
     fresh = _reparse_exact(root, RetentionRoot, label="root", require_signed=require_signed)
-    seeds = _root_seed_locators(fresh.target_artifact_locator, fresh.migration_run_context_locator, fresh.integrity)
-    pinned_set = set(fresh.pinned_object_refs)
-    if fresh.locator().object_ref in pinned_set or not {s.object_ref for s in seeds}.issubset(pinned_set):
-        raise ClosedValidationError("retention_root: 0-hop target/seed missing or outer object_ref cycle detected")
+    seeds, pinned_set = _root_seed_locators(fresh.target_artifact_locator, fresh.migration_run_context_locator, fresh.integrity), set(fresh.pinned_object_refs)
+    if fresh.locator().object_ref in pinned_set or not {s.object_ref for s in seeds}.issubset(pinned_set): raise ClosedValidationError("retention_root: 0-hop target/seed missing or outer object_ref cycle detected")
     base_cl = _compute_reachability(seeds, store=checked_store, parquet_codec=parquet_codec, require_signed=require_signed, conductor_blob_mode="none")
-    if fresh.pinned_object_refs == base_cl.reachable_object_refs and fresh.pinned_object_set_digest == compute_object_ref_set_digest(base_cl.reachable_object_refs, allow_empty=False):
+    if not any(a.artifact_type in _S16_SCHEMAS for a in base_cl.reachable_artifact_locators) and fresh.pinned_object_refs == base_cl.reachable_object_refs and fresh.pinned_object_set_digest == compute_object_ref_set_digest(base_cl.reachable_object_refs, allow_empty=False):
         return base_cl
     closure = _compute_reachability(seeds, store=checked_store, parquet_codec=parquet_codec, require_signed=require_signed, conductor_blob_mode="require")
     if fresh.pinned_object_refs != closure.reachable_object_refs or fresh.pinned_object_set_digest != compute_object_ref_set_digest(closure.reachable_object_refs, allow_empty=False):
@@ -561,46 +556,31 @@ def _utc_micros(ts: str) -> int:
 def _root_matches_conductor_mode(
     r_obj: RetentionRoot, *, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort | None, require_signed: bool, mode: str,
 ) -> bool:
-    seeds = _root_seed_locators(r_obj.target_artifact_locator, r_obj.migration_run_context_locator, r_obj.integrity)
-    pinned = set(r_obj.pinned_object_refs)
-    if r_obj.locator().object_ref in pinned or not {s.object_ref for s in seeds}.issubset(pinned):
-        raise ClosedValidationError("retention_root_admission: 0-hop target/seed missing or self-cycle detected")
+    seeds, pinned = _root_seed_locators(r_obj.target_artifact_locator, r_obj.migration_run_context_locator, r_obj.integrity), set(r_obj.pinned_object_refs)
+    if r_obj.locator().object_ref in pinned or not {s.object_ref for s in seeds}.issubset(pinned): raise ClosedValidationError("retention_root_admission: 0-hop target/seed missing or self-cycle detected")
     cl = _compute_reachability(seeds, store=store, parquet_codec=parquet_codec, require_signed=require_signed, conductor_blob_mode=mode)
+    if mode == "none" and any(a.artifact_type in _S16_SCHEMAS for a in cl.reachable_artifact_locators): return False
     return r_obj.pinned_object_refs == cl.reachable_object_refs and r_obj.pinned_object_set_digest == compute_object_ref_set_digest(cl.reachable_object_refs, allow_empty=False)
 
 def _verify_admission_roots_and_closures(
     *, b_head: RetentionRootSetHead, admitted_locs: tuple[ArtifactLocator, ...], run_loc: ArtifactLocator,
     store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort | None, require_signed: bool, require_current_closure: bool = True,
 ) -> tuple[tuple[ArtifactLocator, ...], str, frozenset[str], str, ReachabilityClosure, ReachabilityClosure]:
-    if not set(admitted_locs).isdisjoint(b_head.live_root_locators):
-        raise ClosedValidationError("retention_root_admission: admitted_root_locators overlaps live_root_locators")
-    adm_resolved: list[RetentionRoot] = []
-    for r_loc in admitted_locs:
-        r_obj = _load_p1(store, r_loc, RetentionRoot, field_name="admitted_root_locators[]", require_signed=require_signed)
-        if (r_obj.cell_ref, r_obj.migration_run_context_locator) != (b_head.cell_ref, run_loc):
-            raise ClosedValidationError("retention_root_admission: admitted root cell_ref or run mismatch")
-        adm_resolved.append(r_obj)
+    if not set(admitted_locs).isdisjoint(b_head.live_root_locators): raise ClosedValidationError("retention_root_admission: admitted_root_locators overlaps live_root_locators")
+    adm_resolved = [_load_p1(store, r_loc, RetentionRoot, field_name="admitted_root_locators[]", require_signed=require_signed) for r_loc in admitted_locs]
+    if any((r.cell_ref, r.migration_run_context_locator) != (b_head.cell_ref, run_loc) for r in adm_resolved): raise ClosedValidationError("retention_root_admission: admitted root cell_ref or run mismatch")
     b_objs, b_dig = _head_pinned_object_refs(b_head, store=store, parquet_codec=parquet_codec, require_signed=require_signed)
     if require_current_closure:
-        adm_mode = "require"
-        if not all(_root_matches_conductor_mode(r, store=store, parquet_codec=parquet_codec, require_signed=require_signed, mode="require") for r in adm_resolved):
-            raise ClosedValidationError("retention_root_admission: admitted roots must pin current reachability closure including conductor blobs")
-    elif all(_root_matches_conductor_mode(r, store=store, parquet_codec=parquet_codec, require_signed=require_signed, mode="none") for r in adm_resolved):
-        adm_mode = "none"
-    elif all(_root_matches_conductor_mode(r, store=store, parquet_codec=parquet_codec, require_signed=require_signed, mode="require") for r in adm_resolved):
-        adm_mode = "require"
-    else:
-        raise ClosedValidationError("retention_root_admission: admitted roots must uniformly match current or historical closure policy")
+        if not all(_root_matches_conductor_mode(r, store=store, parquet_codec=parquet_codec, require_signed=require_signed, mode="require") for r in adm_resolved): raise ClosedValidationError("retention_root_admission: admitted roots must pin current reachability closure including conductor blobs")
+    elif not all(_root_matches_conductor_mode(r, store=store, parquet_codec=parquet_codec, require_signed=require_signed, mode="none") or _root_matches_conductor_mode(r, store=store, parquet_codec=parquet_codec, require_signed=require_signed, mode="require") for r in adm_resolved):
+        raise ClosedValidationError("retention_root_admission: admitted roots must match current or eligible historical closure policy")
     adm_filter = frozenset({r_loc.object_ref for r_loc in admitted_locs} | {ref for r in adm_resolved for ref in r.pinned_object_refs})
-    adm_closure = _compute_reachability(admitted_locs, store=store, parquet_codec=parquet_codec, require_signed=require_signed, conductor_blob_mode=adm_mode)
-    if frozenset(adm_closure.reachable_object_refs) != adm_filter:
-        raise ClosedValidationError("retention_root_admission: admitted roots diverged from expected reachability closure")
+    adm_closure = _compute_reachability(admitted_locs, store=store, parquet_codec=parquet_codec, require_signed=require_signed, conductor_blob_mode="require" if require_current_closure else "matching", pinned_cond_filter=None if require_current_closure else adm_filter)
+    if frozenset(adm_closure.reachable_object_refs) != adm_filter: raise ClosedValidationError("retention_root_admission: admitted roots diverged from expected reachability closure")
     proposed = sort_artifact_locators((*b_head.live_root_locators, *admitted_locs), expected_type=RetentionRoot.SCHEMA, allow_empty=False)
-    prop_dig = compute_root_locator_set_digest(proposed, allow_empty=False)
-    after_filter = frozenset(b_objs | set(adm_closure.reachable_object_refs))
+    prop_dig, after_filter = compute_root_locator_set_digest(proposed, allow_empty=False), frozenset(b_objs | set(adm_closure.reachable_object_refs))
     after_closure = _compute_reachability(proposed, store=store, parquet_codec=parquet_codec, require_signed=require_signed, conductor_blob_mode="matching", pinned_cond_filter=after_filter)
-    if set(after_closure.reachable_object_refs) != (b_objs | set(adm_closure.reachable_object_refs)):
-        raise ClosedValidationError("retention_root_admission: after reachability objects diverged from union")
+    if set(after_closure.reachable_object_refs) != (b_objs | set(adm_closure.reachable_object_refs)): raise ClosedValidationError("retention_root_admission: after reachability objects diverged from union")
     return proposed, prop_dig, b_objs, b_dig, adm_closure, after_closure
 
 def _verify_release_roots_and_closures(

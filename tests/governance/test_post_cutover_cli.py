@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from smart_ads.adapters.storage import object_store as object_store_mod
 from smart_ads.adapters.storage.object_store import FilesystemCellObjectStore
 from smart_ads.application import incident_rollback_verification as irv, stabilization_verification as stv
 from smart_ads.contracts.jcs import ArtifactLocator
@@ -62,35 +63,22 @@ def head_world(keys: dict[str, fx.Key], tmp_path_factory: pytest.TempPathFactory
     return fx.seed_s16_world(tmp_path_factory.mktemp("s16_head_world"), keys, include_completion=False)
 
 
-def _expect(condition: object, message: str = "expectation failed") -> None:
-    """`assert` replacement so every check stays live under `python -O`."""
-    if not condition:
-        raise AssertionError(message)
-
-
-def _expect_eq(actual: object, expected: object, message: str = "") -> None:
-    _expect(actual == expected, f"{message}: {actual!r} != {expected!r}")
-
-
-def _expect_in(needle: str, haystack: str) -> None:
-    _expect(needle in haystack, f"{needle!r} not found in {haystack!r}")
-
-
+def _expect(c: object, m: str = "expectation failed") -> None:
+    if not c:
+        raise AssertionError(m)
+def _expect_eq(a: object, b: object, m: str = "") -> None: _expect(a == b, f"{m}: {a!r} != {b!r}")
+def _expect_in(needle: str, haystack: str) -> None: _expect(needle in haystack, f"{needle!r} not found in {haystack!r}")
 def _expect_fail_closed(rc: int, out: Path, capsys: pytest.CaptureFixture[str], needle: str) -> None:
     err = capsys.readouterr().err
-    _expect(rc == 1 and not out.exists(), f"expected fail-closed run, got rc={rc} out_exists={out.exists()}: {err!r}")
+    _expect(rc == 1 and not out.exists(), f"expected fail-closed, got rc={rc} out={out.exists()}: {err!r}")
     _expect_in(needle, err)
-
-
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="post-cutover-test")
-    post_cutover_cli.register_post_cutover_subparsers(parser.add_subparsers(dest="command", required=True))
-    return parser
-
-
+    p = argparse.ArgumentParser(prog="post-cutover-test")
+    post_cutover_cli.register_post_cutover_subparsers(p.add_subparsers(dest="command", required=True))
+    return p
 def _invoke(argv: list[str]) -> int:
-    args = _build_parser().parse_args(argv)
-    return int(args.func(args))
+    a = _build_parser().parse_args(argv)
+    return int(a.func(a))
 
 
 def _check_ast_budget(tree: ast.AST, *, label: str, forbidden_roots: tuple[str, ...]) -> None:
@@ -164,7 +152,7 @@ def test_worker_dispatcher_and_verifier_signature_parity(tmp_path: Path) -> None
     _expect_eq(set(_INJECTED), post_cutover_cli._POST_CUTOVER_INJECTED_NAMES, "injected test table")
     p = fx.write_json(tmp_path / "p.json", {"x": 1})
     _, attached = post_cutover_cli._build_post_cutover_dispatch(argparse.Namespace(command=fx.CLI_COMMANDS[0], params=str(p)), registry_digest=None, allow_unpinned=False)
-    _expect_eq(set(attached) - {"x"}, {_worker_constant("_POST_CUTOVER_CLI_DIGEST"), _worker_constant("_POST_CUTOVER_CLI_HEAD"), _worker_constant("_POST_CUTOVER_CLI_UNPINNED")}, "owned")
+    _expect_eq(set(attached) - {"x"}, {_worker_constant("_POST_CUTOVER_CLI_DIGEST"), _worker_constant("_POST_CUTOVER_CLI_HEAD"), _worker_constant("_POST_CUTOVER_CLI_PRE_HEADS"), _worker_constant("_POST_CUTOVER_CLI_UNPINNED")}, "owned")
     _expect(len(_worker_constant("_POST_CUTOVER_TIMELESS_SCHEMAS")) == 23, "23 timeless schemas")
 
 
@@ -194,13 +182,20 @@ def test_pre_worker_dispatch_and_trust_flags(
     _expect_in("--key-registry-snapshot-digest required", capsys.readouterr().err)
     _expect(_invoke([*base, "--key-registry-snapshot-digest", digest]) == 0, "pinned run")
     _expect(seen["action"] == action and seen["require_signed"] is True and seen["pubkey_raw_base64"] is None and seen["allowed_statuses"] == ("PASS",), "dispatch")
-    _expect_eq(seen["params"], {"x": 1, "_cli_pinned_registry_digest": digest, "_cli_current_key_state_head_digest": None, "_cli_allow_unpinned": False}, "pinned params")
+    _expect_eq(seen["params"], {"x": 1, "_cli_pinned_registry_digest": digest, "_cli_current_key_state_head_digest": None, "_cli_pre_head_registry_digests": None, "_cli_allow_unpinned": False}, "pinned params")
+    pre_d = "sha256:" + "cd" * 32
+    _expect(_invoke([*base, "--key-registry-snapshot-digest", digest, "--current-key-state-head-digest", digest, "--pre-head-registry-digest", pre_d]) == 0, "pre-head dispatch")
+    _expect_eq(seen["params"]["_cli_pre_head_registry_digests"], [pre_d], "pre-head forwarded")
+    _expect(_invoke([*base, "--key-registry-snapshot-digest", digest, "--pre-head-registry-digest", pre_d]) == 1, "pre-head without head")
+    _expect_in("--pre-head-registry-digest requires --current-key-state-head-digest", capsys.readouterr().err)
     _expect(_invoke([*base, "--allow-unpinned"]) == 0, "explicit unpinned")
     _expect(seen["allowed_statuses"] == ("UNANCHORED_DIAGNOSTIC",), "unpinned diagnostic status")
     for flag, msg in (("--allow-unpinned", "contradicts pinned registry/head digest"), ("--allow-unsigned", "contradicts pinned registry/head digest")):
         _expect(_invoke([*base, flag, "--key-registry-snapshot-digest", digest]) == 1, f"{flag} + reg")
         _expect_in(msg, capsys.readouterr().err)
         _expect(_invoke([*base, flag, "--current-key-state-head-digest", digest]) == 1, f"{flag} + head")
+        _expect_in(msg, capsys.readouterr().err)
+        _expect(_invoke([*base, flag, "--pre-head-registry-digest", pre_d]) == 1, f"{flag} + pre-head")
         _expect_in(msg, capsys.readouterr().err)
 
 
@@ -295,7 +290,7 @@ def test_registry_pinned_verifier_bounds_s16_and_nested_timestamps(
 
 
 def _run_cli(w: fx.S16World, wheel: Path, cmd: str, tmp: Path, *, digest: str | None = None, head_digest: str | None = None,
-             root: Path | None = None, allow_unpinned: bool = False) -> tuple[int, Path]:
+             pre_heads: tuple[str, ...] = (), root: Path | None = None, allow_unpinned: bool = False) -> tuple[int, Path]:
     params_path = fx.write_json(tmp / "params.json", w.params_for(cmd))
     out = tmp / "result.json"
     argv = [cmd, "--wheel", str(wheel), "--store-root", str(root or w.root), "--params", str(params_path), "--out", str(out)]
@@ -305,6 +300,8 @@ def _run_cli(w: fx.S16World, wheel: Path, cmd: str, tmp: Path, *, digest: str | 
         argv += ["--key-registry-snapshot-digest", digest or w.registry_digest]
         if (hd := head_digest or (w.head_loc.content_digest if w.head_loc is not None else None)) is not None:
             argv += ["--current-key-state-head-digest", hd]
+        for ph in pre_heads:
+            argv += ["--pre-head-registry-digest", ph]
     return _invoke(argv), out
 
 
@@ -356,17 +353,11 @@ def test_real_wheel_rejects_wrong_registry_role_or_action_grant(
     rc_a, out_a = _run_cli(wrong_act_w, built_wheel, cmd, tmp_path / "a")
     _expect_fail_closed(rc_a, out_a, capsys, "role_key_ids['incident_rollback_authorizer']")
     bad_action_env = fx.signed_envelope(head_world, {"$schema": "smart_ads/authorization_receipt/v1", "action": "shadow_mode_activation", "issued_at_utc": fx.TS_EARLY}, "cutover_authorizer")
-    out_p = invoke_pr45_worker(
-        wheel_path=built_wheel, store_root=head_world.root, action="probe_registry_pinned",
-        params={"digest": head_world.registry_digest, "envelopes": [{"envelope": bad_action_env, "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/authorization_receipt/v1"]}]},
-        require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC),
-    )
+    out_p = invoke_pr45_worker(wheel_path=built_wheel, store_root=head_world.root, action="probe_registry_pinned", params={"digest": head_world.registry_digest, "envelopes": [{"envelope": bad_action_env, "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/authorization_receipt/v1"]}]}, require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC))
     _expect_in("disallowed schema/action", out_p["results"][0])
 
 
-def test_real_wheel_unpinned_diagnostic_status_and_rotated_key_history(
-    head_world: fx.S16World, keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path,
-) -> None:
+def test_real_wheel_unpinned_diagnostic_status_and_rotated_key_history(head_world: fx.S16World, keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path) -> None:
     rc_u, out_u = _run_cli(head_world, built_wheel, "verify-stabilization-hour-bucket", tmp_path / "unp", allow_unpinned=True)
     _expect(rc_u == 0 and loads_strict(out_u.read_text(encoding="utf-8"))["status"] == "UNANCHORED_DIAGNOSTIC", "unpinned cannot claim PASS")
     rot_w = fx.seed_s16_world(tmp_path / "rotated", keys, include_completion=False, key_from={"rollback_verifier": "2026-12-01T14:00:00Z"})
@@ -374,9 +365,7 @@ def test_real_wheel_unpinned_diagnostic_status_and_rotated_key_history(
     _expect(rc_r == 0 and loads_strict(out_r.read_text(encoding="utf-8"))["status"] == "PASS", "historical cutover ref ignored on rotated key")
 
 
-def test_real_wheel_rejects_out_inside_store_root(
-    head_world: fx.S16World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_real_wheel_rejects_out_inside_store_root(head_world: fx.S16World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     ro_store = fx.copy_store(head_world.root, tmp_path / "ro_store")
     digest_hex = head_world.locs["bucket_0"].content_digest.split(":", 1)[1]
     cas_file = ro_store / "sha256" / digest_hex
@@ -391,9 +380,7 @@ def test_real_wheel_rejects_out_inside_store_root(
     if up_store.exists() and os.path.samefile(ro_store, up_store):
         bads.append(up_store / "sha256" / digest_hex)
     for bad_out in bads:
-        rc = _invoke(["verify-stabilization-hour-bucket", "--wheel", str(built_wheel), "--store-root", str(ro_store),
-                      "--params", str(params_path), "--out", str(bad_out), "--allow-overwrite",
-                      "--key-registry-snapshot-digest", head_world.registry_digest])
+        rc = _invoke(["verify-stabilization-hour-bucket", "--wheel", str(built_wheel), "--store-root", str(ro_store), "--params", str(params_path), "--out", str(bad_out), "--allow-overwrite", "--key-registry-snapshot-digest", head_world.registry_digest])
         _expect(rc == 1 and capsys.readouterr().err.strip(), "reject --out targeting --store-root")
         _expect(cas_file.read_bytes() == orig_bytes, "CAS object inside store_root untouched")
 
@@ -422,9 +409,7 @@ def _build_post_window_inc_proof(store: FilesystemCellObjectStore, keys: dict[st
     return inc_res, inc_proof_b
 
 
-def test_real_wheel_completion_ignores_post_window_effect_proof_under_new_registry(
-    keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_real_wheel_completion_ignores_post_window_effect_proof_under_new_registry(keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     w = fx.seed_s16_world(tmp_path / "comp", keys, include_completion=True, include_incident=False)
     store = FilesystemCellObjectStore(w.root)
     reg_2 = fx._put_registry(store, keys, epoch=2, issued_at_utc="2026-12-16T00:00:00Z")
@@ -450,9 +435,7 @@ def test_real_wheel_completion_ignores_post_window_effect_proof_under_new_regist
     _expect_fail_closed(rc_f, tmp_path / "out_f.json", capsys, "foreign trust anchor")
 
 
-def test_real_wheel_completion_rejects_coexisting_failing_store_bucket(
-    keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_real_wheel_completion_rejects_coexisting_failing_store_bucket(keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     w = fx.seed_s16_world(tmp_path / "comp_fail", keys, include_completion=True, include_incident=False)
     bad_store_root = fx.copy_store(w.root, tmp_path / "bad_bucket_store")
     bad_store = FilesystemCellObjectStore(bad_store_root)
@@ -498,6 +481,36 @@ def test_real_wheel_completion_rejects_noncanonical_case_and_json_suffix(
     if (alias_root / "sha256" / ("a" * 64)).exists():
         with pytest.raises(ClosedValidationError, match="non-canonical case alias"):
             FilesystemCellObjectStore(alias_root).get_bytes("cell-object:sha256:" + "a" * 64)
+
+
+def test_r15_object_store_scandir_fallback(head_world: fx.S16World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(object_store_mod, "fcntl", None)
+    _expect(FilesystemCellObjectStore(head_world.root).get_json_artifact(head_world.locs["bucket_0"])["$schema"] == "smart_ads/stabilization_hour_bucket/v1", "scandir canonical read")
+    alias_root = fx.copy_store(head_world.root, tmp_path / "alias_scandir")
+    (alias_root / "sha256" / ("A" * 64)).write_bytes(b"{}")
+    if (alias_root / "sha256" / ("a" * 64)).exists():
+        with pytest.raises(ClosedValidationError, match="non-canonical case alias"):
+            FilesystemCellObjectStore(alias_root).get_bytes("cell-object:sha256:" + "a" * 64)
+
+
+def test_r15_cli_prehead_anchor_historical_pin_and_rotation(keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    d = fx.seed_r15_prehead_rotation_world(tmp_path / "r15", keys)
+    w, pre = d["w"], (d["r1"].content_digest, d["r2"].content_digest)
+    rc_ok, out_ok = _run_cli(w, built_wheel, "verify-stabilization-hour-bucket", tmp_path / "ok", pre_heads=pre)
+    _expect(rc_ok == 0 and loads_strict(out_ok.read_text(encoding="utf-8"))["status"] == "PASS", "pre-head + mid-hour rotation pass")
+    for label, sub_kw, err_sub in (
+        ("no_pre", {}, "pre-head registry count mismatch"),
+        ("pre_gap", {"pre_heads": (d["r1"].content_digest, d["r3"].content_digest)}, "pre-head epoch mismatch"),
+        ("gap", {"head_loc": d["h_gap"], "pre_heads": pre}, "broken lineage continuity"),
+        ("bad_anc", {"head_loc": d["h_bad_anc"], "pre_heads": pre}, "pinned trust anchor"),
+    ):
+        rc_b, out_b = _run_cli(fx.S16World(w.root, keys, d["r4"], w.locs, head_loc=sub_kw.get("head_loc", d["h_ok"])), built_wheel, "verify-stabilization-hour-bucket", tmp_path / label, pre_heads=sub_kw.get("pre_heads", ()))
+        _expect_fail_closed(rc_b, out_b, capsys, err_sub)
+    sch = "smart_ads/delivery_mode_decision_receipt/v1"
+    env_ok = gov_p1.sign_envelope({"$schema": sch, "issued_at_utc": "2026-11-01T00:00:00Z", "integrity": {"key_id": keys["delivery_decision_owner"].key_id, "key_registry_snapshot_locator": d["r2"].to_dict()}}, PR45_CLI_P1_DOMAIN_PREFIXES[sch], keys["delivery_decision_owner"].pem)
+    env_rev = gov_p1.sign_envelope({"$schema": sch, "issued_at_utc": "2026-12-01T13:00:00Z", "integrity": {"key_id": keys["delivery_decision_owner"].key_id, "key_registry_snapshot_locator": d["r4"].to_dict()}}, PR45_CLI_P1_DOMAIN_PREFIXES[sch], keys["delivery_decision_owner"].pem)
+    res = invoke_pr45_worker(wheel_path=built_wheel, store_root=w.root, action="probe_registry_pinned", params={"digest": d["r4"].content_digest, "head_digest": d["h_ok"].content_digest, "pre_heads": list(pre), "envelopes": [{"envelope": env_ok, "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES[sch]}, {"envelope": env_rev, "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES[sch]}]}, require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC))
+    _expect(res["results"][0] == "PASS" and "lifecycle_state is not active" in res["results"][1], f"historical revocation probe: {res}")
 
 
 def test_real_wheel_multi_epoch_lineage_and_historical_grants(keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path) -> None:

@@ -13,6 +13,7 @@ import smart_ads.application as app_pkg
 from smart_ads.adapters.storage.object_store import FilesystemCellObjectStore, InMemoryCellObjectStore
 from smart_ads.adapters.storage.parquet import StdlibParquetLandingCodec
 from smart_ads.application import incident_rollback_verification as irv
+from smart_ads.application.admission import admit_collection
 from smart_ads.application.incident_rollback_verification import (
     S16_INCIDENT_ROLLBACK_ROLE_KEYS, verify_incident_rollback_receipt, verify_incident_rollback_result,
 )
@@ -24,14 +25,12 @@ from smart_ads.contracts import (
     IncidentRollbackTarget, MigrationManifest, OperationalReadProofSet, RollbackQueryLog,
 )
 from smart_ads.contracts.activation_reconciliation import CONSUMER_REPOSITORY
-from smart_ads.contracts.effects import (
-    AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord, EffectProof,
-    ExecutionReceipt, sort_artifact_locators,
-)
-from smart_ads.contracts.rollback_events import (
-    FeatureFlagAckRecord, FeatureFlagReadbackRecord, RollbackDrainRecord, RollbackToggleEvent,
-)
+from smart_ads.contracts.effects import AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, sort_artifact_locators
+from smart_ads.contracts.jcs import jcs_sha256
+from smart_ads.contracts.rollback_events import FeatureFlagAckRecord, FeatureFlagReadbackRecord, RollbackDrainRecord, RollbackToggleEvent
 from smart_ads.contracts.rollback_protocol import RollbackPrestateRecord, jcs_id_set_digest
+from smart_ads.contracts.schemas import AdmittedCollection
+from smart_ads.contracts.shadow_proof_set import LIVE_CERTIFICATION_CERTIFICATE_SCHEMA
 from smart_ads.domain.capabilities import CapabilityInvalidationTransition
 from smart_ads.domain.registry import AuthorizedScopeRelation, DriverCapabilityEntry, PrivateRegistrySnapshot, RegistryBinding
 from smart_ads.ports.cell_runtime import ClockAttestation
@@ -153,47 +152,17 @@ def _put_inc_chain(
 ) -> tuple[ArtifactLocator, ArtifactLocator, dict[str, ArtifactLocator]]:
     preds = [w.cut_proof, w.cut_loc, pre_loc, *disqs] + ([w.ff_loc] if extra_pred else [])
     base = {"migration_run_context_locator": w.run_loc.to_dict(), "action": "incident_rollback", "dag_slot": "incident_rollback_effect_proof"}
-    auth_loc = stv._sign_put(w.store, w.keys, w.reg_loc, {
-        "$schema": AuthorizationReceipt.SCHEMA, **base, "authorization_id": "auth:inc-01", "subject": subj,
-        "parameters_digest": _SHA_C, "predecessor_locators": [p.to_dict() for p in sort_artifact_locators(preds, field_name="p")],
-        "approving_principal_ref": "principal:inc-01", "single_use_nonce": nonce,
-        "issued_at_utc": _ms_iso(_T_TOG_MS - 20_000), "valid_until_utc": _ms_iso(_T_TOG_MS + 600_000),
-    }, auth_role)
-    evs = _put_events(w, auth_loc, pre_loc, drain_delta_ms=drain_delta_ms, mode=mode,
-                      tog_center_off=tog_center_off, drn_center_off=drn_center_off, ack_delta_ms=ack_delta_ms)
+    auth_loc = stv._sign_put(w.store, w.keys, w.reg_loc, {"$schema": AuthorizationReceipt.SCHEMA, **base, "authorization_id": "auth:inc-01", "subject": subj, "parameters_digest": _SHA_C, "predecessor_locators": [p.to_dict() for p in sort_artifact_locators(preds, field_name="p")], "approving_principal_ref": "principal:inc-01", "single_use_nonce": nonce, "issued_at_utc": _ms_iso(_T_TOG_MS - 20_000), "valid_until_utc": _ms_iso(_T_TOG_MS + 600_000)}, auth_role)
+    evs = _put_events(w, auth_loc, pre_loc, drain_delta_ms=drain_delta_ms, mode=mode, tog_center_off=tog_center_off, drn_center_off=drn_center_off, ack_delta_ms=ack_delta_ms)
     eff_ms = _T_TOG_MS + (drain_delta_ms + 50 if eff_off_ms is None else eff_off_ms)
     res_ms = _T_TOG_MS + drain_delta_ms + 150 if eff_off_ms is None else max(_T_TOG_MS + drain_delta_ms + 150, eff_ms + 115)
     res_clk = stv._make_clk(w.store, w.keys, w.reg_loc, "res", res_ms * 1000)
-    s_no = {k: v for k, v in subj.items() if k != "subject_kind"}
-    res_loc = stv._sign_put(w.store, w.keys, w.reg_loc, {
-        "$schema": IncidentRollbackResult.SCHEMA, "incident_rollback_result_id": "inc-res-01", **s_no,
-        "toggle_event_locator": evs["tog"].to_dict(), "feature_flag_ack_locator": evs["ack"].to_dict(),
-        "rollback_drain_locator": evs["drn"].to_dict(), "feature_flag_readback_locator": evs["rbk"].to_dict(),
-        "final_flag_enabled": False,
-        "effective_legacy_path_transition_at_utc": _ms_iso(eff_ms),
-        "completed_at_utc": _ms_iso(res_ms), "clock_attestation_locator": res_clk.to_dict(),
-    }, "rollback_executor")
+    res_loc = stv._sign_put(w.store, w.keys, w.reg_loc, {"$schema": IncidentRollbackResult.SCHEMA, "incident_rollback_result_id": "inc-res-01", **{k: v for k, v in subj.items() if k != "subject_kind"}, "toggle_event_locator": evs["tog"].to_dict(), "feature_flag_ack_locator": evs["ack"].to_dict(), "rollback_drain_locator": evs["drn"].to_dict(), "feature_flag_readback_locator": evs["rbk"].to_dict(), "final_flag_enabled": False, "effective_legacy_path_transition_at_utc": _ms_iso(eff_ms), "completed_at_utc": _ms_iso(res_ms), "clock_attestation_locator": res_clk.to_dict()}, "rollback_executor")
     link = {"authorization_locator": auth_loc.to_dict(), "single_use_nonce": nonce, "subject": subj}
-    resv = stv._sign_put(w.store, w.keys, w.reg_loc, {
-        "$schema": AuthorizationReservationRecord.SCHEMA, **base, **link, "reservation_id": "resv:inc-01",
-        "authorization_receipt_digest": auth_loc.content_digest, "reservation_status": "consumed",
-        "in_doubt_reason": None, "reserved_at_utc": _ms_iso(_T_TOG_MS - 10_000),
-    }, "reservation_service")
-    exe = stv._sign_put(w.store, w.keys, w.reg_loc, {
-        "$schema": ExecutionReceipt.SCHEMA, **base, **link, "execution_id": "exec:inc-01", "reservation_locator": resv.to_dict(),
-        "execution_status": "succeeded", "action_result_locator": res_loc.to_dict(), "executed_at_utc": _ms_iso(res_ms + 50),
-    }, "rollback_executor")
-    cons = stv._sign_put(w.store, w.keys, w.reg_loc, {
-        "$schema": AuthorizationConsumptionRecord.SCHEMA, **base, "consumption_id": "cons:inc-01",
-        "authorization_locator": auth_loc.to_dict(), "authorization_receipt_digest": auth_loc.content_digest,
-        "reservation_locator": resv.to_dict(), "execution_locator": exe.to_dict(), "single_use_nonce": nonce,
-        "consumption_status": "consumed", "consumed_at_utc": _ms_iso(res_ms + 100),
-    }, "consumption_ledger")
-    proof_loc = stv._sign_put(w.store, w.keys, w.reg_loc, {
-        "$schema": EffectProof.SCHEMA, **base, "effect_proof_id": "proof:inc-01", "authorization_locator": auth_loc.to_dict(),
-        "reservation_locator": resv.to_dict(), "execution_locator": exe.to_dict(), "consumption_locator": cons.to_dict(),
-        "action_result_locator": res_loc.to_dict(), "verified_at_utc": _ms_iso(res_ms + 150),
-    }, "readiness_builder")
+    resv = stv._sign_put(w.store, w.keys, w.reg_loc, {"$schema": AuthorizationReservationRecord.SCHEMA, **base, **link, "reservation_id": "resv:inc-01", "authorization_receipt_digest": auth_loc.content_digest, "reservation_status": "consumed", "in_doubt_reason": None, "reserved_at_utc": _ms_iso(_T_TOG_MS - 10_000)}, "reservation_service")
+    exe = stv._sign_put(w.store, w.keys, w.reg_loc, {"$schema": ExecutionReceipt.SCHEMA, **base, **link, "execution_id": "exec:inc-01", "reservation_locator": resv.to_dict(), "execution_status": "succeeded", "action_result_locator": res_loc.to_dict(), "executed_at_utc": _ms_iso(res_ms + 50)}, "rollback_executor")
+    cons = stv._sign_put(w.store, w.keys, w.reg_loc, {"$schema": AuthorizationConsumptionRecord.SCHEMA, **base, "consumption_id": "cons:inc-01", "authorization_locator": auth_loc.to_dict(), "authorization_receipt_digest": auth_loc.content_digest, "reservation_locator": resv.to_dict(), "execution_locator": exe.to_dict(), "single_use_nonce": nonce, "consumption_status": "consumed", "consumed_at_utc": _ms_iso(res_ms + 100)}, "consumption_ledger")
+    proof_loc = stv._sign_put(w.store, w.keys, w.reg_loc, {"$schema": EffectProof.SCHEMA, **base, "effect_proof_id": "proof:inc-01", "authorization_locator": auth_loc.to_dict(), "reservation_locator": resv.to_dict(), "execution_locator": exe.to_dict(), "consumption_locator": cons.to_dict(), "action_result_locator": res_loc.to_dict(), "verified_at_utc": _ms_iso(res_ms + 150)}, "readiness_builder")
     return res_loc, proof_loc, evs
 
 
@@ -500,36 +469,60 @@ def test_incident_rollback_cutover_readback_and_cond_missing(s16_keys: dict[str,
     ))
 
 
-def test_r13_initial_promotion_op_renewal_and_7b_algo_pin(
-    s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace, tmp_path: Path,
-) -> None:
-    fs = FilesystemCellObjectStore(tmp_path / "promo_store")
-    promo_reg = stv._build_signed_registry(fs, s16_keys)
-    s = seed_s15_cutover_world(tmp_path / "seed", fs, s16_keys, promo_reg, promote_live_snap=True)
+def _promo_base(fs: FilesystemCellObjectStore, s: Mapping[str, Any], keys: dict[str, rbt._Key], verifier: Any, promo_reg: ArtifactLocator) -> SimpleNamespace:
     mem = InMemoryCellObjectStore()
     mem._blobs.update({ref: fs.get_bytes(ref) for ref in fs.iter_object_refs()})
-    promo_base = SimpleNamespace(
-        base_blobs=mem._blobs, keys=s16_keys, anchor_key=s16_keys["trust_anchor"], verifier=s15_base.verifier,
-        reg_loc=promo_reg, run_loc=s["run"], man_loc=s["manifest"], mvr_loc=s["mvr"], pay_loc=s["payload"],
-        att_loc=s["att"], rep_loc=s["att_proof"], g4_loc=s["g4"], prof_loc=s["g4_profile"], cut_loc=s["cut"],
-        cut_proof=s["cut_proof"], cut_core=s["cut_core"], head_loc=s["head"], trn_loc=s["transition"],
-        cert_loc=s["certificate"], seam_loc=s["release"], dep_loc=s["dep_res"], dep_proof=s["dep_proof"],
-        ff_loc=s["ff"], ff_s=s["ff_s"], dg_loc=s["del"], rb_loc=s["cut_rb_loc"], rb_s=s["rb_s"],
-        tri_digest=s["tri_digest"], cut_ts=s["cut_ts"], cut_ts_us=s["cut_ts_us"], c_sha=s["c_sha"],
-        flag_key=s["flag_key"], routing_target=s["routing_target"], disabled_legacy_route=s["disabled_legacy_route"],
-        cert_until=s["cert_until"], g4_until=s["g4_until"], adp_ref=s["adp_ref"], flg_ref=s["flg_ref"], cond_ref=s["cond_ref"],
-        reg_snap=s["reg_snap"],
-    )
+    kmap = (("run", "run_loc"), ("manifest", "man_loc"), ("mvr", "mvr_loc"), ("payload", "pay_loc"), ("att", "att_loc"), ("att_proof", "rep_loc"), ("g4", "g4_loc"), ("g4_profile", "prof_loc"), ("cut", "cut_loc"), ("head", "head_loc"), ("transition", "trn_loc"), ("certificate", "cert_loc"), ("release", "seam_loc"), ("dep_res", "dep_loc"), ("ff", "ff_loc"), ("del", "dg_loc"), ("cut_rb_loc", "rb_loc"))
+    return SimpleNamespace(base_blobs=mem._blobs, keys=keys, anchor_key=keys["trust_anchor"], verifier=verifier, reg_loc=promo_reg, **{b: s[a] for a, b in kmap}, **{k: s[k] for k in ("cut_proof", "cut_core", "ff_s", "rb_s", "tri_digest", "cut_ts", "cut_ts_us", "c_sha", "flag_key", "routing_target", "disabled_legacy_route", "cert_until", "g4_until", "adp_ref", "flg_ref", "cond_ref", "reg_snap")})
+
+def test_r13_initial_promotion_op_renewal_and_7b_algo_pin(s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace, tmp_path: Path) -> None:
+    fs = FilesystemCellObjectStore(tmp_path / "promo_store")
+    promo_reg = stv._build_signed_registry(fs, s16_keys)
+    promo_base = _promo_base(fs, seed_s15_cutover_world(tmp_path / "seed", fs, s16_keys, promo_reg, promote_live_snap=True), s16_keys, s15_base.verifier, promo_reg)
     cap_kid, ids = s16_keys["capability_registry_authority"].key_id, ("b-000", "g-000", "g-001", "l-000")
     ok_promo = _build_incident(promo_base, s16_keys, cap_invalidation=True, col_result_ev=True)
     _expect(verify_incident_rollback_receipt(store=ok_promo.w.store, receipt_locator=ok_promo.rcpt_loc, observed_injected_query_ids=ids, signature_verifier=ok_promo.w.verifier, expected_capability_registry_key_id=cap_kid, **ok_promo.pins).role_keys_pinned, "promoted snapshot passes")
     bad_p = _build_incident(promo_base, s16_keys, cap_invalidation=True, col_result_ev=True, alt_prior_snap=True)
     stv._raises("prior_snapshot_locator", lambda: verify_incident_rollback_result(store=bad_p.w.store, effect_proof_locator=bad_p.proof_loc, incident_rollback_result_locator=bad_p.res_loc, signature_verifier=bad_p.w.verifier, expected_capability_registry_key_id=cap_kid, **bad_p.pins))
     cert_sel = ArtifactLocator.from_dict(_clone_store_json(s15_base, s15_base.trn_loc)["gate3_selection_locator"])
-    for ckw, frag in (({"gate3_renewal_override": cert_sel}, "selection_role"), ({"collection_purpose": "live_verification_7b", "call_side": "candidate"}, "operational_read/operational"), ({"cert_override": stv._loc("smart_ads/live_certification_certificate/v1", "wrong")}, "prereq.certificate")):
+    for ckw, frag in (({"gate3_renewal_override": cert_sel}, "expired_gate3_selection"), ({"collection_purpose": "live_verification_7b", "call_side": "candidate"}, "operational_read/operational"), ({"cert_override": stv._loc("smart_ads/live_certification_certificate/v1", "wrong")}, "prereq.certificate")):
         bad_c = _build_incident(s15_base, s16_keys, cap_invalidation=True, col_result_ev=True, col_kw=ckw)
         stv._raises(frag, lambda b=bad_c: verify_incident_rollback_result(store=b.w.store, effect_proof_locator=b.proof_loc, incident_rollback_result_locator=b.res_loc, signature_verifier=b.w.verifier, expected_capability_registry_key_id=cap_kid, **b.pins))
     stv._raises("cert_7b_algorithm_digests: required", lambda: verify_incident_rollback_result(store=ok_promo.w.store, effect_proof_locator=ok_promo.proof_loc, incident_rollback_result_locator=ok_promo.res_loc, signature_verifier=ok_promo.w.verifier, expected_capability_registry_key_id=cap_kid, **{**ok_promo.pins, "cert_7b_algorithm_digests": None}))
+
+def test_r15_promotion_cap_digest_and_renewal_window_regressions(s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace, tmp_path: Path) -> None:
+    cap_kid, ids = s16_keys["capability_registry_authority"].key_id, ("b-000", "g-000", "g-001", "l-000")
+    fs0 = FilesystemCellObjectStore(tmp_path / "unpromo_store")
+    r0 = stv._build_signed_registry(fs0, s16_keys)
+    unp = _promo_base(fs0, seed_s15_cutover_world(tmp_path / "seed0", fs0, s16_keys, r0, promote_live_snap=False), s16_keys, s15_base.verifier, r0)
+    b_unp = _build_incident(unp, s16_keys, cap_invalidation=True, col_result_ev=True)
+    stv._raises("expected 'fixture_certified', got 'live_certified'", lambda: verify_incident_rollback_result(store=b_unp.w.store, effect_proof_locator=b_unp.proof_loc, incident_rollback_result_locator=b_unp.res_loc, signature_verifier=b_unp.w.verifier, expected_capability_registry_key_id=cap_kid, **b_unp.pins))
+    rsnap = PrivateRegistrySnapshot.from_dict(_clone_store_json(s15_base, s15_base.reg_snap), require_signed=True)
+    drv_id, _, cap_ref, scp = cutover_driver_cap_scope(stv._clone_world(s15_base).store, s15_base.cut_core)
+    single_dig = rsnap.get_capability(cap_ref, scp).capability_snapshot_digest
+    b_sd = _build_incident(s15_base, s16_keys, cap_invalidation=True, col_result_ev=True, col_kw={"cap_dig_override": single_dig})
+    stv._raises("driver_capability_snapshot_digest", lambda: verify_incident_rollback_result(store=b_sd.w.store, effect_proof_locator=b_sd.proof_loc, incident_rollback_result_locator=b_sd.res_loc, signature_verifier=b_sd.w.verifier, expected_capability_registry_key_id=cap_kid, **b_sd.pins))
+    ok_adm = _build_incident(s15_base, s16_keys, cap_invalidation=True, col_result_ev=True)
+    cr_d = ok_adm.w.store.get_json_artifact(ok_adm.w.cap_refs[2])
+    orig_adm = AdmittedCollection.from_dict(ok_adm.w.store.get_json_artifact(ArtifactLocator.from_dict(cr_d["admitted_collection_locator"])), require_signed=True)
+    ctx_a = stv.sv.make_s16_check_context(store=ok_adm.w.store, signature_verifier=ok_adm.w.verifier, require_signed=True, allow_unpinned=False, required_roles=S16_INCIDENT_ROLLBACK_ROLE_KEYS, **ok_adm.pins)
+    adm_clk = stv.sv.authenticate_bound_clock(ctx_a, orig_adm.clock_attestation_locator, orig_adm.admitted_at_utc, label="r15")
+    rav = __import__("smart_ads.application.readiness_attestation_verification", fromlist=["_verify_snapshot_promotion_cas"])
+    trn_d = ok_adm.w.store.get_json_artifact(ArtifactLocator.from_dict(ok_adm.w.store.get_json_artifact(ok_adm.w.head_loc)["transition_locator"]))
+    c7b = rav.Certification7BRecord.from_dict(ok_adm.w.store.get_json_artifact(ArtifactLocator.from_dict(trn_d["certification_7b_locator"])), require_signed=True)
+    adm7b = AdmittedCollection.from_dict(ok_adm.w.store.get_json_artifact(c7b.candidate_execution.admitted_collection_locator), require_signed=True)
+    s7b = PrivateRegistrySnapshot.from_dict(ok_adm.w.store.get_json_artifact(adm7b.registry_snapshot_locator), require_signed=True)
+    for mod, frag in (({"capabilities": tuple(replace(c, required_metrics=("metric:tamper",)) for c in rsnap.capabilities)}, "invalid capability transition"), ({"issued_at_utc": "2026-11-28T23:59:59Z"}, "must succeed 7B transition")):
+        stv._raises(frag, lambda m=mod: rav._verify_snapshot_promotion_cas(s7b, replace(rsnap, integrity=None, **m), {(cap_ref, scp)}, (c7b.candidate_execution.retrieved_at_utc, trn_d["finalized_at_utc"]), label="r15"))
+    cut_a = ctx_a.model(ok_adm.w.cut_loc, stv.CutoverExecutionResult, label="r15.cut")
+    for mod, frag in (({"valid_until_utc": "2026-12-01T14:00:00Z"}, "certificate or registry snapshot expired"), ({"resource_ref_mapping_version": "v2-tamper", "resource_mapping_contract_digest": ""}, "resource_mapping")):
+        stv._raises(frag, lambda m=mod: rav._check_op_read_prereqs(ctx_a, cut_a, adm7b, orig_adm, c7b.candidate_execution, adm_clk, replace(rsnap, integrity=None, **m), label="r15"))
+    _expect(jcs_sha256([rsnap.get_capability(c, orig_adm.resource_scope_ref).to_dict() for c in orig_adm.requested_capabilities]) == orig_adm.driver_capability_snapshot_digest != single_dig, "admit_collection matches array digest")
+    b_dl = _build_incident(s15_base, s16_keys, cap_invalidation=True, col_result_ev=True, col_kw={"renewal_until_override": stv._iso_us((_T_TOG_MS - 40_000) * 1000, secs=True)})
+    stv._raises("deadline", lambda: verify_incident_rollback_result(store=b_dl.w.store, effect_proof_locator=b_dl.proof_loc, incident_rollback_result_locator=b_dl.res_loc, signature_verifier=b_dl.w.verifier, expected_capability_registry_key_id=cap_kid, **b_dl.pins))
+    ctx_ex = SimpleNamespace(**{k: getattr(ctx_a, k) for k in ("store", "verifier", "require_signed", "allow_unpinned")}, model=ctx_a.model, load_dict=lambda loc, sch, ks=None, *, label: {**ctx_a.load_dict(loc, sch, ks, label=label), "valid_until_utc": "2026-12-01T14:00:00Z"} if sch == LIVE_CERTIFICATION_CERTIFICATE_SCHEMA else ctx_a.load_dict(loc, sch, ks, label=label))
+    stv._raises("certificate or registry snapshot expired", lambda: rav._check_op_read_prereqs(ctx_ex, cut_a, adm7b, orig_adm, c7b.candidate_execution, adm_clk, rsnap, label="r15"))
+    _expect(verify_incident_rollback_receipt(store=ok_adm.w.store, receipt_locator=ok_adm.rcpt_loc, observed_injected_query_ids=ids, signature_verifier=ok_adm.w.verifier, expected_capability_registry_key_id=cap_kid, **ok_adm.pins).role_keys_pinned, "promo receipt still ok")
 
 
 def test_r13_s15_manifest_closure_preserves_none_while_s16_requires_cas_blob(s15_base: SimpleNamespace) -> None:

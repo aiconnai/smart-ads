@@ -295,34 +295,31 @@ def require_resolved_live_certification(ctx: S15CheckContext, resolved: object) 
 def _load_7b_evidence(ctx: S15CheckContext, record: Any, result_locs: tuple[ArtifactLocator, ArtifactLocator]) -> dict[str, Any]:
     """Signed contract, admissions and results; each result is read at its proof's action result and bound to its side (M-3/B1)."""
     cand_exec = record.candidate_execution
-    evidence: dict[str, Any] = {"driver_contract": ctx.model(cand_exec.driver_contract_locator, PipeboardPhase1Contract,
-                                                             label=f"{_7B}.candidate_execution.driver_contract")}
+    evidence: dict[str, Any] = {"driver_contract": ctx.model(cand_exec.driver_contract_locator, PipeboardPhase1Contract, label=f"{_7B}.candidate_execution.driver_contract")}
     for side, execution, res_loc in (("candidate", cand_exec, result_locs[0]), ("reference", record.reference_execution, result_locs[1])):
-        lbl = f"{side}_live_call_7b_effect_proof.action_result"
+        lbl, proj = f"{side}_live_call_7b_effect_proof.action_result", execution.native_request_projection
+        if ctx.require_signed or (proj.integrity is not None and proj.integrity.is_signed):
+            if proj.integrity is None or not proj.integrity.is_signed: raise ClosedValidationError(f"{_7B}.{side}.native_request_projection.integrity: signed integrity required")
+            if ctx.verifier is not None: ctx.verifier.verify_p1_envelope_signature(envelope=proj.to_dict(), domain_prefix=ADR_P1_DOMAIN_PREFIXES[proj.SCHEMA], store=ctx.store)
+            if ctx.cert_7b_role_key_ids is not None and proj.integrity.key_id != ctx.cert_7b_role_key_ids[f"{side}_execution"]: raise ClosedValidationError(f"{_7B}.{side}.native_request_projection.integrity.key_id: signer mismatch")
         evidence[f"{side}_admission"] = ctx.model(execution.admitted_collection_locator, AdmittedCollection, label=f"{_7B}.{side}_admission")
         result = ctx.model(res_loc, CollectionResult, label=lbl)
         require_equal(result.call_side, side, field_name=f"{lbl}.call_side")
-        same_locator(result.admitted_collection_locator, execution.admitted_collection_locator,
-                     field_name=f"{lbl}.admitted_collection_locator ({_7B}.{side}_execution collection result)")
+        same_locator(result.admitted_collection_locator, execution.admitted_collection_locator, field_name=f"{lbl}.admitted_collection_locator ({_7B}.{side}_execution collection result)")
         evidence[f"{side}_result"] = result
     return evidence
-
 
 def _7b_tolerance_profiles(ctx: S15CheckContext, record: Any, supplied: object) -> dict[str, Mapping[str, Any]]:
     """Exactly one profile per metric the reconciliations name: store-resolved by locator, or supplied and re-verified."""
     from smart_ads.reconciliation.tolerance import ToleranceProfile
     named: dict[str, ArtifactLocator] = {}
     for item in record.fact_reconciliations:
-        if named.setdefault(item.canonical_metric_ref, item.tolerance_profile_locator) != item.tolerance_profile_locator:
-            raise ClosedValidationError(f"{_7B}.fact_reconciliations: two tolerance profiles for {item.canonical_metric_ref}")
-    if supplied is None:
-        return {metric: ctx.load_dict(loc, ToleranceProfile.SCHEMA, None, label=f"tolerance_profile[{metric}]") for metric, loc in named.items()}
-    if not isinstance(supplied, Mapping):
-        raise ClosedValidationError("replay.cert_7b_tolerance_profiles: expected mapping of metric -> profile")
+        if named.setdefault(item.canonical_metric_ref, item.tolerance_profile_locator) != item.tolerance_profile_locator: raise ClosedValidationError(f"{_7B}.fact_reconciliations: two tolerance profiles for {item.canonical_metric_ref}")
+    if supplied is None: return {metric: ctx.load_dict(loc, ToleranceProfile.SCHEMA, None, label=f"tolerance_profile[{metric}]") for metric, loc in named.items()}
+    if not isinstance(supplied, Mapping): raise ClosedValidationError("replay.cert_7b_tolerance_profiles: expected mapping of metric -> profile")
     for metric, raw in supplied.items():
         profile = ToleranceProfile.from_dict(raw, require_signed=ctx.require_signed)
-        _load_verified_p1_model(ctx.store, profile, ToleranceProfile, signature_verifier=ctx.verifier,
-                                require_signed=ctx.require_signed, label=f"replay.cert_7b_tolerance_profiles[{metric!r}]")
+        _load_verified_p1_model(ctx.store, profile, ToleranceProfile, signature_verifier=ctx.verifier, require_signed=ctx.require_signed, label=f"replay.cert_7b_tolerance_profiles[{metric!r}]")
     return dict(supplied)
 
 

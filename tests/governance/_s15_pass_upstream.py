@@ -285,8 +285,8 @@ def seed_7b_record(env: Env) -> None:
     locators = {"driver": lc["driver"], "registry": lc["reg_snap"], "candidate_admission": lc["admission"], "reference_admission": lc["admission"]}
     candidate, reference = b7w._execution_dicts(locators=locators, cand=cand, ref=ref, row_count=len(rec.fact_reconciliations),
                                                 row_digest=b7w._row_digest(rec.fact_reconciliations), fp=fp, query=query)
-    for ex in (candidate, reference):
-        ex["native_request_projection"] = native = env.signed_dict(ex["native_request_projection"])
+    for side, ex in (("candidate", candidate), ("reference", reference)):
+        ex["native_request_projection"] = native = env.signed_dict(ex["native_request_projection"], f"{side}_execution")
         ex["native_request_digest"] = jcs_sha256(native)
     record = {**b7w._record(candidate, reference, rec, query=query), "migration_run_context_locator": lc["run"].to_dict(),
               "gate3_selection_locator": lc["gate3"].to_dict()}

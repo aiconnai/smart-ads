@@ -57,13 +57,10 @@ ALGOS = {"candidate": b7w.CAND_ALGO, "reference": b7w.REF_ALGO}  # pinned native
 
 
 def _expect(condition: bool, msg: str = "expectation failed") -> None:
-    if not condition:
-        raise AssertionError(msg)
-
+    if not condition: raise AssertionError(msg)
 
 def _raises(fragment: str, fn: Callable[[], Any]) -> None:
-    with pytest.raises(ClosedValidationError) as info:
-        fn()
+    with pytest.raises(ClosedValidationError) as info: fn()
     _expect(fragment in str(info.value), f"{fragment!r} not in {info.value}")
 
 
@@ -152,12 +149,14 @@ def _seed_7b(w: SimpleNamespace) -> None:
     """The 7B world re-signed with real Ed25519 keys and bound to RUN; its evidence is stored for the M-3 recomputation."""
     sign = functools.partial(_signed, w, role="clock")
     with pytest.MonkeyPatch.context() as mp:
-        for module in (b7w, b7b):
-            mp.setattr(module, "RUN_LOC", RUN)
+        for module in (b7w, b7b): mp.setattr(module, "RUN_LOC", RUN)
         mp.setattr(b7w, "sign_p1_dict", sign)
         mp.setattr(b7w, "profile_dict", lambda metric, **kw: sign(b7b.profile_dict(metric, **{**kw, "run": RUN, "signed": False})))
         seven = b7w.build_world(signed_p1=True)
     kw, w.rec7b = seven.kwargs, copy.deepcopy(seven.record)
+    for side in ("candidate", "reference"):
+        w.rec7b[f"{side}_execution"]["native_request_projection"] = np = _signed(w, w.rec7b[f"{side}_execution"]["native_request_projection"], f"{side}_execution")
+        w.rec7b[f"{side}_execution"]["native_request_digest"] = jcs_sha256(np)
     for doc in (*(kw[n].to_dict() for n in ("driver_contract", "candidate_admission", "reference_admission")), *kw["tolerance_profiles"].values()):
         w.store.put_json_artifact(doc["$schema"], doc)  # resolved by the record's locators during the M-3 recomputation
     w.profiles = kw["tolerance_profiles"]
@@ -479,7 +478,7 @@ def _packaged(w: SimpleNamespace, **over: Any) -> rmv.ManifestReplayInputs:
 
 def _native_tampered(w: SimpleNamespace, **over: Any) -> ArtifactLocator:
     rec = copy.deepcopy(w.rec7b)  # the reference native request re-signed and digest-resealed with ``over``
-    native = _signed(w, {**rec["reference_execution"]["native_request_projection"], **over}, "clock")
+    native = _signed(w, {**rec["reference_execution"]["native_request_projection"], **over}, "reference_execution")
     rec["reference_execution"].update(native_request_projection=native, native_request_digest=jcs_sha256(native))
     return _manifest(w, dict(zip(_7B_SLOTS, _build_7b(w, rec))))
 

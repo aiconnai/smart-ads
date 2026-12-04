@@ -223,11 +223,18 @@ def _validate_non_symlink_dir(path: Path, *, create: bool, parents: bool) -> Non
         )
 
 
-def _verify_exact_basename(fd: int, expected_name: str, path: Path) -> None:
-    if fcntl is None or not hasattr(fcntl, "F_GETPATH"):
+def _verify_exact_basename(fd: int, fst: os.stat_result, expected_name: str, path: Path) -> None:
+    if fcntl is not None and hasattr(fcntl, "F_GETPATH"):
+        raw_path = fcntl.fcntl(fd, fcntl.F_GETPATH, b"\x00" * 1024).split(b"\x00", 1)[0]
+        if os.path.basename(os.fsdecode(raw_path)) != expected_name:
+            raise ClosedValidationError(f"filesystem_object_store: non-canonical case alias at {path}")
         return
-    raw_path = fcntl.fcntl(fd, fcntl.F_GETPATH, b"\x00" * 1024).split(b"\x00", 1)[0]
-    if os.path.basename(os.fsdecode(raw_path)) != expected_name:
+    with os.scandir(path.parent) as it:
+        matches = [entry for entry in it if entry.name == expected_name]
+    if len(matches) != 1:
+        raise ClosedValidationError(f"filesystem_object_store: non-canonical case alias at {path}")
+    est = matches[0].stat(follow_symlinks=False)
+    if not stat.S_ISREG(est.st_mode) or est.st_ino != fst.st_ino or est.st_dev != fst.st_dev:
         raise ClosedValidationError(f"filesystem_object_store: non-canonical case alias at {path}")
 
 
@@ -246,7 +253,7 @@ def _read_regular_nofollow(path: Path) -> bytes:
         fst = os.fstat(fd)
         if not stat.S_ISREG(fst.st_mode) or fst.st_ino != st.st_ino or fst.st_dev != st.st_dev:
             raise ClosedValidationError(f"filesystem_object_store: inode changed during open on {path}")
-        _verify_exact_basename(fd, path.name, path)
+        _verify_exact_basename(fd, fst, path.name, path)
         chunks: list[bytes] = []
         total = 0
         while True:

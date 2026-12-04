@@ -15,7 +15,7 @@ from smart_ads.ports.cell_runtime import ClockAttestation
 
 _POST_CUTOVER_INJECTED_NAMES = frozenset({"store", "signature_verifier", "require_signed"})
 _POST_CUTOVER_LOCATOR_SCHEMA = ArtifactLocator.SCHEMA
-_POST_CUTOVER_CLI_DIGEST, _POST_CUTOVER_CLI_HEAD, _POST_CUTOVER_CLI_UNPINNED = "_cli_pinned_registry_digest", "_cli_current_key_state_head_digest", "_cli_allow_unpinned"
+_POST_CUTOVER_CLI_DIGEST, _POST_CUTOVER_CLI_HEAD, _POST_CUTOVER_CLI_UNPINNED, _POST_CUTOVER_CLI_PRE_HEADS = "_cli_pinned_registry_digest", "_cli_current_key_state_head_digest", "_cli_allow_unpinned", "_cli_pre_head_registry_digests"
 _KEY_STATE_SCHEMA, _KEY_STATE_HEAD_SCHEMA = "smart_ads/current_key_state/v1", "smart_ads/current_key_state_head/v1"
 _KEY_STATE_DOMAIN, _KEY_HEAD_DOMAIN = "SMART-ADS:CURRENT-KEY-STATE:V1\n", "SMART-ADS:CURRENT-KEY-HEAD:V1\n"
 _INC_CHECKPOINT_SCHEMA, _INC_CHECKPOINT_DOMAIN = "smart_ads/incident_event_stream_checkpoint/v1", "SMART-ADS:INCIDENT-EVENT-STREAM-CHECKPOINT:V1\n"
@@ -24,51 +24,30 @@ _KEY_STATE_KEYS = frozenset("$schema trust_anchor_id cell_id issued_at_utc valid
 # Every top-level P1 issuance/action instant across PR4/PR5/S13/S14/S15/S16; worker core only checks one.
 _POST_CUTOVER_TS_FIELDS = "accepted_at_utc acked_at_utc activated_at_utc adjudicated_at_utc admitted_at_utc assembled_at_utc attested_at_utc bucket_end_at_utc bucket_start_at_utc captured_at_utc certified_at_utc committed_at_utc completed_at_utc consumed_at_utc coverage_end_at_utc coverage_start_at_utc created_at_utc decided_at_utc drained_at_utc effective_cutover_at_utc effective_legacy_path_transition_at_utc evaluated_at_utc executed_at_utc finalized_at_utc generated_at_utc issued_at_utc log_captured_at_utc published_at_utc readback_at_utc reconciled_at_utc recorded_at_utc reserved_at_utc resolved_at_utc revalidated_at_utc toggled_at_utc transitioned_at_utc validated_at_utc verified_at_utc lower_bound_utc upper_bound_utc now_utc created_at generated_at certificate_issued_at_utc".split()
 _POST_CUTOVER_TS_EXCLUDED = frozenset({"valid_until_utc", "shadow_authorization_expires_at_utc"})
-_POST_CUTOVER_NESTED_TS = {"smart_ads/certification_7b_record/v1": (("candidate_execution", "retrieved_at_utc"), ("reference_execution", "retrieved_at_utc")), "smart_ads/collection_result/v1": (("retrieval_context", "retrieved_at_utc"),), "smart_ads/stabilization_hour_bucket/v1": (("monitor_heartbeat", "heartbeat_at_utc"),), "smart_ads/rollback_prestate_record/v1": (("flag_readback_probe", "probed_at_utc"), ("fallback_health_probe", "probed_at_utc"))}
-_POST_CUTOVER_LIST_NESTED_TS = {"smart_ads/stabilization_hour_bucket/v1": (("flag_routing_evidence", "observed_at_utc"),)}
+_POST_CUTOVER_NESTED_TS = {"smart_ads/certification_7b_record/v1": (("candidate_execution", "retrieved_at_utc"), ("reference_execution", "retrieved_at_utc")), "smart_ads/collection_result/v1": (("retrieval_context", "retrieved_at_utc"),), "smart_ads/rollback_prestate_record/v1": (("flag_readback_probe", "probed_at_utc"), ("fallback_health_probe", "probed_at_utc"))}
+_POST_CUTOVER_LIST_NESTED_TS = {}
 _EFFECT_SCHEMAS = frozenset({"smart_ads/authorization_receipt/v1", "smart_ads/authorization_reservation_record/v1", "smart_ads/execution_receipt/v1", "smart_ads/authorization_consumption_record/v1", "smart_ads/effect_proof/v1"})
 _UPSTREAM_EFFECT_ACTIONS = frozenset({"provider_call_7b_candidate", "provider_call_7b_reference", "provider_operational_read", "retention_release", "retention_root_admission", "shadow_mode_enable", "rollback_toggle"})
 _POST_CUTOVER_TIMELESS_SCHEMAS = frozenset(f"smart_ads/{k}/v1" for k in "business_calendar consumer_feature_flag_contract ibvi_ads_delegation_contract legacy_seam_contract legacy_seam_release decomposition_manifest native_request_projection pipeboard_phase1_contract expected_resource_inventory tolerance_profile operational_read_evidence sanitized_candidate_fact_set certification_record finding formula_bundle base_metric_definition gate2_authority_policy protected_merge_evidence analysis_execution analysis_policy analysis_replay_input_bundle analysis_result analysis_result_schema".split())
 _ACTIONS_ALL = ("cutover_execution", "incident_rollback", "readiness_attestation_sign", "deployment_config_apply", "workload_identity_provision")
 _AUTH_ROLES = {"cutover_execution": "cutover_authorizer", "incident_rollback": "incident_rollback_authorizer", "readiness_attestation_sign": "readiness_authorizer", "deployment_config_apply": "readiness_authorizer", "workload_identity_provision": "readiness_authorizer"}
 _EXEC_ROLES = {"cutover_execution": "cutover_executor", "incident_rollback": "rollback_executor", "readiness_attestation_sign": "readiness_attestation_executor", "deployment_config_apply": "deployment_verifier", "workload_identity_provision": "workload_identity_verifier"}
-_POST_CUTOVER_EFFECT_ROLES = {
-    **{(f"smart_ads/authorization_receipt/v1", a): r for a, r in _AUTH_ROLES.items()},
-    **{(f"smart_ads/execution_receipt/v1", a): r for a, r in _EXEC_ROLES.items()},
-    **{(f"smart_ads/{s}/v1", a): r for s, r in (("authorization_reservation_record", "reservation_service"), ("authorization_consumption_record", "consumption_ledger"), ("effect_proof", "readiness_builder")) for a in _ACTIONS_ALL},
-}
-_POST_CUTOVER_MODE_ROLES = {f"smart_ads/{k}": v for k, v in {
-    "rollback_prestate_record/v1": "rollback_verifier", "rollback_toggle_event/v1": "toggle_executor",
-    "feature_flag_ack_record/v1": "hermes_runtime", "rollback_drain_record/v1": "routing_runtime",
-    "feature_flag_readback_record/v1": "hermes_runtime", "rollback_query_log/v1": "rollback_verifier",
-}.items()}
+_POST_CUTOVER_EFFECT_ROLES = {**{(f"smart_ads/authorization_receipt/v1", a): r for a, r in _AUTH_ROLES.items()}, **{(f"smart_ads/execution_receipt/v1", a): r for a, r in _EXEC_ROLES.items()}, **{(f"smart_ads/{s}/v1", a): r for s, r in (("authorization_reservation_record", "reservation_service"), ("authorization_consumption_record", "consumption_ledger"), ("effect_proof", "readiness_builder")) for a in _ACTIONS_ALL}}
+_POST_CUTOVER_MODE_ROLES = {f"smart_ads/{k}": v for k, v in {"rollback_prestate_record/v1": "rollback_verifier", "rollback_toggle_event/v1": "toggle_executor", "feature_flag_ack_record/v1": "hermes_runtime", "rollback_drain_record/v1": "routing_runtime", "feature_flag_readback_record/v1": "hermes_runtime", "rollback_query_log/v1": "rollback_verifier"}.items()}
 _POST_CUTOVER_SIGN_ROLES = {f"smart_ads/{k}": v for k, v in {
-    "stabilization_hour_bucket/v1": "monitoring_verifier", "stabilization_period_completion_record/v1": "stabilization_verifier",
-    "cutover_execution_result/v1": "cutover_executor", "gate4_verification_record/v1": "gate4_verifier",
-    "gate4_freshness_profile/v1": "gate4_policy_owner", "live_certification_head/v1": "certification_head_service",
-    "live_certification_transition/v1": "certification_transition_authority", "live_certification_certificate/v1": "certification_transition_authority",
-    "incident_rollback_result/v1": "rollback_executor", "incident_rollback_receipt/v1": "rollback_verifier",
-    "consumer_deployment_readback/v1": "hermes_deployment_surface_verifier", "clock_attestation/v1": "clock",
-    "capability_invalidation_transition/v1": "capability_registry_authority", "consumer_feature_flag_contract/v1": "consumer_routing_verifier",
-    "migration_manifest/v1": "readiness_builder", "manifest_validation_record/v1": "readiness_validator",
-    "readiness_attestation_payload/v1": "readiness_validator", "readiness_attestation/v1": "readiness_attestor",
-    "deployment_config_execution_result/v1": "deployment_verifier", "workload_identity_execution_result/v1": "workload_identity_verifier",
-    "legacy_seam_release/v1": "protected_release_verifier", "ibvi_ads_delegation_contract/v1": "consumer_routing_verifier",
-    "incident_event_stream_checkpoint/v1": "consumption_ledger",
+    "stabilization_hour_bucket/v1": "monitoring_verifier", "stabilization_period_completion_record/v1": "stabilization_verifier", "cutover_execution_result/v1": "cutover_executor", "gate4_verification_record/v1": "gate4_verifier", "gate4_freshness_profile/v1": "gate4_policy_owner", "live_certification_head/v1": "certification_head_service",
+    "live_certification_transition/v1": "certification_transition_authority", "live_certification_certificate/v1": "certification_transition_authority", "incident_rollback_result/v1": "rollback_executor", "incident_rollback_receipt/v1": "rollback_verifier", "consumer_deployment_readback/v1": "hermes_deployment_surface_verifier",
+    "clock_attestation/v1": "clock", "capability_invalidation_transition/v1": "capability_registry_authority", "consumer_feature_flag_contract/v1": "consumer_routing_verifier", "migration_manifest/v1": "readiness_builder", "manifest_validation_record/v1": "readiness_validator",
+    "readiness_attestation_payload/v1": "readiness_validator", "readiness_attestation/v1": "readiness_attestor", "deployment_config_execution_result/v1": "deployment_verifier", "workload_identity_execution_result/v1": "workload_identity_verifier",
+    "legacy_seam_release/v1": "protected_release_verifier", "ibvi_ads_delegation_contract/v1": "consumer_routing_verifier", "incident_event_stream_checkpoint/v1": "consumption_ledger",
 }.items()}
 _HISTORICAL_ROLE_ACTIONS = {f"smart_ads/{k}": v for k, v in {
-    "key_authorization_registry/v1": ("trust_anchor", "registry_issue"), "gate2_authority_policy/v1": ("trust_anchor", "policy_issue"),
-    "protected_merge_evidence/v1": ("trust_anchor", "merge_evidence_issue"), "gate2_approval_receipt/v1": ("gate2_approver", "gate2_approve"),
-    "migration_run_context/v1": ("trust_anchor", "run_context_initialize"), "delivery_mode_decision_receipt/v1": ("gate2_approver", "delivery_mode_decide"),
-    "legacy_step2_implementation_evidence/v1": ("trust_anchor", "legacy_step2_evidence_resolve"), "artifact_contract_inventory/v1": ("trust_anchor", "contract_inventory_issue"),
-    "current_key_state/v1": ("trust_anchor", "current_key_state_issue"), "current_key_state_head/v1": ("trust_anchor", "current_key_state_head_issue"),
-    "decomposition_manifest/v1": ("decomposition_owner", "decomposition_manifest_issue"), "decomposition_manifest_head/v1": ("decomposition_head_service", "decomposition_head_publish"),
-    "sealed_sandbox_profile/v1": ("security_owner", "sealed_sandbox_profile_issue"), "wheel_build_provenance/v1": ("build_provenance_verifier", "wheel_build_provenance_issue"),
-    "wheel_boundary_report/v1": ("build_boundary_verifier", "wheel_boundary_report_issue"), "mcp_rejection_matrix_report/v1": ("security_verifier", "mcp_rejection_matrix_report_issue"),
-    "negative_security_test_report/v1": ("7a_verifier", "negative_security_test_report_issue"), "certification_7a_record/v1": ("independent_7a_verifier", "certification_7a_record_issue"),
-    "gov1_convergence_record/v1": ("gov1_convergence_verifier", "gov1_convergence_record_issue"), "pipeboard_phase1_contract/v1": ("provider_port_policy_owner", "pipeboard_phase1_contract_issue"),
-    "private_registry_snapshot/v1": ("registry_publisher", "private_registry_snapshot_issue"), "expected_resource_inventory/v1": ("private_registry_publisher", "expected_resource_inventory_issue"),
-    "git_artifact_provenance/v1": ("git_provenance_verifier", "git_artifact_provenance_issue"),
+    "key_authorization_registry/v1": ("trust_anchor", "registry_issue"), "gate2_authority_policy/v1": ("trust_anchor", "policy_issue"), "protected_merge_evidence/v1": ("trust_anchor", "merge_evidence_issue"), "gate2_approval_receipt/v1": ("gate2_approver", "gate2_approve"),
+    "migration_run_context/v1": ("trust_anchor", "run_context_initialize"), "delivery_mode_decision_receipt/v1": ("gate2_approver", "delivery_mode_decide"), "legacy_step2_implementation_evidence/v1": ("trust_anchor", "legacy_step2_evidence_resolve"), "artifact_contract_inventory/v1": ("trust_anchor", "contract_inventory_issue"),
+    "current_key_state/v1": ("trust_anchor", "current_key_state_issue"), "current_key_state_head/v1": ("trust_anchor", "current_key_state_head_issue"), "decomposition_manifest/v1": ("decomposition_owner", "decomposition_manifest_issue"), "decomposition_manifest_head/v1": ("decomposition_head_service", "decomposition_head_publish"),
+    "sealed_sandbox_profile/v1": ("security_owner", "sealed_sandbox_profile_issue"), "wheel_build_provenance/v1": ("build_provenance_verifier", "wheel_build_provenance_issue"), "wheel_boundary_report/v1": ("build_boundary_verifier", "wheel_boundary_report_issue"), "mcp_rejection_matrix_report/v1": ("security_verifier", "mcp_rejection_matrix_report_issue"),
+    "negative_security_test_report/v1": ("7a_verifier", "negative_security_test_report_issue"), "certification_7a_record/v1": ("independent_7a_verifier", "certification_7a_record_issue"), "gov1_convergence_record/v1": ("gov1_convergence_verifier", "gov1_convergence_record_issue"), "pipeboard_phase1_contract/v1": ("provider_port_policy_owner", "pipeboard_phase1_contract_issue"),
+    "private_registry_snapshot/v1": ("registry_publisher", "private_registry_snapshot_issue"), "expected_resource_inventory/v1": ("private_registry_publisher", "expected_resource_inventory_issue"), "git_artifact_provenance/v1": ("git_provenance_verifier", "git_artifact_provenance_issue"),
 }.items()}
 _PIN_REGISTRY_ROLES = {"delivery_decision_owner": "gate2_approver"}
 _PIN_ROLE_SCHEMAS = {"delivery_decision_owner": "smart_ads/delivery_mode_decision_receipt/v1", "registry_publisher": "smart_ads/private_registry_snapshot/v1"}
@@ -77,56 +56,41 @@ _IMMUTABLE_KEY_FIELDS = ("public_key_base64", "public_key_sha256", "principal", 
 _LIFECYCLE_NEXT = {"active": frozenset({"active", "revoked", "expired"}), "revoked": frozenset({"revoked"}), "expired": frozenset({"expired"})}
 _KEY_REGISTRY_DOMAIN = "SMART-ADS:KEY-REGISTRY:V1\n"
 _POST_CUTOVER_SCHEMA_TS_FIELDS = {f"smart_ads/{k}": v for k, v in {
-    "stabilization_hour_bucket/v1": ("evaluated_at_utc",), "stabilization_period_completion_record/v1": ("completed_at_utc",),
-    "incident_rollback_result/v1": ("effective_legacy_path_transition_at_utc", "completed_at_utc"), "incident_rollback_receipt/v1": ("completed_at_utc",),
-    "cutover_execution_result/v1": ("effective_cutover_at_utc",), "gate4_verification_record/v1": ("verified_at_utc",),
-    "gate4_freshness_profile/v1": ("issued_at_utc",), "live_certification_head/v1": ("published_at_utc",),
-    "live_certification_transition/v1": ("finalized_at_utc",), "live_certification_certificate/v1": ("certificate_issued_at_utc", "issued_at_utc"),
-    "authorization_receipt/v1": ("issued_at_utc",), "authorization_reservation_record/v1": ("reserved_at_utc",), "execution_receipt/v1": ("executed_at_utc",),
-    "authorization_consumption_record/v1": ("consumed_at_utc",), "effect_proof/v1": ("verified_at_utc",), "rollback_prestate_record/v1": ("recorded_at_utc",),
-    "rollback_toggle_event/v1": ("toggled_at_utc",), "feature_flag_ack_record/v1": ("acked_at_utc",), "rollback_drain_record/v1": ("drained_at_utc",),
-    "feature_flag_readback_record/v1": ("readback_at_utc",), "rollback_query_log/v1": ("log_captured_at_utc",), "consumer_deployment_readback/v1": ("captured_at_utc",),
-    "clock_attestation/v1": ("now_utc", "issued_at_utc"), "capability_invalidation_transition/v1": ("transitioned_at_utc",), "migration_manifest/v1": ("generated_at_utc",),
-    "manifest_validation_record/v1": ("validated_at_utc",), "readiness_attestation_payload/v1": ("finalized_at_utc",), "readiness_attestation/v1": ("attested_at_utc",),
-    "deployment_config_execution_result/v1": ("verified_at_utc",), "incident_event_stream_checkpoint/v1": ("stream_head_at_utc",),
+    "stabilization_hour_bucket/v1": ("evaluated_at_utc",), "stabilization_period_completion_record/v1": ("completed_at_utc",), "incident_rollback_result/v1": ("effective_legacy_path_transition_at_utc", "completed_at_utc"), "incident_rollback_receipt/v1": ("completed_at_utc",),
+    "cutover_execution_result/v1": ("effective_cutover_at_utc",), "gate4_verification_record/v1": ("verified_at_utc",), "gate4_freshness_profile/v1": ("issued_at_utc",), "live_certification_head/v1": ("published_at_utc",),
+    "live_certification_transition/v1": ("finalized_at_utc",), "live_certification_certificate/v1": ("certificate_issued_at_utc", "issued_at_utc"), "authorization_receipt/v1": ("issued_at_utc",), "authorization_reservation_record/v1": ("reserved_at_utc",),
+    "execution_receipt/v1": ("executed_at_utc",), "authorization_consumption_record/v1": ("consumed_at_utc",), "effect_proof/v1": ("verified_at_utc",), "rollback_prestate_record/v1": ("recorded_at_utc",), "rollback_toggle_event/v1": ("toggled_at_utc",),
+    "feature_flag_ack_record/v1": ("acked_at_utc",), "rollback_drain_record/v1": ("drained_at_utc",), "feature_flag_readback_record/v1": ("readback_at_utc",), "rollback_query_log/v1": ("log_captured_at_utc",), "consumer_deployment_readback/v1": ("captured_at_utc",),
+    "clock_attestation/v1": ("now_utc", "issued_at_utc"), "capability_invalidation_transition/v1": ("transitioned_at_utc",), "migration_manifest/v1": ("generated_at_utc",), "manifest_validation_record/v1": ("validated_at_utc",),
+    "readiness_attestation_payload/v1": ("finalized_at_utc",), "readiness_attestation/v1": ("attested_at_utc",), "deployment_config_execution_result/v1": ("verified_at_utc",), "incident_event_stream_checkpoint/v1": ("stream_head_at_utc",),
 }.items()}
 _PRE_ACTIONS = ("cutover_execution", "readiness_attestation_sign", "deployment_config_apply", "workload_identity_provision")
 _SA = "smart_ads/"
 _COMMON_PIN_GRANTS = {
-    "cutover_authorizer": ((_SA + "authorization_receipt/v1", "cutover_execution"),),
-    "reservation_service": tuple((_SA + "authorization_reservation_record/v1", a) for a in _PRE_ACTIONS),
-    "cutover_executor": ((_SA + "execution_receipt/v1", "cutover_execution"), (_SA + "cutover_execution_result/v1", "sign")),
-    "consumption_ledger": tuple((_SA + "authorization_consumption_record/v1", a) for a in _PRE_ACTIONS),
-    "readiness_builder": (*((_SA + "effect_proof/v1", a) for a in _PRE_ACTIONS), (_SA + "migration_manifest/v1", "sign")),
-    "readiness_validator": ((_SA + "manifest_validation_record/v1", "sign"), (_SA + "readiness_attestation_payload/v1", "sign")),
-    "readiness_authorizer": tuple((_SA + "authorization_receipt/v1", a) for a in _PRE_ACTIONS[1:]),
-    "readiness_attestation_executor": ((_SA + "execution_receipt/v1", "readiness_attestation_sign"),),
-    "readiness_attestor": ((_SA + "readiness_attestation/v1", "sign"),), "gate4_policy_owner": ((_SA + "gate4_freshness_profile/v1", "sign"),),
-    "gate4_verifier": ((_SA + "gate4_verification_record/v1", "sign"),), "certification_head_service": ((_SA + "live_certification_head/v1", "sign"),),
-    "certification_transition_authority": ((_SA + "live_certification_certificate/v1", "sign"), (_SA + "live_certification_transition/v1", "sign")),
+    "cutover_authorizer": ((_SA + "authorization_receipt/v1", "cutover_execution"),), "reservation_service": tuple((_SA + "authorization_reservation_record/v1", a) for a in _PRE_ACTIONS),
+    "cutover_executor": ((_SA + "execution_receipt/v1", "cutover_execution"), (_SA + "cutover_execution_result/v1", "sign")), "consumption_ledger": tuple((_SA + "authorization_consumption_record/v1", a) for a in _PRE_ACTIONS),
+    "readiness_builder": (*((_SA + "effect_proof/v1", a) for a in _PRE_ACTIONS), (_SA + "migration_manifest/v1", "sign")), "readiness_validator": ((_SA + "manifest_validation_record/v1", "sign"), (_SA + "readiness_attestation_payload/v1", "sign")),
+    "readiness_authorizer": tuple((_SA + "authorization_receipt/v1", a) for a in _PRE_ACTIONS[1:]), "readiness_attestation_executor": ((_SA + "execution_receipt/v1", "readiness_attestation_sign"),),
+    "readiness_attestor": ((_SA + "readiness_attestation/v1", "sign"),), "gate4_policy_owner": ((_SA + "gate4_freshness_profile/v1", "sign"),), "gate4_verifier": ((_SA + "gate4_verification_record/v1", "sign"),),
+    "certification_head_service": ((_SA + "live_certification_head/v1", "sign"),), "certification_transition_authority": ((_SA + "live_certification_certificate/v1", "sign"), (_SA + "live_certification_transition/v1", "sign")),
     "monitoring_verifier": ((_SA + "stabilization_hour_bucket/v1", "sign"),), "protected_release_verifier": ((_SA + "legacy_seam_release/v1", "sign"),),
-    "deployment_verifier": ((_SA + "execution_receipt/v1", "deployment_config_apply"), (_SA + "deployment_config_execution_result/v1", "sign")),
-    "workload_identity_verifier": ((_SA + "execution_receipt/v1", "workload_identity_provision"), (_SA + "workload_identity_execution_result/v1", "sign")),
-    "delivery_decision_owner": ((_SA + "delivery_mode_decision_receipt/v1", "delivery_mode_decide"),),
-    "registry_publisher": ((_SA + "private_registry_snapshot/v1", "private_registry_snapshot_issue"),),
-    "hermes_deployment_surface_verifier": ((_SA + "consumer_deployment_readback/v1", "sign"),),
-    "consumer_routing_verifier": ((_SA + "consumer_feature_flag_contract/v1", "sign"), (_SA + "ibvi_ads_delegation_contract/v1", "sign")),
+    "deployment_verifier": ((_SA + "execution_receipt/v1", "deployment_config_apply"), (_SA + "deployment_config_execution_result/v1", "sign")), "workload_identity_verifier": ((_SA + "execution_receipt/v1", "workload_identity_provision"), (_SA + "workload_identity_execution_result/v1", "sign")),
+    "delivery_decision_owner": ((_SA + "delivery_mode_decision_receipt/v1", "delivery_mode_decide"),), "registry_publisher": ((_SA + "private_registry_snapshot/v1", "private_registry_snapshot_issue"),),
+    "hermes_deployment_surface_verifier": ((_SA + "consumer_deployment_readback/v1", "sign"),), "consumer_routing_verifier": ((_SA + "consumer_feature_flag_contract/v1", "sign"), (_SA + "ibvi_ads_delegation_contract/v1", "sign")),
     "clock": ((_SA + "clock_attestation/v1", "sign"),),
 }
 _INC_EXTRA = {
-    "incident_rollback_authorizer": ((_SA + "authorization_receipt/v1", "incident_rollback"),),
-    "reservation_service": (*_COMMON_PIN_GRANTS["reservation_service"], (_SA + "authorization_reservation_record/v1", "incident_rollback")),
-    "consumption_ledger": (*_COMMON_PIN_GRANTS["consumption_ledger"], (_SA + "authorization_consumption_record/v1", "incident_rollback")),
-    "readiness_builder": (*_COMMON_PIN_GRANTS["readiness_builder"], (_SA + "effect_proof/v1", "incident_rollback")),
-    "rollback_executor": ((_SA + "execution_receipt/v1", "incident_rollback"), (_SA + "incident_rollback_result/v1", "sign")),
-    "toggle_executor": ((_SA + "rollback_toggle_event/v1", "incident_rollback"),), "routing_runtime": ((_SA + "rollback_drain_record/v1", "incident_rollback"),),
-    "hermes_runtime": ((_SA + "feature_flag_ack_record/v1", "incident_rollback"), (_SA + "feature_flag_readback_record/v1", "incident_rollback")),
+    "incident_rollback_authorizer": ((_SA + "authorization_receipt/v1", "incident_rollback"),), "reservation_service": (*_COMMON_PIN_GRANTS["reservation_service"], (_SA + "authorization_reservation_record/v1", "incident_rollback")),
+    "consumption_ledger": (*_COMMON_PIN_GRANTS["consumption_ledger"], (_SA + "authorization_consumption_record/v1", "incident_rollback")), "readiness_builder": (*_COMMON_PIN_GRANTS["readiness_builder"], (_SA + "effect_proof/v1", "incident_rollback")),
+    "rollback_executor": ((_SA + "execution_receipt/v1", "incident_rollback"), (_SA + "incident_rollback_result/v1", "sign")), "toggle_executor": ((_SA + "rollback_toggle_event/v1", "incident_rollback"),),
+    "routing_runtime": ((_SA + "rollback_drain_record/v1", "incident_rollback"),), "hermes_runtime": ((_SA + "feature_flag_ack_record/v1", "incident_rollback"), (_SA + "feature_flag_readback_record/v1", "incident_rollback")),
     "rollback_verifier": ((_SA + "rollback_prestate_record/v1", "incident_rollback"), (_SA + "rollback_query_log/v1", "incident_rollback"), (_SA + "incident_rollback_receipt/v1", "sign")),
 }
 _STAB_PIN_GRANTS = {**_COMMON_PIN_GRANTS, "stabilization_verifier": ((_SA + "stabilization_period_completion_record/v1", "sign"),)}
 _COMP_PIN_GRANTS = {**_STAB_PIN_GRANTS, **_INC_EXTRA, "consumption_ledger": (*_INC_EXTRA["consumption_ledger"], (_INC_CHECKPOINT_SCHEMA, "sign"))}
 _INC_PIN_GRANTS = {**_COMMON_PIN_GRANTS, **_INC_EXTRA, "capability_registry_authority": ((_SA + "capability_invalidation_transition/v1", "sign"),)}
 _PIN_GRANTS_BY_VERIFIED = {"stabilization_hour_bucket": _STAB_PIN_GRANTS, "stabilization_period_completion_record": _COMP_PIN_GRANTS, "incident_rollback_result": _INC_PIN_GRANTS, "incident_rollback_receipt": _INC_PIN_GRANTS}
+_CURRENT_AUTH_ROLES = {"stabilization_hour_bucket": frozenset({"monitoring_verifier", "clock"}), "stabilization_period_completion_record": frozenset({"stabilization_verifier", "consumption_ledger", "clock"}), "incident_rollback_result": frozenset({*_INC_EXTRA, "capability_registry_authority", "clock"}), "incident_rollback_receipt": frozenset({*_INC_EXTRA, "capability_registry_authority", "clock"})}
 
 
 def _post_cutover_expected_role_action(envelope: Mapping[str, Any]) -> tuple[str | None, str | None, str]:
@@ -150,13 +114,10 @@ def _post_cutover_expected_role_action(envelope: Mapping[str, Any]) -> tuple[str
     if schema_id in _EFFECT_SCHEMAS:
         action = envelope.get("action")
         role = _POST_CUTOVER_EFFECT_ROLES.get((schema_id, action)) if type(action) is str else None
-        if role is not None:
-            return role, role, action
-        if type(action) is str and action in _UPSTREAM_EFFECT_ACTIONS:
-            return None, None, action
+        if role is not None: return role, role, action
+        if type(action) is str and action in _UPSTREAM_EFFECT_ACTIONS: return None, None, action
         raise ClosedValidationError(f"verifier: disallowed schema/action ({schema_id!r}, {action!r})")
-    if schema_id in _ALLOWED_P1_PREFIXES:
-        return None, None, "sign"
+    if schema_id in _ALLOWED_P1_PREFIXES: return None, None, "sign"
     raise ClosedValidationError(f"verifier: disallowed schema/action ({schema_id!r}, 'sign')")
 
 def _has_exact_action_grant(entry: Mapping[str, Any], schema_id: str, action: str) -> bool:
@@ -164,17 +125,13 @@ def _has_exact_action_grant(entry: Mapping[str, Any], schema_id: str, action: st
     return isinstance(allowed, list) and any(isinstance(i, Mapping) and i.get("schema") == schema_id and i.get("action") == action for i in allowed)
 
 def _check_entry_role_action(entry: Mapping[str, Any], *, schema_id: str, expected_role: str, expected_action: str, label: str) -> None:
-    if entry.get("role") != expected_role:
-        raise ClosedValidationError(f"{label}: registry role {entry.get('role')!r} != {expected_role!r}")
-    if not _has_exact_action_grant(entry, schema_id, expected_action):
-        raise ClosedValidationError(f"{label}: registry signer lacks grant ({schema_id!r}, {expected_action!r})")
+    if entry.get("role") != expected_role: raise ClosedValidationError(f"{label}: registry role {entry.get('role')!r} != {expected_role!r}")
+    if not _has_exact_action_grant(entry, schema_id, expected_action): raise ClosedValidationError(f"{label}: registry signer lacks grant ({schema_id!r}, {expected_action!r})")
 
 def _validate_registry_anchor(reg_doc: Mapping[str, Any]) -> None:
-    if type(reg_doc.get("trust_anchor_id")) is not str or not reg_doc["trust_anchor_id"].strip() or type(reg_doc.get("epoch")) is not int or reg_doc["epoch"] < 1:
-        raise ClosedValidationError("key_authorization_registry: invalid trust_anchor_id or epoch")
+    if type(reg_doc.get("trust_anchor_id")) is not str or not reg_doc["trust_anchor_id"].strip() or type(reg_doc.get("epoch")) is not int or reg_doc["epoch"] < 1: raise ClosedValidationError("key_authorization_registry: invalid trust_anchor_id or epoch")
     ri = reg_doc.get("integrity")
-    if not isinstance(ri, Mapping) or ri.get("key_registry_snapshot_locator") is not None or ri.get("content_digest") != p1_content_digest(reg_doc):
-        raise ClosedValidationError("key_authorization_registry: expected valid anchor-signed integrity")
+    if not isinstance(ri, Mapping) or ri.get("key_registry_snapshot_locator") is not None or ri.get("content_digest") != p1_content_digest(reg_doc): raise ClosedValidationError("key_authorization_registry: expected valid anchor-signed integrity")
     validate_ed25519_key_id(ri.get("key_id"), field_name="registry.integrity.key_id")
     decode_strict_base64(ri.get("signature_base64"), field_name="registry.integrity.signature_base64", expected_len=64)
 
@@ -196,8 +153,8 @@ def _extract_anchor_info(reg_doc: Mapping[str, Any]) -> tuple[bytes, Mapping[str
 
 
 def _verify_registry_lineage_pair(older: Mapping[str, Any], newer: Mapping[str, Any]) -> None:
-    if older["epoch"] >= newer["epoch"] or parse_timestamp_utc_micros(older["issued_at_utc"], field_name="older.issued_at_utc", allow_whole_seconds=True) > parse_timestamp_utc_micros(newer["issued_at_utc"], field_name="newer.issued_at_utc", allow_whole_seconds=True):
-        raise ClosedValidationError("key_authorization_registry: lineage epochs/timestamps must not regress")
+    if older["epoch"] + 1 != newer["epoch"] or parse_timestamp_utc_micros(older["issued_at_utc"], field_name="older.issued_at_utc", allow_whole_seconds=True) > parse_timestamp_utc_micros(newer["issued_at_utc"], field_name="newer.issued_at_utc", allow_whole_seconds=True):
+        raise ClosedValidationError("key_authorization_registry: lineage epochs must be consecutive without timestamp regression")
     old_e, new_e = older.get("entries"), newer.get("entries")
     if not isinstance(old_e, list) or not isinstance(new_e, list):
         raise ClosedValidationError("key_authorization_registry: lineage requires entries lists")
@@ -212,26 +169,27 @@ def _verify_registry_lineage_pair(older: Mapping[str, Any], newer: Mapping[str, 
         if any(ne.get(f) != oe.get(f) for f in _IMMUTABLE_KEY_FIELDS) or ne.get("lifecycle_state") not in _LIFECYCLE_NEXT.get(str(oe.get("lifecycle_state")), ()):
             raise ClosedValidationError(f"key_authorization_registry: lineage mutated identity or lifecycle of {kid!r}")
 
-
 class _EnumerableReadOnlyStore(ReadOnlyGuardStore):
     """Read-only verifying store exposing CAS object enumeration."""
-
     def iter_object_refs(self) -> tuple[str, ...]:
         return self._inner.iter_object_refs()
 
-def _verify_signed_key_node(obj: Mapping[str, Any], keys: frozenset[str], sid: str, dom: str, act: str, reg: Mapping[str, Any], reg_loc: ArtifactLocator, anc: str) -> None:
-    if not isinstance(obj, Mapping) or set(obj.keys()) != keys or obj.get("$schema") != sid or obj.get("trust_anchor_id") != anc:
+def _verify_signed_key_node(obj: Mapping[str, Any], keys: frozenset[str], sid: str, dom: str, act: str, reg: Mapping[str, Any], reg_loc: ArtifactLocator, anchor: tuple[str, str, bytes, Mapping[str, Any]]) -> None:
+    aid, akid, araw, _ = anchor
+    if not isinstance(obj, Mapping) or set(obj.keys()) != keys or obj.get("$schema") != sid or obj.get("trust_anchor_id") != aid:
         raise ClosedValidationError(f"{sid}: invalid structure or trust_anchor_id")
     integ = P1Integrity.from_dict(obj.get("integrity"), require_signed=True)
     if integ.content_digest != p1_content_digest(obj) or canonicalize_jcs(integ.key_registry_snapshot_locator.to_dict()) != canonicalize_jcs(reg_loc.to_dict()):
         raise ClosedValidationError(f"{sid}: integrity digest or registry locator mismatch")
+    if integ.key_id != akid:
+        raise ClosedValidationError(f"{sid}: signer key_id != pinned trust anchor")
     ts_us = parse_timestamp_utc_micros(obj["issued_at_utc"], field_name=f"{sid}.issued_at_utc", allow_whole_seconds=True)
     _check_registry_issued_before_envelope(reg, ts_us)
-    entry = _select_registry_entry(reg, key_id=integ.key_id)
+    entry = _select_registry_entry(reg, key_id=akid)
     _check_entry_role_action(entry, schema_id=sid, expected_role="trust_anchor", expected_action=act, label=sid)
-    raw32 = _validate_registry_entry(entry, key_id=integ.key_id, schema_id=sid, env_ts_us=ts_us)
-    _verify_openssl_ed25519(raw32, p1_signing_message(obj, dom), decode_strict_base64(integ.signature_base64, field_name="sig", expected_len=64), timeout=10)
-
+    if _validate_registry_entry(entry, key_id=akid, schema_id=sid, env_ts_us=ts_us) != araw:
+        raise ClosedValidationError(f"{sid}: signer public key != pinned trust anchor")
+    _verify_openssl_ed25519(araw, p1_signing_message(obj, dom), decode_strict_base64(integ.signature_base64, field_name="sig", expected_len=64), timeout=10)
 
 def _raw_verified_doc(raw_store: CellObjectStorePort, loc: ArtifactLocator) -> dict[str, Any]:
     doc = raw_store.get_json_artifact(loc)
@@ -239,9 +197,18 @@ def _raw_verified_doc(raw_store: CellObjectStorePort, loc: ArtifactLocator) -> d
         raise ClosedValidationError(f"{loc.artifact_type}: Layer-3 digest or $schema mismatch")
     return dict(doc)
 
+def _load_anchor_verified_reg(raw_store: CellObjectStorePort, r_loc: ArtifactLocator, anchor: tuple[str, str, bytes, Mapping[str, Any]]) -> tuple[str, dict[str, Any], int]:
+    aid, akid, araw, aval = anchor
+    h_reg = _raw_verified_doc(raw_store, r_loc)
+    _validate_registry_anchor(h_reg)
+    if h_reg["trust_anchor_id"] != aid or h_reg["integrity"]["key_id"] != akid:
+        raise ClosedValidationError("key_authorization_registry: historical snapshot signed by foreign trust anchor")
+    _verify_registry_sig(h_reg, araw)
+    reg_ts = parse_timestamp_utc_micros(h_reg["issued_at_utc"], field_name="hist.issued_at_utc", allow_whole_seconds=True)
+    _validate_entry_validity(aval, env_ts_us=reg_ts)
+    return r_loc.content_digest, h_reg, reg_ts
 
 def _load_key_state_node(store: CellObjectStorePort, head_loc: ArtifactLocator, anchor: tuple[str, str, bytes, Mapping[str, Any]]) -> tuple[dict[str, Any], dict[str, Any], str, dict[str, Any], int]:
-    aid, akid, araw, aval = anchor
     raw_store = store._inner if isinstance(store, ReadOnlyGuardStore) else store
     head = _raw_verified_doc(raw_store, head_loc)
     s_loc = ArtifactLocator.from_dict(head.get("current_state_locator"), expected_type=_KEY_STATE_SCHEMA)
@@ -251,22 +218,37 @@ def _load_key_state_node(store: CellObjectStorePort, head_loc: ArtifactLocator, 
     r_loc = ArtifactLocator.from_dict(state.get("registry_locator"), expected_type=_KEY_REGISTRY_SCHEMA)
     if state.get("epoch") != head["epoch"] or state.get("cell_id") != head.get("cell_id") or state.get("issued_at_utc") != head.get("issued_at_utc"):
         raise ClosedValidationError("current_key_state: mismatch with head")
-    h_reg = _raw_verified_doc(raw_store, r_loc)
-    _validate_registry_anchor(h_reg)
-    if h_reg["trust_anchor_id"] != aid or h_reg["integrity"]["key_id"] != akid:
-        raise ClosedValidationError("key_authorization_registry: historical snapshot signed by foreign trust anchor")
-    _verify_registry_sig(h_reg, araw)
-    reg_ts = parse_timestamp_utc_micros(h_reg["issued_at_utc"], field_name="hist.issued_at_utc", allow_whole_seconds=True)
-    _validate_entry_validity(aval, env_ts_us=reg_ts)
+    r_dig, h_reg, reg_ts = _load_anchor_verified_reg(raw_store, r_loc, anchor)
     exp_ks = [{"key_id": e["key_id"], "public_key_sha256": e["public_key_sha256"], "lifecycle_state": e["lifecycle_state"]} for e in h_reg.get("entries", []) if isinstance(e, Mapping)]
     if canonicalize_jcs(state.get("key_states")) != canonicalize_jcs(exp_ks):
         raise ClosedValidationError("current_key_state: key_states != registry entries")
-    _verify_signed_key_node(head, _KEY_HEAD_KEYS, _KEY_STATE_HEAD_SCHEMA, _KEY_HEAD_DOMAIN, "current_key_state_head_issue", h_reg, r_loc, aid)
-    _verify_signed_key_node(state, _KEY_STATE_KEYS, _KEY_STATE_SCHEMA, _KEY_STATE_DOMAIN, "current_key_state_issue", h_reg, r_loc, aid)
-    return head, state, r_loc.content_digest, h_reg, reg_ts
+    _verify_signed_key_node(head, _KEY_HEAD_KEYS, _KEY_STATE_HEAD_SCHEMA, _KEY_HEAD_DOMAIN, "current_key_state_head_issue", h_reg, r_loc, anchor)
+    _verify_signed_key_node(state, _KEY_STATE_KEYS, _KEY_STATE_SCHEMA, _KEY_STATE_DOMAIN, "current_key_state_issue", h_reg, r_loc, anchor)
+    return head, state, r_dig, h_reg, reg_ts
 
-def _load_key_state_lineage(store: CellObjectStorePort, head_digest: str, pinned_digest: str, anchor: tuple[str, str, bytes, Mapping[str, Any]]) -> tuple[list[tuple[str, dict[str, Any], int]], dict[str, int]]:
-    cur, seen, newer, by_dig = ArtifactLocator.from_digest(_KEY_STATE_HEAD_SCHEMA, head_digest), set(), None, {}
+def _merge_pre_head_regs(raw_store: CellObjectStorePort, head_regs: list[tuple[str, dict[str, Any], int]], anchor: tuple[str, str, bytes, Mapping[str, Any]], pre_head_digests: tuple[str, ...]) -> tuple[list[tuple[str, dict[str, Any], int]], dict[str, int]]:
+    h1_ep = head_regs[0][1]["epoch"]
+    if len(pre_head_digests) != h1_ep - 1:
+        raise ClosedValidationError("current_key_state_head: pre-head registry count mismatch")
+    by_ep = {ep: _load_anchor_verified_reg(raw_store, ArtifactLocator.from_digest(_KEY_REGISTRY_SCHEMA, d), anchor) for ep, d in enumerate(pre_head_digests, start=1)}
+    if any(reg["epoch"] != ep for ep, (_, reg, _) in by_ep.items()):
+        raise ClosedValidationError("key_authorization_registry: pre-head epoch mismatch")
+    for tup in head_regs:
+        ep = tup[1]["epoch"]
+        if ep in by_ep and by_ep[ep][0] != tup[0]:
+            raise ClosedValidationError("key_authorization_registry: same-epoch fork")
+        by_ep[ep] = tup
+    tip_ep = head_regs[-1][1]["epoch"]
+    if len(by_ep) != tip_ep or set(by_ep) != set(range(1, tip_ep + 1)):
+        raise ClosedValidationError("key_authorization_registry: non-contiguous epoch sequence")
+    ordered = [by_ep[ep] for ep in range(1, tip_ep + 1)]
+    for (_, ro, _), (_, rn, _) in zip(ordered, ordered[1:]):
+        _verify_registry_lineage_pair(ro, rn)
+    return ordered, {d: i for i, (d, _, _) in enumerate(ordered)}
+
+def _load_key_state_lineage(store: CellObjectStorePort, head_digest: str, pinned_digest: str, anchor: tuple[str, str, bytes, Mapping[str, Any]], pre_head_digests: tuple[str, ...] = ()) -> tuple[list[tuple[str, dict[str, Any], int]], dict[str, int]]:
+    cur, seen, newer, head_regs = ArtifactLocator.from_digest(_KEY_STATE_HEAD_SCHEMA, head_digest), set(), None, []
+    raw_store = store._inner if isinstance(store, ReadOnlyGuardStore) else store
     for _ in range(256):
         if cur.content_digest in seen:
             raise ClosedValidationError("current_key_state_head: cycle in predecessor chain")
@@ -278,14 +260,12 @@ def _load_key_state_lineage(store: CellObjectStorePort, head_digest: str, pinned
             nh, ns, nr = newer
             if head["cell_id"] != nh["cell_id"] or head["epoch"] + 1 != nh["epoch"] or parse_timestamp_utc_micros(head["issued_at_utc"], field_name="h.iss", allow_whole_seconds=True) > parse_timestamp_utc_micros(nh["issued_at_utc"], field_name="nh.iss", allow_whole_seconds=True) or canonicalize_jcs(ns["predecessor_state_locator"]) != canonicalize_jcs(head["current_state_locator"]) or h_reg["epoch"] > nr["epoch"] or (h_reg["epoch"] == nr["epoch"] and canonicalize_jcs(h_reg) != canonicalize_jcs(nr)):
                 raise ClosedValidationError("current_key_state_head: broken lineage continuity")
-        by_dig[r_dig] = (h_reg, reg_ts)
+        head_regs.append((r_dig, h_reg, reg_ts))
         if head["epoch"] == 1:
             if head["predecessor_head_locator"] is not None or head["predecessor_head_digest"] is not None or state["predecessor_state_locator"] is not None:
                 raise ClosedValidationError("current_key_state_head: non-null genesis predecessor")
-            ordered = sorted(((d, r, ts) for d, (r, ts) in by_dig.items()), key=lambda t: t[1]["epoch"])
-            for (_, ro, _), (_, rn, _) in zip(ordered, ordered[1:]):
-                _verify_registry_lineage_pair(ro, rn)
-            return ordered, {d: i for i, (d, _, _) in enumerate(ordered)}
+            head_regs.reverse()
+            return _merge_pre_head_regs(raw_store, head_regs, anchor, pre_head_digests)
         cur = ArtifactLocator.from_dict(head.get("predecessor_head_locator"), expected_type=_KEY_STATE_HEAD_SCHEMA)
         if cur.content_digest != head.get("predecessor_head_digest"):
             raise ClosedValidationError("current_key_state_head: predecessor_head_digest mismatch")
@@ -304,13 +284,13 @@ def _requires_pinned_epoch(schema_id: str, envelope: Mapping[str, Any], verified
 class _RegistryPinnedVerifier(P1SignatureVerifierPort):
     """Multi-key trust anchor: pins key-state predecessor lineage, active epoch intervals, role/action grants, and timestamps."""
 
-    def __init__(self, inner: P1SignatureVerifierPort, pinned_digest: str | None, *, expected_pins: Mapping[str, str] | None = None, required_grants: Mapping[str, tuple[tuple[str, str], ...]] | None = None, head_digest: str | None = None, verified_name: str | None = None) -> None:
+    def __init__(self, inner: P1SignatureVerifierPort, pinned_digest: str | None, *, expected_pins: Mapping[str, str] | None = None, required_grants: Mapping[str, tuple[tuple[str, str], ...]] | None = None, head_digest: str | None = None, verified_name: str | None = None, pre_head_digests: tuple[str, ...] = ()) -> None:
         if inner is None:
             raise ClosedValidationError("registry-pinned verifier: inner verifier required")
         for val, lbl in ((pinned_digest, "key_registry_snapshot_digest"), (head_digest, "current_key_state_head_digest")):
             if val is not None:
                 validate_sha256_prefixed(val, field_name=lbl)
-        self._inner, self._pinned, self._head_digest, self._verified_name = inner, pinned_digest, head_digest, verified_name
+        self._inner, self._pinned, self._head_digest, self._verified_name, self._pre_heads = inner, pinned_digest, head_digest, verified_name, tuple(pre_head_digests)
         self._pins, self._grants = dict(expected_pins or {}), dict(required_grants or {})
         self._pinned_reg: dict[str, Any] | None = None
         self._lineage_regs: list[tuple[str, dict[str, Any], int]] = []
@@ -320,14 +300,20 @@ class _RegistryPinnedVerifier(P1SignatureVerifierPort):
     def _reconcile_registry_pins(self, reg_doc: Mapping[str, Any], reg_digest: str) -> None:
         if reg_digest in self._reconciled_regs:
             return
+        cur_roles, regs = _CURRENT_AUTH_ROLES.get(self._verified_name, ()), (self._lineage_regs if (self._pinned is not None and self._lineage_regs) else [("", reg_doc, 0)])
         for role_name, key_id in self._pins.items():
-            entry = _select_registry_entry(reg_doc, key_id=key_id)
-            exp_reg_role = _PIN_REGISTRY_ROLES.get(role_name, role_name)
-            if entry.get("lifecycle_state") != "active" or entry.get("role") != exp_reg_role:
+            entry, exp_reg_role, grants = _select_registry_entry(reg_doc, key_id=key_id), _PIN_REGISTRY_ROLES.get(role_name, role_name), self._grants.get(role_name, ())
+            if entry.get("role") != exp_reg_role:
                 raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key registry role {entry.get('role')!r} != {exp_reg_role!r}")
-            for schema_id, action in self._grants.get(role_name, ()):
-                if not _has_exact_action_grant(entry, schema_id, action):
-                    raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key lacks required grant ({schema_id!r}, {action!r})")
+            if role_name in cur_roles or (self._pinned is not None and len(regs) <= 1):
+                if entry.get("lifecycle_state") != "active":
+                    raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key registry role {entry.get('role')!r} != {exp_reg_role!r}")
+                for sid, act in grants:
+                    if not _has_exact_action_grant(entry, sid, act):
+                        raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key lacks required grant ({sid!r}, {act!r})")
+            elif self._pinned is not None:
+                if not any((ep_e := _select_registry_entry(er, key_id=key_id)).get("lifecycle_state") == "active" and ep_e.get("role") == exp_reg_role and all(_has_exact_action_grant(ep_e, s, a) for s, a in grants) for _, er, _ in regs):
+                    raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key lacks active grant in authenticated lineage")
         self._reconciled_regs.add(reg_digest)
 
     def _ensure_pinned_loaded(self, store: CellObjectStorePort) -> dict[str, Any]:
@@ -340,13 +326,13 @@ class _RegistryPinnedVerifier(P1SignatureVerifierPort):
         anchor_info = _extract_anchor_info(reg_doc)
         if anchor_info is None:
             raise ClosedValidationError("verifier: key registry anchor info missing")
-        self._reconcile_registry_pins(reg_doc, str(self._pinned))
         if self._head_digest is None:
             ts_us = parse_timestamp_utc_micros(reg_doc["issued_at_utc"], field_name="pinned.issued_at_utc", allow_whole_seconds=True)
             self._lineage_regs, self._lineage_index = [(str(self._pinned), reg_doc, ts_us)], {str(self._pinned): 0}
         else:
             anchor = (reg_doc["trust_anchor_id"], reg_doc["integrity"]["key_id"], anchor_info[0], anchor_info[1])
-            self._lineage_regs, self._lineage_index = _load_key_state_lineage(store, self._head_digest, str(self._pinned), anchor)
+            self._lineage_regs, self._lineage_index = _load_key_state_lineage(store, self._head_digest, str(self._pinned), anchor, self._pre_heads)
+        self._reconcile_registry_pins(reg_doc, str(self._pinned))
         self._pinned_reg = reg_doc
         return reg_doc
 
@@ -428,31 +414,31 @@ def _post_cutover_envelope_ts_us(envelope: Mapping[str, Any]) -> list[int]:
 def _post_cutover_coerce_value(value: object, *, require_signed: bool) -> object:
     if isinstance(value, Mapping):
         sid = value.get("$schema")
-        if sid == _INC_CHECKPOINT_SCHEMA:
-            return value
-        if sid == _POST_CUTOVER_LOCATOR_SCHEMA:
-            return _parse_locator(value)
-        if sid == ClockAttestation.SCHEMA:
-            return ClockAttestation.from_dict(value, require_signed=require_signed)
+        if sid == _INC_CHECKPOINT_SCHEMA: return value
+        if sid == _POST_CUTOVER_LOCATOR_SCHEMA: return _parse_locator(value)
+        if sid == ClockAttestation.SCHEMA: return ClockAttestation.from_dict(value, require_signed=require_signed)
         return {k: _post_cutover_coerce_value(v, require_signed=require_signed) for k, v in value.items()}
     return tuple(_post_cutover_coerce_value(v, require_signed=require_signed) for v in value) if isinstance(value, list) else value
 
-def _post_cutover_split_params(raw: Mapping[str, Any]) -> tuple[dict[str, Any], str | None, str | None, bool]:
-    params, digest, head_digest, cli_unpinned = dict(raw), dict(raw).get(_POST_CUTOVER_CLI_DIGEST), dict(raw).get(_POST_CUTOVER_CLI_HEAD), dict(raw).get(_POST_CUTOVER_CLI_UNPINNED, False)
-    for k in (_POST_CUTOVER_CLI_DIGEST, _POST_CUTOVER_CLI_HEAD, _POST_CUTOVER_CLI_UNPINNED):
+def _post_cutover_split_params(raw: Mapping[str, Any]) -> tuple[dict[str, Any], str | None, str | None, tuple[str, ...], bool]:
+    params, digest, head_digest, raw_pre, cli_unpinned = dict(raw), dict(raw).get(_POST_CUTOVER_CLI_DIGEST), dict(raw).get(_POST_CUTOVER_CLI_HEAD), dict(raw).get(_POST_CUTOVER_CLI_PRE_HEADS), dict(raw).get(_POST_CUTOVER_CLI_UNPINNED, False)
+    for k in (_POST_CUTOVER_CLI_DIGEST, _POST_CUTOVER_CLI_HEAD, _POST_CUTOVER_CLI_PRE_HEADS, _POST_CUTOVER_CLI_UNPINNED):
         params.pop(k, None)
-    if type(cli_unpinned) is not bool:
-        raise ClosedValidationError(f"{_POST_CUTOVER_CLI_UNPINNED}: expected bool")
-    if cli_unpinned and (digest is not None or head_digest is not None):
+    if type(cli_unpinned) is not bool or (raw_pre is not None and not isinstance(raw_pre, list)):
+        raise ClosedValidationError(f"{_POST_CUTOVER_CLI_UNPINNED} / pre_heads: invalid CLI param type")
+    pre_heads = tuple(raw_pre or ())
+    if cli_unpinned and (digest is not None or head_digest is not None or pre_heads):
         raise ClosedValidationError("_cli_allow_unpinned: contradicts pinned registry/head digest")
-    for val, lbl in ((digest, _POST_CUTOVER_CLI_DIGEST), (head_digest, _POST_CUTOVER_CLI_HEAD)):
+    if pre_heads and head_digest is None:
+        raise ClosedValidationError("pre_head_registry_digests: requires current_key_state_head_digest")
+    for val, lbl in ((digest, _POST_CUTOVER_CLI_DIGEST), (head_digest, _POST_CUTOVER_CLI_HEAD), *((p, _POST_CUTOVER_CLI_PRE_HEADS) for p in pre_heads)):
         if val is not None:
             validate_sha256_prefixed(val, field_name=lbl)
     if clash := sorted(k for k in params if k in _POST_CUTOVER_INJECTED_NAMES):
         raise ClosedValidationError(f"params: worker-injected names forbidden: {clash}")
     if owned := sorted(k for k in params if k.startswith("_cli_") or k == "allow_unpinned"):
         raise ClosedValidationError(f"params: CLI-owned names forbidden (use CLI flags): {owned}")
-    return params, digest, head_digest, cli_unpinned
+    return params, digest, head_digest, pre_heads, cli_unpinned
 
 def _post_cutover_extract_pins(params: Mapping[str, Any]) -> dict[str, str]:
     pins: dict[str, str] = {}
@@ -464,14 +450,14 @@ def _post_cutover_extract_pins(params: Mapping[str, Any]) -> dict[str, str]:
             pins[rname] = val
     return pins
 
-def _post_cutover_trust(ctx: Mapping[str, Any], digest: str | None, head_digest: str | None, allow_unpinned: bool, *, expected_pins: Mapping[str, str], required_grants: Mapping[str, tuple[tuple[str, str], ...]], verified_name: str) -> dict[str, Any]:
+def _post_cutover_trust(ctx: Mapping[str, Any], digest: str | None, head_digest: str | None, pre_heads: tuple[str, ...], allow_unpinned: bool, *, expected_pins: Mapping[str, str], required_grants: Mapping[str, tuple[tuple[str, str], ...]], verified_name: str) -> dict[str, Any]:
     if not ctx["require_signed"]:
-        if digest is not None or head_digest is not None:
+        if digest is not None or head_digest is not None or pre_heads:
             raise ClosedValidationError("key_registry_snapshot_digest: contradicts unsigned mode (digest would be ignored)")
         return {"verifier": ctx["verifier"], "pinned": False}
     if digest is None and not allow_unpinned:
         raise ClosedValidationError("key_registry_snapshot_digest: required when signed (or pass allow_unpinned)")
-    return {"verifier": _RegistryPinnedVerifier(ctx["verifier"], digest, expected_pins=expected_pins, required_grants=required_grants, head_digest=head_digest, verified_name=verified_name), "pinned": digest is not None}
+    return {"verifier": _RegistryPinnedVerifier(ctx["verifier"], digest, expected_pins=expected_pins, required_grants=required_grants, head_digest=head_digest, verified_name=verified_name, pre_head_digests=pre_heads), "pinned": digest is not None}
 
 def _post_cutover_bind_kwargs(fn: Callable[..., Any], params: Mapping[str, Any], bound: Mapping[str, Any]) -> dict[str, Any]:
     bindable = [(n, p) for n, p in inspect.signature(fn).parameters.items() if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
@@ -507,8 +493,8 @@ def _post_cutover_jsonable(obj: object) -> object:
     raise ClosedValidationError(f"verifier result not JSON-serializable: {type(obj).__name__}")
 
 def _post_cutover_run_verifier(fn: Callable[..., Any], name: str, ctx: Mapping[str, Any]) -> dict[str, Any]:
-    params, digest, head_digest, allow_unpinned = _post_cutover_split_params(ctx["params"])
-    trust = _post_cutover_trust(ctx, digest, head_digest, allow_unpinned, expected_pins=_post_cutover_extract_pins(params), required_grants=_PIN_GRANTS_BY_VERIFIED[name], verified_name=name)
+    params, digest, head_digest, pre_heads, allow_unpinned = _post_cutover_split_params(ctx["params"])
+    trust = _post_cutover_trust(ctx, digest, head_digest, pre_heads, allow_unpinned, expected_pins=_post_cutover_extract_pins(params), required_grants=_PIN_GRANTS_BY_VERIFIED[name], verified_name=name)
     require_signed = ctx["require_signed"]
     ro_store = _EnumerableReadOnlyStore(ctx["store"], verifier=trust["verifier"], require_signed=require_signed)
     bound = {"ro_store": ro_store, "verifier": trust["verifier"], "require_signed": require_signed, "allow_unpinned": allow_unpinned}

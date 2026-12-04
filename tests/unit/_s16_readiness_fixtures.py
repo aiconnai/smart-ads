@@ -90,7 +90,7 @@ S16_ROLE_ACTIONS: dict[str, tuple[tuple[str, str], ...]] = {
     "clock": ((_SA + "clock_attestation/v1", "sign"),), "capability_registry_authority": ((_SA + "capability_invalidation_transition/v1", "sign"),),
     "registry_publisher": ((_SA + "private_registry_snapshot/v1", "private_registry_snapshot_issue"),),
     "consumer_routing_verifier": ((_SA + "consumer_feature_flag_contract/v1", "sign"), (_SA + "ibvi_ads_delegation_contract/v1", "sign")),
-    "candidate_execution": ((_E_EXE, "provider_call_7b_candidate"),), "reference_execution": ((_E_EXE, "provider_call_7b_reference"),),
+    "candidate_execution": ((_E_EXE, "provider_call_7b_candidate"), (_SA + "native_request_projection/v1", "sign")), "reference_execution": ((_E_EXE, "provider_call_7b_reference"), (_SA + "native_request_projection/v1", "sign")),
     "certification_7b_record": ((_SA + "certification_7b_record/v1", "sign"),),
     "shadow_authorizer": ((_E_AUTH, "shadow_mode_enable"),), "shadow_executor": ((_E_EXE, "shadow_mode_enable"), (_SA + "shadow_mode_activation_result/v1", "sign")),
     "rb_authorizer": ((_E_AUTH, "rollback_toggle"),), "rb_consumer_routing_verifier": ((_SA + "rollback_toggle_result/v1", "sign"),),
@@ -250,11 +250,16 @@ def _install_seed_hooks(mp: pytest.MonkeyPatch, env: up.Env, keys: Mapping[str, 
         finally:
             env.reg = orig_reg
 
-    for obj, name, val in ((env, "sign", lambda d, r="upstream": _swap_reg_call(orig_env_sign, d, r)), (env, "signed_dict", lambda d, r="upstream": _swap_reg_call(orig_env_sdict, d, r)), (pr5w, "_FixtureP1Verifier", lambda _raw32: _make_multi_key_fixture_verifier(keys)(_raw32)), (pr4, "sign_and_store_envelope", _wrap_store_sign(pr4.sign_and_store_envelope, keys, smap, reg)), (seam, "sign_and_store_envelope", _wrap_store_sign(seam.sign_and_store_envelope, keys, smap, reg)), (pr4, "_store_driver_and_registry", _store_driver_reg), (seam, "build_consumer_artifacts", _build_consumer), (up, "consumer_readback", _consumer_readback)):
+    orig_store_model, orig_s12_dig = pr4.store_model, up.s12._digest
+    def _op_store_model(st: Any, sg_: Any, obj: Any, *, signed: bool = False) -> Any:
+        if type(obj).__name__ == "AdmittedCollection" and getattr(obj, "collection_purpose", None) == "operational_read":
+            obj = replace(obj, admitted_at_utc="2026-11-29T01:00:00Z")
+        return orig_store_model(st, sg_, obj, signed=signed)
+    for obj, name, val in ((env, "sign", lambda d, r="upstream": _swap_reg_call(orig_env_sign, d, r)), (env, "signed_dict", lambda d, r="upstream": _swap_reg_call(orig_env_sdict, d, r)), (pr5w, "_FixtureP1Verifier", lambda _raw32: _make_multi_key_fixture_verifier(keys)(_raw32)), (pr4, "sign_and_store_envelope", _wrap_store_sign(pr4.sign_and_store_envelope, keys, smap, reg)), (seam, "sign_and_store_envelope", _wrap_store_sign(seam.sign_and_store_envelope, keys, smap, reg)), (pr4, "_store_driver_and_registry", _store_driver_reg), (pr4, "store_model", _op_store_model), (up.s12, "_digest", lambda tag: store.get_json_artifact(env.locs["reg_snap"])["resource_mapping_contract_digest"] if tag == "resource-mapping" and "reg_snap" in env.locs else orig_s12_dig(tag)), (seam, "build_consumer_artifacts", _build_consumer), (up, "consumer_readback", _consumer_readback)):
         mp.setattr(obj, name, val)
 
 def seed_s15_cutover_world(
-    root: Path, store: Any, keys: Mapping[str, Any], reg: ArtifactLocator, *, reg_by_schema: Mapping[str, ArtifactLocator] | None = None, promote_live_snap: bool = False,
+    root: Path, store: Any, keys: Mapping[str, Any], reg: ArtifactLocator, *, reg_by_schema: Mapping[str, ArtifactLocator] | None = None, promote_live_snap: bool = True,
 ) -> dict[str, Any]:
     """Seed the real stub-free S11–S15 closure + cutover into `store`, signed by `keys` under `reg` (or per-schema epochs)."""
     env, smap = up.Env(root, store, keys, reg), dict(reg_by_schema or {})
@@ -266,8 +271,7 @@ def seed_s15_cutover_world(
             fn(env)
         if promote_live_snap:
             s7b = _strip(store.get_json_artifact(env.locs["reg_snap"]))
-            iss_1 = (datetime.datetime.fromisoformat(s7b["issued_at_utc"].replace("Z", "+00:00")) + datetime.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            s_op = {**s7b, "snapshot_id": "registry-snapshot:ibvi-live-002", "issued_at_utc": iss_1, "capabilities": [{**c, "state": "live_certified"} for c in s7b["capabilities"]]}
+            s_op = {**s7b, "snapshot_id": "registry-snapshot:ibvi-live-002", "issued_at_utc": "2026-11-29T00:00:30Z", "capabilities": [{**c, "state": "live_certified"} if c["capability_ref"] == "cap:campaign-basic-v1" else c for c in s7b["capabilities"]]}
             k = keys["registry_publisher"]
             env.locs["reg_snap"] = pr4.sign_and_store_envelope(store, s_op, k.pem, registry_locator=_pick_reg(smap, s_op, reg), key_id=k.key_id)[1]
         for fn in (up.seed_operational_prereqs, up.seed_s13, s15w.seed_s14, s15w.seed_manifest_and_validation, s15w.seed_attestation, s15w.seed_gate4, s15w.seed_cutover):
@@ -301,23 +305,12 @@ def _strip(doc: Mapping[str, Any]) -> dict[str, Any]:
 
 def rewire_cut_effect(
     store: Any, sign_fn: Any, w: Any, *, preds: Any = None, nonce: str | None = None,
-    verified_at_utc: str | None = None, target_patch: Mapping[str, Any] | None = None,
+    verified_at_utc: str | None = None, target_patch: Mapping[str, Any] | None = None, ts_base_dt: datetime.datetime | None = None,
 ) -> ArtifactLocator:
     """Re-sign the S15 cutover effect chain on cloned world `w` after mutating upstream locators or cutover fields."""
-    old_p = _strip(store.get_json_artifact(w.cut_proof))
-    old_a = _strip(store.get_json_artifact(ArtifactLocator.from_dict(old_p["authorization_locator"])))
-    old_r = _strip(store.get_json_artifact(ArtifactLocator.from_dict(old_p["reservation_locator"])))
-    old_e = _strip(store.get_json_artifact(ArtifactLocator.from_dict(old_p["execution_locator"])))
-    old_c = _strip(store.get_json_artifact(ArtifactLocator.from_dict(old_p["consumption_locator"])))
-    g4_doc = store.get_json_artifact(w.g4_loc)
-    man_dig = p1_content_digest(store.get_json_artifact(w.man_loc))
-    shared_keys = (
-        "migration_run_context_locator", "gate4_verification_record_locator", "gate4_verification_record_digest",
-        "tripartite_cutover_digest", "tenant_ref", "binding_ref", "consumer_repository", "consumer_commit_sha",
-        "consumer_feature_flag_contract_locator", "ibvi_ads_delegation_contract_locator", "consumer_deployment_readback_locator",
-        "consumer_deployment_readback_digest", "flag_key", "routing_target", "live_certification_head_locator",
-        "live_certification_head_epoch", "live_certification_head_digest", "certified_fingerprint_digest",
-    )
+    old_p, old_a, old_r, old_e, old_c = (_strip(store.get_json_artifact(w.cut_proof if l is None else ArtifactLocator.from_dict(l))) for l in (None, *(store.get_json_artifact(w.cut_proof)[k] for k in ("authorization_locator", "reservation_locator", "execution_locator", "consumption_locator"))))
+    g4_doc, man_dig = store.get_json_artifact(w.g4_loc), p1_content_digest(store.get_json_artifact(w.man_loc))
+    shared_keys = ("migration_run_context_locator", "gate4_verification_record_locator", "gate4_verification_record_digest", "tripartite_cutover_digest", "tenant_ref", "binding_ref", "consumer_repository", "consumer_commit_sha", "consumer_feature_flag_contract_locator", "ibvi_ads_delegation_contract_locator", "consumer_deployment_readback_locator", "consumer_deployment_readback_digest", "flag_key", "routing_target", "live_certification_head_locator", "live_certification_head_epoch", "live_certification_head_digest", "certified_fingerprint_digest")
     subj = {
         **old_a["subject"], **{k: w.cut_core[k] for k in shared_keys},
         "manifest_locator": w.man_loc.to_dict(), "manifest_digest": man_dig,
@@ -329,19 +322,18 @@ def rewire_cut_effect(
     }
     pred_locs = sort_artifact_locators((w.man_loc, w.mvr_loc, w.att_loc, w.rep_loc, w.g4_loc, w.seam_loc), field_name="p") if preds is None else preds
     n = old_a["single_use_nonce"] if nonce is None else nonce
-    auth = sign_fn({**old_a, "subject": subj, "single_use_nonce": n, "predecessor_locators": [p.to_dict() for p in pred_locs]}, "cutover_authorizer")
-    resv = sign_fn({**old_r, "authorization_locator": auth.to_dict(), "authorization_receipt_digest": auth.content_digest, "subject": subj, "single_use_nonce": n}, "reservation_service")
-    exe = sign_fn({**old_e, "authorization_locator": auth.to_dict(), "reservation_locator": resv.to_dict(), "subject": subj, "single_use_nonce": n, "action_result_locator": w.cut_loc.to_dict()}, "cutover_executor")
-    cons = sign_fn({**old_c, "authorization_locator": auth.to_dict(), "authorization_receipt_digest": auth.content_digest, "reservation_locator": resv.to_dict(), "execution_locator": exe.to_dict(), "single_use_nonce": n}, "consumption_ledger")
-    return sign_fn({**old_p, "authorization_locator": auth.to_dict(), "reservation_locator": resv.to_dict(), "execution_locator": exe.to_dict(), "consumption_locator": cons.to_dict(), "action_result_locator": w.cut_loc.to_dict(), "verified_at_utc": verified_at_utc or old_p["verified_at_utc"]}, "readiness_builder")
+    iso = lambda s: (ts_base_dt + datetime.timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t_a, t_r, t_e, t_c, t_p = (iso(-5), iso(-4), iso(1), iso(2), iso(3)) if ts_base_dt else (old_a["issued_at_utc"], old_r["reserved_at_utc"], old_e["executed_at_utc"], old_c["consumed_at_utc"], verified_at_utc or old_p["verified_at_utc"])
+    auth = sign_fn({**old_a, "subject": subj, "single_use_nonce": n, "issued_at_utc": t_a, "predecessor_locators": [p.to_dict() for p in pred_locs]}, "cutover_authorizer")
+    resv = sign_fn({**old_r, "authorization_locator": auth.to_dict(), "authorization_receipt_digest": auth.content_digest, "subject": subj, "single_use_nonce": n, "reserved_at_utc": t_r}, "reservation_service")
+    exe = sign_fn({**old_e, "authorization_locator": auth.to_dict(), "reservation_locator": resv.to_dict(), "subject": subj, "single_use_nonce": n, "action_result_locator": w.cut_loc.to_dict(), "executed_at_utc": t_e}, "cutover_executor")
+    cons = sign_fn({**old_c, "authorization_locator": auth.to_dict(), "authorization_receipt_digest": auth.content_digest, "reservation_locator": resv.to_dict(), "execution_locator": exe.to_dict(), "single_use_nonce": n, "consumed_at_utc": t_c}, "consumption_ledger")
+    return sign_fn({**old_p, "authorization_locator": auth.to_dict(), "reservation_locator": resv.to_dict(), "execution_locator": exe.to_dict(), "consumption_locator": cons.to_dict(), "action_result_locator": w.cut_loc.to_dict(), "verified_at_utc": t_p}, "readiness_builder")
 
 
 def rewire_dep_slot(store: Any, sign_fn: Any, w: Any, dep_res_patch: Mapping[str, Any]) -> tuple[ArtifactLocator, ArtifactLocator]:
     """Mutate slot-8 `DeploymentConfigExecutionResult`, re-sign its effect chain, and update `w.man_loc`."""
-    old_p = _strip(store.get_json_artifact(w.dep_proof))
-    old_e = _strip(store.get_json_artifact(ArtifactLocator.from_dict(old_p["execution_locator"])))
-    old_c = _strip(store.get_json_artifact(ArtifactLocator.from_dict(old_p["consumption_locator"])))
-    old_res = _strip(store.get_json_artifact(ArtifactLocator.from_dict(old_p["action_result_locator"])))
+    old_p, old_e, old_c, old_res = (_strip(store.get_json_artifact(w.dep_proof if l is None else ArtifactLocator.from_dict(l))) for l in (None, *(store.get_json_artifact(w.dep_proof)[k] for k in ("execution_locator", "consumption_locator", "action_result_locator"))))
     dep_res_loc = sign_fn({**old_res, **dep_res_patch}, "deployment_verifier")
     dep_exe = sign_fn({**old_e, "action_result_locator": dep_res_loc.to_dict()}, "deployment_verifier")
     dep_cons = sign_fn({**old_c, "execution_locator": dep_exe.to_dict()}, "consumption_ledger")
@@ -488,15 +480,14 @@ def mutate_feature_flag_bytes(store: Any, sign_fn: Any, w: Any) -> None:
     w.cut_loc = sign_fn(w.cut_core, "cutover_executor")
 
 
-def _build_op_renewal(store: Any, sign_fn: Any, cert_sel_loc: ArtifactLocator, adm_dt: datetime.datetime) -> ArtifactLocator:
+def _build_op_renewal(store: Any, sign_fn: Any, cert_sel_loc: ArtifactLocator, adm_dt: datetime.datetime, *, valid_until_override: str | None = None) -> ArtifactLocator:
     cert_sel = _strip(store.get_json_artifact(cert_sel_loc))
     pkt = _strip(store.get_json_artifact(ArtifactLocator.from_dict(cert_sel["evidence_packet_locator"])))
-    reval_dt = adm_dt - datetime.timedelta(seconds=30)
+    reval_dt = (datetime.datetime.fromisoformat(valid_until_override.replace("Z", "+00:00")) - datetime.timedelta(seconds=int(cert_sel["maximum_age_seconds"]))) if valid_until_override else (adm_dt - datetime.timedelta(seconds=30))
     reval = reval_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-    r_unt = (reval_dt + datetime.timedelta(seconds=int(cert_sel["maximum_age_seconds"]))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    r_unt = valid_until_override or (reval_dt + datetime.timedelta(seconds=int(cert_sel["maximum_age_seconds"]))).strftime("%Y-%m-%dT%H:%M:%SZ")
     pkt_loc = sign_fn({**pkt, "revalidated_at_utc": reval, "valid_until_utc": r_unt}, "upstream")
     return sign_fn({**cert_sel, "selection_role": "operational_renewal", "certification_selection_locator": cert_sel_loc.to_dict(), "evidence_packet_locator": pkt_loc.to_dict(), "revalidated_at_utc": reval, "valid_until_utc": r_unt}, "upstream")
-
 
 def make_failing_collection_result(
     store: Any, sign_fn: Any, cut_core: Mapping[str, Any], *, retrieved_at_utc: str,
@@ -504,6 +495,7 @@ def make_failing_collection_result(
     driver_id: str | None = None, registry_snapshot_locator: ArtifactLocator | None = None,
     gate3_renewal_override: ArtifactLocator | None = None, head_override: ArtifactLocator | None = None,
     trans_override: ArtifactLocator | None = None, cert_override: ArtifactLocator | None = None,
+    cap_dig_override: str | None = None, renewal_until_override: str | None = None,
 ) -> ArtifactLocator:
     """Store a signed failing `collection_result/v1` bound to a post-cutover operational renewal execution."""
     head_loc = head_override or ArtifactLocator.from_dict(cut_core["live_certification_head_locator"])
@@ -518,22 +510,31 @@ def make_failing_collection_result(
     prereqs = orig_adm.purpose_prerequisite_locators
     if collection_purpose == "operational_read":
         man_slot = lambda s: ArtifactLocator.from_dict(next(x["locator"] for x in store.get_json_artifact(ArtifactLocator.from_dict(store.get_json_artifact(ArtifactLocator.from_dict(cut_core["gate4_verification_record_locator"]))["manifest_locator"]))["prerequisite_locators"] if x["slot"] == s))
-        ren = gate3_renewal_override or _build_op_renewal(store, sign_fn, ArtifactLocator.from_dict(trn["gate3_selection_locator"]), adm_dt)
+        ren = gate3_renewal_override or _build_op_renewal(store, sign_fn, ArtifactLocator.from_dict(trn["gate3_selection_locator"]), adm_dt, valid_until_override=renewal_until_override)
         dctx = ArtifactLocator.from_dict(store.get_json_artifact(ArtifactLocator.from_dict(store.get_json_artifact(man_slot("shadow_acceptance"))["shadow_mode_activation_result_locator"]))["ibvi_ads_delegation_context_locator"])
         prereqs = PurposePrerequisiteLocators(purpose="operational_read", legacy_step2_evidence_locator=orig_adm.purpose_prerequisite_locators.legacy_step2_evidence_locator, live_read_activation_receipt_locator=man_slot("legacy_live_read_activation"), live_certification_head_locator=head_loc, live_certification_transition_locator=trans_override or trn_loc, live_certification_certificate_locator=cert_override or man_slot("live_certification_certificate"), gate3_operational_renewal_locator=ren, workload_identity_effect_proof_locator=man_slot("workload_identity_effect_proof"), deployment_effect_proof_locator=man_slot("deployment_config_effect_proof"), delegation_context_locator=dctx)
     elif collection_purpose == "fixture_7a":
         prereqs = PurposePrerequisiteLocators(purpose="fixture_7a", sealed_sandbox_profile_locator=ArtifactLocator.from_digest("smart_ads/sealed_sandbox_profile/v1", "sha256:" + "1" * 64), regression_fixture_locator=ArtifactLocator.from_digest("smart_ads/regression_fixture/v1", "sha256:" + "2" * 64))
     reg_loc = registry_snapshot_locator or orig_adm.registry_snapshot_locator
-    cap_dig = PrivateRegistrySnapshot.from_dict(store.get_json_artifact(reg_loc), require_signed=False).get_capability(orig_adm.requested_capabilities[0], orig_adm.resource_scope_ref).capability_snapshot_digest
+    rsnap = PrivateRegistrySnapshot.from_dict(store.get_json_artifact(reg_loc), require_signed=False)
+    cap_dig = cap_dig_override or jcs_sha256([rsnap.get_capability(c, orig_adm.resource_scope_ref).to_dict() for c in orig_adm.requested_capabilities])
     new_adm = replace(orig_adm, collection_purpose=collection_purpose, admitted_at_utc=adm_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), clock_attestation_locator=adm_clk, registry_snapshot_locator=reg_loc, registry_snapshot_digest=reg_loc.content_digest, driver_id=driver_id or orig_adm.driver_id, driver_capability_snapshot_digest=cap_dig, purpose_prerequisite_locators=prereqs, required_effect_roles=PURPOSE_REQUIRED_EFFECT_ROLES[collection_purpose], integrity=None)  # type: ignore[arg-type]
     new_adm_loc = sign_fn(new_adm.to_dict(), "upstream")
     failed = replace(orig, admitted_collection_locator=new_adm_loc, admitted_collection_digest=new_adm_loc.content_digest, call_side=call_side, registry_snapshot_locator=reg_loc, registry_snapshot_digest=reg_loc.content_digest, retrieval_context=replace(orig.retrieval_context, retrieved_at_utc=retrieved_at_utc), transport_outcome=TransportOutcome(False, 503, False, False, False, False, False, False, False, False, False), candidates=(), normalized_fact_set=None, normalized_fact_set_digest=None, integrity=None)  # type: ignore[arg-type]
     return sign_fn(failed.to_dict(), "upstream")
 
-
-def clone_alt_cutover_stub(store: Any, sign_fn: Any, w: Any, *, cut_ts: str | None = None) -> ArtifactLocator:
-    """Create a distinct signed `cutover_execution_result/v1` in the same run (different tag/digest) for earlier-cutover tests."""
-    return sign_fn({**_strip(w.cut_core), "cutover_execution_id": "cutover:earlier-01", **({"effective_cutover_at_utc": cut_ts} if cut_ts else {})}, "cutover_executor")
+def clone_alt_cutover_stub(store: Any, sign_fn: Any, w: Any, *, cut_ts: str) -> tuple[ArtifactLocator, ArtifactLocator]:
+    """Create a distinct signed `(CutoverExecutionResult, EffectProof)` in the same run for earlier-cutover tests."""
+    cdt = datetime.datetime.fromisoformat(cut_ts.replace("Z", "+00:00"))
+    iso_s, iso_us = lambda s: (cdt + datetime.timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%SZ"), lambda s: (cdt + datetime.timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    rclk = sign_fn(ClockAttestation("clock:alt-res", iso_us(-4), 250, iso_s(-20), iso_s(30), 600).to_dict(), "clock")
+    pclk = sign_fn(ClockAttestation("clock:alt-pre", iso_us(0), 250, iso_s(-10), iso_s(30), 600).to_dict(), "clock")
+    arb_clk = sign_fn(ClockAttestation("clock:alt-rb", iso_us(-5), 250, iso_s(-20), iso_s(30), 600).to_dict(), "clock")
+    arb = sign_fn(replace(ConsumerDeploymentReadback.from_dict(store.get_json_artifact(w.rb_loc), require_signed=True), captured_at_utc=iso_us(-5), clock_attestation_locator=arb_clk, capture_replay_digest="", integrity=None).to_dict(), "hermes_deployment_surface_verifier")
+    acut_doc = {**_strip(w.cut_core), "cutover_result_id": "cutover:earlier-01", "consumer_deployment_readback_locator": arb.to_dict(), "consumer_deployment_readback_digest": arb.content_digest, "reservation_clock_attestation_locator": rclk.to_dict(), "pre_io_clock_attestation_locator": pclk.to_dict(), "effective_cutover_at_utc": cut_ts}
+    acut = sign_fn(acut_doc, "cutover_executor")
+    w_alt = type("W", (), {**vars(w), "store": store, "cut_loc": acut, "cut_core": acut_doc, "rb_loc": arb})()
+    return acut, rewire_cut_effect(store, sign_fn, w_alt, nonce="nonce:alt-cut-01", target_patch=None, ts_base_dt=cdt)
 
 
 def mutate_consumer_adapter(store: Any, sign_fn: Any, w: Any) -> None:

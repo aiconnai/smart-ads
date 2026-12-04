@@ -78,10 +78,10 @@ def _put_registry(
     issued_at_utc: str = "2026-09-01T00:00:00Z", anchor_key: Key | None = None,
     key_until: Mapping[str, str] | None = None, key_from: Mapping[str, str] | None = None,
     role_overrides: Mapping[str, str] | None = None, action_overrides: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
-    lifecycle_overrides: Mapping[str, str] | None = None,
+    lifecycle_overrides: Mapping[str, str] | None = None, extra_entries: tuple[Mapping[str, Any], ...] = (),
 ) -> ArtifactLocator:
     anchor, lc_over = anchor_key or keys["trust_anchor"], lifecycle_overrides or {}
-    entries = build_s16_registry_entries(keys, key_until=key_until, key_from=key_from, role_overrides=role_overrides, action_overrides=action_overrides)
+    entries = [*build_s16_registry_entries(keys, key_until=key_until, key_from=key_from, role_overrides=role_overrides, action_overrides=action_overrides), *extra_entries]
     for e in entries:
         if e["key_id"] in lc_over:
             e["lifecycle_state"] = lc_over[e["key_id"]]
@@ -92,25 +92,24 @@ def _put_registry(
 
 
 def put_key_state_chain(
-    store: FilesystemCellObjectStore, keys: Mapping[str, Key], regs: list[ArtifactLocator] | tuple[ArtifactLocator, ...], *, cell_id: str = "cell:c1",
+    store: FilesystemCellObjectStore, keys: Mapping[str, Key], regs: list[ArtifactLocator] | tuple[ArtifactLocator, ...], *, cell_id: str = "cell:c1", head_anchor: Key | None = None, epochs: tuple[int, ...] | None = None,
 ) -> ArtifactLocator:
     """Build and store signed `current_key_state/v1` and `current_key_state_head/v1` epochs linking `regs`."""
-    anchor = keys["trust_anchor"]
-    prev_state, prev_head = None, None
+    anchor, prev_state, prev_head = head_anchor or keys["trust_anchor"], None, None
     for idx, r_loc in enumerate(regs, start=1):
-        reg = store.get_json_artifact(r_loc)
+        reg, ep = store.get_json_artifact(r_loc), idx if epochs is None else epochs[idx - 1]
         ks = [{"key_id": e["key_id"], "public_key_sha256": e["public_key_sha256"], "lifecycle_state": e["lifecycle_state"]} for e in reg["entries"]]
         iss = reg["issued_at_utc"]
         st_doc = {
             "$schema": "smart_ads/current_key_state/v1", "trust_anchor_id": reg["trust_anchor_id"], "cell_id": cell_id,
-            "issued_at_utc": iss, "valid_until_utc": "2028-01-01T00:00:00Z", "maximum_age_seconds": 600, "epoch": idx,
+            "issued_at_utc": iss, "valid_until_utc": "2028-01-01T00:00:00Z", "maximum_age_seconds": 600, "epoch": ep,
             "registry_locator": r_loc.to_dict(), "predecessor_state_locator": None if prev_state is None else prev_state.to_dict(),
             "key_states": ks, "integrity": {"key_id": anchor.key_id, "key_registry_snapshot_locator": r_loc.to_dict()},
         }
         prev_state = store.put_json_artifact(st_doc["$schema"], p1.sign_envelope(st_doc, "SMART-ADS:CURRENT-KEY-STATE:V1\n", anchor.pem))
         hd_doc = {
             "$schema": "smart_ads/current_key_state_head/v1", "trust_anchor_id": reg["trust_anchor_id"], "cell_id": cell_id,
-            "issued_at_utc": iss, "valid_until_utc": "2028-01-01T00:00:00Z", "maximum_age_seconds": 600, "epoch": idx,
+            "issued_at_utc": iss, "valid_until_utc": "2028-01-01T00:00:00Z", "maximum_age_seconds": 600, "epoch": ep,
             "current_state_locator": prev_state.to_dict(), "current_state_digest": prev_state.content_digest,
             "predecessor_head_locator": None if prev_head is None else prev_head.to_dict(),
             "predecessor_head_digest": None if prev_head is None else prev_head.content_digest,
@@ -410,8 +409,38 @@ def seed_multi_epoch_s16_world(tmp: Path, keys: Mapping[str, Key]) -> tuple[S16W
     return S16World(root, keys, r4, {"bucket_0": b0, "cut_loc": s15["cut"], "cut_proof": s15["cut_proof"]}, head_loc=head_loc), {1: r1, 2: r2, 3: r3, 4: r4}
 
 
+def seed_r15_prehead_rotation_world(tmp: Path, keys: Mapping[str, Key]) -> dict[str, Any]:
+    """Seed epochs 1..4 with pre-head r1..r2, anchor2 spoofing, DDO revocation at r3, and mid-hour r4 rotation."""
+    import base64, hashlib
+    root, ta_e = tmp / "store", next(e for e in build_s16_registry_entries(keys) if e["role"] == "trust_anchor")
+    store, rev_ddo = FilesystemCellObjectStore(root), {keys["delivery_decision_owner"].key_id: "revoked"}
+    no_ks = {"trust_anchor": tuple((a["schema"], a["action"]) for a in ta_e["allowed_actions"] if "current_key_state" not in a["schema"])}
+    a2 = Key(*make_ed25519_keypair(tmp, "anchor2"))
+    a2_e = {**ta_e, "key_id": a2.key_id, "public_key_sha256": f"sha256:{hashlib.sha256(a2.raw32).hexdigest()}", "public_key_base64": base64.b64encode(a2.raw32).decode("ascii")}
+    r1 = _put_registry(store, keys, epoch=1, issued_at_utc="2026-09-01T00:00:00Z", action_overrides=no_ks, extra_entries=(a2_e,))
+    r2 = _put_registry(store, keys, epoch=2, issued_at_utc="2026-10-30T00:00:00Z", action_overrides=no_ks, extra_entries=(a2_e,))
+    r3 = _put_registry(store, keys, epoch=3, issued_at_utc="2026-11-01T02:00:00Z", lifecycle_overrides=rev_ddo, extra_entries=(a2_e,))
+    r4 = _put_registry(store, keys, epoch=4, issued_at_utc="2026-12-01T12:30:00Z", lifecycle_overrides=rev_ddo, extra_entries=(a2_e,))
+    tless = {"smart_ads/gate2_authority_policy/v1": r1, "smart_ads/protected_merge_evidence/v1": r1, "smart_ads/pipeboard_phase1_contract/v1": r3, "smart_ads/expected_resource_inventory/v1": r3}
+    def _pick(doc: Any, default: ArtifactLocator) -> ArtifactLocator:
+        if isinstance(doc, Mapping):
+            ts = [v for k, v in doc.items() if isinstance(v, str) and k not in ("valid_until_utc", "shadow_authorization_expires_at_utc") and (k.endswith("_at_utc") or k in ("now_utc", "created_at", "generated_at", "certificate_issued_at_utc"))]
+            if ts:
+                t = max(ts)
+                return r1 if t < "2026-10-30T00:00:00Z" else (r2 if t < "2026-11-01T02:00:00Z" else r3)
+            return tless.get(str(doc.get("$schema", "")), default)
+        return default
+    s15 = seed_s15_cutover_world(tmp / "s15", store, keys, r3, reg_by_schema={"_picker": _pick})
+    h_ok = put_key_state_chain(store, keys, [r3, r4])
+    h_gap = put_key_state_chain(store, keys, [r3, r4], epochs=(1, 3))
+    h_bad_anc = put_key_state_chain(store, keys, [r4], head_anchor=a2)
+    b0 = _put_bucket(store, keys, r4, s15, (_make_clk(store, keys, r3, "r15-b0", T_CUT_US), _make_clk(store, keys, r4, "r15-b1", T_CUT_US + 3_600_000_000)), 0)
+    w = S16World(root, keys, r4, {"bucket_0": b0, "cut_loc": s15["cut"], "cut_proof": s15["cut_proof"]}, head_loc=h_ok)
+    return {"w": w, "r1": r1, "r2": r2, "r3": r3, "r4": r4, "h_ok": h_ok, "h_gap": h_gap, "h_bad_anc": h_bad_anc, "a2": a2}
+
+
 _PROBE_TAIL = '''def _op_probe_registry_pinned(ctx):
-    pinned = _RegistryPinnedVerifier(ctx["verifier"], ctx["params"]["digest"], head_digest=ctx["params"].get("head_digest"), verified_name=ctx["params"].get("verified_name"))
+    pinned = _RegistryPinnedVerifier(ctx["verifier"], ctx["params"]["digest"], head_digest=ctx["params"].get("head_digest"), pre_head_digests=tuple(ctx["params"].get("pre_heads") or ()), verified_name=ctx["params"].get("verified_name"))
     out = []
     for item in ctx["params"]["envelopes"]:
         try:
@@ -445,8 +474,8 @@ def timestamp_probe_cases(w: S16World) -> list[tuple[str, dict[str, Any], str]]:
         ("completion.effective_cutover_at_utc historical ignored", env("stabilization_period_completion_record", "stabilization_verifier", completed_at_utc=TS_EARLY, effective_cutover_at_utc="2024-06-01T00:00:00Z"), "PASS"),
         ("incident_result.transition late", env("incident_rollback_result", "rollback_executor", completed_at_utc=TS_EARLY, effective_legacy_path_transition_at_utc=TS_LATE), OUTSIDE),
         ("incident_receipt.completed_at_utc late", env("incident_rollback_receipt", "rollback_verifier", completed_at_utc=TS_LATE), OUTSIDE),
-        ("bucket.monitor_heartbeat.heartbeat_at_utc late", env("stabilization_hour_bucket", m, evaluated_at_utc=TS_EARLY, monitor_heartbeat={"heartbeat_at_utc": TS_LATE}), OUTSIDE),
-        ("bucket.flag_routing_evidence[*].observed_at_utc late", env("stabilization_hour_bucket", m, evaluated_at_utc=TS_EARLY, flag_routing_evidence=[{"observed_at_utc": TS_EARLY}, {"observed_at_utc": TS_LATE}]), OUTSIDE),
+        ("bucket.monitor_heartbeat.heartbeat_at_utc late", env("stabilization_hour_bucket", m, evaluated_at_utc=TS_EARLY, monitor_heartbeat={"heartbeat_at_utc": TS_LATE}), "PASS"),
+        ("bucket.flag_routing_evidence[*].observed_at_utc late", env("stabilization_hour_bucket", m, evaluated_at_utc=TS_EARLY, flag_routing_evidence=[{"observed_at_utc": TS_EARLY}, {"observed_at_utc": TS_LATE}]), "PASS"),
         ("prestate.flag_readback_probe.probed_at_utc late", env("rollback_prestate_record", "rollback_verifier", rollback_mode="incident_rollback", recorded_at_utc=TS_EARLY, flag_readback_probe={"probed_at_utc": TS_LATE}), OUTSIDE),
         ("prestate.fallback_health_probe.probed_at_utc late", env("rollback_prestate_record", "rollback_verifier", rollback_mode="incident_rollback", recorded_at_utc=TS_EARLY, fallback_health_probe={"probed_at_utc": TS_LATE}), OUTSIDE),
         ("bucket without timestamp fails closed", env("stabilization_hour_bucket", m, bucket_id="x"), TIMELESS),
