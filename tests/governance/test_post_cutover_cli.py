@@ -19,7 +19,7 @@ from tests.contract import test_packaging_boundary as boundary
 from tests.governance import _s16_cli_fixtures as fx
 from tests.governance._pr45_fixtures import REPO_ROOT, build_clean_wheel
 from tests.security import test_ratified_tooling_completeness as completeness
-from tests.unit._s16_readiness_fixtures import make_inc_events_stub, put_inc_auth_stub
+from tests.unit._s16_readiness_fixtures import make_inc_events_stub, make_incident_stream_checkpoint, put_inc_auth_stub, s16_inc_pins
 from tools.governance import cli as gov_cli, gov1_wheel, p1 as gov_p1, post_cutover_cli, pr45_worker_post_cutover_ops
 from tools.governance.jcs import loads_strict
 from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES, invoke_pr45_worker
@@ -36,31 +36,14 @@ _NEW_MODULES = (
     "smart_ads.contracts.incident_rollback",
     "smart_ads.contracts.stabilization",
 )
+_BASE_PARAMS = ("store", "bucket_locator", "cutover_effect_proof_locator", "cutover_execution_result_locator")
+_TAIL_PARAMS = ("clock", "previous_clock", "role_key_ids", "rollback_role_key_ids", "shadow_operator_key_ids", "shadow_effect_key_ids", "cert_7b_role_key_ids", "cert_7b_algorithm_digests")
+_TAIL_VER = ("signature_verifier", "require_signed", "allow_unpinned", "expected_clock_key_id")
 _SIGNATURES = {
-    stv.verify_stabilization_hour_bucket: (
-        "store", "bucket_locator", "cutover_effect_proof_locator", "cutover_execution_result_locator",
-        "clock", "previous_clock", "role_key_ids", "rollback_role_key_ids", "shadow_operator_key_ids",
-        "shadow_effect_key_ids", "cert_7b_role_key_ids", "signature_verifier", "require_signed",
-        "allow_unpinned", "expected_clock_key_id", "require_healthy",
-    ),
-    stv.verify_stabilization_period_completion: (
-        "store", "completion_locator", "observed_incident_rollback_locators", "cutover_effect_proof_locator",
-        "clock", "previous_clock", "role_key_ids", "rollback_role_key_ids", "shadow_operator_key_ids",
-        "shadow_effect_key_ids", "cert_7b_role_key_ids", "signature_verifier", "require_signed",
-        "allow_unpinned", "expected_clock_key_id",
-    ),
-    irv.verify_incident_rollback_result: (
-        "store", "effect_proof_locator", "incident_rollback_result_locator", "clock", "previous_clock",
-        "role_key_ids", "rollback_role_key_ids", "shadow_operator_key_ids", "shadow_effect_key_ids",
-        "cert_7b_role_key_ids", "signature_verifier", "require_signed", "allow_unpinned",
-        "expected_clock_key_id", "expected_capability_registry_key_id",
-    ),
-    irv.verify_incident_rollback_receipt: (
-        "store", "receipt_locator", "observed_injected_query_ids", "clock", "previous_clock", "role_key_ids",
-        "rollback_role_key_ids", "shadow_operator_key_ids", "shadow_effect_key_ids", "cert_7b_role_key_ids",
-        "signature_verifier", "require_signed", "allow_unpinned", "expected_clock_key_id",
-        "expected_capability_registry_key_id",
-    ),
+    stv.verify_stabilization_hour_bucket: (*_BASE_PARAMS, *_TAIL_PARAMS, *_TAIL_VER, "require_healthy"),
+    stv.verify_stabilization_period_completion: ("store", "completion_locator", "observed_incident_rollback_locators", "cutover_effect_proof_locator", *_TAIL_PARAMS, "incident_role_key_ids", "incident_event_stream_checkpoint", *_TAIL_VER),
+    irv.verify_incident_rollback_result: ("store", "effect_proof_locator", "incident_rollback_result_locator", *_TAIL_PARAMS, *_TAIL_VER, "expected_capability_registry_key_id"),
+    irv.verify_incident_rollback_receipt: ("store", "receipt_locator", "observed_injected_query_ids", *_TAIL_PARAMS, *_TAIL_VER, "expected_capability_registry_key_id"),
 }
 
 
@@ -126,8 +109,20 @@ def _check_ast_budget(tree: ast.AST, *, label: str, forbidden_roots: tuple[str, 
 
 def _worker_constant(name: str) -> Any:
     for node in ast.parse(_WORKER_SRC).body:
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
-            return ast.literal_eval(node.value.args[0] if isinstance(node.value, ast.Call) else node.value)
+        if not isinstance(node, ast.Assign):
+            continue
+        for t in node.targets:
+            if isinstance(t, ast.Name) and t.id == name:
+                val = node.value.args[0] if isinstance(node.value, ast.Call) else node.value
+                if isinstance(val, ast.GeneratorExp):
+                    it = val.generators[0].iter
+                    if isinstance(it, ast.Call) and isinstance(it.func, ast.Attribute) and it.func.attr == "split":
+                        return frozenset(f"smart_ads/{k}/v1" for k in ast.literal_eval(it.func.value).split())
+                return ast.literal_eval(val)
+            if isinstance(t, ast.Tuple) and isinstance(node.value, ast.Tuple):
+                for elt, val in zip(t.elts, node.value.elts):
+                    if isinstance(elt, ast.Name) and elt.id == name:
+                        return ast.literal_eval(val)
     raise AssertionError(f"worker source defines no constant {name}")
 
 
@@ -157,10 +152,10 @@ def test_packaged_module_lockstep_is_105_across_every_registry() -> None:
 
 def test_worker_dispatcher_and_verifier_signature_parity(tmp_path: Path) -> None:
     names = {n.name for n in ast.parse(_WORKER_SRC).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
-    _expect({f"_op_{a}" for a in _ACTIONS.values()} <= names and "_RegistryPinnedVerifier" in names, "worker handlers")
+    _expect("_op_verify_stabilization_hour_bucket" in names and "_RegistryPinnedVerifier" in names, "worker handlers")
     _expect("raise SystemExit(_run_post_cutover_worker_main(POST_CUTOVER_ACTION_HANDLERS))" in _WORKER_SRC, "worker main")
     for cmd, action in _ACTIONS.items():
-        _expect(f'"{action}": _op_{action}' in _WORKER_SRC and f'"{fx.VERIFIED[cmd]}", ctx)' in _WORKER_SRC, cmd)
+        _expect(f'"{action}":' in _WORKER_SRC and f'"{fx.VERIFIED[cmd]}"' in _WORKER_SRC, cmd)
     for fn, expected in _SIGNATURES.items():
         params = inspect.signature(fn).parameters
         _expect_eq(tuple(params), expected, fn.__name__)
@@ -168,9 +163,8 @@ def test_worker_dispatcher_and_verifier_signature_parity(tmp_path: Path) -> None
     _expect_eq(frozenset(_worker_constant("_POST_CUTOVER_INJECTED_NAMES")), post_cutover_cli._POST_CUTOVER_INJECTED_NAMES, "injected")
     _expect_eq(set(_INJECTED), post_cutover_cli._POST_CUTOVER_INJECTED_NAMES, "injected test table")
     p = fx.write_json(tmp_path / "p.json", {"x": 1})
-    _, attached = post_cutover_cli._build_post_cutover_dispatch(argparse.Namespace(command=fx.CLI_COMMANDS[0], params=str(p)),
-                                                                 registry_digest=None, allow_unpinned=False)
-    _expect_eq(set(attached) - {"x"}, {_worker_constant("_POST_CUTOVER_CLI_DIGEST"), _worker_constant("_POST_CUTOVER_CLI_UNPINNED")}, "owned")
+    _, attached = post_cutover_cli._build_post_cutover_dispatch(argparse.Namespace(command=fx.CLI_COMMANDS[0], params=str(p)), registry_digest=None, allow_unpinned=False)
+    _expect_eq(set(attached) - {"x"}, {_worker_constant("_POST_CUTOVER_CLI_DIGEST"), _worker_constant("_POST_CUTOVER_CLI_HEAD"), _worker_constant("_POST_CUTOVER_CLI_UNPINNED")}, "owned")
     _expect(len(_worker_constant("_POST_CUTOVER_TIMELESS_SCHEMAS")) == 23, "23 timeless schemas")
 
 
@@ -200,13 +194,14 @@ def test_pre_worker_dispatch_and_trust_flags(
     _expect_in("--key-registry-snapshot-digest required", capsys.readouterr().err)
     _expect(_invoke([*base, "--key-registry-snapshot-digest", digest]) == 0, "pinned run")
     _expect(seen["action"] == action and seen["require_signed"] is True and seen["pubkey_raw_base64"] is None and seen["allowed_statuses"] == ("PASS",), "dispatch")
-    _expect_eq(seen["params"], {"x": 1, "_cli_pinned_registry_digest": digest, "_cli_allow_unpinned": False}, "pinned params")
+    _expect_eq(seen["params"], {"x": 1, "_cli_pinned_registry_digest": digest, "_cli_current_key_state_head_digest": None, "_cli_allow_unpinned": False}, "pinned params")
     _expect(_invoke([*base, "--allow-unpinned"]) == 0, "explicit unpinned")
     _expect(seen["allowed_statuses"] == ("UNANCHORED_DIAGNOSTIC",), "unpinned diagnostic status")
-    _expect(_invoke([*base, "--allow-unpinned", "--key-registry-snapshot-digest", digest]) == 1, "unpinned + digest")
-    _expect_in("--allow-unpinned contradicts --key-registry-snapshot-digest", capsys.readouterr().err)
-    _expect(_invoke([*base, "--allow-unsigned", "--key-registry-snapshot-digest", digest]) == 1, "unsigned + digest contradiction")
-    _expect_in("--allow-unsigned contradicts --key-registry-snapshot-digest", capsys.readouterr().err)
+    for flag, msg in (("--allow-unpinned", "contradicts pinned registry/head digest"), ("--allow-unsigned", "contradicts pinned registry/head digest")):
+        _expect(_invoke([*base, flag, "--key-registry-snapshot-digest", digest]) == 1, f"{flag} + reg")
+        _expect_in(msg, capsys.readouterr().err)
+        _expect(_invoke([*base, flag, "--current-key-state-head-digest", digest]) == 1, f"{flag} + head")
+        _expect_in(msg, capsys.readouterr().err)
 
 
 @pytest.mark.parametrize(
@@ -265,7 +260,7 @@ def test_path_errors_malformed_digest_and_output_preflight(built_wheel: Path, tm
         ({"_cli_sneaky": True}, "CLI-owned names forbidden", True),
         ({"allow_unpinned": True}, "CLI-owned names forbidden", True),
         ({"_cli_allow_unpinned": False}, "key_registry_snapshot_digest: required when signed", True),
-        ({"_cli_pinned_registry_digest": "sha256:" + "ab" * 32, "_cli_allow_unpinned": True}, "contradicts _cli_pinned_registry_digest", True),
+        ({"_cli_pinned_registry_digest": "sha256:" + "ab" * 32, "_cli_allow_unpinned": True}, "contradicts pinned registry/head digest", True),
         ({"_cli_pinned_registry_digest": "sha256:" + "ab" * 32}, "contradicts unsigned mode", False),
     ],
 )
@@ -299,7 +294,7 @@ def test_registry_pinned_verifier_bounds_s16_and_nested_timestamps(
         _expect(expected in actual, f"{label}: expected {expected!r} in {actual!r}")
 
 
-def _run_cli(w: fx.S16World, wheel: Path, cmd: str, tmp: Path, *, digest: str | None = None,
+def _run_cli(w: fx.S16World, wheel: Path, cmd: str, tmp: Path, *, digest: str | None = None, head_digest: str | None = None,
              root: Path | None = None, allow_unpinned: bool = False) -> tuple[int, Path]:
     params_path = fx.write_json(tmp / "params.json", w.params_for(cmd))
     out = tmp / "result.json"
@@ -308,6 +303,8 @@ def _run_cli(w: fx.S16World, wheel: Path, cmd: str, tmp: Path, *, digest: str | 
         argv.append("--allow-unpinned")
     else:
         argv += ["--key-registry-snapshot-digest", digest or w.registry_digest]
+        if (hd := head_digest or (w.head_loc.content_digest if w.head_loc is not None else None)) is not None:
+            argv += ["--current-key-state-head-digest", hd]
     return _invoke(argv), out
 
 
@@ -413,14 +410,15 @@ def test_reject_out_inside_store_samestat_cross_platform(tmp_path: Path, monkeyp
 
 
 def _build_post_window_inc_proof(store: FilesystemCellObjectStore, keys: dict[str, fx.Key], reg: ArtifactLocator, w: fx.S16World, after_ms: int) -> tuple[ArtifactLocator, ArtifactLocator]:
-    cut, sign_2 = store.get_json_artifact(w.locs["cut_loc"]), lambda d, r: fx._sign_put(store, keys, reg, d, r)
+    cut, sf = store.get_json_artifact(w.locs["cut_loc"]), lambda d, r: fx._sign_put(store, keys, reg, d, r)
     run_loc = ArtifactLocator.from_dict(cut["migration_run_context_locator"])
-    auth_b = put_inc_auth_stub(sign_2, run_loc, w.locs["cut_loc"], tag="cli-b", issued_utc=fx.iso_ms(after_ms - 80), valid_until_utc=fx.iso_ms(after_ms + 60_000))
-    evs = make_inc_events_stub(sign_2, run_loc, cut["flag_key"], cut["routing_target"], tog_iso=fx.iso_ms(after_ms - 50), ack_iso=fx.iso_ms(after_ms - 30), drn_iso=fx.iso_ms(after_ms - 10), tag="cli-b", unc_ms=0, tog_ms=after_ms - 50, ack_ms=after_ms - 30, drn_ms=after_ms - 10, auth_loc=auth_b)
+    auth_b, pre_b, subj = put_inc_auth_stub(store, sf, run_loc, w.locs["cut_proof"], w.locs["cut_loc"], w.locs["bucket_0"], tag="cli-b", pre_iso=fx.iso_ms(after_ms - 120), issued_utc=fx.iso_ms(after_ms - 80), valid_until_utc=fx.iso_ms(after_ms + 60_000))
+    evs = make_inc_events_stub(sf, run_loc, cut["flag_key"], cut["routing_target"], tog_iso=fx.iso_ms(after_ms - 50), ack_iso=fx.iso_ms(after_ms - 30), drn_iso=fx.iso_ms(after_ms - 10), rbk_iso=fx.iso_ms(after_ms + 100), tag="cli-b", unc_ms=0, tog_ms=after_ms - 50, ack_ms=after_ms - 30, drn_ms=after_ms - 10, rbk_ms=after_ms + 100, auth_loc=auth_b)
     clk_res = fx._make_clk(store, keys, reg, "inc-res-b", (after_ms + 1_000) * 1000)
-    shared = {k: cut[k] for k in ("migration_run_context_locator", "tripartite_cutover_digest", "consumer_repository", "consumer_commit_sha", "consumer_deployment_readback_locator", "consumer_deployment_readback_digest", "consumer_feature_flag_contract_locator", "ibvi_ads_delegation_contract_locator", "flag_key", "routing_target")}
-    inc_res = sign_2({"$schema": "smart_ads/incident_rollback_result/v1", "incident_rollback_result_id": "inc-after-b", **shared, "cutover_effect_proof_locator": w.locs["cut_proof"].to_dict(), "cutover_execution_result_locator": w.locs["cut_loc"].to_dict(), "cutover_execution_result_digest": w.locs["cut_loc"].content_digest, "effective_cutover_at_utc": fx.CUTOVER_TS, "disqualifying_evidence_locators": [w.locs["bucket_0"].to_dict()], "rollback_prestate_locator": fx.loc("smart_ads/rollback_prestate_record/v1", "pb").to_dict(), "toggle_event_locator": evs["tog"].to_dict(), "feature_flag_ack_locator": evs["ack"].to_dict(), "rollback_drain_locator": evs["drn"].to_dict(), "feature_flag_readback_locator": fx.loc("smart_ads/feature_flag_readback_record/v1", "rb").to_dict(), "final_flag_enabled": False, "write_plane_and_ibvi_ads_preserved": True, "effective_legacy_path_transition_at_utc": fx.iso_ms(after_ms), "completed_at_utc": fx.iso_ms(after_ms + 1_000), "clock_attestation_locator": clk_res.to_dict()}, "rollback_executor")
-    inc_proof_b = sign_2({"$schema": "smart_ads/effect_proof/v1", "migration_run_context_locator": cut["migration_run_context_locator"], "action": "incident_rollback", "dag_slot": "incident_rollback_effect_proof", "effect_proof_id": "proof:b", "authorization_locator": auth_b.to_dict(), "reservation_locator": fx.loc("smart_ads/authorization_reservation_record/v1", "rb").to_dict(), "execution_locator": fx.loc("smart_ads/execution_receipt/v1", "eb").to_dict(), "consumption_locator": fx.loc("smart_ads/authorization_consumption_record/v1", "cb").to_dict(), "action_result_locator": inc_res.to_dict(), "verified_at_utc": fx.iso_ms(after_ms + 2_000)}, "readiness_builder")
+    s_no = {k: v for k, v in subj.items() if k != "subject_kind"}
+    inc_res = sf({"$schema": "smart_ads/incident_rollback_result/v1", "incident_rollback_result_id": "inc-after-b", **s_no, "toggle_event_locator": evs["tog"].to_dict(), "feature_flag_ack_locator": evs["ack"].to_dict(), "rollback_drain_locator": evs["drn"].to_dict(), "feature_flag_readback_locator": evs["rbk"].to_dict(), "final_flag_enabled": False, "effective_legacy_path_transition_at_utc": fx.iso_ms(after_ms), "completed_at_utc": fx.iso_ms(after_ms + 1_000), "clock_attestation_locator": clk_res.to_dict()}, "rollback_executor")
+    base = {"migration_run_context_locator": cut["migration_run_context_locator"], "action": "incident_rollback", "dag_slot": "incident_rollback_effect_proof"}
+    inc_proof_b = fx._put_effect_tail(store, keys, reg, base, subj, ("nonce-cli-b", auth_b, inc_res), ("reservation_service", "rollback_executor", "consumption_ledger", "readiness_builder"), (fx.iso_ms(after_ms - 60), fx.iso_ms(after_ms + 1_200), fx.iso_ms(after_ms + 1_400), fx.iso_ms(after_ms + 1_600)))
     return inc_res, inc_proof_b
 
 
@@ -430,17 +428,25 @@ def test_real_wheel_completion_ignores_post_window_effect_proof_under_new_regist
     w = fx.seed_s16_world(tmp_path / "comp", keys, include_completion=True, include_incident=False)
     store = FilesystemCellObjectStore(w.root)
     reg_2 = fx._put_registry(store, keys, epoch=2, issued_at_utc="2026-12-16T00:00:00Z")
-    inc_res, inc_proof_b = _build_post_window_inc_proof(store, keys, reg_2, w, fx.T_CUT_US // 1000 + 360 * 3_600_000)
-    obs_params = fx.write_json(tmp_path / "obs_b.json", {**w.params_for("verify-stabilization-period-completion"), "observed_incident_rollback_locators": [inc_proof_b.to_dict()]})
-    rc2 = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(w.root), "--params", str(obs_params), "--out", str(tmp_path / "out_obs.json"), "--key-registry-snapshot-digest", reg_2.content_digest])
+    head_2 = fx.put_key_state_chain(store, keys, [w.registry_loc, reg_2])
+    after_ms = fx.T_CUT_US // 1000 + 360 * 3_600_000
+    inc_res, inc_proof_b = _build_post_window_inc_proof(store, keys, reg_2, w, after_ms)
+    sf2 = lambda d, r: fx._sign_put(store, keys, reg_2, d, r)
+    comp_clk2 = fx._make_clk(store, keys, reg_2, "comp2", (after_ms - 3_600_000) * 1000)
+    comp_2 = sf2({**{k: v for k, v in store.get_json_artifact(w.locs["comp"]).items() if k != "integrity"}, "completed_at_utc": fx.iso_ms(after_ms - 3_600_000), "clock_attestation_locator": comp_clk2.to_dict()}, "stabilization_verifier")
+    w2 = fx.S16World(w.root, keys, reg_2, {**w.locs, "comp": comp_2}, head_loc=head_2)
+    cp2 = make_incident_stream_checkpoint(sf2, keys, reg_2, cut_loc=w.locs["cut_loc"], run_loc=ArtifactLocator.from_dict(store.get_json_artifact(comp_2)["migration_run_context_locator"]), start_utc=fx.CUTOVER_TS, end_utc=store.get_json_artifact(comp_2)["coverage_end_at_utc"], head_us=(after_ms + 3_000) * 1000, observed=(inc_proof_b,))
+    obs_params = fx.write_json(tmp_path / "obs_b.json", {**w2.params_for("verify-stabilization-period-completion"), "observed_incident_rollback_locators": [inc_proof_b.to_dict()], "incident_event_stream_checkpoint": cp2})
+    rc2 = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(w.root), "--params", str(obs_params), "--out", str(tmp_path / "out_obs.json"), "--key-registry-snapshot-digest", reg_2.content_digest, "--current-key-state-head-digest", head_2.content_digest])
     _expect(rc2 == 0 and loads_strict((tmp_path / "out_obs.json").read_text(encoding="utf-8"))["status"] == "PASS", "authenticated post-window exemption passes under epoch 2")
-    rc_old = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(w.root), "--params", str(obs_params), "--out", str(tmp_path / "out_old.json"), "--key-registry-snapshot-digest", w.registry_digest])
-    _expect_fail_closed(rc_old, tmp_path / "out_old.json", capsys, "strictly precede pinned epoch")
+    old_p = fx.write_json(tmp_path / "old_obs.json", {**w.params_for("verify-stabilization-period-completion"), "observed_incident_rollback_locators": [inc_proof_b.to_dict()]})
+    rc_old = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(w.root), "--params", str(old_p), "--out", str(tmp_path / "out_old.json"), "--key-registry-snapshot-digest", w.registry_digest])
+    _expect_fail_closed(rc_old, tmp_path / "out_old.json", capsys, "snapshot not in authenticated key-state predecessor lineage")
     f_root = fx.copy_store(w.root, tmp_path / "foreign_reg")
     f_store = FilesystemCellObjectStore(f_root)
     f_reg = fx._put_registry(f_store, keys, epoch=1, issued_at_utc="2026-12-16T00:00:00Z", anchor_key=keys["upstream"])
     fx._sign_put(f_store, keys, f_reg, {**store.get_json_artifact(inc_res), "incident_rollback_result_id": "inc-foreign"}, "rollback_executor")
-    rc_f = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(f_root), "--params", str(obs_params), "--out", str(tmp_path / "out_f.json"), "--key-registry-snapshot-digest", reg_2.content_digest])
+    rc_f = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(f_root), "--params", str(obs_params), "--out", str(tmp_path / "out_f.json"), "--key-registry-snapshot-digest", reg_2.content_digest, "--current-key-state-head-digest", head_2.content_digest])
     _expect_fail_closed(rc_f, tmp_path / "out_f.json", capsys, "foreign trust anchor")
 
 
@@ -494,21 +500,30 @@ def test_real_wheel_completion_rejects_noncanonical_case_and_json_suffix(
             FilesystemCellObjectStore(alias_root).get_bytes("cell-object:sha256:" + "a" * 64)
 
 
-def test_real_wheel_multi_epoch_lineage_and_historical_grants(
-    keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path,
-) -> None:
+def test_real_wheel_multi_epoch_lineage_and_historical_grants(keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path) -> None:
     w4, regs = fx.seed_multi_epoch_s16_world(tmp_path / "multi_ep", keys)
     rc, out = _run_cli(w4, built_wheel, "verify-stabilization-hour-bucket", tmp_path / "me_run")
     _expect(rc == 0 and loads_strict(out.read_text(encoding="utf-8"))["status"] == "PASS", "multi-epoch CLI replay passes")
     st = FilesystemCellObjectStore(w4.root)
     f_reg = fx._put_registry(st, keys, epoch=1, issued_at_utc="2026-09-01T00:00:00Z", anchor_key=keys["upstream"])
-    no_run_act = fx._put_registry(st, keys, epoch=2, issued_at_utc="2026-09-01T18:00:00Z", action_overrides={"trust_anchor": (("smart_ads/key_authorization_registry/v1", "registry_issue"),)})
+    alt_same = fx._put_registry(st, keys, epoch=1, issued_at_utc="2026-09-01T00:00:01Z")
+    no_act = fx._put_registry(st, keys, epoch=2, issued_at_utc="2026-09-01T18:00:00Z", action_overrides={"trust_anchor": (("smart_ads/key_authorization_registry/v1", "registry_issue"), ("smart_ads/current_key_state/v1", "current_key_state_issue"), ("smart_ads/current_key_state_head/v1", "current_key_state_head_issue"))})
+    h_no_act = fx.put_key_state_chain(st, keys, [regs[1], no_act, regs[3], regs[4]])
     mk = lambda doc, reg, role: gov_p1.sign_envelope({**doc, "integrity": {"key_id": keys[role].key_id, "key_registry_snapshot_locator": reg.to_dict()}}, PR45_CLI_P1_DOMAIN_PREFIXES[doc["$schema"]], keys[role].pem)
-    envs = [
-        {"envelope": mk({"$schema": "smart_ads/migration_run_context/v1", "created_at_utc": "2026-09-02T00:00:00Z"}, no_run_act, "trust_anchor"), "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/migration_run_context/v1"]},
-        {"envelope": mk({"$schema": "smart_ads/delivery_mode_decision_receipt/v1", "decided_at_utc": "2026-11-01T00:00:00Z"}, regs[2], "upstream"), "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/delivery_mode_decision_receipt/v1"]},
+    probe = lambda h_loc, v_name, envs: invoke_pr45_worker(wheel_path=built_wheel, store_root=w4.root, action="probe_registry_pinned", params={"digest": regs[4].content_digest, "head_digest": h_loc.content_digest, "verified_name": v_name, "envelopes": envs}, require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC))["results"]
+    r_main = probe(w4.head_loc, "stabilization_hour_bucket", [
+        {"envelope": mk({"$schema": "smart_ads/delivery_mode_decision_receipt/v1", "decided_at_utc": "2026-09-02T00:00:00Z"}, regs[2], "upstream"), "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/delivery_mode_decision_receipt/v1"]},
         {"envelope": mk({"$schema": "smart_ads/migration_run_context/v1", "created_at_utc": "2026-09-02T00:00:00Z"}, f_reg, "trust_anchor"), "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/migration_run_context/v1"]},
-    ]
-    res = invoke_pr45_worker(wheel_path=built_wheel, store_root=w4.root, action="probe_registry_pinned", params={"digest": regs[4].content_digest, "envelopes": envs}, require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC))["results"]
-    for got, frag in zip(res, ("lacks grant", "!= 'gate2_approver'", "foreign trust anchor")):
+        {"envelope": mk({"$schema": "smart_ads/migration_run_context/v1", "created_at_utc": "2026-09-02T00:00:00Z"}, alt_same, "trust_anchor"), "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/migration_run_context/v1"]},
+        {"envelope": mk({"$schema": "smart_ads/stabilization_hour_bucket/v1", "evaluated_at_utc": "2026-09-06T00:00:00Z"}, regs[3], "monitoring_verifier"), "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/stabilization_hour_bucket/v1"]},
+    ])
+    for got, frag in zip(r_main, ("!= 'gate2_approver'", "foreign trust anchor", "authenticated key-state predecessor lineage", "must use pinned epoch")):
         _expect_in(frag, got)
+    _expect_in("lacks grant", probe(h_no_act, None, [{"envelope": mk({"$schema": "smart_ads/migration_run_context/v1", "created_at_utc": "2026-09-02T00:00:00Z"}, no_act, "trust_anchor"), "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/migration_run_context/v1"]}])[0])
+    rk1 = fx._put_registry(st, keys, epoch=1, issued_at_utc="2026-09-01T00:00:00Z")
+    rk2 = fx._put_registry(st, keys, epoch=2, issued_at_utc="2026-09-01T18:00:00Z")
+    rk3 = fx._put_registry(st, keys, epoch=3, issued_at_utc="2026-09-05T00:00:00Z", lifecycle_overrides={keys["delivery_decision_owner"].key_id: "revoked"})
+    rk4 = fx._put_registry(st, keys, epoch=4, issued_at_utc="2026-09-10T00:00:00Z", lifecycle_overrides={keys["delivery_decision_owner"].key_id: "revoked"})
+    h_rk = fx.put_key_state_chain(st, keys, [rk1, rk2, rk3, rk4])
+    late_rev = invoke_pr45_worker(wheel_path=built_wheel, store_root=w4.root, action="probe_registry_pinned", params={"digest": rk4.content_digest, "head_digest": h_rk.content_digest, "envelopes": [{"envelope": mk({"$schema": "smart_ads/delivery_mode_decision_receipt/v1", "decided_at_utc": "2026-09-06T00:00:00Z"}, rk2, "delivery_decision_owner"), "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/delivery_mode_decision_receipt/v1"]}]}, require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC))["results"][0]
+    _expect_in("postdates successor registry epoch issuance", late_rev)

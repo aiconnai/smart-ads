@@ -65,13 +65,14 @@ def _key_id(record: Mapping[str, Any]) -> str | None:
 def _make_incident_context(
     *, store: object, signature_verifier: object, require_signed: object, role_key_ids: object,
     rollback_role_key_ids: object, shadow_operator_key_ids: object, shadow_effect_key_ids: object, cert_7b_role_key_ids: object,
-    allow_unpinned: object, expected_clock_key_id: object, expected_capability_registry_key_id: object,
+    cert_7b_algorithm_digests: object, allow_unpinned: object, expected_clock_key_id: object, expected_capability_registry_key_id: object,
 ) -> tuple[S16CheckContext, str | None]:
     ctx = make_s16_check_context(
         store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids,
         allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id, required_roles=S16_INCIDENT_ROLLBACK_ROLE_KEYS,
         rollback_role_key_ids=rollback_role_key_ids, shadow_operator_key_ids=shadow_operator_key_ids,
         shadow_effect_key_ids=shadow_effect_key_ids, cert_7b_role_key_ids=cert_7b_role_key_ids,
+        cert_7b_algorithm_digests=cert_7b_algorithm_digests,
     )
     cap_key = None if expected_capability_registry_key_id is None else validate_ed25519_key_id(
         expected_capability_registry_key_id, field_name="expected_capability_registry_key_id")
@@ -339,16 +340,16 @@ def verify_incident_rollback_result(
     clock: ClockAttestation | None = None, previous_clock: ClockAttestation | None = None,
     role_key_ids: Mapping[str, str] | None = None, rollback_role_key_ids: Mapping[str, str] | None = None,
     shadow_operator_key_ids: Mapping[str, str] | None = None, shadow_effect_key_ids: Mapping[str, str] | None = None,
-    cert_7b_role_key_ids: Mapping[str, str] | None = None, signature_verifier: P1SignatureVerifierPort | None = None,
-    require_signed: bool = True, allow_unpinned: bool = False, expected_clock_key_id: str | None = None,
-    expected_capability_registry_key_id: str | None = None,
+    cert_7b_role_key_ids: Mapping[str, str] | None = None, cert_7b_algorithm_digests: Mapping[str, str] | None = None,
+    signature_verifier: P1SignatureVerifierPort | None = None, require_signed: bool = True, allow_unpinned: bool = False,
+    expected_clock_key_id: str | None = None, expected_capability_registry_key_id: str | None = None,
 ) -> VerifiedIncidentRollbackResult:
     """Verify `incident_rollback_result/v1`, its post-cutover effect proof, disqualifying evidence, prestate & events."""
     ctx, cap_key = _make_incident_context(
         store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids,
         rollback_role_key_ids=rollback_role_key_ids, shadow_operator_key_ids=shadow_operator_key_ids,
         shadow_effect_key_ids=shadow_effect_key_ids, cert_7b_role_key_ids=cert_7b_role_key_ids,
-        allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id,
+        cert_7b_algorithm_digests=cert_7b_algorithm_digests, allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id,
         expected_capability_registry_key_id=expected_capability_registry_key_id,
     )
     bounds = outer_clock_bounds(ctx, clock, previous_clock)  # type: ignore[arg-type]
@@ -501,9 +502,9 @@ def verify_incident_rollback_receipt(
     clock: ClockAttestation | None = None, previous_clock: ClockAttestation | None = None,
     role_key_ids: Mapping[str, str] | None = None, rollback_role_key_ids: Mapping[str, str] | None = None,
     shadow_operator_key_ids: Mapping[str, str] | None = None, shadow_effect_key_ids: Mapping[str, str] | None = None,
-    cert_7b_role_key_ids: Mapping[str, str] | None = None, signature_verifier: P1SignatureVerifierPort | None = None,
-    require_signed: bool = True, allow_unpinned: bool = False, expected_clock_key_id: str | None = None,
-    expected_capability_registry_key_id: str | None = None,
+    cert_7b_role_key_ids: Mapping[str, str] | None = None, cert_7b_algorithm_digests: Mapping[str, str] | None = None,
+    signature_verifier: P1SignatureVerifierPort | None = None, require_signed: bool = True, allow_unpinned: bool = False,
+    expected_clock_key_id: str | None = None, expected_capability_registry_key_id: str | None = None,
 ) -> VerifiedIncidentRollbackReceipt:
     """Verify `incident_rollback_receipt/v1`, linked result/effect chain, independent query IDs & final readback."""
     injected_ids = _validate_injected_ids(observed_injected_query_ids)
@@ -511,7 +512,7 @@ def verify_incident_rollback_receipt(
         store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids,
         rollback_role_key_ids=rollback_role_key_ids, shadow_operator_key_ids=shadow_operator_key_ids,
         shadow_effect_key_ids=shadow_effect_key_ids, cert_7b_role_key_ids=cert_7b_role_key_ids,
-        allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id,
+        cert_7b_algorithm_digests=cert_7b_algorithm_digests, allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id,
         expected_capability_registry_key_id=expected_capability_registry_key_id,
     )
     bounds = outer_clock_bounds(ctx, clock, previous_clock)  # type: ignore[arg-type]

@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 import smart_ads.application as app_pkg
+from smart_ads.adapters.storage.object_store import FilesystemCellObjectStore, InMemoryCellObjectStore
 from smart_ads.adapters.storage.parquet import StdlibParquetLandingCodec
 from smart_ads.application import incident_rollback_verification as irv
 from smart_ads.application.incident_rollback_verification import (
@@ -17,9 +18,10 @@ from smart_ads.application.incident_rollback_verification import (
 )
 from smart_ads.application.readiness_attestation_verification import verify_manifest_deployment_config_slot
 from smart_ads.application.readiness_manifest_slots import S15CheckContext
+from smart_ads.application.readiness_manifest_verification import compute_manifest_derived_digests
 from smart_ads.contracts import (
-    ArtifactLocator, IbviAdsDelegationContract, IncidentRollbackReceipt, IncidentRollbackResult,
-    IncidentRollbackTarget, MigrationManifest, RollbackQueryLog,
+    ArtifactLocator, ClosedValidationError, IbviAdsDelegationContract, IncidentRollbackReceipt, IncidentRollbackResult,
+    IncidentRollbackTarget, MigrationManifest, OperationalReadProofSet, RollbackQueryLog,
 )
 from smart_ads.contracts.activation_reconciliation import CONSUMER_REPOSITORY
 from smart_ads.contracts.effects import (
@@ -38,7 +40,7 @@ from tests.contract.test_packaging_boundary import scan_pure_layer_ast_violation
 from tests.unit import test_rollback_verification as rbt
 from tests.unit import test_stabilization_verification as stv
 from tests.unit._s16_readiness_fixtures import (
-    cutover_driver_cap_scope, make_failing_collection_result, rewire_cut_effect, rewire_dep_slot, rewire_from_manifest, s16_pins,
+    cutover_driver_cap_scope, make_failing_collection_result, rewire_cut_effect, rewire_dep_slot, rewire_from_manifest, s16_pins, seed_s15_cutover_world,
 )
 
 _EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
@@ -205,16 +207,16 @@ def _put_disq(
     if not cap_invalidation:
         return stv._make_bucket_wide_clk(w, 1, healthy=healthy_bucket, suffix="disq")
     sf = lambda d, r: stv._sign_put(w.store, w.keys, w.reg_loc, d, r)
-    if bad_ev_kind == "run_ctx":
-        ev_loc = w.run_loc
-    elif col_result_ev:
-        ev_loc = make_failing_collection_result(w.store, sf, w.cut_core, retrieved_at_utc=stv._iso_us((_T_TOG_MS - 70_000) * 1000), **(col_kw or {}))
-    else:
-        ev_loc = stv._make_bucket_wide_clk(w, 1, healthy=cap_ev_healthy, suffix="capev")
     drv_id, drv_dig, cap_ref, cert_scope = cutover_driver_cap_scope(w.store, w.cut_core)
     base_prior = PrivateRegistrySnapshot.from_dict(w.store.get_json_artifact(w.reg_snap), require_signed=True)
     prior_loc = w.reg_snap if not alt_prior_snap else sf(replace(base_prior, snapshot_id="registry-snapshot:alt-prior", integrity=None).to_dict(), snap_role)
     prior_snap = PrivateRegistrySnapshot.from_dict(w.store.get_json_artifact(prior_loc), require_signed=True)
+    if bad_ev_kind == "run_ctx":
+        ev_loc = w.run_loc
+    elif col_result_ev:
+        ev_loc = make_failing_collection_result(w.store, sf, w.cut_core, retrieved_at_utc=stv._iso_us((_T_TOG_MS - 70_000) * 1000), registry_snapshot_locator=prior_loc, **(col_kw or {}))
+    else:
+        ev_loc = stv._make_bucket_wide_clk(w, 1, healthy=cap_ev_healthy, suffix="capev")
     new_caps = tuple(replace(c, state=cap_new_state) if (c.capability_ref, c.resource_scope_ref) == (cap_ref, cert_scope) else c for c in prior_snap.capabilities)  # type: ignore[arg-type]
     new_scps = prior_snap.authorized_scopes
     if cap_scope_override is not None:
@@ -496,3 +498,47 @@ def test_incident_rollback_cutover_readback_and_cond_missing(s16_keys: dict[str,
         store=late_eff.w.store, effect_proof_locator=late_eff.proof_loc, incident_rollback_result_locator=late_eff.res_loc,
         signature_verifier=late_eff.w.verifier, **late_eff.pins,
     ))
+
+
+def test_r13_initial_promotion_op_renewal_and_7b_algo_pin(
+    s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace, tmp_path: Path,
+) -> None:
+    fs = FilesystemCellObjectStore(tmp_path / "promo_store")
+    promo_reg = stv._build_signed_registry(fs, s16_keys)
+    s = seed_s15_cutover_world(tmp_path / "seed", fs, s16_keys, promo_reg, promote_live_snap=True)
+    mem = InMemoryCellObjectStore()
+    mem._blobs.update({ref: fs.get_bytes(ref) for ref in fs.iter_object_refs()})
+    promo_base = SimpleNamespace(
+        base_blobs=mem._blobs, keys=s16_keys, anchor_key=s16_keys["trust_anchor"], verifier=s15_base.verifier,
+        reg_loc=promo_reg, run_loc=s["run"], man_loc=s["manifest"], mvr_loc=s["mvr"], pay_loc=s["payload"],
+        att_loc=s["att"], rep_loc=s["att_proof"], g4_loc=s["g4"], prof_loc=s["g4_profile"], cut_loc=s["cut"],
+        cut_proof=s["cut_proof"], cut_core=s["cut_core"], head_loc=s["head"], trn_loc=s["transition"],
+        cert_loc=s["certificate"], seam_loc=s["release"], dep_loc=s["dep_res"], dep_proof=s["dep_proof"],
+        ff_loc=s["ff"], ff_s=s["ff_s"], dg_loc=s["del"], rb_loc=s["cut_rb_loc"], rb_s=s["rb_s"],
+        tri_digest=s["tri_digest"], cut_ts=s["cut_ts"], cut_ts_us=s["cut_ts_us"], c_sha=s["c_sha"],
+        flag_key=s["flag_key"], routing_target=s["routing_target"], disabled_legacy_route=s["disabled_legacy_route"],
+        cert_until=s["cert_until"], g4_until=s["g4_until"], adp_ref=s["adp_ref"], flg_ref=s["flg_ref"], cond_ref=s["cond_ref"],
+        reg_snap=s["reg_snap"],
+    )
+    cap_kid, ids = s16_keys["capability_registry_authority"].key_id, ("b-000", "g-000", "g-001", "l-000")
+    ok_promo = _build_incident(promo_base, s16_keys, cap_invalidation=True, col_result_ev=True)
+    _expect(verify_incident_rollback_receipt(store=ok_promo.w.store, receipt_locator=ok_promo.rcpt_loc, observed_injected_query_ids=ids, signature_verifier=ok_promo.w.verifier, expected_capability_registry_key_id=cap_kid, **ok_promo.pins).role_keys_pinned, "promoted snapshot passes")
+    bad_p = _build_incident(promo_base, s16_keys, cap_invalidation=True, col_result_ev=True, alt_prior_snap=True)
+    stv._raises("prior_snapshot_locator", lambda: verify_incident_rollback_result(store=bad_p.w.store, effect_proof_locator=bad_p.proof_loc, incident_rollback_result_locator=bad_p.res_loc, signature_verifier=bad_p.w.verifier, expected_capability_registry_key_id=cap_kid, **bad_p.pins))
+    cert_sel = ArtifactLocator.from_dict(_clone_store_json(s15_base, s15_base.trn_loc)["gate3_selection_locator"])
+    for ckw, frag in (({"gate3_renewal_override": cert_sel}, "selection_role"), ({"collection_purpose": "live_verification_7b", "call_side": "candidate"}, "operational_read/operational"), ({"cert_override": stv._loc("smart_ads/live_certification_certificate/v1", "wrong")}, "prereq.certificate")):
+        bad_c = _build_incident(s15_base, s16_keys, cap_invalidation=True, col_result_ev=True, col_kw=ckw)
+        stv._raises(frag, lambda b=bad_c: verify_incident_rollback_result(store=b.w.store, effect_proof_locator=b.proof_loc, incident_rollback_result_locator=b.res_loc, signature_verifier=b.w.verifier, expected_capability_registry_key_id=cap_kid, **b.pins))
+    stv._raises("cert_7b_algorithm_digests: required", lambda: verify_incident_rollback_result(store=ok_promo.w.store, effect_proof_locator=ok_promo.proof_loc, incident_rollback_result_locator=ok_promo.res_loc, signature_verifier=ok_promo.w.verifier, expected_capability_registry_key_id=cap_kid, **{**ok_promo.pins, "cert_7b_algorithm_digests": None}))
+
+
+def test_r13_s15_manifest_closure_preserves_none_while_s16_requires_cas_blob(s15_base: SimpleNamespace) -> None:
+    w = stv._clone_world(s15_base)
+    w.store._blobs.pop(w.cond_ref)
+    man = MigrationManifest.from_dict(w.store.get_json_artifact(w.man_loc), require_signed=True)
+    ps = OperationalReadProofSet.from_dict(w.store.get_json_artifact(man.slot_locator("operational_read_proof_set")), require_signed=True)
+    ctx = S15CheckContext(w.store, w.verifier, True, False, None, None, None, None, None, StdlibParquetLandingCodec(), None)
+    drv = compute_manifest_derived_digests(ctx, man, w.man_loc, operational_read_effect_proof_locators=ps.operational_read_effect_proof_locators)
+    _expect(w.cond_ref not in {x.object_ref for x in drv.resolved_locator_set}, "S15 manifest closure defaults to conductor_blob_mode='none'")
+    with pytest.raises(ClosedValidationError, match="missing"):
+        compute_manifest_derived_digests(ctx, man, w.man_loc, operational_read_effect_proof_locators=ps.operational_read_effect_proof_locators, conductor_blob_mode="require")

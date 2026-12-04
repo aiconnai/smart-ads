@@ -158,11 +158,11 @@ class DerivedManifestDigests:
 
 
 def compute_manifest_derived_digests(
-    ctx: S15CheckContext, manifest: MigrationManifest, manifest_loc: object, *, operational_read_effect_proof_locators: Iterable[ArtifactLocator],
+    ctx: S15CheckContext, manifest: MigrationManifest, manifest_loc: object, *, operational_read_effect_proof_locators: Iterable[ArtifactLocator], conductor_blob_mode: str = "none",
 ) -> DerivedManifestDigests:
     """Transitive closure rooted at the manifest (every reachable P1 envelope re-verified) plus the M3 digests."""
     root = _typed_locator(manifest_loc, field_name="manifest_locator", expected_type=MigrationManifest.SCHEMA)
-    closure = _compute_reachability((root,), store=ctx.store, parquet_codec=ctx.parquet_codec, require_signed=ctx.require_signed)
+    closure = _compute_reachability((root,), store=ctx.store, parquet_codec=ctx.parquet_codec, require_signed=ctx.require_signed, conductor_blob_mode=conductor_blob_mode)
     resolved = tuple(closure.reachable_artifact_locators)
     if canonicalize_jcs(root.to_dict()) not in {canonicalize_jcs(loc.to_dict()) for loc in resolved}:
         raise ClosedValidationError("resolved_locator_set: must contain the manifest root")

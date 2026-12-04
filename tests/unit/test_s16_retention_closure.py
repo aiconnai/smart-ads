@@ -8,6 +8,8 @@ from typing import Any
 import pytest
 
 from smart_ads.application import retention_service
+from smart_ads.application.readiness_manifest_slots import S15CheckContext
+from smart_ads.application.readiness_manifest_verification import compute_manifest_derived_digests
 from smart_ads.application.retention_service import (
     RetentionRootSetService,
     build_retention_root,
@@ -19,7 +21,7 @@ from smart_ads.contracts import (
     ArtifactLocator, AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord,
     ClosedValidationError, ConsumerDeploymentReadback, ConsumerFeatureFlagContract, CutoverExecutionResult,
     EffectProof, ExecutionReceipt, IbviAdsDelegationContract, IncidentRollbackReceipt, IncidentRollbackResult,
-    IncidentRollbackTarget, P1Integrity, RetentionRoot, RetentionRootAdmissionProof, RetentionRootAdmissionResult,
+    IncidentRollbackTarget, MigrationManifest, OperationalReadProofSet, P1Integrity, RetentionRoot, RetentionRootAdmissionProof, RetentionRootAdmissionResult,
     RetentionRootAdmissionTarget, RetentionRootSetCasReceipt, RetentionRootSetCasRequestProjection, RetentionRootSetHead,
     RollbackDrainRecord, RollbackPrestateRecord, RollbackQueryLog, RollbackToggleEvent, StabilizationHourBucket,
     StabilizationPeriodCompletionRecord, canonicalize_jcs, compute_object_ref_set_digest, compute_root_locator_set_digest,
@@ -373,3 +375,49 @@ def test_r13_retention_admission_proof_replay_vs_mixed_or_incomplete_batch(world
     ef_loc = st.put_json_artifact(EffectProof.SCHEMA, EffectProof("efp:pre16", world.run, "retention_root_admission", "retention_root_admission_effect_proof", auth_loc, resv_loc, ex_loc, cn_loc, res_loc, _DONE_TS).to_dict())
     pre_proof = RetentionRootAdmissionProof(world.run, world.w15.rw.cell_ref, ef_loc, res_loc, cas_loc, gen_loc, after_loc, prop, adm_objs, b_dig, a_dig, _DONE_TS)
     _expect(retention_service.verify_retention_root_admission_proof(pre_proof, store=st, parquet_codec=world.s13.codec, require_signed=False) == pre_proof, "historical pre-S16 admission proof replays cleanly")
+
+
+def test_r13_historical_proof_replays_without_conductor_blob(world: _S16World) -> None:
+    st = type(world.store)()
+    st._blobs.update(world.store._blobs)
+    ts = "2026-12-15T10:25:00Z"
+    gen = RetentionRootSetHead("head:r13-p5", world.w15.rw.cell_ref, 0, (), None, _DONE_TS, compute_root_locator_set_digest((), allow_empty=True))
+    gen_loc = st.put_json_artifact(RetentionRootSetHead.SCHEMA, gen.to_dict())
+    _, b_dig = head_pinned_object_refs(gen, store=st, parquet_codec=world.s13.codec)
+    rb_loc = world.w14.refs[ConsumerDeploymentReadback.SCHEMA]
+    h2_cl = retention_service._compute_reachability((rb_loc, world.run), store=st, parquet_codec=world.s13.codec, require_signed=False, conductor_blob_mode="none")
+    r_h2 = RetentionRoot("root:pre-s16-rb", world.w15.rw.cell_ref, world.run, rb_loc, h2_cl.reachable_object_refs, _DONE_TS)
+    r_h2_loc = st.put_json_artifact(RetentionRoot.SCHEMA, r_h2.to_dict())
+    p2, objs2 = (r_h2_loc,), tuple(sorted({r_h2_loc.object_ref, *r_h2.pinned_object_refs}))
+    p2_dig = compute_root_locator_set_digest(p2, allow_empty=False)
+    aft2 = RetentionRootSetHead("head:r13-aft2", world.w15.rw.cell_ref, 1, p2, gen_loc, _DONE_TS, p2_dig)
+    aft2_loc = st.put_json_artifact(RetentionRootSetHead.SCHEMA, aft2.to_dict())
+    _, a2_dig = head_pinned_object_refs(aft2, store=st, parquet_codec=world.s13.codec)
+    t2 = RetentionRootAdmissionTarget(world.run, world.w15.rw.cell_ref, gen_loc, 0, gen_loc.content_digest, p2, objs2, b_dig, a2_dig, p2_dig)
+    au2 = st.put_json_artifact(AuthorizationReceipt.SCHEMA, AuthorizationReceipt("auth:p5", world.run, "retention_root_admission", "retention_root_admission_effect_proof", t2, "sha256:" + "3" * 64, (), "principal:op", _DONE_TS, "2026-12-16T00:00:00Z", "nonce-p5").to_dict())
+    rs2 = st.put_json_artifact(AuthorizationReservationRecord.SCHEMA, AuthorizationReservationRecord("resv:p5", world.run, au2, au2.content_digest, "nonce-p5", "retention_root_admission", "retention_root_admission_effect_proof", t2, "consumed", None, _DONE_TS).to_dict())
+    ca2 = st.put_json_artifact(RetentionRootSetCasReceipt.SCHEMA, RetentionRootSetCasReceipt("cas:p5", world.w15.rw.cell_ref, "admit_roots", RetentionRootSetCasRequestProjection("admit_roots", 0, gen_loc.content_digest, p2, p2_dig), gen_loc, gen_loc.content_digest, 0, aft2_loc, aft2_loc.content_digest, 1, "committed", "lin:p5", _DONE_TS).to_dict())
+    ar2 = st.put_json_artifact(RetentionRootAdmissionResult.SCHEMA, RetentionRootAdmissionResult(world.run, world.w15.rw.cell_ref, ca2, ca2.content_digest, "lin:p5", gen_loc, gen_loc.content_digest, aft2_loc, aft2_loc.content_digest, p2, objs2, "admitted", _DONE_TS).to_dict())
+    ex2 = st.put_json_artifact(ExecutionReceipt.SCHEMA, ExecutionReceipt("exec:p5", world.run, au2, rs2, "nonce-p5", "retention_root_admission", "retention_root_admission_effect_proof", t2, "succeeded", ar2, _DONE_TS).to_dict())
+    cn2 = st.put_json_artifact(AuthorizationConsumptionRecord.SCHEMA, AuthorizationConsumptionRecord("cons:p5", world.run, au2, au2.content_digest, rs2, ex2, "nonce-p5", "retention_root_admission", "retention_root_admission_effect_proof", "consumed", _DONE_TS).to_dict())
+    ef2 = st.put_json_artifact(EffectProof.SCHEMA, EffectProof("efp:p5", world.run, "retention_root_admission", "retention_root_admission_effect_proof", au2, rs2, ex2, cn2, ar2, _DONE_TS).to_dict())
+    p5_proof = RetentionRootAdmissionProof(world.run, world.w15.rw.cell_ref, ef2, ar2, ca2, gen_loc, aft2_loc, p2, objs2, b_dig, a2_dig, _DONE_TS)
+    dg = IbviAdsDelegationContract.from_dict(st.get_json_artifact(world.w14.refs[IbviAdsDelegationContract.SCHEMA]), require_signed=True)
+    cond_ref = f"cell-object:{st.get_json_artifact(dg.host_conductor_git_provenance_locator)['file_content_sha256']}"
+    st_nc = type(st)()
+    st_nc._blobs.update({k: v for k, v in st._blobs.items() if k != cond_ref})
+    _expect(retention_service.verify_retention_root_admission_proof(p5_proof, store=st_nc, parquet_codec=world.s13.codec, require_signed=False) == p5_proof, "historical proof replays without conductor blob")
+    with pytest.raises(ClosedValidationError, match="must pin current reachability closure|missing"):
+        RetentionRootSetService(st_nc, gen_loc, parquet_codec=world.s13.codec, require_signed=False).admit_roots(authorization_locator=au2, reservation_id="r:n", reserved_at_utc=ts, cas_receipt_id="c:n", cas_linearization_id="l:n", committed_at_utc=ts, new_head_id="h:n", execution_id="e:n", consumption_id="n:n", effect_proof_id="p:n", verified_at_utc=ts)
+
+
+def test_r13_s15_manifest_closure_preserves_none_while_s16_requires_cas_blob(world: _S16World) -> None:
+    dg = IbviAdsDelegationContract.from_dict(world.store.get_json_artifact(world.w14.refs[IbviAdsDelegationContract.SCHEMA]), require_signed=True)
+    cond_ref = f"cell-object:{world.store.get_json_artifact(dg.host_conductor_git_provenance_locator)['file_content_sha256']}"
+    st_nc = type(world.store)()
+    st_nc._blobs.update({k: v for k, v in world.store._blobs.items() if k != cond_ref})
+    rb_loc = world.w14.refs[ConsumerDeploymentReadback.SCHEMA]
+    cl_none = retention_service._compute_reachability((rb_loc,), store=st_nc, parquet_codec=world.s13.codec, require_signed=False, conductor_blob_mode="none")
+    _expect(cond_ref not in cl_none.reachable_object_refs, "none mode omits conductor blob")
+    with pytest.raises(ClosedValidationError, match="missing"):
+        retention_service._compute_reachability((rb_loc,), store=st_nc, parquet_codec=world.s13.codec, require_signed=False, conductor_blob_mode="require")

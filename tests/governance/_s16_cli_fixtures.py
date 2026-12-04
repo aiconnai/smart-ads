@@ -28,7 +28,8 @@ from smart_ads.ports.cell_runtime import ClockAttestation
 from tests.governance import _s14_cli_fixtures as s14
 from tests.governance._pr45_fixtures import make_ed25519_keypair, sign_and_store_envelope
 from tests.unit._s16_readiness_fixtures import (
-    S16_ALL_SIGNER_NAMES, build_s16_registry_entries, s16_nested_pins, seed_s15_cutover_world,
+    S16_ALL_SIGNER_NAMES, build_s16_registry_entries, make_incident_stream_checkpoint, s16_inc_pins, s16_nested_pins,
+    seed_s15_cutover_world,
 )
 from tools.governance import p1
 from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES
@@ -77,13 +78,48 @@ def _put_registry(
     issued_at_utc: str = "2026-09-01T00:00:00Z", anchor_key: Key | None = None,
     key_until: Mapping[str, str] | None = None, key_from: Mapping[str, str] | None = None,
     role_overrides: Mapping[str, str] | None = None, action_overrides: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
+    lifecycle_overrides: Mapping[str, str] | None = None,
 ) -> ArtifactLocator:
-    anchor = anchor_key or keys["trust_anchor"]
+    anchor, lc_over = anchor_key or keys["trust_anchor"], lifecycle_overrides or {}
     entries = build_s16_registry_entries(keys, key_until=key_until, key_from=key_from, role_overrides=role_overrides, action_overrides=action_overrides)
+    for e in entries:
+        if e["key_id"] in lc_over:
+            e["lifecycle_state"] = lc_over[e["key_id"]]
     unsigned = {"$schema": s14.REG_SCHEMA, "trust_anchor_id": "anchor:s16", "epoch": epoch, "issued_at_utc": issued_at_utc,
                 "entries": entries, "integrity": {"key_id": anchor.key_id, "key_registry_snapshot_locator": None}}
     signed = p1.sign_envelope(unsigned, p1.DOMAIN_PREFIXES["key_authorization_registry/v1"], anchor.pem)
     return store.put_json_artifact(s14.REG_SCHEMA, signed)
+
+
+def put_key_state_chain(
+    store: FilesystemCellObjectStore, keys: Mapping[str, Key], regs: list[ArtifactLocator] | tuple[ArtifactLocator, ...], *, cell_id: str = "cell:c1",
+) -> ArtifactLocator:
+    """Build and store signed `current_key_state/v1` and `current_key_state_head/v1` epochs linking `regs`."""
+    anchor = keys["trust_anchor"]
+    prev_state, prev_head = None, None
+    for idx, r_loc in enumerate(regs, start=1):
+        reg = store.get_json_artifact(r_loc)
+        ks = [{"key_id": e["key_id"], "public_key_sha256": e["public_key_sha256"], "lifecycle_state": e["lifecycle_state"]} for e in reg["entries"]]
+        iss = reg["issued_at_utc"]
+        st_doc = {
+            "$schema": "smart_ads/current_key_state/v1", "trust_anchor_id": reg["trust_anchor_id"], "cell_id": cell_id,
+            "issued_at_utc": iss, "valid_until_utc": "2028-01-01T00:00:00Z", "maximum_age_seconds": 600, "epoch": idx,
+            "registry_locator": r_loc.to_dict(), "predecessor_state_locator": None if prev_state is None else prev_state.to_dict(),
+            "key_states": ks, "integrity": {"key_id": anchor.key_id, "key_registry_snapshot_locator": r_loc.to_dict()},
+        }
+        prev_state = store.put_json_artifact(st_doc["$schema"], p1.sign_envelope(st_doc, "SMART-ADS:CURRENT-KEY-STATE:V1\n", anchor.pem))
+        hd_doc = {
+            "$schema": "smart_ads/current_key_state_head/v1", "trust_anchor_id": reg["trust_anchor_id"], "cell_id": cell_id,
+            "issued_at_utc": iss, "valid_until_utc": "2028-01-01T00:00:00Z", "maximum_age_seconds": 600, "epoch": idx,
+            "current_state_locator": prev_state.to_dict(), "current_state_digest": prev_state.content_digest,
+            "predecessor_head_locator": None if prev_head is None else prev_head.to_dict(),
+            "predecessor_head_digest": None if prev_head is None else prev_head.content_digest,
+            "integrity": {"key_id": anchor.key_id, "key_registry_snapshot_locator": r_loc.to_dict()},
+        }
+        prev_head = store.put_json_artifact(hd_doc["$schema"], p1.sign_envelope(hd_doc, "SMART-ADS:CURRENT-KEY-HEAD:V1\n", anchor.pem))
+    if prev_head is None:
+        raise ValueError("put_key_state_chain: empty regs")
+    return prev_head
 
 
 def _sign_put(store: FilesystemCellObjectStore, keys: Mapping[str, Key], reg: ArtifactLocator, doc: Mapping[str, Any], role: str) -> ArtifactLocator:
@@ -276,6 +312,8 @@ class S16World:
     keys: Mapping[str, Key]
     registry_loc: ArtifactLocator
     locs: Mapping[str, ArtifactLocator]
+    head_loc: ArtifactLocator | None = None
+    checkpoint: Mapping[str, Any] | None = None
 
     @property
     def registry_digest(self) -> str:
@@ -296,7 +334,7 @@ class S16World:
             roles = {r: self.keys[r].key_id for r in S16_STABILIZATION_ROLE_KEYS}
             if cmd == "verify-stabilization-hour-bucket":
                 return {**common, "role_key_ids": roles, "bucket_locator": self.locs["bucket_0"].to_dict(), "cutover_effect_proof_locator": self.locs["cut_proof"].to_dict()}
-            return {**common, "role_key_ids": roles, "completion_locator": self.locs["comp"].to_dict(), "observed_incident_rollback_locators": []}
+            return {**common, "role_key_ids": roles, **s16_inc_pins(self.keys), "completion_locator": self.locs["comp"].to_dict(), "observed_incident_rollback_locators": [], "incident_event_stream_checkpoint": self.checkpoint}
         roles = {r: self.keys[r].key_id for r in S16_INCIDENT_ROLLBACK_ROLE_KEYS}
         if cmd == "verify-incident-rollback-result":
             return {**common, "role_key_ids": roles, "effect_proof_locator": self.locs["inc_proof"].to_dict(), "incident_rollback_result_locator": self.locs["inc_res"].to_dict()}
@@ -312,11 +350,13 @@ def seed_s16_world(
     root = tmp / "store"
     store, swaps = FilesystemCellObjectStore(root), dict(signer or {})
     reg = _put_registry(store, keys, tmp / "anchor_keys", key_until=key_until, key_from=key_from, role_overrides=role_overrides, action_overrides=action_overrides)
+    head_loc = put_key_state_chain(store, keys, [reg])
     s15 = seed_s15_cutover_world(tmp / "s15", store, keys, reg)
     bclks = [_make_clk(store, keys, reg, f"bclk-{i}", T_CUT_US + i * 3_600_000_000) for i in range(337 if include_completion else 2)]
     b_role = swaps.get("verify-stabilization-hour-bucket", "monitoring_verifier")
     buckets = [_put_bucket(store, keys, reg, s15, (bclks[i], bclks[i + 1]), i, signer=b_role if i == 0 else "monitoring_verifier") for i in range(336 if include_completion else 1)]
     locs: dict[str, ArtifactLocator] = {"bucket_0": buckets[0], "cut_loc": s15["cut"], "cut_proof": s15["cut_proof"]}
+    cp: dict[str, Any] | None = None
     if include_completion:
         end = compute_stabilization_coverage_end_utc(CUTOVER_TS)
         locs["comp"] = _sign_put(store, keys, reg, {
@@ -330,10 +370,11 @@ def seed_s16_world(
             "bucket_locators": [b.to_dict() for b in buckets], "bucket_count": 336, "gap_count": 0,
             "completed_at_utc": end, "clock_attestation_locator": bclks[336].to_dict(),
         }, swaps.get("verify-stabilization-period-completion", "stabilization_verifier"))
+        cp = make_incident_stream_checkpoint(lambda d, r: _sign_put(store, keys, reg, d, r), keys, reg, cut_loc=s15["cut"], run_loc=s15["run"], start_utc=CUTOVER_TS, end_utc=end, head_us=T_CUT_US + 336 * 3_600_000_000 + 60_000_000)
     if include_incident:
         bad_bucket = _put_bucket(store, keys, reg, s15, (bclks[0], bclks[1]), 0, err=1, gw=100_000, suffix="disq")
         locs.update(_put_incident_branch(store, keys, reg, s15, bad_bucket, swaps))
-    return S16World(root, keys, reg, locs)
+    return S16World(root, keys, reg, locs, head_loc=head_loc, checkpoint=cp)
 
 
 def signed_envelope(w: S16World, body: Mapping[str, Any], signer: str) -> dict[str, Any]:
@@ -350,25 +391,27 @@ def seed_multi_epoch_s16_world(tmp: Path, keys: Mapping[str, Key]) -> tuple[S16W
     r2 = _put_registry(store, keys, epoch=2, issued_at_utc="2026-09-01T18:00:00Z")
     r3 = _put_registry(store, keys, epoch=3, issued_at_utc="2026-09-05T00:00:00Z")
     r4 = _put_registry(store, keys, epoch=4, issued_at_utc="2026-09-10T00:00:00Z")
-    ep3_schemas = (
-        "legacy_step2_implementation_evidence", "decomposition_manifest", "decomposition_manifest_head",
-        "sealed_sandbox_profile", "wheel_build_provenance", "wheel_boundary_report", "mcp_rejection_matrix_report",
-        "negative_security_test_report", "certification_7a_record", "gov1_convergence_record",
-        "pipeboard_phase1_contract", "private_registry_snapshot", "expected_resource_inventory", "git_artifact_provenance",
-    )
-    reg_by_schema = {
-        "smart_ads/gate2_authority_policy/v1": r1, "smart_ads/protected_merge_evidence/v1": r1, "smart_ads/gate2_approval_receipt/v1": r1,
-        "smart_ads/migration_run_context/v1": r2, "smart_ads/delivery_mode_decision_receipt/v1": r2,
-        **{f"smart_ads/{s}/v1": r3 for s in ep3_schemas},
+    timeless_reg = {
+        "smart_ads/gate2_authority_policy/v1": r1, "smart_ads/protected_merge_evidence/v1": r1,
+        "smart_ads/pipeboard_phase1_contract/v1": r3, "smart_ads/expected_resource_inventory/v1": r3,
     }
-    s15 = seed_s15_cutover_world(tmp / "s15", store, keys, r4, reg_by_schema=reg_by_schema)
+    def _pick_epoch(doc: Any, default: ArtifactLocator) -> ArtifactLocator:
+        if isinstance(doc, Mapping):
+            ts = [v for k, v in doc.items() if isinstance(v, str) and k not in ("valid_until_utc", "shadow_authorization_expires_at_utc") and (k.endswith("_at_utc") or k in ("now_utc", "created_at", "generated_at", "certificate_issued_at_utc"))]
+            if ts:
+                t = max(ts)
+                return r1 if t < "2026-09-01T18:00:00Z" else (r2 if t < "2026-09-05T00:00:00Z" else (r3 if t < "2026-09-10T00:00:00Z" else r4))
+            return timeless_reg.get(str(doc.get("$schema", "")), default)
+        return default
+    s15 = seed_s15_cutover_world(tmp / "s15", store, keys, r4, reg_by_schema={"_picker": _pick_epoch})
+    head_loc = put_key_state_chain(store, keys, [r1, r2, r3, r4])
     bclks = (_make_clk(store, keys, r4, "me-b0", T_CUT_US), _make_clk(store, keys, r4, "me-b1", T_CUT_US + 3_600_000_000))
     b0 = _put_bucket(store, keys, r4, s15, bclks, 0)
-    return S16World(root, keys, r4, {"bucket_0": b0, "cut_loc": s15["cut"], "cut_proof": s15["cut_proof"]}), {1: r1, 2: r2, 3: r3, 4: r4}
+    return S16World(root, keys, r4, {"bucket_0": b0, "cut_loc": s15["cut"], "cut_proof": s15["cut_proof"]}, head_loc=head_loc), {1: r1, 2: r2, 3: r3, 4: r4}
 
 
 _PROBE_TAIL = '''def _op_probe_registry_pinned(ctx):
-    pinned = _RegistryPinnedVerifier(ctx["verifier"], ctx["params"]["digest"])
+    pinned = _RegistryPinnedVerifier(ctx["verifier"], ctx["params"]["digest"], head_digest=ctx["params"].get("head_digest"), verified_name=ctx["params"].get("verified_name"))
     out = []
     for item in ctx["params"]["envelopes"]:
         try:

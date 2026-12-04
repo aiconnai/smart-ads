@@ -585,10 +585,10 @@ def _verify_admission_roots_and_closures(
         adm_mode = "require"
         if not all(_root_matches_conductor_mode(r, store=store, parquet_codec=parquet_codec, require_signed=require_signed, mode="require") for r in adm_resolved):
             raise ClosedValidationError("retention_root_admission: admitted roots must pin current reachability closure including conductor blobs")
-    elif all(_root_matches_conductor_mode(r, store=store, parquet_codec=parquet_codec, require_signed=require_signed, mode="require") for r in adm_resolved):
-        adm_mode = "require"
     elif all(_root_matches_conductor_mode(r, store=store, parquet_codec=parquet_codec, require_signed=require_signed, mode="none") for r in adm_resolved):
         adm_mode = "none"
+    elif all(_root_matches_conductor_mode(r, store=store, parquet_codec=parquet_codec, require_signed=require_signed, mode="require") for r in adm_resolved):
+        adm_mode = "require"
     else:
         raise ClosedValidationError("retention_root_admission: admitted roots must uniformly match current or historical closure policy")
     adm_filter = frozenset({r_loc.object_ref for r_loc in admitted_locs} | {ref for r in adm_resolved for ref in r.pinned_object_refs})

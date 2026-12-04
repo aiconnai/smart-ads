@@ -53,10 +53,8 @@ def register_post_cutover_subparsers(
     for name in sorted(POST_CUTOVER_CLI_COMMANDS):
         parser = sub.add_parser(name)
         _add_common_pr4_args(parser, with_verifier=False, out_required=False)
-        parser.add_argument(
-            "--key-registry-snapshot-digest", default=None,
-            help="sha256:<hex> content digest of the trusted key_authorization_registry/v1 snapshot (trust anchor)",
-        )
+        parser.add_argument("--key-registry-snapshot-digest", default=None, help="sha256:<hex> content digest of the trusted key_authorization_registry/v1 snapshot (trust anchor)")
+        parser.add_argument("--current-key-state-head-digest", default=None, help="sha256:<hex> content digest of the authenticated current_key_state_head/v1 lineage anchor")
         parser.add_argument(
             "--allow-unpinned", action="store_true",
             help="explicitly allow signed mode without the registry digest and the S16 role pins",
@@ -89,7 +87,7 @@ def _reject_reserved_params(params: dict[str, Any]) -> None:
 
 
 def _build_post_cutover_dispatch(
-    args: argparse.Namespace, *, registry_digest: str | None, allow_unpinned: bool
+    args: argparse.Namespace, *, registry_digest: str | None, allow_unpinned: bool, head_digest: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     cmd = str(args.command)
     params = _read_strict_json_object(args.params, label="params")
@@ -98,25 +96,27 @@ def _build_post_cutover_dispatch(
     attached = {
         **params,
         "_cli_pinned_registry_digest": registry_digest,
+        "_cli_current_key_state_head_digest": head_digest,
         "_cli_allow_unpinned": allow_unpinned,
     }
     return cmd.replace("-", "_"), attached
 
 
-def _resolve_trust_flags(args: argparse.Namespace) -> tuple[bool, bool, str | None]:
+def _resolve_trust_flags(args: argparse.Namespace) -> tuple[bool, bool, str | None, str | None]:
     """Signed-by-default; the digest is mandatory when signed unless `--allow-unpinned`, and contradicts unsigned or unpinned mode."""
     require_signed = bool(getattr(args, "require_signed", True))
     allow_unpinned = bool(getattr(args, "allow_unpinned", False))
     digest = _validate_registry_digest(getattr(args, "key_registry_snapshot_digest", None))
-    if not require_signed and digest is not None:
-        raise ValueError("post_cutover_cli: --allow-unsigned contradicts --key-registry-snapshot-digest (digest would be ignored)")
-    if allow_unpinned and digest is not None:
-        raise ValueError("post_cutover_cli: --allow-unpinned contradicts --key-registry-snapshot-digest")
+    head_digest = _validate_registry_digest(getattr(args, "current_key_state_head_digest", None))
+    if not require_signed and (digest is not None or head_digest is not None):
+        raise ValueError("post_cutover_cli: --allow-unsigned contradicts pinned registry/head digest (digest would be ignored)")
+    if allow_unpinned and (digest is not None or head_digest is not None):
+        raise ValueError("post_cutover_cli: --allow-unpinned contradicts pinned registry/head digest")
     if require_signed and digest is None and not allow_unpinned:
         raise ValueError(
             "post_cutover_cli: --key-registry-snapshot-digest required when signed (pass --allow-unpinned to opt out)"
         )
-    return require_signed, allow_unpinned, digest
+    return require_signed, allow_unpinned, digest, head_digest
 
 
 def _reject_out_inside_store(out_raw: object, store_root: Path) -> None:
@@ -158,9 +158,9 @@ def run_post_cutover_command(args: argparse.Namespace) -> int:
     validate_regular_non_symlink_path(store_root / "sha256", expect_dir=True, label="store_root.sha256")
     _reject_out_inside_store(out_raw, store_root)
     worker_timeout = normalize_worker_timeout(getattr(args, "worker_timeout", 60))
-    require_signed, allow_unpinned, digest = _resolve_trust_flags(args)
+    require_signed, allow_unpinned, digest, head_digest = _resolve_trust_flags(args)
     allowed_statuses = ("PASS",) if (require_signed and digest is not None and not allow_unpinned) else ("UNANCHORED_DIAGNOSTIC",)
-    action, params = _build_post_cutover_dispatch(args, registry_digest=digest, allow_unpinned=allow_unpinned)
+    action, params = _build_post_cutover_dispatch(args, registry_digest=digest, allow_unpinned=allow_unpinned, head_digest=head_digest)
     result = invoke_pr45_worker(
         wheel_path=wheel_path,
         store_root=store_root,
