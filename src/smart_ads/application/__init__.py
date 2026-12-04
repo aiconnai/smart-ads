@@ -64,6 +64,13 @@ from smart_ads.application.gate4_cutover_verification import (
     verify_cutover_execution_result,
     verify_gate4_verification_record,
 )
+from smart_ads.application.incident_rollback_verification import (
+    S16_INCIDENT_ROLLBACK_ROLE_KEYS,
+    VerifiedIncidentRollbackReceipt,
+    VerifiedIncidentRollbackResult,
+    verify_incident_rollback_receipt,
+    verify_incident_rollback_result,
+)
 from smart_ads.application.mcp_read_handler import (
     McpVerifiedReadIndex,
     VerifiedStoreMcpReadHandler,
@@ -167,6 +174,13 @@ from smart_ads.application.shadow_proof_verification import (
     verify_operational_read_proof_set,
     verify_shadow_acceptance_record,
 )
+from smart_ads.application.stabilization_verification import (
+    S16_STABILIZATION_ROLE_KEYS,
+    VerifiedStabilizationBucket,
+    VerifiedStabilizationCompletion,
+    verify_stabilization_hour_bucket,
+    verify_stabilization_period_completion,
+)
 
 __all__ = [
     "AdmissionError",
@@ -194,12 +208,16 @@ __all__ = [
     "S15_CERT_7B_ROLE_KEYS",
     "S15_GATE4_CUTOVER_ROLE_KEYS",
     "S15_MANIFEST_ROLE_KEYS",
+    "S16_INCIDENT_ROLLBACK_ROLE_KEYS",
+    "S16_STABILIZATION_ROLE_KEYS",
     "Verified7BPair",
     "VerifiedAcceptanceChain",
     "VerifiedCutoverExecution",
     "VerifiedForkAdjudication",
     "VerifiedGate3SelectionChain",
     "VerifiedGate4Record",
+    "VerifiedIncidentRollbackReceipt",
+    "VerifiedIncidentRollbackResult",
     "VerifiedLiveCertBundle",
     "VerifiedLiveReadActivation",
     "VerifiedManifestValidation",
@@ -213,6 +231,8 @@ __all__ = [
     "VerifiedRollbackToggleResult",
     "VerifiedShadowAcceptanceRecord",
     "VerifiedShadowModeActivation",
+    "VerifiedStabilizationBucket",
+    "VerifiedStabilizationCompletion",
     "VerifiedStoreMcpReadHandler",
     "WheelObjectLocator",
     "admit_collection",
@@ -260,6 +280,8 @@ __all__ = [
     "verify_generation_manifest",
     "verify_git_commit_parent_chain",
     "verify_ibvi_ads_delegation_contract",
+    "verify_incident_rollback_receipt",
+    "verify_incident_rollback_result",
     "verify_legacy_seam_contract",
     "verify_legacy_seam_release",
     "verify_live_certification_head_chain",
@@ -286,6 +308,8 @@ __all__ = [
     "verify_slot_gate3_selection",
     "verify_slot_workload_identity",
     "verify_slots_7b_pair",
+    "verify_stabilization_hour_bucket",
+    "verify_stabilization_period_completion",
     "verify_stored_canonical_build_chain",
     "verify_stored_decomposition_tip",
     "verify_stored_deployment_config_result",

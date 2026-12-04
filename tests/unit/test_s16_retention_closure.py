@@ -1,0 +1,306 @@
+"""Subproject 16 retention closure: typed parsers, 336-hour stabilization & incident rollback graph reachability."""
+from __future__ import annotations
+
+import dataclasses
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from smart_ads.application import retention_service
+from smart_ads.application.retention_service import (
+    build_retention_root,
+    compute_retention_reachability_graph,
+    verify_retention_root,
+)
+from smart_ads.contracts import (
+    ArtifactLocator,
+    ClosedValidationError,
+    ConsumerDeploymentReadback,
+    ConsumerFeatureFlagContract,
+    CutoverExecutionResult,
+    IbviAdsDelegationContract,
+    IncidentRollbackReceipt,
+    IncidentRollbackResult,
+    IncidentRollbackTarget,
+    P1Integrity,
+    RollbackDrainRecord,
+    RollbackPrestateRecord,
+    RollbackQueryLog,
+    RollbackToggleEvent,
+    StabilizationHourBucket,
+    StabilizationPeriodCompletionRecord,
+    canonicalize_jcs,
+    compute_object_ref_set_digest,
+    compute_stabilization_bucket_window,
+    compute_stabilization_coverage_end_utc,
+    validate_incident_rollback_target_subject,
+)
+from smart_ads.contracts.rollback_events import FeatureFlagAckRecord, FeatureFlagReadbackRecord
+from smart_ads.contracts.rollback_protocol import jcs_id_set_digest
+from smart_ads.ports.cell_runtime import ClockAttestation
+from tests.contract._s16_instances import S16_P1_TYPES, _expect, expect_line_budgets, expect_no_asserts, s16_cores, s16_instances
+from tests.unit.test_retention_graph_and_cas import _put_signed_envelope, _put_signed_model
+from tests.unit.test_s15_retention_closure import _S15World
+
+_S16_SCHEMAS = tuple(cls.SCHEMA for cls in S16_P1_TYPES)
+_CUTOVER_TS = "2026-12-01T10:15:30.123456Z"
+_TRANSITION_TS = "2026-12-01T12:00:00.250000Z"
+_DONE_TS = "2026-12-01T12:00:01.000000Z"
+
+
+def test_s16_schemas_are_typed_parsers_not_standalone_stand_ins() -> None:
+    parsers = retention_service._schema_parsers()
+    _expect(len(_S16_SCHEMAS) == len(set(_S16_SCHEMAS)) == 4, "expected 4 distinct S16 schemas")
+    _expect(len(retention_service._OTHER_ADR_STANDALONE_SCHEMAS) == 29, "expected 29 remaining standalone schemas")
+    _expect(len(parsers) == 117, "expected 117 total retention parsers")
+    for cls in S16_P1_TYPES:
+        _expect(cls.SCHEMA in parsers, f"{cls.SCHEMA} has no typed parser")
+        _expect(cls.SCHEMA not in retention_service._OTHER_ADR_STANDALONE_SCHEMAS, f"{cls.SCHEMA} still standalone")
+
+
+@pytest.mark.parametrize("cls", S16_P1_TYPES, ids=lambda c: c.__name__)
+def test_retention_parser_is_typed_and_closed(cls: type[Any]) -> None:
+    parser = retention_service._schema_parsers()[cls.SCHEMA]
+    doc = s16_instances()[cls.SCHEMA].to_dict()
+    _expect(type(parser(doc, False)) is cls, "parser must return typed class")
+    victim = next(k for k in sorted(cls.CORE_KEYS) if k != "$schema")
+    for bad, signed in (({**doc, "extra_field": 1}, False), ({k: v for k, v in doc.items() if k != victim}, False), (doc, True)):
+        with pytest.raises(ClosedValidationError):
+            parser(bad, signed)
+
+
+def test_retention_closure_module_hygiene() -> None:
+    expect_no_asserts(Path(__file__))
+    expect_line_budgets(Path(__file__))
+
+
+class _S16World:
+    """Extends signed S15 world with a 336-hour stabilization chain and an incident rollback chain."""
+
+    def __init__(self) -> None:
+        self.w15 = _S15World()
+        self.w14, self.s13, self.store, self.run, self.key_reg = (
+            self.w15.w14, self.w15.s13, self.w15.store, self.w15.run, self.w15.key_reg,
+        )
+        self.cut_loc = self.w15.refs[CutoverExecutionResult.SCHEMA]
+        self.cut_doc = self.w15.cores[CutoverExecutionResult.SCHEMA]
+        self.clk_loc = _put_signed_model(
+            self.store,
+            ClockAttestation("clock:att-s16", _CUTOVER_TS, 250, "2026-12-01T10:15:20Z", "2026-12-01T10:16:20Z", 60),
+            self.key_reg,
+        )[1]
+        self.buckets = [self._put_bucket(i, healthy=True) for i in range(336)]
+        self.completion_loc, self.completion_doc = self._put_completion()
+        self.bad_bucket_loc = self._put_bucket(3, healthy=False, suffix="breach")
+        res_core = self._put_incident_result()
+        self._put_incident_receipt(res_core)
+
+    def _put(self, schema: str, core: dict[str, Any]) -> tuple[dict[str, Any], ArtifactLocator]:
+        return _put_signed_envelope(self.store, schema, core, self.key_reg)
+
+    def _put_bucket(self, idx: int, *, healthy: bool, suffix: str = "ok") -> ArtifactLocator:
+        base = {k: v for k, v in s16_cores()[StabilizationHourBucket.SCHEMA].items() if k != "integrity"}
+        start, end = compute_stabilization_bucket_window(_CUTOVER_TS, idx)
+        clk = self.clk_loc.to_dict()
+        obs = [
+            {
+                **o,
+                "observed_flag_key": self.cut_doc["flag_key"],
+                "observed_flag_enabled": True,
+                "observed_routing_target": self.cut_doc["routing_target"],
+                "observed_at_utc": ts,
+                "clock_attestation_locator": clk,
+            }
+            for o, ts in zip(base["flag_routing_evidence"], (start, end), strict=True)
+        ]
+        core = {
+            **base,
+            "bucket_id": f"stab-b-{idx:03d}-{suffix}",
+            "migration_run_context_locator": self.run.to_dict(),
+            "cutover_execution_result_locator": self.cut_loc.to_dict(),
+            "cutover_execution_result_digest": self.cut_loc.content_digest,
+            "tripartite_cutover_digest": self.cut_doc["tripartite_cutover_digest"],
+            "consumer_feature_flag_contract_locator": self.w14.refs[ConsumerFeatureFlagContract.SCHEMA].to_dict(),
+            "ibvi_ads_delegation_contract_locator": self.w14.refs[IbviAdsDelegationContract.SCHEMA].to_dict(),
+            "flag_key": self.cut_doc["flag_key"],
+            "routing_target": self.cut_doc["routing_target"],
+            "effective_cutover_at_utc": _CUTOVER_TS,
+            "bucket_index": idx,
+            "bucket_start_at_utc": start,
+            "bucket_end_at_utc": end,
+            "flag_routing_evidence": obs,
+            "monitor_heartbeat": {
+                **base["monitor_heartbeat"],
+                "healthy": healthy,
+                "status_code": "healthy" if healthy else "unhealthy",
+                "heartbeat_at_utc": end,
+                "clock_attestation_locator": clk,
+            },
+            "slo_met": healthy,
+            "evaluated_at_utc": end,
+            "clock_attestation_locator": clk,
+        }
+        _, loc = self._put(StabilizationHourBucket.SCHEMA, core)
+        return loc
+
+    def _put_completion(self) -> tuple[ArtifactLocator, dict[str, Any]]:
+        end = compute_stabilization_coverage_end_utc(_CUTOVER_TS)
+        core = {
+            "completion_id": "stab-comp-s16",
+            "migration_run_context_locator": self.run.to_dict(),
+            "cutover_effect_proof_locator": self.w15.cutover_proof.to_dict(),
+            "cutover_execution_result_locator": self.cut_loc.to_dict(),
+            "cutover_execution_result_digest": self.cut_loc.content_digest,
+            "tripartite_cutover_digest": self.cut_doc["tripartite_cutover_digest"],
+            "consumer_feature_flag_contract_locator": self.w14.refs[ConsumerFeatureFlagContract.SCHEMA].to_dict(),
+            "ibvi_ads_delegation_contract_locator": self.w14.refs[IbviAdsDelegationContract.SCHEMA].to_dict(),
+            "flag_key": self.cut_doc["flag_key"],
+            "routing_target": self.cut_doc["routing_target"],
+            "effective_cutover_at_utc": _CUTOVER_TS,
+            "coverage_start_at_utc": _CUTOVER_TS,
+            "coverage_end_at_utc": end,
+            "bucket_locators": [b.to_dict() for b in self.buckets],
+            "bucket_count": 336,
+            "gap_count": 0,
+            "completed_at_utc": end,
+            "clock_attestation_locator": self.clk_loc.to_dict(),
+        }
+        doc, loc = self._put(StabilizationPeriodCompletionRecord.SCHEMA, core)
+        return loc, doc
+
+    def _put_incident_result(self) -> dict[str, Any]:
+        rb_loc = self.w14.refs[ConsumerDeploymentReadback.SCHEMA]
+        subject = IncidentRollbackTarget(
+            subject_kind="incident_rollback_target",
+            migration_run_context_locator=self.run,
+            cutover_effect_proof_locator=self.w15.cutover_proof,
+            cutover_execution_result_locator=self.cut_loc,
+            cutover_execution_result_digest=self.cut_loc.content_digest,
+            tripartite_cutover_digest=self.cut_doc["tripartite_cutover_digest"],
+            effective_cutover_at_utc=_CUTOVER_TS,
+            disqualifying_evidence_locators=(self.bad_bucket_loc,),
+            rollback_prestate_locator=self.w14.refs[RollbackPrestateRecord.SCHEMA],
+            consumer_repository=self.cut_doc["consumer_repository"],
+            consumer_commit_sha=self.cut_doc["consumer_commit_sha"],
+            consumer_deployment_readback_locator=rb_loc,
+            consumer_deployment_readback_digest=rb_loc.content_digest,
+            consumer_feature_flag_contract_locator=self.w14.refs[ConsumerFeatureFlagContract.SCHEMA],
+            ibvi_ads_delegation_contract_locator=self.w14.refs[IbviAdsDelegationContract.SCHEMA],
+            flag_key=self.cut_doc["flag_key"],
+            routing_target=self.cut_doc["routing_target"],
+            write_plane_and_ibvi_ads_preserved=True,
+        )
+        chain = self.w15.authorize("incident_rollback", "incident_rollback_effect_proof", subject.to_dict(), "s16-inc")
+        s_dict = {k: v for k, v in subject.to_dict().items() if k != "subject_kind"}
+        res_core = {
+            **s_dict,
+            "incident_rollback_result_id": "inc-rb-res-s16",
+            "toggle_event_locator": self.w14.refs[RollbackToggleEvent.SCHEMA].to_dict(),
+            "feature_flag_ack_locator": self.w14.refs[FeatureFlagAckRecord.SCHEMA].to_dict(),
+            "rollback_drain_locator": self.w14.refs[RollbackDrainRecord.SCHEMA].to_dict(),
+            "feature_flag_readback_locator": self.w14.refs[FeatureFlagReadbackRecord.SCHEMA].to_dict(),
+            "final_flag_enabled": False,
+            "effective_legacy_path_transition_at_utc": _TRANSITION_TS,
+            "completed_at_utc": _DONE_TS,
+            "clock_attestation_locator": self.clk_loc.to_dict(),
+        }
+        self.res_doc, self.res_loc = self._put(IncidentRollbackResult.SCHEMA, res_core)
+        validate_incident_rollback_target_subject(subject, IncidentRollbackResult.from_dict(self.res_doc, require_signed=True))
+        self.inc_proof = self.w15.complete(chain, self.res_loc)
+        return res_core
+
+    def _put_incident_receipt(self, res_core: dict[str, Any]) -> None:
+        rb_loc = self.w14.refs[ConsumerDeploymentReadback.SCHEMA]
+        rcpt_core = {
+            **{k: res_core[k] for k in ("migration_run_context_locator", "cutover_effect_proof_locator",
+               "cutover_execution_result_locator", "cutover_execution_result_digest", "tripartite_cutover_digest",
+               "effective_cutover_at_utc", "disqualifying_evidence_locators", "rollback_prestate_locator",
+               "feature_flag_ack_locator", "rollback_drain_locator", "feature_flag_readback_locator",
+               "final_flag_enabled", "write_plane_and_ibvi_ads_preserved",
+               "effective_legacy_path_transition_at_utc", "completed_at_utc")},
+            "incident_rollback_receipt_id": "inc-rb-rcpt-s16",
+            "rollback_toggle_event_locator": res_core["toggle_event_locator"],
+            "rollback_query_log_locator": self.w14.refs[RollbackQueryLog.SCHEMA].to_dict(),
+            "incident_rollback_result_locator": self.res_loc.to_dict(),
+            "incident_rollback_effect_proof_locator": self.inc_proof.to_dict(),
+            "final_legacy_readback_locator": rb_loc.to_dict(),
+            "final_legacy_readback_digest": rb_loc.content_digest,
+            "gateway_id_set_digest": jcs_id_set_digest(("q1",)),
+            "transition_probe_id_set_digest": jcs_id_set_digest(("qb",)),
+            "legacy_id_set_digest": jcs_id_set_digest(("q2",)),
+            "injected_id_set_digest": jcs_id_set_digest(("q1", "q2", "qb")),
+            "completed_id_set_digest": jcs_id_set_digest(("q1", "q2", "qb")),
+            "gateway_success_count": 200,
+            "legacy_success_count": 400,
+            "transition_probe_count": 1,
+            "transition_duration_ms": 200,
+            "missing_count": 0,
+            "duplicate_count": 0,
+            "disallowed_route_count": 0,
+            "error_count": 0,
+            "clock_attestation_locator": self.clk_loc.to_dict(),
+        }
+        self.rcpt_doc, self.rcpt_loc = self._put(IncidentRollbackReceipt.SCHEMA, rcpt_core)
+
+
+@pytest.fixture(scope="module")
+def world() -> _S16World:
+    return _S16World()
+
+
+def test_stabilization_and_incident_rollback_closures_pin_all_s16_artifacts(world: _S16World) -> None:
+    stab_closure = compute_retention_reachability_graph(
+        (world.completion_loc,), store=world.store, parquet_codec=world.s13.codec,
+    )
+    inc_closure = compute_retention_reachability_graph(
+        (world.rcpt_loc,), store=world.store, parquet_codec=world.s13.codec,
+    )
+    stab_refs = set(stab_closure.reachable_object_refs)
+    inc_refs = set(inc_closure.reachable_object_refs)
+    _expect(world.completion_loc.object_ref in stab_refs, "completion missing from stab closure")
+    _expect(all(b.object_ref in stab_refs for b in world.buckets), "336 buckets missing from stab closure")
+    _expect(world.w15.cutover_proof.object_ref in stab_refs, "cutover proof missing from stab closure")
+    for loc in (world.rcpt_loc, world.inc_proof, world.res_loc, world.bad_bucket_loc, world.cut_loc, world.w15.cutover_proof):
+        _expect(loc.object_ref in inc_refs, f"{loc.artifact_type} missing from incident rollback closure")
+
+    unsigned_root, _ = build_retention_root(
+        root_id="root:s16-incident-and-stabilization",
+        cell_ref=world.w15.rw.cell_ref,
+        migration_run_context_locator=world.run,
+        target_artifact_locator=world.rcpt_loc,
+        created_at_utc=_DONE_TS,
+        store=world.store,
+        parquet_codec=world.s13.codec,
+        integrity=P1Integrity(world.w14.integrity["key_id"], world.key_reg),
+    )
+    signed_root, _ = _put_signed_model(world.store, unsigned_root, world.key_reg)
+    verified = verify_retention_root(signed_root, store=world.store, parquet_codec=world.s13.codec)
+    _expect(set(signed_root.pinned_object_refs) == set(verified.reachable_object_refs) | {world.key_reg.object_ref}, "root pin mismatch")
+
+
+def test_retention_fails_closed_on_dropped_pin_or_dangling_bucket(world: _S16World) -> None:
+    unsigned_root, _ = build_retention_root(
+        root_id="root:s16-stab",
+        cell_ref=world.w15.rw.cell_ref,
+        migration_run_context_locator=world.run,
+        target_artifact_locator=world.completion_loc,
+        created_at_utc="2026-12-15T10:20:00Z",
+        store=world.store,
+        parquet_codec=world.s13.codec,
+        integrity=P1Integrity(world.w14.integrity["key_id"], world.key_reg),
+    )
+    victim = world.buckets[42].object_ref
+    kept = tuple(r for r in unsigned_root.pinned_object_refs if r != victim)
+    broken = dataclasses.replace(
+        unsigned_root, pinned_object_refs=kept, pinned_object_set_digest=compute_object_ref_set_digest(kept, allow_empty=False),
+    )
+    with pytest.raises(ClosedValidationError):
+        verify_retention_root(broken, store=world.store, parquet_codec=world.s13.codec)
+
+    dangling_bucket = ArtifactLocator.for_canonical_bytes(StabilizationHourBucket.SCHEMA, canonicalize_jcs({"absent": 1}))
+    bad_comp = {k: v for k, v in world.completion_doc.items() if k != "integrity"}
+    bad_comp["bucket_locators"] = [dangling_bucket.to_dict(), *bad_comp["bucket_locators"][1:]]
+    _, bad_comp_loc = _put_signed_envelope(world.store, StabilizationPeriodCompletionRecord.SCHEMA, bad_comp, world.key_reg)
+    with pytest.raises(ClosedValidationError, match="missing object"):
+        compute_retention_reachability_graph((bad_comp_loc,), store=world.store, parquet_codec=world.s13.codec)

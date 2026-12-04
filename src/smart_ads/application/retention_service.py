@@ -120,15 +120,15 @@ _OTHER_ADR_STANDALONE_SCHEMAS: Final[frozenset[str]] = frozenset(
     for n in (
         "artifact_contract_inventory current_key_state current_key_state_head decomposition_manifest "
         "decomposition_manifest_head delivery_mode_decision_receipt gate2_approval_receipt "
-        "gate2_authority_policy gov1_convergence_record incident_rollback_receipt "
-        "incident_rollback_result key_authorization_registry key_state_anti_rollback_checkpoint "
+        "gate2_authority_policy gov1_convergence_record "
+        "key_authorization_registry key_state_anti_rollback_checkpoint "
         "legacy_deployment_readback legacy_deployment_state_snapshot legacy_read_endpoint_inventory "
         "legacy_step2_implementation_evidence legacy_surface_enumeration_contract "
         "live_certification_certificate live_certification_head live_certification_transition "
         "mcp_rejection_matrix_report migration_completion_record migration_run_context "
         "protected_merge_evidence retirement_execution_result retirement_hour_bucket "
-        "retirement_verification_record sealed_sandbox_profile stabilization_hour_bucket "
-        "stabilization_period_completion_record wheel_boundary_report wheel_build_provenance"
+        "retirement_verification_record sealed_sandbox_profile "
+        "wheel_boundary_report wheel_build_provenance"
     ).split()
 )
 
@@ -230,6 +230,10 @@ def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
         ManifestValidationRecord, MigrationManifest, ReadinessAttestation, ReadinessAttestationPayload,
         WorkloadIdentityExecutionResult,
     )
+    from smart_ads.contracts import (
+        IncidentRollbackReceipt, IncidentRollbackResult, StabilizationHourBucket,
+        StabilizationPeriodCompletionRecord,
+    )
     from smart_ads.reconciliation import Certification7ARecord, Certification7BRecord, NativeRequestProjection, ToleranceProfile
     p1_classes: tuple[type[Any], ...] = (
         AdmittedCollection, CollectionResult, BaseMetricDefinition, GitArtifactProvenance, NegativeSecurityTestReport,
@@ -253,7 +257,8 @@ def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
         RollbackTestReceipt,
         WorkloadIdentityExecutionResult, DeploymentConfigExecutionResult, MigrationManifest, ManifestValidationRecord,
         ReadinessAttestationPayload, ReadinessAttestation, Gate4FreshnessProfile, Gate4VerificationRecord,
-        CutoverExecutionResult,
+        CutoverExecutionResult, StabilizationHourBucket, StabilizationPeriodCompletionRecord,
+        IncidentRollbackResult, IncidentRollbackReceipt,
     )
     effects = (AuthorizationReceipt, AuthorizationReservationRecord, ExecutionReceipt, AuthorizationConsumptionRecord, EffectProof)
     out: dict[str, Callable[[Mapping[str, Any], bool], Any]] = {c.SCHEMA: (lambda d, req, _c=c: _c.from_dict(d, require_signed=req)) for c in p1_classes}
