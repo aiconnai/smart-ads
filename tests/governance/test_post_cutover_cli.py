@@ -1,0 +1,300 @@
+"""Tests for the wheel-backed Subprojeto 16 stabilization & incident-rollback CLI."""
+from __future__ import annotations
+
+import argparse
+import ast
+import inspect
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from smart_ads.application import incident_rollback_verification as irv, stabilization_verification as stv
+from smart_ads.reconciliation.certification_7a import _EXPECTED_PACKAGED_MODULES
+from tests.contract import test_packaging_boundary as boundary
+from tests.governance import _s16_cli_fixtures as fx
+from tests.governance._pr45_fixtures import REPO_ROOT, build_clean_wheel
+from tests.security import test_ratified_tooling_completeness as completeness
+from tools.governance import cli as gov_cli, gov1_wheel, post_cutover_cli, pr45_worker_post_cutover_ops
+from tools.governance.jcs import loads_strict
+from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES, invoke_pr45_worker
+
+_TOOLS_GOV, _TESTS_GOV = REPO_ROOT / "tools" / "governance", REPO_ROOT / "tests" / "governance"
+_ACTIONS = {cmd: cmd.replace("-", "_") for cmd in fx.CLI_COMMANDS}
+_INJECTED = ("store", "signature_verifier", "require_signed")
+_WORKER_SRC = pr45_worker_post_cutover_ops.WORKER_POST_CUTOVER_OPS_SOURCE
+_OWNED_TOOLS = ("post_cutover_cli.py", "pr45_worker_post_cutover_ops.py")
+_OWNED_TESTS = ("test_post_cutover_cli.py", "_s16_cli_fixtures.py")
+_NEW_MODULES = (
+    "smart_ads.application.incident_rollback_verification",
+    "smart_ads.application.stabilization_verification",
+    "smart_ads.contracts.incident_rollback",
+    "smart_ads.contracts.stabilization",
+)
+_SIGNATURES = {
+    stv.verify_stabilization_hour_bucket: (
+        "store", "bucket_locator", "cutover_effect_proof_locator", "cutover_execution_result_locator",
+        "clock", "previous_clock", "role_key_ids", "signature_verifier", "require_signed",
+        "allow_unpinned", "expected_clock_key_id", "require_healthy",
+    ),
+    stv.verify_stabilization_period_completion: (
+        "store", "completion_locator", "cutover_effect_proof_locator", "observed_incident_rollback_locators",
+        "clock", "previous_clock", "role_key_ids", "signature_verifier", "require_signed",
+        "allow_unpinned", "expected_clock_key_id",
+    ),
+    irv.verify_incident_rollback_result: (
+        "store", "effect_proof_locator", "incident_rollback_result_locator", "clock", "previous_clock",
+        "role_key_ids", "signature_verifier", "require_signed", "allow_unpinned",
+        "expected_clock_key_id", "expected_capability_registry_key_id",
+    ),
+    irv.verify_incident_rollback_receipt: (
+        "store", "receipt_locator", "clock", "previous_clock", "role_key_ids", "signature_verifier",
+        "require_signed", "allow_unpinned", "expected_clock_key_id", "expected_capability_registry_key_id",
+    ),
+}
+
+
+@pytest.fixture(scope="module")
+def built_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return build_clean_wheel(tmp_path_factory.mktemp("s16_whl"))
+
+
+@pytest.fixture(scope="module")
+def keys(tmp_path_factory: pytest.TempPathFactory) -> dict[str, fx.Key]:
+    return fx.make_keys(tmp_path_factory.mktemp("s16_keys"))
+
+
+@pytest.fixture(scope="module")
+def head_world(keys: dict[str, fx.Key], tmp_path_factory: pytest.TempPathFactory) -> fx.S16World:
+    return fx.seed_s16_world(tmp_path_factory.mktemp("s16_head_world"), keys, include_completion=False)
+
+
+def _expect(condition: object, message: str = "expectation failed") -> None:
+    """`assert` replacement so every check stays live under `python -O`."""
+    if not condition:
+        raise AssertionError(message)
+
+
+def _expect_eq(actual: object, expected: object, message: str = "") -> None:
+    _expect(actual == expected, f"{message}: {actual!r} != {expected!r}")
+
+
+def _expect_in(needle: str, haystack: str) -> None:
+    _expect(needle in haystack, f"{needle!r} not found in {haystack!r}")
+
+
+def _expect_fail_closed(rc: int, out: Path, capsys: pytest.CaptureFixture[str], needle: str) -> None:
+    err = capsys.readouterr().err
+    _expect(rc == 1 and not out.exists(), f"expected fail-closed run, got rc={rc} out_exists={out.exists()}: {err!r}")
+    _expect_in(needle, err)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="post-cutover-test")
+    post_cutover_cli.register_post_cutover_subparsers(parser.add_subparsers(dest="command", required=True))
+    return parser
+
+
+def _invoke(argv: list[str]) -> int:
+    args = _build_parser().parse_args(argv)
+    return int(args.func(args))
+
+
+def _check_ast_budget(tree: ast.AST, *, label: str, forbidden_roots: tuple[str, ...]) -> None:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                _expect(not alias.name.startswith(forbidden_roots), f"{label}: {alias.name}")
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            _expect(not node.module.startswith(forbidden_roots), f"{label}: {node.module}")
+        elif isinstance(node, ast.Assert):
+            raise AssertionError(f"{label}: plain assert at line {node.lineno}")
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            span = (node.end_lineno or node.lineno) - node.lineno + 1
+            _expect(span <= 49, f"{label}.{node.name}: {span} lines > 49")
+
+
+def _worker_constant(name: str) -> Any:
+    for node in ast.parse(_WORKER_SRC).body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+            return ast.literal_eval(node.value.args[0] if isinstance(node.value, ast.Call) else node.value)
+    raise AssertionError(f"worker source defines no constant {name}")
+
+
+def test_ast_budgets_zero_asserts_and_cli_wiring() -> None:
+    with pytest.raises(AssertionError, match="boom"):
+        _expect(False, "boom")
+    needles = ("co-authored" + "-by", "generated" + " with", "claude" + " code")
+    for directory, names, roots in ((_TOOLS_GOV, _OWNED_TOOLS, ("smart_ads",)), (_TESTS_GOV, _OWNED_TESTS, ())):
+        for name in names:
+            src = (directory / name).read_text(encoding="utf-8")
+            _expect(len(src.splitlines()) <= 550, f"{name} exceeds 550 lines")
+            _expect(not any(n in src.lower() for n in needles), f"{name}: AI attribution")
+            _check_ast_budget(ast.parse(src, filename=name), label=name, forbidden_roots=roots)
+    _check_ast_budget(ast.parse(_WORKER_SRC), label="WORKER_POST_CUTOVER_OPS_SOURCE", forbidden_roots=("tools.governance", "tools"))
+    cli_src = (_TOOLS_GOV / "cli.py").read_text(encoding="utf-8")
+    _expect("    post_cutover_cli,\n" in cli_src and "post_cutover_cli.register_post_cutover_subparsers(sub)" in cli_src, "cli.py wiring")
+
+
+def test_packaged_module_lockstep_is_105_across_every_registry() -> None:
+    _expect(len(gov1_wheel.EXPECTED_PACKAGED_MODULES) == 105 == len(_EXPECTED_PACKAGED_MODULES), "module count")
+    _expect_eq(set(_EXPECTED_PACKAGED_MODULES), gov1_wheel.EXPECTED_PACKAGED_MODULES, "certification_7a vs gov1_wheel")
+    _expect_eq(boundary.EXPECTED_PACKAGED_MODULES, gov1_wheel.EXPECTED_PACKAGED_MODULES, "boundary vs gov1_wheel")
+    _expect_eq(completeness.EXPECTED_PACKAGED_MODULE_COUNT, 105, "completeness count")
+    _expect(set(_NEW_MODULES) <= gov1_wheel.EXPECTED_PACKAGED_MODULES and len(set(_NEW_MODULES)) == 4, "4 S16 modules")
+    _expect(list(_EXPECTED_PACKAGED_MODULES) == sorted(_EXPECTED_PACKAGED_MODULES, key=lambda s: s.encode("utf-8")), "sorted")
+
+
+def test_worker_dispatcher_and_verifier_signature_parity(tmp_path: Path) -> None:
+    names = {n.name for n in ast.parse(_WORKER_SRC).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+    _expect({f"_op_{a}" for a in _ACTIONS.values()} <= names and "_RegistryPinnedVerifier" in names, "worker handlers")
+    _expect("raise SystemExit(_run_worker_main(POST_CUTOVER_ACTION_HANDLERS))" in _WORKER_SRC, "worker main")
+    for cmd, action in _ACTIONS.items():
+        _expect(f'"{action}": _op_{action}' in _WORKER_SRC and f'"{fx.VERIFIED[cmd]}", ctx)' in _WORKER_SRC, cmd)
+    for fn, expected in _SIGNATURES.items():
+        params = inspect.signature(fn).parameters
+        _expect_eq(tuple(params), expected, fn.__name__)
+        _expect(all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in params.values()), f"{fn.__name__} kwonly")
+    _expect_eq(frozenset(_worker_constant("_POST_CUTOVER_INJECTED_NAMES")), post_cutover_cli._POST_CUTOVER_INJECTED_NAMES, "injected")
+    _expect_eq(set(_INJECTED), post_cutover_cli._POST_CUTOVER_INJECTED_NAMES, "injected test table")
+    p = fx.write_json(tmp_path / "p.json", {"x": 1})
+    _, attached = post_cutover_cli._build_post_cutover_dispatch(argparse.Namespace(command=fx.CLI_COMMANDS[0], params=str(p)),
+                                                                 registry_digest=None, allow_unpinned=False)
+    _expect_eq(set(attached) - {"x"}, {_worker_constant("_POST_CUTOVER_CLI_DIGEST"), _worker_constant("_POST_CUTOVER_CLI_UNPINNED")}, "owned")
+    _expect(len(_worker_constant("_POST_CUTOVER_TIMELESS_SCHEMAS")) == 23, "23 timeless schemas")
+
+
+def test_command_set_and_parser_registration() -> None:
+    _expect(post_cutover_cli.POST_CUTOVER_CLI_COMMANDS == frozenset(_ACTIONS), "command set")
+    parser = gov_cli.build_parser()
+    sub_action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    _expect(set(_ACTIONS) <= set(sub_action.choices), "main CLI registers S16 commands")
+    base = ["verify-stabilization-hour-bucket", "--wheel", "w", "--store-root", "s", "--params", "p"]
+    args = parser.parse_args(base)
+    _expect(args.out is None and args.require_signed is True and args.allow_unpinned is False and args.worker_timeout == 60, "defaults")
+    _expect(args.key_registry_snapshot_digest is None and not hasattr(args, "pubkey_raw_base64"), "no single pubkey flag")
+    _expect(parser.parse_args([*base, "--allow-unsigned"]).require_signed is False, "--allow-unsigned")
+
+
+@pytest.mark.parametrize("cmd,action", sorted(_ACTIONS.items()))
+def test_pre_worker_dispatch_and_trust_flags(
+    cmd: str, action: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wheel, store = fx.dummy_env(tmp_path)
+    params = fx.write_json(tmp_path / "p.json", {"x": 1})
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(post_cutover_cli, "invoke_pr45_worker", lambda **kw: seen.update(kw) or {"status": "PASS"})
+    base = [cmd, "--wheel", str(wheel), "--store-root", str(store), "--params", str(params)]
+    digest = "sha256:" + "ab" * 32
+    _expect(_invoke(base) == 1 and not seen, "signed without digest or --allow-unpinned")
+    _expect_in("--key-registry-snapshot-digest required", capsys.readouterr().err)
+    _expect(_invoke([*base, "--key-registry-snapshot-digest", digest]) == 0, "pinned run")
+    _expect(seen["action"] == action and seen["require_signed"] is True and seen["pubkey_raw_base64"] is None, "dispatch")
+    _expect_eq(seen["params"], {"x": 1, "_cli_pinned_registry_digest": digest, "_cli_allow_unpinned": False}, "pinned params")
+    _expect(_invoke([*base, "--allow-unpinned"]) == 0, "explicit unpinned")
+    _expect(_invoke([*base, "--allow-unsigned", "--key-registry-snapshot-digest", digest]) == 1, "unsigned + digest contradiction")
+    _expect_in("--allow-unsigned contradicts --key-registry-snapshot-digest", capsys.readouterr().err)
+
+
+@pytest.mark.parametrize(
+    "payload,needle",
+    [
+        *[({name: "x"}, "worker-injected names forbidden") for name in _INJECTED],
+        ({"_cli_pinned_registry_digest": "sha256:" + "0" * 64}, "CLI-owned names forbidden"),
+        ({"_cli_allow_unpinned": True}, "CLI-owned names forbidden"),
+        ({"allow_unpinned": True}, "CLI-owned names forbidden"),
+        ({"nested": [{"priv_pem": "SECRET"}]}, "private key field"),
+    ],
+)
+def test_reserved_and_private_params_rejected_before_worker(
+    payload: dict[str, Any], needle: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wheel, store = fx.dummy_env(tmp_path)
+    params = fx.write_json(tmp_path / "p.json", payload)
+    monkeypatch.setattr(post_cutover_cli, "invoke_pr45_worker", lambda **_k: pytest.fail("worker must not run"))
+    argv = ["verify-incident-rollback-result", "--wheel", str(wheel), "--store-root", str(store), "--params", str(params), "--allow-unpinned"]
+    _expect(_invoke(argv) == 1, "rejected before worker")
+    _expect_in(needle, capsys.readouterr().err)
+
+
+def test_path_errors_malformed_digest_and_output_preflight(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    wheel, store = fx.dummy_env(tmp_path)
+    ok = fx.write_json(tmp_path / "p.json", {})
+    _expect(_invoke(["verify-stabilization-hour-bucket", "--wheel", str(wheel), "--store-root", str(store),
+                     "--params", str(ok), "--key-registry-snapshot-digest", "sha256:ABC"]) == 1, "bad digest")
+    _expect_in("expected 'sha256:<64_lowercase_hex>'", capsys.readouterr().err)
+    existing = fx.write_json(tmp_path / "out.json", {"keep": True})
+    (out_link := tmp_path / "out_link.json").symlink_to(existing)
+    common = ["verify-incident-rollback-receipt", "--wheel", str(wheel), "--store-root", str(store), "--allow-unpinned", "--params", str(ok)]
+    _expect(_invoke([*common, "--out", str(existing)]) == 1, "existing out")
+    _expect(_invoke([*common, "--out", str(out_link), "--allow-overwrite"]) == 1, "symlink out")
+    _expect(loads_strict(existing.read_text(encoding="utf-8")) == {"keep": True}, "existing out untouched")
+    with pytest.raises(ValueError, match="unsupported command"):
+        post_cutover_cli.run_post_cutover_command(argparse.Namespace(command="verify-other"))
+
+
+@pytest.mark.parametrize(
+    "extra,needle,require_signed",
+    [
+        *[({name: "x"}, "worker-injected names forbidden", True) for name in _INJECTED],
+        ({"_cli_sneaky": True}, "CLI-owned names forbidden", True),
+        ({"allow_unpinned": True}, "CLI-owned names forbidden", True),
+        ({"_cli_allow_unpinned": False}, "key_registry_snapshot_digest: required when signed", True),
+        ({"_cli_pinned_registry_digest": "sha256:" + "ab" * 32}, "contradicts unsigned mode", False),
+    ],
+)
+def test_worker_enforces_trust_rules_on_direct_bypass(
+    extra: dict[str, Any], needle: str, require_signed: bool, built_wheel: Path, tmp_path: Path
+) -> None:
+    _, store = fx.dummy_env(tmp_path)
+    params = {"bucket_locator": fx.loc("smart_ads/stabilization_hour_bucket/v1", "b").to_dict(),
+              "cutover_effect_proof_locator": fx.loc("smart_ads/effect_proof/v1", "p").to_dict(),
+              "_cli_allow_unpinned": True, **extra}
+    if not require_signed:
+        params.pop("_cli_allow_unpinned")
+    with pytest.raises(ValueError, match=needle):
+        invoke_pr45_worker(wheel_path=built_wheel, store_root=store, action="verify_stabilization_hour_bucket",
+                           params=params, require_signed=require_signed, ops_source=_WORKER_SRC)
+
+
+def test_registry_pinned_verifier_bounds_s16_and_nested_timestamps(
+    keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path
+) -> None:
+    w = fx.seed_s16_world(tmp_path / "w", keys, include_completion=False, key_until={fx.EXPIRED_SIGNER: fx.EXPIRED_UNTIL})
+    cases = fx.timestamp_probe_cases(w)
+    out = invoke_pr45_worker(
+        wheel_path=built_wheel, store_root=w.root, action="probe_registry_pinned",
+        params={"digest": w.registry_digest, "envelopes": [{"envelope": env, "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES[env["$schema"]]}
+                                                           for _, env, _ in cases]},
+        require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC),
+    )
+    for (label, _, expected), actual in zip(cases, out["results"], strict=True):
+        _expect(expected in actual, f"{label}: expected {expected!r} in {actual!r}")
+
+
+def _run_cli(w: fx.S16World, wheel: Path, cmd: str, tmp: Path, *, digest: str | None = None,
+             root: Path | None = None, allow_unpinned: bool = False) -> tuple[int, Path]:
+    params_path = fx.write_json(tmp / "params.json", w.params_for(cmd))
+    out = tmp / "result.json"
+    argv = [cmd, "--wheel", str(wheel), "--store-root", str(root or w.root), "--params", str(params_path), "--out", str(out)]
+    if allow_unpinned:
+        argv.append("--allow-unpinned")
+    else:
+        argv += ["--key-registry-snapshot-digest", digest or w.registry_digest]
+    return _invoke(argv), out
+
+
+@pytest.mark.parametrize("cmd", ("verify-stabilization-hour-bucket", "verify-incident-rollback-result", "verify-incident-rollback-receipt"))
+def test_real_wheel_negatives_tamper_wrong_digest_and_wrong_role(
+    cmd: str, head_world: fx.S16World, keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc, out = _run_cli(head_world, built_wheel, cmd, tmp_path / "wrong_dig", digest="sha256:" + "0" * 64)
+    _expect_fail_closed(rc, out, capsys, "does not match the pinned digest")
+    tampered = fx.copy_store(head_world.root, tmp_path / "tampered_store")
+    head_param, role = fx.HEAD_PARAM[cmd]
+    fx.tamper_object(tampered, head_world.params_for(cmd)[head_param]["content_digest"])
+    rc_t, out_t = _run_cli(head_world, built_wheel, cmd, tmp_path / "t", root=tampered)
+    _expect_fail_closed(rc_t, out_t, capsys, "digest mismatch")
+    wrong_w = fx.seed_s16_world(tmp_path / "wrong_signer", keys, include_completion=False, signer={cmd: "clock"})
+    rc_w, out_w = _run_cli(wrong_w, built_wheel, cmd, tmp_path / "w")
+    _expect_fail_closed(rc_w, out_w, capsys, f"role_key_ids[{role!r}]")

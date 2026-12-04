@@ -644,7 +644,7 @@ def test_domain_prefix_tables_immutable_and_pairwise_disjoint() -> None:
         ADR_DATA_DOMAIN_PREFIXES,
         SUPPLEMENTAL_DOMAIN_PREFIXES,
     )
-    assert len(ADR_P1_DOMAIN_PREFIXES) == 92
+    assert len(ADR_P1_DOMAIN_PREFIXES) == 96
     assert len(ADR_DATA_DOMAIN_PREFIXES) == 9
     assert len(SUPPLEMENTAL_DOMAIN_PREFIXES) == 2
 
@@ -658,9 +658,9 @@ def test_domain_prefix_tables_immutable_and_pairwise_disjoint() -> None:
             assert prefix.startswith("SMART-ADS:") and prefix.endswith(":V1\n")
             all_values.append(prefix)
 
-    # All 103 prefix values across the 3 tables are pairwise disjoint
-    assert len(all_values) == 103
-    assert len(set(all_values)) == 103
+    # All 107 prefix values across the 3 tables are pairwise disjoint
+    assert len(all_values) == 107
+    assert len(set(all_values)) == 107
 
 
 _EXPECTED_ADR_PREFIX_GROUPS = (
