@@ -167,7 +167,7 @@ def _same_val(observed: object, expected: object, *, field_name: str) -> None:
 
 def _verify_g4_profile_and_cert(
     ctx: S16CheckContext, g4: Gate4VerificationRecord, g4_clk: BoundClock, target: CutoverTarget, *, label: str,
-) -> tuple[int, int, int, int]:
+) -> tuple[int, int, int, int, int, int]:
     prof = ctx.model(g4.gate4_freshness_profile_locator, Gate4FreshnessProfile, label=f"{label}.profile")
     same_locator(prof.locator(), g4.gate4_freshness_profile_locator, field_name=f"{label}.profile.locator")
     ctx.require_signer(prof, "gate4_policy_owner", label=f"{label}.profile")
@@ -182,18 +182,26 @@ def _verify_g4_profile_and_cert(
         c_integ = P1Integrity.from_dict(cert.get("integrity"), require_signed=ctx.require_signed)
         if not c_integ.is_signed or c_integ.key_id != ctx.role_key_ids["certification_transition_authority"]:
             raise ClosedValidationError(f"{label}.cert.integrity.key_id: does not match role_key_ids['certification_transition_authority']")
+    same_locator(ArtifactLocator.from_dict(cert.get("migration_run_context_locator"), expected_type="smart_ads/migration_run_context/v1"),
+                 g4.migration_run_context_locator, field_name=f"{label}.cert.migration_run_context_locator")
+    require_equal(cert.get("certified_fingerprint_digest"), g4.certified_fingerprint_digest, field_name=f"{label}.cert.certified_fingerprint_digest")
+    cert_issued_us = _ts_us(cert.get("issued_at_utc"), field_name=f"{label}.cert.issued_at_utc")
     cert_until_str = cert.get("valid_until_utc")
     cert_until_us = _ts_us(cert_until_str, field_name=f"{label}.cert.valid_until_utc")
+    if cert_issued_us >= cert_until_us:
+        raise ClosedValidationError(f"{label}.cert: issued_at_utc not before valid_until_utc")
+    if g4_clk.lower_us < cert_issued_us or g4_clk.upper_us >= cert_until_us:
+        raise ClosedValidationError(f"{label}.gate4: clock interval outside certificate validity window")
     require_equal(_ts_us(target.live_certification_certificate_valid_until_utc, field_name=f"{label}.target.cert_valid_until_utc"),
                   cert_until_us, field_name=f"{label}.cert_valid_until_utc")
     require_equal(g4.valid_until_utc, compute_gate4_valid_until_utc(g4.verified_at_utc, str(cert_until_str)),
                   field_name=f"{label}.gate4.valid_until_utc")
-    return cert_until_us, p_until, prof.maximum_clock_uncertainty_ms, prof.maximum_cutover_dispatch_deadline_seconds
+    return cert_issued_us, cert_until_us, p_issued, p_until, prof.maximum_clock_uncertainty_ms, prof.maximum_cutover_dispatch_deadline_seconds
 
 
 def _verify_cutover_gate4(
     ctx: S16CheckContext, target: CutoverTarget, auth: Mapping[str, Any], *, label: str,
-) -> tuple[BoundClock, int, tuple[int, int, int, int]]:
+) -> tuple[BoundClock, int, tuple[int, int, int, int, int, int]]:
     expected_preds = (
         target.manifest_locator, target.manifest_validation_record_locator, target.readiness_attestation_locator,
         target.readiness_attestation_effect_proof_locator, target.gate4_verification_record_locator,
@@ -216,9 +224,9 @@ def _verify_cutover_gate4(
 
 def _verify_cutover_boundaries(
     ctx: S16CheckContext, cutover: CutoverExecutionResult, target: CutoverTarget,
-    proof: Mapping[str, Any], auth: Mapping[str, Any], g4_bounds: tuple[BoundClock, int, tuple[int, int, int, int]], *, label: str,
+    proof: Mapping[str, Any], auth: Mapping[str, Any], g4_bounds: tuple[BoundClock, int, tuple[int, int, int, int, int, int]], *, label: str,
 ) -> BoundClock:
-    g4_clk, g4_until_us, (cert_until_us, prof_until_us, max_unc_ms, max_dispatch_s) = g4_bounds
+    g4_clk, g4_until_us, (cert_issued_us, cert_until_us, prof_issued_us, prof_until_us, max_unc_ms, max_dispatch_s) = g4_bounds
     resv = chain_record(ctx, proof, "reservation_locator", AuthorizationReservationRecord, label="cutover_effect_proof")  # type: ignore[arg-type]
     exec_r = chain_record(ctx, proof, "execution_locator", ExecutionReceipt, label="cutover_effect_proof")  # type: ignore[arg-type]
     issued = _ts_us(auth["issued_at_utc"], field_name="cutover.authorization.issued_at_utc")
@@ -237,6 +245,8 @@ def _verify_cutover_boundaries(
     for b_lbl, clk in (("reservation", res_clk), ("pre_io", pre_clk)):
         if clk.uncertainty_ms > max_unc_ms:
             raise ClosedValidationError(f"{label}.{b_lbl}: clock uncertainty exceeds gate4_freshness_profile maximum")
+        if clk.lower_us < cert_issued_us or clk.lower_us < prof_issued_us:
+            raise ClosedValidationError(f"{label}.{b_lbl}: clock lower bound precedes certificate or profile issued_at_utc")
         if clk.upper_us > prof_until_us or clk.upper_us > g4_until_us or clk.upper_us >= cert_until_us:
             raise ClosedValidationError(f"{label}.{b_lbl}: clock upper bound exceeds profile, gate4, or certificate valid_until_utc")
     for obs_h, obs_c in (
@@ -428,6 +438,9 @@ def _check_no_incident_rollback(
         if schema in (IncidentRollbackResult.SCHEMA, IncidentRollbackReceipt.SCHEMA) or (
             schema == EffectProof.SCHEMA and doc.get("action") == INCIDENT_ROLLBACK_ACTION
         ):
+            doc_run = doc.get("migration_run_context_locator")
+            if isinstance(doc_run, Mapping) and canonicalize_jcs(doc_run) != run_jcs:
+                continue
             r_run, r_ts = _incident_ref(ctx, ArtifactLocator.for_canonical_bytes(str(schema), raw), label=f"store_incident[{ref}]")
             if canonicalize_jcs(r_run.to_dict()) == run_jcs and start_us <= _ts_us(r_ts, field_name=f"store_incident[{ref}].ts") < end_us:
                 raise ClosedValidationError(f"stabilization_period_completion_record: incident rollback detected in store at {ref}")

@@ -147,6 +147,7 @@ _INC_PIN_GRANTS = {
     "rollback_verifier": (("smart_ads/rollback_prestate_record/v1", "incident_rollback"), ("smart_ads/rollback_query_log/v1", "incident_rollback"), ("smart_ads/incident_rollback_receipt/v1", "sign")),
     "hermes_deployment_surface_verifier": (("smart_ads/consumer_deployment_readback/v1", "sign"),),
     "capability_registry_authority": (("smart_ads/capability_invalidation_transition/v1", "sign"),),
+    "consumer_routing_verifier": (("smart_ads/consumer_feature_flag_contract/v1", "sign"),),
 }
 
 
@@ -332,6 +333,8 @@ def _post_cutover_split_params(raw: Mapping[str, Any]) -> tuple[dict[str, Any], 
     cli_unpinned = params.pop(_POST_CUTOVER_CLI_UNPINNED, False)
     if type(cli_unpinned) is not bool:
         raise ClosedValidationError(f"{_POST_CUTOVER_CLI_UNPINNED}: expected bool")
+    if cli_unpinned and digest is not None:
+        raise ClosedValidationError("_cli_allow_unpinned: contradicts _cli_pinned_registry_digest")
     if digest is not None:
         validate_sha256_prefixed(digest, field_name=_POST_CUTOVER_CLI_DIGEST)
     clash = sorted(k for k in params if k in _POST_CUTOVER_INJECTED_NAMES)
@@ -441,7 +444,7 @@ def _post_cutover_run_verifier(fn: Callable[..., Any], name: str, ctx: Mapping[s
     bound = {"ro_store": ro_store, "verifier": trust["verifier"], "require_signed": require_signed, "allow_unpinned": allow_unpinned}
     result = fn(**_post_cutover_bind_kwargs(fn, params, bound))
     return {
-        "status": "PASS" if (require_signed and trust["pinned"]) else "UNANCHORED_DIAGNOSTIC",
+        "status": "PASS" if (require_signed and trust["pinned"] and not allow_unpinned) else "UNANCHORED_DIAGNOSTIC",
         "verified": name,
         "require_signed": require_signed,
         "registry_pinned": trust["pinned"],

@@ -62,7 +62,8 @@ _SHA_C = "sha256:" + "c" * 64
 _SIGNERS = (
     *S16_STABILIZATION_ROLE_KEYS,
     "incident_rollback_authorizer", "rollback_executor", "toggle_executor", "hermes_runtime",
-    "routing_runtime", "rollback_verifier", "hermes_deployment_surface_verifier", "clock", "cap_auth",
+    "routing_runtime", "rollback_verifier", "hermes_deployment_surface_verifier", "consumer_routing_verifier",
+    "clock", "cap_auth",
 )
 
 
@@ -135,6 +136,7 @@ def _cutover_core_dict(
 def _make_g4_record(
     store: InMemoryCellObjectStore, keys: Mapping[str, rbt._Key], reg_loc: ArtifactLocator,
     refs: dict[str, ArtifactLocator], cert_until: str, *, prof_until_s: int = 300, cert_doc_until: str | None = None,
+    cert_issued_off_s: int = -120, cert_fp: str = _SHA_C,
 ) -> tuple[ArtifactLocator, str]:
     g4_ts = _T_CUT_US - 30_000_000
     g4_clk = _make_clk(store, keys, reg_loc, "g4-clk", g4_ts)
@@ -148,8 +150,8 @@ def _make_g4_record(
     }, "gate4_policy_owner")
     refs["cert"] = _sign_put(store, keys, reg_loc, {
         "$schema": "smart_ads/live_certification_certificate/v1", "migration_run_context_locator": refs["run"].to_dict(),
-        "certified_fingerprint_digest": _SHA_C, "transition_locator": _loc("smart_ads/live_certification_transition/v1", "trn").to_dict(),
-        "issued_at_utc": _iso_us(_T_CUT_US - 120_000_000, secs=True), "valid_until_utc": cert_doc_until or cert_until,
+        "certified_fingerprint_digest": cert_fp, "transition_locator": _loc("smart_ads/live_certification_transition/v1", "trn").to_dict(),
+        "issued_at_utc": _iso_us(_T_CUT_US + cert_issued_off_s * 1_000_000, secs=True), "valid_until_utc": cert_doc_until or cert_until,
     }, "certification_transition_authority")
     inputs = sort_artifact_locators(tuple(refs[k] for k in ("run", "man", "mvr", "pay", "att", "rep", "head", "cert", "seam", "prof")), field_name="resolved_inputs")
     doc = {
@@ -169,7 +171,10 @@ def _make_g4_record(
     return _sign_put(store, keys, reg_loc, doc, "gate4_verifier"), g4_until
 
 
-def _make_cutover_base(keys: Mapping[str, rbt._Key], *, prof_until_s: int = 300, cert_doc_until: str | None = None) -> SimpleNamespace:
+def _make_cutover_base(
+    keys: Mapping[str, rbt._Key], *, prof_until_s: int = 300, cert_doc_until: str | None = None,
+    cert_issued_off_s: int = -120, cert_fp: str = _SHA_C,
+) -> SimpleNamespace:
     store = InMemoryCellObjectStore()
     reg_loc = store.put_json_artifact("smart_ads/key_authorization_registry/v1", {
         "$schema": "smart_ads/key_authorization_registry/v1", "keys": [k.key_id for k in keys.values()],
@@ -184,7 +189,10 @@ def _make_cutover_base(keys: Mapping[str, rbt._Key], *, prof_until_s: int = 300,
         "seam": _loc("smart_ads/legacy_seam_release/v1", "seam"),
     }
     cert_until = _iso_us(_T_CUT_US + 600_000_000, secs=True)
-    g4_loc, g4_until = _make_g4_record(store, keys, reg_loc, refs, cert_until, prof_until_s=prof_until_s, cert_doc_until=cert_doc_until)
+    g4_loc, g4_until = _make_g4_record(
+        store, keys, reg_loc, refs, cert_until, prof_until_s=prof_until_s, cert_doc_until=cert_doc_until,
+        cert_issued_off_s=cert_issued_off_s, cert_fp=cert_fp,
+    )
     res_clk = _make_clk(store, keys, reg_loc, "cut-res", _T_CUT_US - 10_000_000)
     pre_clk = _make_clk(store, keys, reg_loc, "cut-pre", _T_CUT_US)
     cut_core = _cutover_core_dict(refs["run"], g4_loc, refs["ff"], refs["dg"], refs["rb"], refs["head"], refs["cert"], res_clk, pre_clk)
@@ -468,6 +476,25 @@ def test_completion_window_half_open_and_post_window_rollback(stab_world: Simple
             store=s_in, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=o,
             role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key,
         ))
+    other_reg = s_post.put_json_artifact("smart_ads/key_authorization_registry/v1", {
+        "$schema": "smart_ads/key_authorization_registry/v1", "keys": [k.key_id for k in stab_world.keys.values()], "epoch": 2,
+    })
+    other_run = _loc("smart_ads/migration_run_context/v1", "other-run")
+    _sign_put(s_post, stab_world.keys, other_reg, {
+        **s_post.get_json_artifact(after_end), "migration_run_context_locator": other_run.to_dict(),
+    }, "rollback_executor")
+
+    class _PinVer:
+        def verify_p1_envelope_signature(self, *, envelope: Mapping[str, Any], domain_prefix: str, store: Any) -> None:
+            if envelope["integrity"]["key_registry_snapshot_locator"]["content_digest"] != stab_world.reg_loc.content_digest:
+                raise ClosedValidationError("pinned registry mismatch")
+            stab_world.verifier.verify_p1_envelope_signature(envelope=envelope, domain_prefix=domain_prefix, store=store)
+
+    ok_cross = verify_stabilization_period_completion(
+        store=s_post, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(),
+        role_key_ids=stab_world.roles, signature_verifier=_PinVer(), expected_clock_key_id=clk_key,
+    )
+    _expect(ok_cross.bucket_count_verified == 336, "cross-run incident under other registry ignored")
 
 
 def test_s16_cutover_chain_and_previous_clock_negatives(
@@ -479,6 +506,8 @@ def test_s16_cutover_chain_and_previous_clock_negatives(
         ("verified_at_utc", lambda: (w := _make_cutover_base(s16_keys), _add_cutover_effect(w, verified_delta_us=-7_200_000_000))),
         ("exceeds profile", lambda: (w := _make_cutover_base(s16_keys, prof_until_s=-5), _add_cutover_effect(w))),
         ("cert_valid_until_utc", lambda: (w := _make_cutover_base(s16_keys, cert_doc_until=_iso_us(_T_CUT_US + 599_000_000, secs=True)), _add_cutover_effect(w))),
+        ("outside certificate validity window", lambda: (w := _make_cutover_base(s16_keys, cert_issued_off_s=30), _add_cutover_effect(w))),
+        ("certified_fingerprint_digest", lambda: (w := _make_cutover_base(s16_keys, cert_fp=_SHA_B), _add_cutover_effect(w))),
     ):
         w, proof = setup()
         _raises(label, lambda w_=w, p_=proof: verify_stabilization_hour_bucket(

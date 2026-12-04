@@ -41,7 +41,7 @@ from smart_ads.contracts.rollback_events import (
     RollbackToggleEvent,
 )
 from smart_ads.contracts.rollback_protocol import RollbackPrestateRecord, jcs_id_set_digest
-from smart_ads.contracts.consumer import TripartiteGitArtifactRef
+from smart_ads.contracts.consumer import ConsumerFeatureFlagContract, ReadEntrypointSelector, TripartiteGitArtifactRef
 from smart_ads.domain.capabilities import CapabilityInvalidationTransition
 from smart_ads.ports.cell_runtime import ClockAttestation
 from tests.contract._s16_instances import _expect, expect_line_budgets, expect_no_asserts
@@ -60,7 +60,21 @@ def _ms_iso(ms: int) -> str:
     return (_EPOCH + datetime.timedelta(milliseconds=ms)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _put_readback(w: SimpleNamespace, tag: str, ts_ms: int) -> ArtifactLocator:
+def _put_ff_contract(w: SimpleNamespace) -> ArtifactLocator:
+    adp = TripartiteGitArtifactRef("adapters/smart_ads.py", "a" * 40, "sha256:" + "d" * 64, stv._loc("smart_ads/git_artifact_provenance/v1", "ga"))
+    flg = TripartiteGitArtifactRef("flags/smart_ads.py", "b" * 40, "sha256:" + "e" * 64, stv._loc("smart_ads/git_artifact_provenance/v1", "gf"))
+    alg = AlgorithmProvenanceIdentity(
+        "algorithm:consumer-routing-verifier", "1.0.0", stv._loc("smart_ads/git_artifact_provenance/v1", "grv"),
+        CONSUMER_REPOSITORY, _HEX40, "tools/routing.py", "d" * 40, "sha256:" + "9" * 64, "cpython-3.12", ConsumerFeatureFlagContract.SCHEMA,
+    )
+    ff = ConsumerFeatureFlagContract(
+        w.run_loc, CONSUMER_REPOSITORY, _HEX40, adp, flg, "smart_ads_live_read_enabled", False, "/legacy", "/ibvi-ads",
+        (ReadEntrypointSelector("get_ads", "smart_ads.queries.get_ad_performance_v1"),), alg, w.dg_loc,
+    )
+    return stv._sign_put(w.store, w.keys, w.reg_loc, ff.to_dict(), "consumer_routing_verifier")
+
+
+def _put_readback(w: SimpleNamespace, tag: str, ts_ms: int, *, disabled_route: str = "/legacy") -> ArtifactLocator:
     dep_loc = stv._loc("smart_ads/deployment_config_execution_result/v1", "dep")
     clk = stv._make_clk(w.store, w.keys, w.reg_loc, f"rbk-{tag}", ts_ms * 1000)
     adp = TripartiteGitArtifactRef("adapters/smart_ads.py", "a" * 40, "sha256:" + "d" * 64,
@@ -75,7 +89,7 @@ def _put_readback(w: SimpleNamespace, tag: str, ts_ms: int) -> ArtifactLocator:
     rb = ConsumerDeploymentReadback(
         w.run_loc, CONSUMER_REPOSITORY, _HEX40, dep_loc, "rel-s16-01", "sha256:" + "f" * 64,
         clk, _ms_iso(ts_ms), alg, "sha256:" + "7" * 64, adp, f"cell-object:{adp.file_content_sha256}",
-        flg, f"cell-object:{flg.file_content_sha256}", "smart_ads_live_read_enabled", False, "/legacy", "/ibvi-ads",
+        flg, f"cell-object:{flg.file_content_sha256}", "smart_ads_live_read_enabled", False, disabled_route, "/ibvi-ads",
         w.ff_loc, w.ff_loc.content_digest, w.dg_loc, w.dg_loc.content_digest,
     )
     return stv._sign_put(w.store, w.keys, w.reg_loc, rb.to_dict(), "hermes_deployment_surface_verifier")
@@ -116,12 +130,12 @@ def _put_events(w: SimpleNamespace, auth_loc: ArtifactLocator, pre_loc: Artifact
 
 
 def _put_query_log(w: SimpleNamespace, tog_loc: ArtifactLocator, *, duplicate: bool = False,
-                   b_comp_off_ms: int = 150) -> ArtifactLocator:
+                   b_comp_off_ms: int = 150, g_comp_off_ms: int = 50) -> ArtifactLocator:
     entries = [
         {"query_id": "g-000", "dispatch_epoch_ms": _T_TOG_MS - 5000, "completion_epoch_ms": _T_TOG_MS - 4990,
          "route": "gateway", "latency_ms": 10, "status": "ok", "observed_flag_enabled": True, "boundary_member": False},
-        {"query_id": "g-001", "dispatch_epoch_ms": _T_TOG_MS - 200, "completion_epoch_ms": _T_TOG_MS + 50,
-         "route": "gateway", "latency_ms": 250, "status": "ok", "observed_flag_enabled": True, "boundary_member": False},
+        {"query_id": "g-001", "dispatch_epoch_ms": _T_TOG_MS - 200, "completion_epoch_ms": _T_TOG_MS + g_comp_off_ms,
+         "route": "gateway", "latency_ms": 200 + g_comp_off_ms, "status": "ok", "observed_flag_enabled": True, "boundary_member": False},
         {"query_id": "b-000", "dispatch_epoch_ms": _T_TOG_MS + 50, "completion_epoch_ms": _T_TOG_MS + b_comp_off_ms,
          "route": "legacy", "latency_ms": b_comp_off_ms - 50, "status": "ok", "observed_flag_enabled": False, "boundary_member": True},
         {"query_id": "l-000", "dispatch_epoch_ms": _T_TOG_MS + 500, "completion_epoch_ms": _T_TOG_MS + 510,
@@ -232,10 +246,11 @@ def _put_disq(
 def _put_receipt(
     w: SimpleNamespace, disqs: tuple[ArtifactLocator, ...], pre_loc: ArtifactLocator,
     evs: dict[str, ArtifactLocator], res_loc: ArtifactLocator, proof_loc: ArtifactLocator,
-    *, drain_delta_ms: int, duplicate_log: bool, b_comp_off_ms: int = 150,
+    *, drain_delta_ms: int, duplicate_log: bool, b_comp_off_ms: int = 150, g_comp_off_ms: int = 50,
+    final_legacy_route: str = "/legacy",
 ) -> ArtifactLocator:
-    qlog = _put_query_log(w, evs["tog"], duplicate=duplicate_log, b_comp_off_ms=b_comp_off_ms)
-    final_rb = _put_readback(w, "final", _T_TOG_MS + drain_delta_ms + 500)
+    qlog = _put_query_log(w, evs["tog"], duplicate=duplicate_log, b_comp_off_ms=b_comp_off_ms, g_comp_off_ms=g_comp_off_ms)
+    final_rb = _put_readback(w, "final", _T_TOG_MS + drain_delta_ms + 500, disabled_route=final_legacy_route)
     rcpt_clk = stv._make_clk(w.store, w.keys, w.reg_loc, "rcpt", (_T_TOG_MS + 900) * 1000)
     return stv._sign_put(w.store, w.keys, w.reg_loc, {
         "$schema": IncidentRollbackReceipt.SCHEMA, "incident_rollback_receipt_id": "inc-rcpt-01",
@@ -268,9 +283,12 @@ def _build_incident(
     duplicate_log: bool = False, extra_pred: bool = False, cut_digest: str = _SHA_B,
     cut_ts: str = _CUTOVER_TS, flag_probe_ms: int | None = None, fb_probe_ms: int | None = None,
     tog_center_off: int = 0, drn_center_off: int = 0, ack_delta_ms: int = 100, b_comp_off_ms: int = 150,
+    g_comp_off_ms: int = 50, final_legacy_route: str = "/legacy",
 ) -> SimpleNamespace:
     w = stv._make_cutover_base(keys)
+    w.ff_loc = _put_ff_contract(w)
     w.rb_loc = _put_readback(w, "cut", stv._T_CUT_US // 1000 - 20_000)
+    w.cut_core["consumer_feature_flag_contract_locator"] = w.ff_loc.to_dict()
     w.cut_core["consumer_deployment_readback_locator"] = w.rb_loc.to_dict()
     w.cut_core["consumer_deployment_readback_digest"] = w.rb_loc.content_digest
     w.cut_loc = stv._sign_put(w.store, keys, w.reg_loc, w.cut_core, "cutover_executor")
@@ -290,7 +308,8 @@ def _build_incident(
         ack_delta_ms=ack_delta_ms,
     )
     rcpt_loc = _put_receipt(w, disqs, pre_loc, evs, res_loc, proof_loc, drain_delta_ms=drain_delta_ms,
-                            duplicate_log=duplicate_log, b_comp_off_ms=b_comp_off_ms)
+                            duplicate_log=duplicate_log, b_comp_off_ms=b_comp_off_ms,
+                            g_comp_off_ms=g_comp_off_ms, final_legacy_route=final_legacy_route)
     roles = {role: keys[role].key_id for role in S16_INCIDENT_ROLLBACK_ROLE_KEYS}
     return SimpleNamespace(w=w, res_loc=res_loc, proof_loc=proof_loc, rcpt_loc=rcpt_loc, roles=roles, keys=keys)
 
@@ -371,3 +390,17 @@ def test_incident_rollback_capability_invalidation_and_negatives(s16_keys: dict[
                                                             expected_clock_key_id=clk_key, expected_capability_registry_key_id=cap_id))
         )
         stv._raises(label, fn)
+
+
+def test_incident_rollback_ambiguous_inflight_and_disabled_route_negatives(s16_keys: dict[str, rbt._Key]) -> None:
+    clk_key, ids = s16_keys["clock"].key_id, ("b-000", "g-000", "g-001", "l-000")
+    for label, kw in (
+        ("ambiguous completion in [tog - m_tog, tog + m_tog]", {"g_comp_off_ms": 0}),
+        ("ambiguous completion in [tog - m_tog, tog + m_tog]", {"g_comp_off_ms": 30}),
+        ("live_disabled_legacy_route", {"final_legacy_route": "/other"}),
+    ):
+        bad = _build_incident(s16_keys, **kw)
+        stv._raises(label, lambda b=bad: verify_incident_rollback_receipt(
+            store=b.w.store, receipt_locator=b.rcpt_loc, observed_injected_query_ids=ids,
+            role_key_ids=b.roles, signature_verifier=b.w.verifier, expected_clock_key_id=clk_key,
+        ))

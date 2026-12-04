@@ -195,6 +195,8 @@ def test_pre_worker_dispatch_and_trust_flags(
     _expect_eq(seen["params"], {"x": 1, "_cli_pinned_registry_digest": digest, "_cli_allow_unpinned": False}, "pinned params")
     _expect(_invoke([*base, "--allow-unpinned"]) == 0, "explicit unpinned")
     _expect(seen["allowed_statuses"] == ("UNANCHORED_DIAGNOSTIC",), "unpinned diagnostic status")
+    _expect(_invoke([*base, "--allow-unpinned", "--key-registry-snapshot-digest", digest]) == 1, "unpinned + digest")
+    _expect_in("--allow-unpinned contradicts --key-registry-snapshot-digest", capsys.readouterr().err)
     _expect(_invoke([*base, "--allow-unsigned", "--key-registry-snapshot-digest", digest]) == 1, "unsigned + digest contradiction")
     _expect_in("--allow-unsigned contradicts --key-registry-snapshot-digest", capsys.readouterr().err)
 
@@ -232,6 +234,12 @@ def test_path_errors_malformed_digest_and_output_preflight(tmp_path: Path, capsy
     _expect(_invoke([*common, "--out", str(existing)]) == 1, "existing out")
     _expect(_invoke([*common, "--out", str(out_link), "--allow-overwrite"]) == 1, "symlink out")
     _expect(loads_strict(existing.read_text(encoding="utf-8")) == {"keep": True}, "existing out untouched")
+    empty = tmp_path / "empty_store"
+    empty.mkdir()
+    _expect(_invoke(["verify-stabilization-hour-bucket", "--wheel", str(wheel), "--store-root", str(empty),
+                     "--params", str(ok), "--allow-unpinned"]) == 1, "missing sha256 fails before worker")
+    _expect_in("store_root.sha256", capsys.readouterr().err)
+    _expect(not (empty / "sha256").exists(), "failed CLI must not mutate empty store_root")
     with pytest.raises(ValueError, match="unsupported command"):
         post_cutover_cli.run_post_cutover_command(argparse.Namespace(command="verify-other"))
 
@@ -243,6 +251,7 @@ def test_path_errors_malformed_digest_and_output_preflight(tmp_path: Path, capsy
         ({"_cli_sneaky": True}, "CLI-owned names forbidden", True),
         ({"allow_unpinned": True}, "CLI-owned names forbidden", True),
         ({"_cli_allow_unpinned": False}, "key_registry_snapshot_digest: required when signed", True),
+        ({"_cli_pinned_registry_digest": "sha256:" + "ab" * 32, "_cli_allow_unpinned": True}, "contradicts _cli_pinned_registry_digest", True),
         ({"_cli_pinned_registry_digest": "sha256:" + "ab" * 32}, "contradicts unsigned mode", False),
     ],
 )
@@ -325,7 +334,7 @@ def test_real_wheel_rejects_wrong_registry_role_or_action_grant(
     cmd = "verify-incident-rollback-result"
     spoof_p = dict(head_world.params_for(cmd))
     spoof_roles = dict(spoof_p["role_key_ids"])
-    spoof_roles["incident_rollback_authorizer"] = keys["consumer_routing_verifier"].key_id
+    spoof_roles["incident_rollback_authorizer"] = keys["capability_registry_authority"].key_id
     spoof_p["role_key_ids"] = spoof_roles
     rc_s = _invoke([cmd, "--wheel", str(built_wheel), "--store-root", str(head_world.root), "--params", str(fx.write_json(tmp_path / "spoof.json", spoof_p)), "--out", str(tmp_path / "spoof_out.json"), "--key-registry-snapshot-digest", head_world.registry_digest])
     _expect_fail_closed(rc_s, tmp_path / "spoof_out.json", capsys, "role_key_ids['incident_rollback_authorizer']")

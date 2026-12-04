@@ -18,7 +18,7 @@ from smart_ads.application.rollback_drill_checks import BoundClock, US_PER_MS, a
 from smart_ads.application.stabilization_verification import (
     S16CheckContext, make_s16_check_context, verify_bucket_in_context, verify_s16_cutover_chain,
 )
-from smart_ads.contracts.consumer import ConsumerDeploymentReadback
+from smart_ads.contracts.consumer import ConsumerDeploymentReadback, ConsumerFeatureFlagContract
 from smart_ads.contracts.effects import (
     AuthorizationConsumptionRecord, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, _typed_locator,
 )
@@ -46,7 +46,7 @@ S16_INCIDENT_ROLLBACK_ROLE_KEYS: Final[tuple[str, ...]] = (
     "incident_rollback_authorizer", "cutover_authorizer", "cutover_executor", "reservation_service",
     "rollback_executor", "consumption_ledger", "readiness_builder", "gate4_policy_owner", "gate4_verifier",
     "certification_transition_authority", "toggle_executor", "hermes_runtime", "routing_runtime",
-    "rollback_verifier", "monitoring_verifier", "hermes_deployment_surface_verifier",
+    "rollback_verifier", "monitoring_verifier", "hermes_deployment_surface_verifier", "consumer_routing_verifier",
 )
 _INCIDENT_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (
     ("authorization", "incident_rollback_authorizer"), ("reservation", "reservation_service"),
@@ -386,9 +386,9 @@ def _check_log_phases(
     if max(e.completion_epoch_ms for e in entries) * US_PER_MS > log_clk.lower_us:
         raise ClosedValidationError("query_log: query completion after log_captured_at_utc lower bound")
     for e in pre:
-        if tog_ms - m_tog <= e.completion_epoch_ms < tog_ms:
-            raise ClosedValidationError(f"query_log[{e.query_id!r}]: ambiguous completion in [tog - m_tog, tog)")
-    inflight = {e.query_id for e in pre if e.completion_epoch_ms >= tog_ms}
+        if tog_ms - m_tog <= e.completion_epoch_ms <= tog_ms + m_tog:
+            raise ClosedValidationError(f"query_log[{e.query_id!r}]: ambiguous completion in [tog - m_tog, tog + m_tog]")
+    inflight = {e.query_id for e in pre if e.completion_epoch_ms > tog_ms + m_tog}
     exp_drain = tuple(sorted(inflight | set(tog.boundary_query_ids), key=sort_key_utf8))
     if tuple(drn.drained_query_ids) != exp_drain:
         raise ClosedValidationError("query_log.drain: drained_query_ids != in-flight + boundary set")
@@ -451,15 +451,32 @@ def _check_receipt_stats(
 def _check_final_readback(
     ctx: S16CheckContext, receipt: IncidentRollbackReceipt, verified: VerifiedIncidentRollbackResult, rcpt_lower_us: int,
 ) -> ConsumerDeploymentReadback:
-    lbl = "incident_rollback.final_legacy_readback"
+    lbl, cut = "incident_rollback.final_legacy_readback", verified.cutover_result
     final_rb = ctx.model(receipt.final_legacy_readback_locator, ConsumerDeploymentReadback, label=lbl)
     same_locator(final_rb.locator(), receipt.final_legacy_readback_locator, field_name=f"{lbl}.locator")
     ctx.require_signer(final_rb, "hermes_deployment_surface_verifier", label=lbl)
     rb_clk = authenticate_bound_clock(ctx, final_rb.clock_attestation_locator, final_rb.captured_at_utc, label=lbl)  # type: ignore[arg-type]
     if not (verified.readback_clock.upper_us <= rb_clk.lower_us and rb_clk.upper_us <= rcpt_lower_us):
         raise ClosedValidationError(f"{lbl}.captured_at_utc: interval outside [feature_flag_readback, receipt.completed_at_utc]")
-    cut_rb = ctx.model(verified.cutover_result.consumer_deployment_readback_locator, ConsumerDeploymentReadback, label="cutover_readback")
-    cut = verified.cutover_result
+    cut_rb = ctx.model(cut.consumer_deployment_readback_locator, ConsumerDeploymentReadback, label="cutover_readback")
+    ctx.require_signer(cut_rb, "hermes_deployment_surface_verifier", label="cutover_readback")
+    ff = ctx.model(cut.consumer_feature_flag_contract_locator, ConsumerFeatureFlagContract, label=f"{lbl}.feature_flag_contract")
+    same_locator(ff.locator(), cut.consumer_feature_flag_contract_locator, field_name=f"{lbl}.feature_flag_contract.locator")
+    ctx.require_signer(ff, "consumer_routing_verifier", label=f"{lbl}.feature_flag_contract")
+    for ff_name, exp in (
+        ("migration_run_context_locator", cut.migration_run_context_locator), ("consumer_repository", cut.consumer_repository),
+        ("consumer_commit_sha", cut.consumer_commit_sha),
+        ("ibvi_ads_delegation_contract_locator", cut.ibvi_ads_delegation_contract_locator),
+        ("flag_key", cut.flag_key), ("enabled_smart_ads_route", cut.routing_target), ("default_enabled", False),
+    ):
+        require_equal(getattr(ff, ff_name), exp, field_name=f"{lbl}.feature_flag_contract.{ff_name}")
+    for rb_lbl, rb_obj in (("cutover_readback", cut_rb), (lbl, final_rb)):
+        for rb_f, ff_f in (
+            ("live_disabled_legacy_route", "disabled_legacy_route"),
+            ("live_adapter_artifact", "adapter_git_artifact"),
+            ("live_feature_flag_artifact", "feature_flag_git_artifact"),
+        ):
+            require_equal(getattr(rb_obj, rb_f), getattr(ff, ff_f), field_name=f"{rb_lbl}.{rb_f}")
     for name, expected in (
         ("migration_run_context_locator", cut.migration_run_context_locator),
         ("consumer_repository", cut.consumer_repository), ("consumer_commit_sha", cut.consumer_commit_sha),
@@ -467,8 +484,7 @@ def _check_final_readback(
         ("deployment_config_result_locator", cut_rb.deployment_config_result_locator),
         ("feature_flag_contract_locator", cut.consumer_feature_flag_contract_locator),
         ("ibvi_ads_delegation_contract_locator", cut.ibvi_ads_delegation_contract_locator),
-        ("live_flag_key", cut.flag_key), ("live_enabled_smart_ads_route", cut.routing_target),
-        ("live_default_enabled", False),
+        ("live_flag_key", cut.flag_key), ("live_enabled_smart_ads_route", cut.routing_target), ("live_default_enabled", False),
     ):
         require_equal(getattr(final_rb, name), expected, field_name=f"{lbl}.{name}")
     return final_rb

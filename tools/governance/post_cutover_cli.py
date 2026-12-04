@@ -1,6 +1,6 @@
 """CLI subparsers and handlers for the Subprojeto 16 stabilization & incident-rollback verifiers.
 
-The S16 chain is signed by pairwise-distinct ADR §12.7 roles (10 roles for stabilization; 16 roles for incident
+The S16 chain is signed by pairwise-distinct ADR §12.7 roles (10 roles for stabilization; 17 roles for incident
 rollback), so the CLI trust anchor is the content digest of the pinned `key_authorization_registry/v1` snapshot
 (`--key-registry-snapshot-digest`), never a single public key. Every verification runs inside the isolated wheel
 worker.
@@ -102,12 +102,14 @@ def _build_post_cutover_dispatch(
 
 
 def _resolve_trust_flags(args: argparse.Namespace) -> tuple[bool, bool, str | None]:
-    """Signed-by-default; the digest is mandatory when signed unless `--allow-unpinned`, and contradicts unsigned mode."""
+    """Signed-by-default; the digest is mandatory when signed unless `--allow-unpinned`, and contradicts unsigned or unpinned mode."""
     require_signed = bool(getattr(args, "require_signed", True))
     allow_unpinned = bool(getattr(args, "allow_unpinned", False))
     digest = _validate_registry_digest(getattr(args, "key_registry_snapshot_digest", None))
     if not require_signed and digest is not None:
         raise ValueError("post_cutover_cli: --allow-unsigned contradicts --key-registry-snapshot-digest (digest would be ignored)")
+    if allow_unpinned and digest is not None:
+        raise ValueError("post_cutover_cli: --allow-unpinned contradicts --key-registry-snapshot-digest")
     if require_signed and digest is None and not allow_unpinned:
         raise ValueError(
             "post_cutover_cli: --key-registry-snapshot-digest required when signed (pass --allow-unpinned to opt out)"
@@ -125,9 +127,10 @@ def run_post_cutover_command(args: argparse.Namespace) -> int:
     _preflight_output_path(out_raw, allow_overwrite=allow_overwrite)
     wheel_path = validate_regular_non_symlink_path(args.wheel, expect_dir=False, label="wheel")
     store_root = validate_regular_non_symlink_path(args.store_root, expect_dir=True, label="store_root")
+    validate_regular_non_symlink_path(store_root / "sha256", expect_dir=True, label="store_root.sha256")
     worker_timeout = normalize_worker_timeout(getattr(args, "worker_timeout", 60))
     require_signed, allow_unpinned, digest = _resolve_trust_flags(args)
-    allowed_statuses = ("PASS",) if (require_signed and digest is not None) else ("UNANCHORED_DIAGNOSTIC",)
+    allowed_statuses = ("PASS",) if (require_signed and digest is not None and not allow_unpinned) else ("UNANCHORED_DIAGNOSTIC",)
     action, params = _build_post_cutover_dispatch(args, registry_digest=digest, allow_unpinned=allow_unpinned)
     result = invoke_pr45_worker(
         wheel_path=wheel_path,

@@ -1,9 +1,4 @@
-"""Signed Subprojeto 16 stabilization & incident-rollback worlds for the wheel-backed CLI tests.
-
-Every envelope is signed by real Ed25519 keys from its ADR §12.7 role under one anchor-signed
-`key_authorization_registry/v1` snapshot and stored in `FilesystemCellObjectStore`. Both 336-hour
-stabilization completion and post-cutover incident rollback branches are seeded cleanly.
-"""
+"""Signed Subprojeto 16 stabilization & incident-rollback worlds stored in `FilesystemCellObjectStore`."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -23,20 +18,12 @@ from smart_ads.contracts import (
     StabilizationPeriodCompletionRecord, canonicalize_jcs, compute_gate4_valid_until_utc,
     compute_stabilization_bucket_window, compute_stabilization_coverage_end_utc,
 )
-from smart_ads.contracts.gate4_cutover import (
-    GATE4_MAXIMUM_AGE_SECONDS, GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS,
-    GATE4_MAXIMUM_CUTOVER_DISPATCH_DEADLINE_SECONDS, GATE4_VALID_UNTIL_DERIVATION_RULE,
-)
+from smart_ads.contracts.gate4_cutover import (GATE4_MAXIMUM_AGE_SECONDS, GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS, GATE4_MAXIMUM_CUTOVER_DISPATCH_DEADLINE_SECONDS, GATE4_VALID_UNTIL_DERIVATION_RULE)
 from smart_ads.contracts.activation_reconciliation import CONSUMER_REPOSITORY
-from smart_ads.contracts.consumer import TripartiteGitArtifactRef
-from smart_ads.contracts.effects import (
-    AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord, EffectProof,
-    ExecutionReceipt, sort_artifact_locators,
-)
+from smart_ads.contracts.consumer import ConsumerFeatureFlagContract, ReadEntrypointSelector, TripartiteGitArtifactRef
+from smart_ads.contracts.effects import (AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, sort_artifact_locators)
 from smart_ads.contracts.operational_evidence import AlgorithmProvenanceIdentity
-from smart_ads.contracts.rollback_events import (
-    FeatureFlagAckRecord, FeatureFlagReadbackRecord, RollbackDrainRecord, RollbackToggleEvent,
-)
+from smart_ads.contracts.rollback_events import (FeatureFlagAckRecord, FeatureFlagReadbackRecord, RollbackDrainRecord, RollbackToggleEvent)
 from smart_ads.contracts.rollback_protocol import RollbackPrestateRecord, jcs_id_set_digest
 from smart_ads.ports.cell_runtime import ClockAttestation
 from tests.governance import _s14_cli_fixtures as s14
@@ -45,7 +32,11 @@ from tools.governance import p1
 from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES
 
 Key = s14.Key
-write_json, dummy_env = s14.write_json, s14.dummy_env
+write_json = s14.write_json
+def dummy_env(tmp: Path) -> tuple[Path, Path]:
+    wheel, store = s14.dummy_env(tmp)
+    (store / "sha256").mkdir(exist_ok=True)
+    return wheel, store
 CLI_COMMANDS = ("verify-stabilization-hour-bucket", "verify-stabilization-period-completion", "verify-incident-rollback-result", "verify-incident-rollback-receipt")
 VERIFIED = {c: c.removeprefix("verify-").replace("-", "_") + ("_record" if "completion" in c else "") for c in CLI_COMMANDS}
 HEAD_PARAM = {
@@ -127,6 +118,14 @@ def _make_clk(store: FilesystemCellObjectStore, keys: Mapping[str, Key], reg: Ar
     until = iso_us(ts_us + 120_000_000, secs=True)
     clk = ClockAttestation(f"clock:{tag}", iso_us(ts_us), unc_ms, issued, until, 600)
     return _sign_put(store, keys, reg, clk.to_dict(), "clock")
+
+
+def _put_ff_contract(store: FilesystemCellObjectStore, keys: Mapping[str, Key], reg: ArtifactLocator, refs: Mapping[str, ArtifactLocator]) -> ArtifactLocator:
+    adp = TripartiteGitArtifactRef("adapters/smart_ads.py", "a" * 40, "sha256:" + "d" * 64, refs["ga"])
+    flg = TripartiteGitArtifactRef("flags/smart_ads.py", "b" * 40, "sha256:" + "e" * 64, refs["gf"])
+    alg = AlgorithmProvenanceIdentity("algorithm:consumer-routing-verifier", "1.0.0", refs["gc"], CONSUMER_REPOSITORY, HEX40, "tools/routing.py", "d" * 40, "sha256:" + "9" * 64, "cpython-3.12", ConsumerFeatureFlagContract.SCHEMA)
+    ff = ConsumerFeatureFlagContract(refs["run"], CONSUMER_REPOSITORY, HEX40, adp, flg, "smart_ads_live_read_enabled", False, "/legacy", CUTOVER_ROUTING_TARGET, (ReadEntrypointSelector("get_ads", "smart_ads.queries.get_ad_performance_v1"),), alg, refs["dg"])
+    return _sign_put(store, keys, reg, ff.to_dict(), "consumer_routing_verifier")
 
 
 def _put_readback(store: FilesystemCellObjectStore, keys: Mapping[str, Key], reg: ArtifactLocator,
@@ -467,6 +466,7 @@ def seed_s16_world(
         ("ga", "git_artifact_provenance"), ("gf", "git_artifact_provenance"), ("gc", "git_artifact_provenance"),
     )
     refs: dict[str, ArtifactLocator] = {k: loc(f"smart_ads/{s}/v1", k) for k, s in ref_schemas}
+    refs["ff"] = _put_ff_contract(store, keys, reg, refs)
     refs["rb"] = _put_readback(store, keys, reg, refs, "cut", T_CUT_US // 1000 - 20_000)
     _, cut_loc, cut_proof = _put_cutover_chain(store, keys, reg, refs)
     bclks = [_make_clk(store, keys, reg, f"bclk-{i}", T_CUT_US + i * 3_600_000_000) for i in range(337 if include_completion else 2)]
