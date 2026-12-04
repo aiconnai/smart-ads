@@ -191,9 +191,10 @@ def test_pre_worker_dispatch_and_trust_flags(
     _expect(_invoke(base) == 1 and not seen, "signed without digest or --allow-unpinned")
     _expect_in("--key-registry-snapshot-digest required", capsys.readouterr().err)
     _expect(_invoke([*base, "--key-registry-snapshot-digest", digest]) == 0, "pinned run")
-    _expect(seen["action"] == action and seen["require_signed"] is True and seen["pubkey_raw_base64"] is None, "dispatch")
+    _expect(seen["action"] == action and seen["require_signed"] is True and seen["pubkey_raw_base64"] is None and seen["allowed_statuses"] == ("PASS",), "dispatch")
     _expect_eq(seen["params"], {"x": 1, "_cli_pinned_registry_digest": digest, "_cli_allow_unpinned": False}, "pinned params")
     _expect(_invoke([*base, "--allow-unpinned"]) == 0, "explicit unpinned")
+    _expect(seen["allowed_statuses"] == ("UNANCHORED_DIAGNOSTIC",), "unpinned diagnostic status")
     _expect(_invoke([*base, "--allow-unsigned", "--key-registry-snapshot-digest", digest]) == 1, "unsigned + digest contradiction")
     _expect_in("--allow-unsigned contradicts --key-registry-snapshot-digest", capsys.readouterr().err)
 

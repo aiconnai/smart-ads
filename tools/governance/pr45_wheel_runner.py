@@ -341,8 +341,10 @@ def _exec_worker_subprocess(
 
 
 def _parse_worker_response(
-    returncode: int, stdout_bytes: bytes, stderr_bytes: bytes
+    returncode: int, stdout_bytes: bytes, stderr_bytes: bytes, *, allowed_statuses: tuple[str, ...] = ("PASS",)
 ) -> dict[str, Any]:
+    if not isinstance(allowed_statuses, tuple) or not allowed_statuses or any(type(s) is not str or not s for s in allowed_statuses):
+        raise ValueError("allowed_statuses: expected non-empty tuple of str")
     stdout_text = stdout_bytes.decode("utf-8", errors="replace").strip()
     stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
     parsed: Any = None
@@ -360,7 +362,7 @@ def _parse_worker_response(
             else (stderr_text or f"worker exited with code {returncode}")
         )
         raise ValueError(err)
-    if not isinstance(parsed, dict) or parsed.get("status") != "PASS":
+    if not isinstance(parsed, dict) or parsed.get("status") not in allowed_statuses:
         raise ValueError(f"pr45 worker failed: {parsed!r}")
     return parsed
 
@@ -429,6 +431,7 @@ def invoke_pr45_worker(
     pubkey_raw_base64: str | None = None,
     duckdb_timeout: int = 30,
     ops_source: str | None = None,
+    allowed_statuses: tuple[str, ...] = ("PASS",),
 ) -> dict[str, Any]:
     """Execute `action` inside an isolated `python3 -I -B` subprocess over `--wheel`."""
     checked_wheel, stdin_bytes, timeout_seconds = _prepare_worker_request(
@@ -461,7 +464,7 @@ def invoke_pr45_worker(
             stdin_bytes=stdin_bytes,
             timeout_seconds=timeout_seconds,
         )
-    return _parse_worker_response(rc, out_b, err_b)
+    return _parse_worker_response(rc, out_b, err_b, allowed_statuses=allowed_statuses)
 
 
 def _fsync_directory(dir_path: Path) -> None:

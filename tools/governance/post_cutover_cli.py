@@ -1,6 +1,6 @@
 """CLI subparsers and handlers for the Subprojeto 16 stabilization & incident-rollback verifiers.
 
-The S16 chain is signed by pairwise-distinct ADR §12.7 roles (7 roles for stabilization; 13 roles for incident
+The S16 chain is signed by pairwise-distinct ADR §12.7 roles (10 roles for stabilization; 16 roles for incident
 rollback), so the CLI trust anchor is the content digest of the pinned `key_authorization_registry/v1` snapshot
 (`--key-registry-snapshot-digest`), never a single public key. Every verification runs inside the isolated wheel
 worker.
@@ -127,6 +127,7 @@ def run_post_cutover_command(args: argparse.Namespace) -> int:
     store_root = validate_regular_non_symlink_path(args.store_root, expect_dir=True, label="store_root")
     worker_timeout = normalize_worker_timeout(getattr(args, "worker_timeout", 60))
     require_signed, allow_unpinned, digest = _resolve_trust_flags(args)
+    allowed_statuses = ("PASS",) if (require_signed and digest is not None) else ("UNANCHORED_DIAGNOSTIC",)
     action, params = _build_post_cutover_dispatch(args, registry_digest=digest, allow_unpinned=allow_unpinned)
     result = invoke_pr45_worker(
         wheel_path=wheel_path,
@@ -137,6 +138,7 @@ def run_post_cutover_command(args: argparse.Namespace) -> int:
         require_signed=require_signed,
         pubkey_raw_base64=None,
         ops_source=WORKER_POST_CUTOVER_OPS_SOURCE,
+        allowed_statuses=allowed_statuses,
     )
     return emit_cli_json_result(result, out_path=out_raw, allow_overwrite=allow_overwrite)
 
