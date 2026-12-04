@@ -19,7 +19,7 @@ from tests.contract import test_packaging_boundary as boundary
 from tests.governance import _s16_cli_fixtures as fx
 from tests.governance._pr45_fixtures import REPO_ROOT, build_clean_wheel
 from tests.security import test_ratified_tooling_completeness as completeness
-from tools.governance import cli as gov_cli, gov1_wheel, post_cutover_cli, pr45_worker_post_cutover_ops
+from tools.governance import cli as gov_cli, gov1_wheel, p1 as gov_p1, post_cutover_cli, pr45_worker_post_cutover_ops
 from tools.governance.jcs import loads_strict
 from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES, invoke_pr45_worker
 
@@ -462,3 +462,41 @@ def test_real_wheel_completion_rejects_coexisting_failing_store_bucket(
     fx._sign_put(bad_store, keys, w.registry_loc, {**b0, "bucket_id": "stab-000-breach", "gateway_query_count": 100_000, "error_count": 1, "slo_met": False}, "monitoring_verifier")
     rc, out = _run_cli(w, built_wheel, "verify-stabilization-period-completion", tmp_path / "run_bad", root=bad_store_root)
     _expect_fail_closed(rc, out, capsys, "disqualifying bucket detected in store")
+
+
+def test_worker_pins_protected_release_verifier_on_legacy_seam_release(
+    head_world: fx.S16World, keys: dict[str, fx.Key], built_wheel: Path,
+) -> None:
+    store = FilesystemCellObjectStore(head_world.root)
+    cut_proof = store.get_json_artifact(head_world.locs["cut_proof"])
+    auth = store.get_json_artifact(ArtifactLocator.from_dict(cut_proof["authorization_locator"]))
+    seam_loc = next(ArtifactLocator.from_dict(p) for p in auth["predecessor_locators"] if p["artifact_type"] == "smart_ads/legacy_seam_release/v1")
+    seam_doc = {k: v for k, v in store.get_json_artifact(seam_loc).items() if k != "integrity"}
+    bad_seam = gov_p1.sign_envelope(
+        {**seam_doc, "integrity": {"key_id": keys["upstream"].key_id, "key_registry_snapshot_locator": head_world.registry_loc.to_dict()}},
+        PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/legacy_seam_release/v1"], keys["upstream"].pem,
+    )
+    out = invoke_pr45_worker(
+        wheel_path=built_wheel, store_root=head_world.root, action="probe_registry_pinned",
+        params={"digest": head_world.registry_digest, "envelopes": [{"envelope": bad_seam, "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/legacy_seam_release/v1"]}]},
+        require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC),
+    )
+    _expect_in("registry role 'upstream' != 'protected_release_verifier'", out["results"][0])
+
+
+def test_real_wheel_completion_rejects_noncanonical_case_and_json_suffix(
+    keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    w = fx.seed_s16_world(tmp_path / "comp_case", keys, include_completion=True, include_incident=False)
+    for tag, bad_name in (("json_suf", "b" * 64 + ".JSON"), ("upper_hex", "A" * 64)):
+        bad_root = fx.copy_store(w.root, tmp_path / f"bad_{tag}")
+        (bad_root / "sha256" / bad_name).write_bytes(b"{}")
+        with pytest.raises(ClosedValidationError, match="non-canonical case object"):
+            FilesystemCellObjectStore(bad_root).iter_object_refs()
+        rc, out = _run_cli(w, built_wheel, "verify-stabilization-period-completion", tmp_path / f"run_{tag}", root=bad_root)
+        _expect_fail_closed(rc, out, capsys, "non-canonical case object")
+    alias_root = fx.copy_store(w.root, tmp_path / "alias_only")
+    (alias_root / "sha256" / ("A" * 64)).write_bytes(b"{}")
+    if (alias_root / "sha256" / ("a" * 64)).exists():
+        with pytest.raises(ClosedValidationError, match="non-canonical case alias"):
+            FilesystemCellObjectStore(alias_root).get_bytes("cell-object:sha256:" + "a" * 64)

@@ -9,7 +9,7 @@ from typing import Any, Final, TypeVar
 from smart_ads.application.gate3_verification import MAXIMUM_CLOCK_UNCERTAINTY_MS, verify_clock_monotonicity
 from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
 from smart_ads.application.predecessor_validators import _check_store_and_verifier, _load_verified_p1_dict, _load_verified_p1_model, _ts_us
-from smart_ads.application.readiness_attestation_verification import chain_record, outer_clock_bounds, verify_gate4_readiness_predecessors
+from smart_ads.application.readiness_attestation_verification import chain_record, outer_clock_bounds, verify_gate4_readiness_predecessors, verify_s16_cutover_readback
 from smart_ads.application.readiness_manifest_slots import require_exact_predecessors
 from smart_ads.application.rollback_drill_checks import BoundClock, authenticate_bound_clock, require_equal, same_locator
 from smart_ads.contracts.effects import AuthorizationReservationRecord, EffectProof, ExecutionReceipt, _typed_locator
@@ -27,8 +27,9 @@ from smart_ads.ports.storage import CellObjectStorePort, ParquetLandingCodecPort
 _T = TypeVar("_T")
 S16_STABILIZATION_ROLE_KEYS: Final[tuple[str, ...]] = (
     "cutover_authorizer", "reservation_service", "cutover_executor", "consumption_ledger", "readiness_builder", "readiness_validator",
-    "readiness_authorizer", "readiness_attestation_executor", "readiness_attestor", "gate4_policy_owner", "gate4_verifier",
-    "certification_head_service", "certification_transition_authority", "monitoring_verifier", "stabilization_verifier")
+    "readiness_authorizer", "readiness_attestation_executor", "readiness_attestor", "deployment_verifier", "gate4_policy_owner", "gate4_verifier",
+    "certification_head_service", "certification_transition_authority", "protected_release_verifier", "monitoring_verifier",
+    "stabilization_verifier", "hermes_deployment_surface_verifier", "consumer_routing_verifier")
 _HEAD_SCHEMA: Final[str] = "smart_ads/live_certification_head/v1"
 _TRANSITION_SCHEMA: Final[str] = "smart_ads/live_certification_transition/v1"
 _HEAD_CORE_KEYS: Final[frozenset[str]] = frozenset("$schema migration_run_context_locator head_epoch transition_locator certificate_locator certified_fingerprint_digest previous_head_locator published_at_utc".split())
@@ -232,7 +233,7 @@ def _verify_g4_profile_and_cert(ctx: S16CheckContext, g4: Gate4VerificationRecor
     return (max(cert_issued_us, head_pub_us), cert_until_us, p_issued, p_until, prof.maximum_clock_uncertainty_ms, prof.maximum_cutover_dispatch_deadline_seconds), man_gen_us, manifest
 
 
-def _verify_cutover_gate4(ctx: S16CheckContext, target: CutoverTarget, proof: Mapping[str, Any], auth: Mapping[str, Any], *, label: str) -> tuple[BoundClock, int, tuple[int, int, int, int, int, int]]:
+def _verify_cutover_gate4(ctx: S16CheckContext, target: CutoverTarget, proof: Mapping[str, Any], auth: Mapping[str, Any], *, label: str) -> tuple[BoundClock, int, tuple[int, int, int, int, int, int], MigrationManifest]:
     expected_preds = (target.manifest_locator, target.manifest_validation_record_locator, target.readiness_attestation_locator, target.readiness_attestation_effect_proof_locator, target.gate4_verification_record_locator, target.legacy_seam_release_locator)
     if require_exact_predecessors(auth, expected_preds, label=f"{label}.cutover_authorization") != {canonicalize_jcs(loc.to_dict()) for loc in expected_preds}:
         raise ClosedValidationError(f"{label}.cutover_authorization.predecessor_locators: unexpected predecessor")
@@ -246,7 +247,7 @@ def _verify_cutover_gate4(ctx: S16CheckContext, target: CutoverTarget, proof: Ma
     require_equal(target.gate4_valid_until_utc, g4.valid_until_utc, field_name=f"{label}.gate4_valid_until_utc")
     pc, man_gen_us, manifest = _verify_g4_profile_and_cert(ctx, g4, g4_clk, target, label=label)
     verify_gate4_readiness_predecessors(ctx, g4, manifest, proof, auth, g4_clk.timestamp_us, man_gen_us, pc[1], label=f"{label}.readiness")
-    return g4_clk, _ts_us(g4.valid_until_utc, field_name=f"{label}.gate4.valid_until_utc"), pc
+    return g4_clk, _ts_us(g4.valid_until_utc, field_name=f"{label}.gate4.valid_until_utc"), pc, manifest
 
 
 def _verify_cutover_boundaries(
@@ -308,8 +309,9 @@ def verify_s16_cutover_chain(
         signature_verifier=ctx.verifier, require_signed=ctx.require_signed, expected_key_ids=ctx.effect_keys(_CUTOVER_EFFECT_ROLES),
         required_predecessor_types=_CUTOVER_PREDECESSOR_TYPES, allow_unpinned=ctx.allow_unpinned, max_verified_at_utc_us=max_proof_verified_us)
     target = validate_cutover_target_subject(require_mapping(auth["subject"], label="cutover_effect_proof.authorization.subject"), cutover)
-    g4_bounds = _verify_cutover_gate4(ctx, target, proof, auth, label=label)
-    pre_clk = _verify_cutover_boundaries(ctx, cutover, target, proof, auth, g4_bounds, label=label)
+    g4_clk, g4_until_us, pc, manifest = _verify_cutover_gate4(ctx, target, proof, auth, label=label)
+    pre_clk = _verify_cutover_boundaries(ctx, cutover, target, proof, auth, (g4_clk, g4_until_us, pc), label=label)
+    verify_s16_cutover_readback(ctx, cutover, manifest, pre_clk, label=label)
     return cutover, res_loc, proof_loc, proof, auth, pre_clk
 
 

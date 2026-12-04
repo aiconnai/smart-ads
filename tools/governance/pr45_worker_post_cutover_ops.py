@@ -104,6 +104,7 @@ _POST_CUTOVER_SIGN_ROLES = {
     "smart_ads/migration_manifest/v1": "readiness_builder", "smart_ads/manifest_validation_record/v1": "readiness_validator",
     "smart_ads/readiness_attestation_payload/v1": "readiness_validator", "smart_ads/readiness_attestation/v1": "readiness_attestor",
     "smart_ads/deployment_config_execution_result/v1": "deployment_verifier",
+    "smart_ads/legacy_seam_release/v1": "protected_release_verifier", "smart_ads/ibvi_ads_delegation_contract/v1": "consumer_routing_verifier",
 }
 _POST_CUTOVER_SCHEMA_TS_FIELDS = {
     "smart_ads/stabilization_hour_bucket/v1": ("evaluated_at_utc",), "smart_ads/stabilization_period_completion_record/v1": ("completed_at_utc",),
@@ -125,12 +126,12 @@ _POST_CUTOVER_SCHEMA_TS_FIELDS = {
 }
 _COMMON_PIN_GRANTS = {
     "cutover_authorizer": (("smart_ads/authorization_receipt/v1", "cutover_execution"),),
-    "reservation_service": (("smart_ads/authorization_reservation_record/v1", "cutover_execution"), ("smart_ads/authorization_reservation_record/v1", "readiness_attestation_sign")),
+    "reservation_service": (("smart_ads/authorization_reservation_record/v1", "cutover_execution"), ("smart_ads/authorization_reservation_record/v1", "readiness_attestation_sign"), ("smart_ads/authorization_reservation_record/v1", "deployment_config_apply")),
     "cutover_executor": (("smart_ads/execution_receipt/v1", "cutover_execution"), ("smart_ads/cutover_execution_result/v1", "sign")),
-    "consumption_ledger": (("smart_ads/authorization_consumption_record/v1", "cutover_execution"), ("smart_ads/authorization_consumption_record/v1", "readiness_attestation_sign")),
-    "readiness_builder": (("smart_ads/effect_proof/v1", "cutover_execution"), ("smart_ads/effect_proof/v1", "readiness_attestation_sign"), ("smart_ads/migration_manifest/v1", "sign")),
+    "consumption_ledger": (("smart_ads/authorization_consumption_record/v1", "cutover_execution"), ("smart_ads/authorization_consumption_record/v1", "readiness_attestation_sign"), ("smart_ads/authorization_consumption_record/v1", "deployment_config_apply")),
+    "readiness_builder": (("smart_ads/effect_proof/v1", "cutover_execution"), ("smart_ads/effect_proof/v1", "readiness_attestation_sign"), ("smart_ads/effect_proof/v1", "deployment_config_apply"), ("smart_ads/migration_manifest/v1", "sign")),
     "readiness_validator": (("smart_ads/manifest_validation_record/v1", "sign"), ("smart_ads/readiness_attestation_payload/v1", "sign")),
-    "readiness_authorizer": (("smart_ads/authorization_receipt/v1", "readiness_attestation_sign"),),
+    "readiness_authorizer": (("smart_ads/authorization_receipt/v1", "readiness_attestation_sign"), ("smart_ads/authorization_receipt/v1", "deployment_config_apply")),
     "readiness_attestation_executor": (("smart_ads/execution_receipt/v1", "readiness_attestation_sign"),),
     "readiness_attestor": (("smart_ads/readiness_attestation/v1", "sign"),),
     "gate4_policy_owner": (("smart_ads/gate4_freshness_profile/v1", "sign"),),
@@ -138,6 +139,10 @@ _COMMON_PIN_GRANTS = {
     "certification_head_service": (("smart_ads/live_certification_head/v1", "sign"),),
     "certification_transition_authority": (("smart_ads/live_certification_certificate/v1", "sign"), ("smart_ads/live_certification_transition/v1", "sign")),
     "monitoring_verifier": (("smart_ads/stabilization_hour_bucket/v1", "sign"),),
+    "protected_release_verifier": (("smart_ads/legacy_seam_release/v1", "sign"),),
+    "deployment_verifier": (("smart_ads/execution_receipt/v1", "deployment_config_apply"), ("smart_ads/deployment_config_execution_result/v1", "sign")),
+    "hermes_deployment_surface_verifier": (("smart_ads/consumer_deployment_readback/v1", "sign"),),
+    "consumer_routing_verifier": (("smart_ads/consumer_feature_flag_contract/v1", "sign"), ("smart_ads/ibvi_ads_delegation_contract/v1", "sign")),
     "clock": (("smart_ads/clock_attestation/v1", "sign"),),
 }
 _STAB_PIN_GRANTS = {
@@ -147,19 +152,15 @@ _STAB_PIN_GRANTS = {
 _INC_PIN_GRANTS = {
     **_COMMON_PIN_GRANTS,
     "incident_rollback_authorizer": (("smart_ads/authorization_receipt/v1", "incident_rollback"),),
-    "readiness_authorizer": (*_COMMON_PIN_GRANTS["readiness_authorizer"], ("smart_ads/authorization_receipt/v1", "deployment_config_apply")),
-    "reservation_service": (*_COMMON_PIN_GRANTS["reservation_service"], ("smart_ads/authorization_reservation_record/v1", "incident_rollback"), ("smart_ads/authorization_reservation_record/v1", "deployment_config_apply")),
-    "consumption_ledger": (*_COMMON_PIN_GRANTS["consumption_ledger"], ("smart_ads/authorization_consumption_record/v1", "incident_rollback"), ("smart_ads/authorization_consumption_record/v1", "deployment_config_apply")),
-    "readiness_builder": (*_COMMON_PIN_GRANTS["readiness_builder"], ("smart_ads/effect_proof/v1", "incident_rollback"), ("smart_ads/effect_proof/v1", "deployment_config_apply")),
-    "deployment_verifier": (("smart_ads/execution_receipt/v1", "deployment_config_apply"), ("smart_ads/deployment_config_execution_result/v1", "sign")),
+    "reservation_service": (*_COMMON_PIN_GRANTS["reservation_service"], ("smart_ads/authorization_reservation_record/v1", "incident_rollback")),
+    "consumption_ledger": (*_COMMON_PIN_GRANTS["consumption_ledger"], ("smart_ads/authorization_consumption_record/v1", "incident_rollback")),
+    "readiness_builder": (*_COMMON_PIN_GRANTS["readiness_builder"], ("smart_ads/effect_proof/v1", "incident_rollback")),
     "rollback_executor": (("smart_ads/execution_receipt/v1", "incident_rollback"), ("smart_ads/incident_rollback_result/v1", "sign")),
     "toggle_executor": (("smart_ads/rollback_toggle_event/v1", "incident_rollback"),),
     "hermes_runtime": (("smart_ads/feature_flag_ack_record/v1", "incident_rollback"), ("smart_ads/feature_flag_readback_record/v1", "incident_rollback")),
     "routing_runtime": (("smart_ads/rollback_drain_record/v1", "incident_rollback"),),
     "rollback_verifier": (("smart_ads/rollback_prestate_record/v1", "incident_rollback"), ("smart_ads/rollback_query_log/v1", "incident_rollback"), ("smart_ads/incident_rollback_receipt/v1", "sign")),
-    "hermes_deployment_surface_verifier": (("smart_ads/consumer_deployment_readback/v1", "sign"),),
     "capability_registry_authority": (("smart_ads/capability_invalidation_transition/v1", "sign"),),
-    "consumer_routing_verifier": (("smart_ads/consumer_feature_flag_contract/v1", "sign"),),
 }
 
 

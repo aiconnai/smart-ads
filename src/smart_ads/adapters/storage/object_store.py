@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
 import hashlib
 import os
 from pathlib import Path
@@ -219,6 +223,14 @@ def _validate_non_symlink_dir(path: Path, *, create: bool, parents: bool) -> Non
         )
 
 
+def _verify_exact_basename(fd: int, expected_name: str, path: Path) -> None:
+    if fcntl is None or not hasattr(fcntl, "F_GETPATH"):
+        return
+    raw_path = fcntl.fcntl(fd, fcntl.F_GETPATH, b"\x00" * 1024).split(b"\x00", 1)[0]
+    if os.path.basename(os.fsdecode(raw_path)) != expected_name:
+        raise ClosedValidationError(f"filesystem_object_store: non-canonical case alias at {path}")
+
+
 def _read_regular_nofollow(path: Path) -> bytes:
     st = _stat_regular_or_none(path)
     if st is None:
@@ -234,6 +246,7 @@ def _read_regular_nofollow(path: Path) -> bytes:
         fst = os.fstat(fd)
         if not stat.S_ISREG(fst.st_mode) or fst.st_ino != st.st_ino or fst.st_dev != st.st_dev:
             raise ClosedValidationError(f"filesystem_object_store: inode changed during open on {path}")
+        _verify_exact_basename(fd, path.name, path)
         chunks: list[bytes] = []
         total = 0
         while True:
@@ -402,11 +415,14 @@ class FilesystemCellObjectStore(CellObjectStorePort):
             for entry in it:
                 if entry.is_symlink():
                     raise ClosedValidationError(f"filesystem_object_store: symlink forbidden at {entry.path}")
-                hex_name = entry.name[:-5] if entry.name.endswith(".json") else entry.name
+                lower = entry.name.lower()
+                hex_name = lower[:-5] if lower.endswith(".json") else lower
                 if _HEX64_RE.fullmatch(hex_name) is None:
                     continue
                 if not entry.is_file(follow_symlinks=False):
                     raise ClosedValidationError(f"filesystem_object_store: non-regular object at {entry.path}")
+                if entry.name != lower:
+                    raise ClosedValidationError(f"filesystem_object_store: non-canonical case object at {entry.path}")
                 refs.add(f"cell-object:sha256:{hex_name}")
         return tuple(sorted(refs))
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -65,9 +66,10 @@ S16_ROLE_ACTIONS: dict[str, tuple[tuple[str, str], ...]] = {
     "routing_runtime": ((_SA + "rollback_drain_record/v1", "incident_rollback"),),
     "rollback_verifier": ((_SA + "rollback_prestate_record/v1", "incident_rollback"), (_SA + "rollback_query_log/v1", "incident_rollback"), (_SA + "incident_rollback_receipt/v1", "sign")),
     "hermes_deployment_surface_verifier": ((_SA + "consumer_deployment_readback/v1", "sign"),),
+    "protected_release_verifier": ((_SA + "legacy_seam_release/v1", "sign"),),
     "clock": ((_SA + "clock_attestation/v1", "sign"),),
     "capability_registry_authority": ((_SA + "capability_invalidation_transition/v1", "sign"),),
-    "consumer_routing_verifier": ((_SA + "consumer_feature_flag_contract/v1", "sign"),),
+    "consumer_routing_verifier": ((_SA + "consumer_feature_flag_contract/v1", "sign"), (_SA + "ibvi_ads_delegation_contract/v1", "sign")),
     "candidate_execution": ((_E_EXE, "provider_call_7b_candidate"),),
     "reference_execution": ((_E_EXE, "provider_call_7b_reference"),),
     "certification_7b_record": ((_SA + "certification_7b_record/v1", "sign"),),
@@ -108,7 +110,9 @@ _SCHEMA_SIGNER_ROLE = {
     _SA + "clock_attestation/v1": "clock",
     _SA + "consumer_deployment_readback/v1": "hermes_deployment_surface_verifier",
     _SA + "consumer_feature_flag_contract/v1": "consumer_routing_verifier",
+    _SA + "ibvi_ads_delegation_contract/v1": "consumer_routing_verifier",
     _SA + "deployment_config_execution_result/v1": "deployment_verifier",
+    _SA + "legacy_seam_release/v1": "protected_release_verifier",
 }
 
 
@@ -133,6 +137,7 @@ def seed_s15_cutover_world(root: Path, store: Any, keys: Mapping[str, Any], reg:
 
     def _build_consumer(st: Any, sg_: Any, run_loc: ArtifactLocator) -> dict[str, Any]:
         res = orig_cons_fn(st, sg_, run_loc)
+        st.put_bytes(res["cond_bytes"])
         ff_loc = orig_env_sign(res["ff_s"], "consumer_routing_verifier")
         ff_s = ConsumerFeatureFlagContract.from_dict(store.get_json_artifact(ff_loc), require_signed=True)
         rb_body = replace(
@@ -181,6 +186,7 @@ def _export_seeded_world(store: Any, env: up.Env) -> dict[str, Any]:
         "disabled_legacy_route": cut_rb.live_disabled_legacy_route, "cert_until": up.CERT_UNTIL,
         "g4_until": store.get_json_artifact(lc["g4"])["valid_until_utc"],
         "adp_ref": cons["ff_s"].adapter_git_artifact, "flg_ref": cons["ff_s"].feature_flag_git_artifact,
+        "cond_ref": f"cell-object:sha256:{hashlib.sha256(cons['cond_bytes']).hexdigest()}",
     }
 
 

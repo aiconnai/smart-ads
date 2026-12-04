@@ -9,14 +9,14 @@ from typing import Any, Final
 from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
 from smart_ads.application.predecessor_validators import _ts_us
 from smart_ads.application.readiness_attestation_verification import (
-    chain_record, outer_clock_bounds, verify_manifest_deployment_config_slot, verify_s16_readback_evidence,
+    chain_record, check_s16_readback_parity, outer_clock_bounds, verify_manifest_deployment_config_slot, verify_s16_readback_evidence,
 )
 from smart_ads.application.readiness_manifest_slots import require_exact_predecessors
 from smart_ads.application.rollback_drill_checks import BoundClock, US_PER_MS, authenticate_bound_clock, require_equal, same_locator
 from smart_ads.application.stabilization_verification import (S16CheckContext, make_s16_check_context, verify_bucket_in_context, verify_s16_cutover_chain)
 from smart_ads.contracts.consumer import ConsumerDeploymentReadback, ConsumerFeatureFlagContract
 from smart_ads.contracts.effects import (AuthorizationConsumptionRecord, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, _typed_locator)
-from smart_ads.contracts.gate4_cutover import (GATE4_MAXIMUM_AGE_SECONDS, GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS, CutoverExecutionResult, Gate4VerificationRecord)
+from smart_ads.contracts.gate4_cutover import (CutoverExecutionResult, Gate4VerificationRecord)
 from smart_ads.contracts.incident_rollback import (INCIDENT_ROLLBACK_ACTION, INCIDENT_ROLLBACK_DAG_SLOT, IncidentRollbackReceipt, IncidentRollbackResult, validate_incident_rollback_target_subject)
 from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs
 from smart_ads.contracts.readiness_manifest import MigrationManifest
@@ -34,9 +34,9 @@ S16_INCIDENT_ROLLBACK_ROLE_KEYS: Final[tuple[str, ...]] = (
     "incident_rollback_authorizer", "cutover_authorizer", "cutover_executor", "reservation_service",
     "rollback_executor", "consumption_ledger", "readiness_builder", "readiness_validator", "readiness_authorizer",
     "readiness_attestation_executor", "readiness_attestor", "deployment_verifier", "gate4_policy_owner", "gate4_verifier",
-    "certification_head_service", "certification_transition_authority", "toggle_executor", "hermes_runtime",
-    "routing_runtime", "rollback_verifier", "monitoring_verifier", "hermes_deployment_surface_verifier",
-    "consumer_routing_verifier")
+    "certification_head_service", "certification_transition_authority", "protected_release_verifier", "toggle_executor",
+    "hermes_runtime", "routing_runtime", "rollback_verifier", "monitoring_verifier",
+    "hermes_deployment_surface_verifier", "consumer_routing_verifier")
 _INCIDENT_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (("authorization", "incident_rollback_authorizer"), ("reservation", "reservation_service"), ("execution", "rollback_executor"), ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"))
 _PREDECESSOR_PARITY: Final[tuple[str, ...]] = ("migration_run_context_locator", "tripartite_cutover_digest", "effective_cutover_at_utc", "consumer_repository", "consumer_commit_sha", "consumer_feature_flag_contract_locator", "ibvi_ads_delegation_contract_locator", "flag_key", "routing_target")
 _RECEIPT_RESULT_PARITY: Final[tuple[str, ...]] = ("migration_run_context_locator", "cutover_effect_proof_locator", "cutover_execution_result_locator", "cutover_execution_result_digest", "tripartite_cutover_digest", "effective_cutover_at_utc", "disqualifying_evidence_locators", "rollback_prestate_locator", "feature_flag_ack_locator", "rollback_drain_locator", "feature_flag_readback_locator", "final_flag_enabled", "write_plane_and_ibvi_ads_preserved", "effective_legacy_path_transition_at_utc")
@@ -424,23 +424,6 @@ def _check_receipt_stats(
         require_equal(getattr(receipt, name), expected, field_name=f"incident_rollback_receipt.{name}")
 
 
-def _check_cutover_readback_clock(
-    ctx: S16CheckContext, cut_rb: ConsumerDeploymentReadback, cut: CutoverExecutionResult,
-) -> None:
-    rb_clk = authenticate_bound_clock(ctx, cut_rb.clock_attestation_locator, cut_rb.captured_at_utc, label="cutover_readback")  # type: ignore[arg-type]
-    if rb_clk.uncertainty_ms > GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS:
-        raise ClosedValidationError("cutover_readback.clock_attestation: uncertainty exceeds Gate-4 maximum")
-    pre_clk = authenticate_bound_clock(ctx, cut.pre_io_clock_attestation_locator, cut.effective_cutover_at_utc, label="cutover.pre_io")  # type: ignore[arg-type]
-    issued_us = _ts_us(rb_clk.clock.issued_at_utc, field_name="cutover_readback.clock.issued_at_utc")
-    max_age_us = GATE4_MAXIMUM_AGE_SECONDS * 1_000_000
-    if (rb_clk.upper_us - issued_us) > max_age_us or (rb_clk.upper_us - rb_clk.timestamp_us) > max_age_us:
-        raise ClosedValidationError("cutover_readback: capture age exceeds max_capture_age_seconds")
-    if rb_clk.timestamp_us > pre_clk.upper_us or rb_clk.lower_us > pre_clk.upper_us or issued_us > pre_clk.upper_us:
-        raise ClosedValidationError("cutover_readback: future readback or clock relative to pre_io clock")
-    if (pre_clk.upper_us - rb_clk.timestamp_us) > max_age_us or (pre_clk.upper_us - issued_us) > max_age_us:
-        raise ClosedValidationError("cutover_readback: stale readback relative to pre_io clock")
-
-
 def _check_final_readback(
     ctx: S16CheckContext, receipt: IncidentRollbackReceipt, verified: VerifiedIncidentRollbackResult, rcpt_lower_us: int,
 ) -> ConsumerDeploymentReadback:
@@ -452,37 +435,11 @@ def _check_final_readback(
     if not (verified.readback_clock.upper_us <= rb_clk.lower_us and rb_clk.upper_us <= rcpt_lower_us):
         raise ClosedValidationError(f"{lbl}.captured_at_utc: interval outside [feature_flag_readback, receipt.completed_at_utc]")
     cut_rb = ctx.model(cut.consumer_deployment_readback_locator, ConsumerDeploymentReadback, label="cutover_readback")
-    same_locator(cut_rb.locator(), cut.consumer_deployment_readback_locator, field_name="cutover_readback.locator")
-    ctx.require_signer(cut_rb, "hermes_deployment_surface_verifier", label="cutover_readback")
-    _check_cutover_readback_clock(ctx, cut_rb, cut)
     ff = ctx.model(cut.consumer_feature_flag_contract_locator, ConsumerFeatureFlagContract, label=f"{lbl}.feature_flag_contract")
-    same_locator(ff.locator(), cut.consumer_feature_flag_contract_locator, field_name=f"{lbl}.feature_flag_contract.locator")
-    ctx.require_signer(ff, "consumer_routing_verifier", label=f"{lbl}.feature_flag_contract")
-    for ff_name, exp in (
-        ("migration_run_context_locator", cut.migration_run_context_locator), ("consumer_repository", cut.consumer_repository),
-        ("consumer_commit_sha", cut.consumer_commit_sha),
-        ("ibvi_ads_delegation_contract_locator", cut.ibvi_ads_delegation_contract_locator),
-        ("flag_key", cut.flag_key), ("enabled_smart_ads_route", cut.routing_target), ("default_enabled", False),
-    ):
-        require_equal(getattr(ff, ff_name), exp, field_name=f"{lbl}.feature_flag_contract.{ff_name}")
     g4 = ctx.model(cut.gate4_verification_record_locator, Gate4VerificationRecord, label=f"{lbl}.gate4")
     manifest = ctx.model(g4.manifest_locator, MigrationManifest, label=f"{lbl}.manifest")
     dep_res_loc, dep_res = verify_manifest_deployment_config_slot(ctx, manifest, expected_repo=cut.consumer_repository, expected_commit_sha=cut.consumer_commit_sha, label=lbl)
-    cut_parity = (
-        ("migration_run_context_locator", cut.migration_run_context_locator),
-        ("consumer_repository", cut.consumer_repository), ("consumer_commit_sha", cut.consumer_commit_sha),
-        ("feature_flag_contract_locator", cut.consumer_feature_flag_contract_locator),
-        ("ibvi_ads_delegation_contract_locator", cut.ibvi_ads_delegation_contract_locator),
-        ("deployment_config_result_locator", dep_res_loc), ("deployed_release_id", dep_res.deployed_release_id),
-        ("runtime_binary_sha256", dep_res.runtime_binary_sha256),
-        ("live_flag_key", cut.flag_key), ("live_enabled_smart_ads_route", cut.routing_target), ("live_default_enabled", False),
-    )
-    for rb_lbl, rb_obj in (("cutover_readback", cut_rb), (lbl, final_rb)):
-        for name, exp in cut_parity:
-            require_equal(getattr(rb_obj, name), exp, field_name=f"{rb_lbl}.{name}")
-        for rb_f, ff_f in (("live_disabled_legacy_route", "disabled_legacy_route"), ("live_adapter_artifact", "adapter_git_artifact"),
-                           ("live_feature_flag_artifact", "feature_flag_git_artifact")):
-            require_equal(getattr(rb_obj, rb_f), getattr(ff, ff_f), field_name=f"{rb_lbl}.{rb_f}")
+    check_s16_readback_parity(final_rb, cut, ff, dep_res_loc, dep_res, label=lbl)
     verify_s16_readback_evidence(ctx, cut, ff, cut_rb, final_rb, label=lbl)
     return final_rb
 

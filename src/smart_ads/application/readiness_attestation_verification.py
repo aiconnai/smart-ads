@@ -24,19 +24,24 @@ from smart_ads.application.readiness_manifest_slots import (
 )
 from smart_ads.application.readiness_manifest_verification import (
     ExpectedValidatorIdentity, ManifestReplayInputs, VerifiedManifestValidation, VerifiedMigrationManifest,
-    check_validator_identity, compute_manifest_derived_digests, require_resolved_live_certification,
+    compute_manifest_derived_digests, compute_profile_inventory_digest, require_resolved_live_certification,
     verify_manifest_validation_record,
 )
-from smart_ads.application.rollback_drill_checks import authenticate_bound_clock, require_equal, same_locator
+from smart_ads.application.rollback_drill_checks import BoundClock, authenticate_bound_clock, require_equal, same_locator
 from smart_ads.contracts.consumer import ConsumerDeploymentReadback, ConsumerFeatureFlagContract, IbviAdsDelegationContract
 from smart_ads.contracts.effects import (
     AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, sort_artifact_locators,
 )
 from smart_ads.contracts.effects import _typed_locator
 from smart_ads.contracts.gate3 import MAXIMUM_CLOCK_UNCERTAINTY_MS
-from smart_ads.contracts.gate4_cutover import Gate4VerificationRecord
+from smart_ads.contracts.gate4_cutover import (
+    GATE4_MAXIMUM_AGE_SECONDS, GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS, Gate4VerificationRecord,
+)
 from smart_ads.contracts.git_provenance import GitArtifactProvenance, verify_git_provenance_against_bytes
-from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs
+from smart_ads.contracts.jcs import (
+    ADR_P1_DOMAIN_PREFIXES, SUPPLEMENTAL_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity, canonicalize_jcs,
+    domain_jcs_sha256, jcs_sha256,
+)
 from smart_ads.contracts.pre_cutover_effects import (
     DEPLOYMENT_RESULT_VERIFIED_STATUS, DeploymentConfigExecutionResult, DeploymentTarget, validate_deployment_subject,
 )
@@ -44,6 +49,7 @@ from smart_ads.contracts.readiness_attestation import ReadinessAttestation, Read
 from smart_ads.contracts.readiness_attestation import validate_readiness_attestation_subject
 from smart_ads.contracts.readiness_manifest import ManifestValidationRecord, MigrationManifest
 from smart_ads.contracts.scalars import ClosedValidationError, require_mapping
+from smart_ads.contracts.schemas import CORE_SCHEMA_DESCRIPTORS, compute_schema_bundle_digest
 from smart_ads.contracts.seam import LegacySeamRelease
 from smart_ads.contracts.shadow_proof_set import OperationalReadProofSet
 from smart_ads.ports.cell_runtime import ClockAttestation, ResolvedLiveCertificationState
@@ -312,11 +318,25 @@ def _check_mvr_and_pay_for_g4(
     return mvr, pay, att, mvr_clk.timestamp_us
 
 
+def _check_s16_mvr_inventories(mvr: ManifestValidationRecord, *, label: str) -> None:
+    s16_only = frozenset((
+        "smart_ads/stabilization_hour_bucket/v1", "smart_ads/stabilization_period_completion_record/v1",
+        "smart_ads/incident_rollback_result/v1", "smart_ads/incident_rollback_receipt/v1",
+    ))
+    s15_schema = domain_jcs_sha256(
+        SUPPLEMENTAL_DOMAIN_PREFIXES["schema_bundle"], [d for d in CORE_SCHEMA_DESCRIPTORS if d["schema_id"] not in s16_only])
+    s15_prof = jcs_sha256([[s, ADR_P1_DOMAIN_PREFIXES[s]] for s in sorted(ADR_P1_DOMAIN_PREFIXES) if s not in s16_only])
+    allowed = {(compute_schema_bundle_digest(), compute_profile_inventory_digest()), (s15_schema, s15_prof)}
+    if (mvr.schema_bundle_digest, mvr.profile_inventory_digest) not in allowed:
+        raise ClosedValidationError(f"{label}.mvr: schema_bundle_digest/profile_inventory_digest pair mismatch")
+
+
 def _verify_g4_release_and_closure(
     ctx: Any, g4: Gate4VerificationRecord, manifest: MigrationManifest, mvr: ManifestValidationRecord, *, label: str,
 ) -> LegacySeamRelease:
     release = ctx.model(g4.legacy_seam_release_locator, LegacySeamRelease, label=f"{label}.legacy_seam_release")
     same_locator(release.locator(), g4.legacy_seam_release_locator, field_name=f"{label}.legacy_seam_release.locator")
+    ctx.require_signer(release, "protected_release_verifier", label=f"{label}.legacy_seam_release")
     leg = manifest.tripartite_target.legacy_side
     same_locator(g4.legacy_seam_release_locator, leg.legacy_seam_release_locator, field_name=f"{label}.legacy_seam_release_locator")
     same_locator(release.migration_run_context_locator, g4.migration_run_context_locator, field_name=f"{label}.legacy_seam_release.migration_run_context_locator")
@@ -327,7 +347,7 @@ def _verify_g4_release_and_closure(
     same_locator(proof_set.locator(), manifest.slot_locator("operational_read_proof_set"), field_name=f"{label}.operational_read_proof_set.locator")
     derived = compute_manifest_derived_digests(
         ctx, manifest, g4.manifest_locator, operational_read_effect_proof_locators=proof_set.operational_read_effect_proof_locators)
-    check_validator_identity(mvr, None)
+    _check_s16_mvr_inventories(mvr, label=label)
     if [canonicalize_jcs(loc.to_dict()) for loc in mvr.resolved_locator_set] != [canonicalize_jcs(loc.to_dict()) for loc in derived.resolved_locator_set]:
         raise ClosedValidationError(f"{label}.mvr.resolved_locator_set: differs from recomputed manifest closure")
     for attr in ("resolved_graph_digest", "tripartite_equality_digest", "effect_proof_set_digest", "rollback_receipt_digest"):
@@ -417,11 +437,12 @@ def verify_manifest_deployment_config_slot(
 
 def verify_s16_readback_evidence(
     ctx: Any, cut: Any, ff: ConsumerFeatureFlagContract, cut_rb: ConsumerDeploymentReadback,
-    final_rb: ConsumerDeploymentReadback, *, label: str,
+    final_rb: ConsumerDeploymentReadback | None = None, *, label: str,
 ) -> None:
-    """Resolve `/ibvi-ads` delegation, Git provenance, algorithm identities & replay digests for both readbacks."""
+    """Resolve `/ibvi-ads` delegation, conductor bytes, algorithm identities & replay digests for S16 readbacks."""
     dc = ctx.model(cut.ibvi_ads_delegation_contract_locator, IbviAdsDelegationContract, label=f"{label}.delegation_contract")
     same_locator(dc.locator(), cut.ibvi_ads_delegation_contract_locator, field_name=f"{label}.delegation_contract.locator")
+    ctx.require_signer(dc, "consumer_routing_verifier", label=f"{label}.delegation_contract")
     same_locator(dc.migration_run_context_locator, cut.migration_run_context_locator, field_name=f"{label}.delegation_contract.migration_run_context_locator")
     require_equal(dc.consumer_repository, cut.consumer_repository, field_name=f"{label}.delegation_contract.consumer_repository")
     require_equal(dc.consumer_commit_sha, cut.consumer_commit_sha, field_name=f"{label}.delegation_contract.consumer_commit_sha")
@@ -429,12 +450,12 @@ def verify_s16_readback_evidence(
     cond_prov = ctx.model(dc.host_conductor_git_provenance_locator, GitArtifactProvenance, label=f"{label}.host_conductor_git_provenance")
     require_equal(cond_prov.repository, cut.consumer_repository, field_name=f"{label}.host_conductor_git_provenance.repository")
     require_equal(cond_prov.commit_sha, cut.consumer_commit_sha, field_name=f"{label}.host_conductor_git_provenance.commit_sha")
-    if ctx.store.has_object(cond_ref := f"cell-object:{cond_prov.file_content_sha256}"):
-        verify_git_provenance_against_bytes(cond_prov, ctx.store.get_bytes(cond_ref))
+    verify_git_provenance_against_bytes(cond_prov, ctx.store.get_bytes(f"cell-object:{cond_prov.file_content_sha256}"))
     _verify_algorithm_with_sig(
         ff.routing_verifier_identity, expected_schema_id=ConsumerFeatureFlagContract.SCHEMA,
         store=ctx.store, signature_verifier=ctx.verifier, require_signed=ctx.require_signed, label=f"{label}.routing_verifier_identity")
-    for rb_lbl, rb_obj in (("cutover_readback", cut_rb), (label, final_rb)):
+    rbs = (("cutover_readback", cut_rb),) + (() if final_rb is None else ((label, final_rb),))
+    for rb_lbl, rb_obj in rbs:
         _verify_algorithm_with_sig(
             rb_obj.capture_tool_identity, expected_schema_id=ConsumerDeploymentReadback.SCHEMA,
             store=ctx.store, signature_verifier=ctx.verifier, require_signed=ctx.require_signed, label=f"{rb_lbl}.capture_tool_identity")
@@ -450,8 +471,62 @@ def verify_s16_readback_evidence(
         require_equal(rb_obj.capture_replay_digest, _recompute_readback_replay_digest(rb_obj), field_name=f"{rb_lbl}.capture_replay_digest")
 
 
+def _check_cutover_readback_clock(ctx: Any, cut_rb: ConsumerDeploymentReadback, pre_clk: BoundClock) -> None:
+    rb_clk = authenticate_bound_clock(ctx, cut_rb.clock_attestation_locator, cut_rb.captured_at_utc, label="cutover_readback")
+    if rb_clk.uncertainty_ms > GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS:
+        raise ClosedValidationError("cutover_readback.clock_attestation: uncertainty exceeds Gate-4 maximum")
+    issued_us, max_age_us = _ts_us(rb_clk.clock.issued_at_utc, field_name="cutover_readback.clock.issued_at_utc"), GATE4_MAXIMUM_AGE_SECONDS * 1_000_000
+    if (rb_clk.upper_us - issued_us) > max_age_us or (rb_clk.upper_us - rb_clk.timestamp_us) > max_age_us:
+        raise ClosedValidationError("cutover_readback: capture age exceeds max_capture_age_seconds")
+    if rb_clk.timestamp_us > pre_clk.upper_us or rb_clk.lower_us > pre_clk.upper_us or issued_us > pre_clk.upper_us:
+        raise ClosedValidationError("cutover_readback: future readback or clock relative to pre_io clock")
+    if (pre_clk.upper_us - rb_clk.timestamp_us) > max_age_us or (pre_clk.upper_us - issued_us) > max_age_us:
+        raise ClosedValidationError("cutover_readback: stale readback relative to pre_io clock")
+
+
+def check_s16_readback_parity(
+    rb_obj: ConsumerDeploymentReadback, cut: Any, ff: ConsumerFeatureFlagContract,
+    dep_res_loc: ArtifactLocator, dep_res: DeploymentConfigExecutionResult, *, label: str,
+) -> None:
+    """Assert exact parity of `rb_obj` against `cut`, `ff`, and verified slot-8 `dep_res`."""
+    parity = (
+        ("migration_run_context_locator", cut.migration_run_context_locator), ("consumer_repository", cut.consumer_repository),
+        ("consumer_commit_sha", cut.consumer_commit_sha), ("feature_flag_contract_locator", cut.consumer_feature_flag_contract_locator),
+        ("ibvi_ads_delegation_contract_locator", cut.ibvi_ads_delegation_contract_locator), ("deployment_config_result_locator", dep_res_loc),
+        ("deployed_release_id", dep_res.deployed_release_id), ("runtime_binary_sha256", dep_res.runtime_binary_sha256),
+        ("live_flag_key", cut.flag_key), ("live_enabled_smart_ads_route", cut.routing_target), ("live_default_enabled", False),
+    )
+    for name, exp in parity:
+        require_equal(getattr(rb_obj, name), exp, field_name=f"{label}.{name}")
+    for rb_f, ff_f in (("live_disabled_legacy_route", "disabled_legacy_route"), ("live_adapter_artifact", "adapter_git_artifact"), ("live_feature_flag_artifact", "feature_flag_git_artifact")):
+        require_equal(getattr(rb_obj, rb_f), getattr(ff, ff_f), field_name=f"{label}.{rb_f}")
+
+
+def verify_s16_cutover_readback(
+    ctx: Any, cut: Any, manifest: MigrationManifest, pre_clk: BoundClock, *, label: str,
+) -> tuple[ConsumerDeploymentReadback, ConsumerFeatureFlagContract, ArtifactLocator, DeploymentConfigExecutionResult]:
+    """Verify `cut.consumer_deployment_readback_locator`, feature-flag & delegation contracts, and slot-8 deployment."""
+    cut_rb = ctx.model(cut.consumer_deployment_readback_locator, ConsumerDeploymentReadback, label="cutover_readback")
+    same_locator(cut_rb.locator(), cut.consumer_deployment_readback_locator, field_name="cutover_readback.locator")
+    ctx.require_signer(cut_rb, "hermes_deployment_surface_verifier", label="cutover_readback")
+    _check_cutover_readback_clock(ctx, cut_rb, pre_clk)
+    ff = ctx.model(cut.consumer_feature_flag_contract_locator, ConsumerFeatureFlagContract, label=f"{label}.feature_flag_contract")
+    same_locator(ff.locator(), cut.consumer_feature_flag_contract_locator, field_name=f"{label}.feature_flag_contract.locator")
+    ctx.require_signer(ff, "consumer_routing_verifier", label=f"{label}.feature_flag_contract")
+    for ff_name, exp in (
+        ("migration_run_context_locator", cut.migration_run_context_locator), ("consumer_repository", cut.consumer_repository),
+        ("consumer_commit_sha", cut.consumer_commit_sha), ("ibvi_ads_delegation_contract_locator", cut.ibvi_ads_delegation_contract_locator),
+        ("flag_key", cut.flag_key), ("enabled_smart_ads_route", cut.routing_target), ("default_enabled", False),
+    ):
+        require_equal(getattr(ff, ff_name), exp, field_name=f"{label}.feature_flag_contract.{ff_name}")
+    dep_res_loc, dep_res = verify_manifest_deployment_config_slot(ctx, manifest, expected_repo=cut.consumer_repository, expected_commit_sha=cut.consumer_commit_sha, label=label)
+    check_s16_readback_parity(cut_rb, cut, ff, dep_res_loc, dep_res, label="cutover_readback")
+    verify_s16_readback_evidence(ctx, cut, ff, cut_rb, None, label=label)
+    return cut_rb, ff, dep_res_loc, dep_res
+
+
 __all__ = [
-    "VerifiedReadinessAttestation", "chain_record", "manifest_role_subset", "outer_clock_bounds",
+    "VerifiedReadinessAttestation", "chain_record", "check_s16_readback_parity", "manifest_role_subset", "outer_clock_bounds",
     "verify_gate4_readiness_predecessors", "verify_manifest_deployment_config_slot",
-    "verify_readiness_attestation", "verify_readiness_attestation_in_context", "verify_s16_readback_evidence",
+    "verify_readiness_attestation", "verify_readiness_attestation_in_context", "verify_s16_cutover_readback", "verify_s16_readback_evidence",
 ]

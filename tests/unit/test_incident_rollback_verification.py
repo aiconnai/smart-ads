@@ -421,3 +421,25 @@ def test_incident_rollback_ambiguous_inflight_and_disabled_route_negatives(
 def _clone_store_json(base: SimpleNamespace, loc: ArtifactLocator) -> dict[str, Any]:
     w = stv._clone_world(base)
     return w.store.get_json_artifact(loc)
+
+
+def test_incident_rollback_cutover_readback_and_cond_missing(
+    s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace,
+) -> None:
+    clk_key, ids = s16_keys["clock"].key_id, ("b-000", "g-000", "g-001", "l-000")
+    miss_res = _build_incident(s15_base, s16_keys)
+    miss_res.w.store._blobs.pop(s15_base.rb_loc.object_ref)
+    stv._raises("missing", lambda: verify_incident_rollback_result(
+        store=miss_res.w.store, effect_proof_locator=miss_res.proof_loc, incident_rollback_result_locator=miss_res.res_loc,
+        role_key_ids=miss_res.roles, signature_verifier=miss_res.w.verifier, expected_clock_key_id=clk_key,
+    ))
+    for pop_ref in (
+        s15_base.cond_ref, s15_base.rb_loc.object_ref, s15_base.ff_loc.object_ref,
+        s15_base.dg_loc.object_ref, s15_base.dep_loc.object_ref,
+    ):
+        miss = _build_incident(s15_base, s16_keys)
+        miss.w.store._blobs.pop(pop_ref)
+        stv._raises("missing", lambda m=miss: verify_incident_rollback_receipt(
+            store=m.w.store, receipt_locator=m.rcpt_loc, observed_injected_query_ids=ids,
+            role_key_ids=m.roles, signature_verifier=m.w.verifier, expected_clock_key_id=clk_key,
+        ))

@@ -91,12 +91,14 @@ from smart_ads.application.predecessor_validators import (
 from smart_ads.application.readiness_attestation_verification import (
     VerifiedReadinessAttestation,
     chain_record,
+    check_s16_readback_parity,
     manifest_role_subset,
     outer_clock_bounds,
     verify_gate4_readiness_predecessors,
     verify_manifest_deployment_config_slot,
     verify_readiness_attestation,
     verify_readiness_attestation_in_context,
+    verify_s16_cutover_readback,
     verify_s16_readback_evidence,
 )
 from smart_ads.application.readiness_manifest_slots import (
@@ -245,6 +247,7 @@ __all__ = [
     "build_seam_parity_record",
     "chain_record",
     "check_s15_role_map",
+    "check_s16_readback_parity",
     "check_validator_identity",
     "collect",
     "compute_manifest_derived_digests",
@@ -305,6 +308,7 @@ __all__ = [
     "verify_rollback_query_log",
     "verify_rollback_test_receipt",
     "verify_rollback_toggle_result",
+    "verify_s16_cutover_readback",
     "verify_s16_readback_evidence",
     "verify_sanitized_candidate_fact_set",
     "verify_seam_parity_record",
