@@ -1,9 +1,4 @@
-"""Store-backed post-cutover 336-hour stabilization verifiers (S16 Wave 2A; ADR-0001 §§11.3, 12.3, 12.7).
-
-Every bucket's P1 signature, role pin, four authenticated clocks, byte-for-byte cutover identity continuity,
-exact relative 1-hour interval boundaries, and integer SLO (< 0.001%) are independently verified; no self-reported
-PASS / slo_met / gap_count label is trusted without recomputation. Rejections raise ``ClosedValidationError``.
-"""
+"""Store-backed post-cutover 336-hour stabilization verifiers (S16 Wave 2A; ADR-0001 §§11.3, 12.3, 12.7)."""
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -17,13 +12,8 @@ from smart_ads.application.predecessor_validators import _check_store_and_verifi
 from smart_ads.application.readiness_attestation_verification import chain_record, outer_clock_bounds
 from smart_ads.application.readiness_manifest_slots import require_exact_predecessors
 from smart_ads.application.rollback_drill_checks import BoundClock, authenticate_bound_clock, require_equal, same_locator
-from smart_ads.contracts.effects import (
-    AuthorizationReservationRecord, EffectProof, ExecutionReceipt, _typed_locator,
-)
-from smart_ads.contracts.gate4_cutover import (
-    CutoverExecutionResult, CutoverTarget, Gate4FreshnessProfile, Gate4VerificationRecord,
-    compute_gate4_valid_until_utc, validate_cutover_target_subject,
-)
+from smart_ads.contracts.effects import (AuthorizationReservationRecord, EffectProof, ExecutionReceipt, _typed_locator)
+from smart_ads.contracts.gate4_cutover import (CutoverExecutionResult, CutoverTarget, Gate4FreshnessProfile, Gate4VerificationRecord, compute_gate4_valid_until_utc, validate_cutover_target_subject)
 from smart_ads.contracts.incident_rollback import INCIDENT_ROLLBACK_ACTION, IncidentRollbackReceipt, IncidentRollbackResult
 from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs, loads_strict_json
 from smart_ads.contracts.scalars import ClosedValidationError, require_mapping, validate_ed25519_key_id
@@ -41,32 +31,14 @@ S16_STABILIZATION_ROLE_KEYS: Final[tuple[str, ...]] = (
     "monitoring_verifier", "stabilization_verifier",
 )
 _HEAD_SCHEMA: Final[str] = "smart_ads/live_certification_head/v1"
-_HEAD_CORE_KEYS: Final[frozenset[str]] = frozenset(
-    "$schema migration_run_context_locator head_epoch transition_locator certificate_locator"
-    " certified_fingerprint_digest previous_head_locator published_at_utc".split()
-)
-_CERT_CORE_KEYS: Final[frozenset[str]] = frozenset(
-    "$schema migration_run_context_locator transition_locator certified_fingerprint_digest issued_at_utc valid_until_utc".split()
-)
-_CUTOVER_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (
-    ("authorization", "cutover_authorizer"), ("reservation", "reservation_service"),
-    ("execution", "cutover_executor"), ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"),
-)
-_CUTOVER_PREDECESSOR_TYPES: Final[tuple[str, ...]] = (
-    "smart_ads/migration_manifest/v1", "smart_ads/manifest_validation_record/v1",
-    "smart_ads/readiness_attestation/v1", EffectProof.SCHEMA,
-    Gate4VerificationRecord.SCHEMA, "smart_ads/legacy_seam_release/v1",
-)
-_G4_TARGET_PARITY: Final[tuple[str, ...]] = (
-    "migration_run_context_locator", "manifest_locator", "manifest_digest", "manifest_validation_record_locator",
-    "readiness_attestation_locator", "readiness_attestation_effect_proof_locator", "legacy_seam_release_locator",
-    "live_certification_head_locator", "live_certification_head_epoch", "live_certification_head_digest",
-    "certified_fingerprint_digest", "live_certification_certificate_locator",
-)
-_BUCKET_IDENTITY_FIELDS: Final[tuple[str, ...]] = (
-    "migration_run_context_locator", "tripartite_cutover_digest", "consumer_feature_flag_contract_locator",
-    "ibvi_ads_delegation_contract_locator", "flag_key", "routing_target", "effective_cutover_at_utc",
-)
+_TRANSITION_SCHEMA: Final[str] = "smart_ads/live_certification_transition/v1"
+_HEAD_CORE_KEYS: Final[frozenset[str]] = frozenset("$schema migration_run_context_locator head_epoch transition_locator certificate_locator certified_fingerprint_digest previous_head_locator published_at_utc".split())
+_TRANSITION_CORE_KEYS: Final[frozenset[str]] = frozenset("$schema migration_run_context_locator transition_kind certification_7b_locator gate3_selection_locator candidate_effect_proof_locator reference_effect_proof_locator certified_fingerprint_digest previous_head_locator finalized_at_utc".split())
+_CERT_CORE_KEYS: Final[frozenset[str]] = frozenset("$schema migration_run_context_locator transition_locator certified_fingerprint_digest issued_at_utc valid_until_utc".split())
+_CUTOVER_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (("authorization", "cutover_authorizer"), ("reservation", "reservation_service"), ("execution", "cutover_executor"), ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"))
+_CUTOVER_PREDECESSOR_TYPES: Final[tuple[str, ...]] = ("smart_ads/migration_manifest/v1", "smart_ads/manifest_validation_record/v1", "smart_ads/readiness_attestation/v1", EffectProof.SCHEMA, Gate4VerificationRecord.SCHEMA, "smart_ads/legacy_seam_release/v1")
+_G4_TARGET_PARITY: Final[tuple[str, ...]] = ("migration_run_context_locator", "manifest_locator", "manifest_digest", "manifest_validation_record_locator", "readiness_attestation_locator", "readiness_attestation_effect_proof_locator", "legacy_seam_release_locator", "live_certification_head_locator", "live_certification_head_epoch", "live_certification_head_digest", "certified_fingerprint_digest", "live_certification_certificate_locator")
+_BUCKET_IDENTITY_FIELDS: Final[tuple[str, ...]] = ("migration_run_context_locator", "tripartite_cutover_digest", "consumer_feature_flag_contract_locator", "ibvi_ads_delegation_contract_locator", "flag_key", "routing_target", "effective_cutover_at_utc")
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +95,12 @@ class S16CheckContext:
         if self.role_key_ids is not None and (integrity is None or integrity.key_id != self.role_key_ids[role]):
             raise ClosedValidationError(f"{label}.integrity.key_id: does not match role_key_ids[{role!r}]")
 
+    def require_dict_signer(self, doc: Mapping[str, Any], role: str, *, label: str) -> None:
+        if self.role_key_ids is not None:
+            integ = P1Integrity.from_dict(doc.get("integrity"), require_signed=self.require_signed)
+            if not integ.is_signed or integ.key_id != self.role_key_ids[role]:
+                raise ClosedValidationError(f"{label}.integrity.key_id: does not match role_key_ids[{role!r}]")
+
     def effect_keys(self, mapping: tuple[tuple[str, str], ...]) -> Mapping[str, str] | None:
         return None if self.role_key_ids is None else MappingProxyType({slot: self.role_key_ids[role] for slot, role in mapping})
 
@@ -166,32 +144,49 @@ def _same_val(observed: object, expected: object, *, field_name: str) -> None:
         require_equal(observed, expected, field_name=field_name)
 
 
+def _verify_g4_transition(
+    ctx: S16CheckContext, g4: Gate4VerificationRecord, head: Mapping[str, Any], cert: Mapping[str, Any],
+    cert_issued_us: int, *, label: str,
+) -> None:
+    trn_lbl = f"{label}.transition"
+    trn_loc = ArtifactLocator.from_dict(head["transition_locator"], expected_type=_TRANSITION_SCHEMA)
+    same_locator(trn_loc, ArtifactLocator.from_dict(cert["transition_locator"], expected_type=_TRANSITION_SCHEMA),
+                 field_name=f"{label}.head.transition_locator")
+    trn = ctx.load_dict(trn_loc, _TRANSITION_SCHEMA, _TRANSITION_CORE_KEYS, label=trn_lbl)
+    ctx.require_dict_signer(trn, "certification_transition_authority", label=trn_lbl)
+    same_locator(ArtifactLocator.from_dict(trn["migration_run_context_locator"], expected_type="smart_ads/migration_run_context/v1"),
+                 g4.migration_run_context_locator, field_name=f"{trn_lbl}.migration_run_context_locator")
+    require_equal(trn["certified_fingerprint_digest"], g4.certified_fingerprint_digest, field_name=f"{trn_lbl}.certified_fingerprint_digest")
+    prev, t_prev = head["previous_head_locator"], trn["previous_head_locator"]
+    if (prev is None) != (t_prev is None):
+        raise ClosedValidationError(f"{trn_lbl}.previous_head_locator: forked lineage")
+    if prev is not None:
+        same_locator(ArtifactLocator.from_dict(t_prev, expected_type=_HEAD_SCHEMA),
+                     ArtifactLocator.from_dict(prev, expected_type=_HEAD_SCHEMA), field_name=f"{trn_lbl}.previous_head_locator")
+    if trn["transition_kind"] not in ("initial", "recertification") or (trn["transition_kind"] == "initial") != (prev is None):
+        raise ClosedValidationError(f"{trn_lbl}.transition_kind: lineage mismatch")
+    if _ts_us(trn["finalized_at_utc"], field_name=f"{trn_lbl}.finalized_at_utc") > cert_issued_us:
+        raise ClosedValidationError(f"{trn_lbl}.finalized_at_utc: after certificate issued_at_utc")
+
+
 def _verify_g4_head(
     ctx: S16CheckContext, g4: Gate4VerificationRecord, cert: Mapping[str, Any],
     g4_clk: BoundClock, cert_issued_us: int, cert_until_us: int, *, label: str,
 ) -> int:
     head_lbl = f"{label}.head"
     head = ctx.load_dict(g4.live_certification_head_locator, _HEAD_SCHEMA, _HEAD_CORE_KEYS, label=head_lbl)
-    if ctx.role_key_ids is not None:
-        h_integ = P1Integrity.from_dict(head.get("integrity"), require_signed=ctx.require_signed)
-        if not h_integ.is_signed or h_integ.key_id != ctx.role_key_ids["certification_head_service"]:
-            raise ClosedValidationError(f"{head_lbl}.integrity.key_id: does not match role_key_ids['certification_head_service']")
+    ctx.require_dict_signer(head, "certification_head_service", label=head_lbl)
     same_locator(ArtifactLocator.from_dict(head["migration_run_context_locator"], expected_type="smart_ads/migration_run_context/v1"),
                  g4.migration_run_context_locator, field_name=f"{head_lbl}.migration_run_context_locator")
     same_locator(ArtifactLocator.from_dict(head["certificate_locator"], expected_type=LIVE_CERTIFICATION_CERTIFICATE_SCHEMA),
                  g4.live_certification_certificate_locator, field_name=f"{head_lbl}.certificate_locator")
-    same_locator(ArtifactLocator.from_dict(head["transition_locator"], expected_type="smart_ads/live_certification_transition/v1"),
-                 ArtifactLocator.from_dict(cert["transition_locator"], expected_type="smart_ads/live_certification_transition/v1"),
-                 field_name=f"{head_lbl}.transition_locator")
+    _verify_g4_transition(ctx, g4, head, cert, cert_issued_us, label=label)
     require_equal(head["certified_fingerprint_digest"], g4.certified_fingerprint_digest, field_name=f"{head_lbl}.certified_fingerprint_digest")
     if type(head["head_epoch"]) is not int or head["head_epoch"] < 1:
         raise ClosedValidationError(f"{head_lbl}.head_epoch: expected int >= 1")
     require_equal(head["head_epoch"], g4.live_certification_head_epoch, field_name=f"{head_lbl}.head_epoch")
-    prev = head["previous_head_locator"]
-    if (prev is None) != (head["head_epoch"] == 1):
+    if (head["previous_head_locator"] is None) != (head["head_epoch"] == 1):
         raise ClosedValidationError(f"{head_lbl}.previous_head_locator: forked lineage")
-    if prev is not None:
-        ArtifactLocator.from_dict(prev, expected_type=_HEAD_SCHEMA)
     head_pub_us = _ts_us(head["published_at_utc"], field_name=f"{head_lbl}.published_at_utc")
     if not (cert_issued_us <= head_pub_us < cert_until_us) or g4_clk.lower_us < head_pub_us:
         raise ClosedValidationError(f"{head_lbl}.published_at_utc: head outside certificate window or after Gate-4 clock")
@@ -211,10 +206,7 @@ def _verify_g4_profile_and_cert(
     if g4_clk.uncertainty_ms > prof.maximum_clock_uncertainty_ms:
         raise ClosedValidationError(f"{label}.gate4: clock uncertainty exceeds profile maximum")
     cert = ctx.load_dict(g4.live_certification_certificate_locator, LIVE_CERTIFICATION_CERTIFICATE_SCHEMA, _CERT_CORE_KEYS, label=f"{label}.cert")
-    if ctx.role_key_ids is not None:
-        c_integ = P1Integrity.from_dict(cert.get("integrity"), require_signed=ctx.require_signed)
-        if not c_integ.is_signed or c_integ.key_id != ctx.role_key_ids["certification_transition_authority"]:
-            raise ClosedValidationError(f"{label}.cert.integrity.key_id: does not match role_key_ids['certification_transition_authority']")
+    ctx.require_dict_signer(cert, "certification_transition_authority", label=f"{label}.cert")
     same_locator(ArtifactLocator.from_dict(cert.get("migration_run_context_locator"), expected_type="smart_ads/migration_run_context/v1"),
                  g4.migration_run_context_locator, field_name=f"{label}.cert.migration_run_context_locator")
     require_equal(cert.get("certified_fingerprint_digest"), g4.certified_fingerprint_digest, field_name=f"{label}.cert.certified_fingerprint_digest")
@@ -478,7 +470,7 @@ def _check_no_incident_rollback(
             schema == EffectProof.SCHEMA and doc.get("action") == INCIDENT_ROLLBACK_ACTION
         ):
             doc_run = doc.get("migration_run_context_locator")
-            if isinstance(doc_run, Mapping) and canonicalize_jcs(doc_run) != run_jcs:
+            if not isinstance(doc_run, Mapping) or canonicalize_jcs(doc_run) != run_jcs:
                 continue
             r_run, r_ts = _incident_ref(ctx, ArtifactLocator.for_canonical_bytes(str(schema), raw), label=f"store_incident[{ref}]")
             if canonicalize_jcs(r_run.to_dict()) == run_jcs and start_us <= _ts_us(r_ts, field_name=f"store_incident[{ref}].ts") < end_us:

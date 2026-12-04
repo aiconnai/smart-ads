@@ -1,8 +1,4 @@
-"""Store-backed post-cutover incident-rollback result and receipt verifiers (S16 Wave 2B; ADR-0001 §§11.3, 12.3, 12.7).
-
-Rejects vacuous/healthy disqualifying evidence, reuses S14 event/query-log zero-loss & <=500ms bounds over live
-cutover traffic, enforces cutover vs. incident-rollback signer independence, and verifies final legacy readback.
-"""
+"""Store-backed post-cutover incident-rollback result and receipt verifiers (S16 Wave 2B; ADR-0001 §§11.3, 12.3, 12.7)."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -16,26 +12,15 @@ from smart_ads.application.predecessor_validators import _ts_us
 from smart_ads.application.readiness_attestation_verification import chain_record, outer_clock_bounds
 from smart_ads.application.readiness_manifest_slots import require_exact_predecessors
 from smart_ads.application.rollback_drill_checks import BoundClock, US_PER_MS, authenticate_bound_clock, require_equal, same_locator
-from smart_ads.application.stabilization_verification import (
-    S16CheckContext, make_s16_check_context, verify_bucket_in_context, verify_s16_cutover_chain,
-)
+from smart_ads.application.stabilization_verification import (S16CheckContext, make_s16_check_context, verify_bucket_in_context, verify_s16_cutover_chain)
 from smart_ads.contracts.consumer import ConsumerDeploymentReadback, ConsumerFeatureFlagContract
-from smart_ads.contracts.effects import (
-    AuthorizationConsumptionRecord, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, _typed_locator,
-)
-from smart_ads.contracts.gate4_cutover import CutoverExecutionResult
-from smart_ads.contracts.incident_rollback import (
-    INCIDENT_ROLLBACK_ACTION, INCIDENT_ROLLBACK_DAG_SLOT, IncidentRollbackReceipt, IncidentRollbackResult,
-    validate_incident_rollback_target_subject,
-)
+from smart_ads.contracts.effects import (AuthorizationConsumptionRecord, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, _typed_locator)
+from smart_ads.contracts.gate4_cutover import (GATE4_MAXIMUM_AGE_SECONDS, GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS, CutoverExecutionResult)
+from smart_ads.contracts.incident_rollback import (INCIDENT_ROLLBACK_ACTION, INCIDENT_ROLLBACK_DAG_SLOT, IncidentRollbackReceipt, IncidentRollbackResult, validate_incident_rollback_target_subject)
 from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs
-from smart_ads.contracts.rollback_events import (
-    FeatureFlagAckRecord, FeatureFlagReadbackRecord, RollbackDrainRecord, RollbackToggleEvent,
-)
+from smart_ads.contracts.rollback_events import (FeatureFlagAckRecord, FeatureFlagReadbackRecord, RollbackDrainRecord, RollbackToggleEvent)
 from smart_ads.contracts.rollback_execution import RollbackQueryEntry, RollbackQueryLog
-from smart_ads.contracts.rollback_protocol import (
-    MAX_TRANSITION_DURATION_MS, RollbackPrestateRecord, jcs_id_set_digest, sort_key_utf8, utc_iso_to_epoch_ms,
-)
+from smart_ads.contracts.rollback_protocol import (MAX_TRANSITION_DURATION_MS, RollbackPrestateRecord, jcs_id_set_digest, sort_key_utf8, utc_iso_to_epoch_ms)
 from smart_ads.contracts.scalars import ClosedValidationError, validate_ed25519_key_id
 from smart_ads.contracts.stabilization import StabilizationHourBucket
 from smart_ads.domain.capabilities import CapabilityInvalidationTransition
@@ -50,22 +35,9 @@ S16_INCIDENT_ROLLBACK_ROLE_KEYS: Final[tuple[str, ...]] = (
     "routing_runtime", "rollback_verifier", "monitoring_verifier", "hermes_deployment_surface_verifier",
     "consumer_routing_verifier",
 )
-_INCIDENT_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (
-    ("authorization", "incident_rollback_authorizer"), ("reservation", "reservation_service"),
-    ("execution", "rollback_executor"), ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"),
-)
-_PREDECESSOR_PARITY: Final[tuple[str, ...]] = (
-    "migration_run_context_locator", "tripartite_cutover_digest", "effective_cutover_at_utc",
-    "consumer_repository", "consumer_commit_sha", "consumer_feature_flag_contract_locator",
-    "ibvi_ads_delegation_contract_locator", "flag_key", "routing_target",
-)
-_RECEIPT_RESULT_PARITY: Final[tuple[str, ...]] = (
-    "migration_run_context_locator", "cutover_effect_proof_locator", "cutover_execution_result_locator",
-    "cutover_execution_result_digest", "tripartite_cutover_digest", "effective_cutover_at_utc",
-    "disqualifying_evidence_locators", "rollback_prestate_locator", "feature_flag_ack_locator",
-    "rollback_drain_locator", "feature_flag_readback_locator", "final_flag_enabled",
-    "write_plane_and_ibvi_ads_preserved", "effective_legacy_path_transition_at_utc",
-)
+_INCIDENT_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (("authorization", "incident_rollback_authorizer"), ("reservation", "reservation_service"), ("execution", "rollback_executor"), ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"))
+_PREDECESSOR_PARITY: Final[tuple[str, ...]] = ("migration_run_context_locator", "tripartite_cutover_digest", "effective_cutover_at_utc", "consumer_repository", "consumer_commit_sha", "consumer_feature_flag_contract_locator", "ibvi_ads_delegation_contract_locator", "flag_key", "routing_target")
+_RECEIPT_RESULT_PARITY: Final[tuple[str, ...]] = ("migration_run_context_locator", "cutover_effect_proof_locator", "cutover_execution_result_locator", "cutover_execution_result_digest", "tripartite_cutover_digest", "effective_cutover_at_utc", "disqualifying_evidence_locators", "rollback_prestate_locator", "feature_flag_ack_locator", "rollback_drain_locator", "feature_flag_readback_locator", "final_flag_enabled", "write_plane_and_ibvi_ads_preserved", "effective_legacy_path_transition_at_utc")
 _TRANSITION_ROUTE_FLAGS: Final[frozenset[tuple[str, bool]]] = frozenset({("gateway", True), ("legacy", False)})
 
 
@@ -450,6 +422,21 @@ def _check_receipt_stats(
         require_equal(getattr(receipt, name), expected, field_name=f"incident_rollback_receipt.{name}")
 
 
+def _check_cutover_readback_clock(
+    ctx: S16CheckContext, cut_rb: ConsumerDeploymentReadback, cut: CutoverExecutionResult,
+) -> None:
+    rb_clk = authenticate_bound_clock(ctx, cut_rb.clock_attestation_locator, cut_rb.captured_at_utc, label="cutover_readback")  # type: ignore[arg-type]
+    if rb_clk.uncertainty_ms > GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS:
+        raise ClosedValidationError("cutover_readback.clock_attestation: uncertainty exceeds Gate-4 maximum")
+    pre_clk = authenticate_bound_clock(ctx, cut.pre_io_clock_attestation_locator, cut.effective_cutover_at_utc, label="cutover.pre_io")  # type: ignore[arg-type]
+    issued_us = _ts_us(rb_clk.clock.issued_at_utc, field_name="cutover_readback.clock.issued_at_utc")
+    max_age_us = GATE4_MAXIMUM_AGE_SECONDS * 1_000_000
+    if rb_clk.timestamp_us > pre_clk.upper_us or rb_clk.lower_us > pre_clk.upper_us or issued_us > pre_clk.upper_us:
+        raise ClosedValidationError("cutover_readback: future readback or clock relative to pre_io clock")
+    if (pre_clk.upper_us - rb_clk.timestamp_us) > max_age_us or (pre_clk.upper_us - issued_us) > max_age_us:
+        raise ClosedValidationError("cutover_readback: stale readback relative to pre_io clock")
+
+
 def _check_final_readback(
     ctx: S16CheckContext, receipt: IncidentRollbackReceipt, verified: VerifiedIncidentRollbackResult, rcpt_lower_us: int,
 ) -> ConsumerDeploymentReadback:
@@ -462,6 +449,7 @@ def _check_final_readback(
         raise ClosedValidationError(f"{lbl}.captured_at_utc: interval outside [feature_flag_readback, receipt.completed_at_utc]")
     cut_rb = ctx.model(cut.consumer_deployment_readback_locator, ConsumerDeploymentReadback, label="cutover_readback")
     ctx.require_signer(cut_rb, "hermes_deployment_surface_verifier", label="cutover_readback")
+    _check_cutover_readback_clock(ctx, cut_rb, cut)
     ff = ctx.model(cut.consumer_feature_flag_contract_locator, ConsumerFeatureFlagContract, label=f"{lbl}.feature_flag_contract")
     same_locator(ff.locator(), cut.consumer_feature_flag_contract_locator, field_name=f"{lbl}.feature_flag_contract.locator")
     ctx.require_signer(ff, "consumer_routing_verifier", label=f"{lbl}.feature_flag_contract")

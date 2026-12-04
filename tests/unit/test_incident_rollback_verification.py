@@ -410,3 +410,10 @@ def test_incident_rollback_ambiguous_inflight_and_disabled_route_negatives(s16_k
         store=miss.w.store, receipt_locator=miss.rcpt_loc, observed_injected_query_ids=ids,
         role_key_ids=miss.roles, signature_verifier=miss.w.verifier, expected_clock_key_id=clk_key,
     ))
+    miss_clk = _build_incident(s16_keys)
+    cut_rb_loc = ArtifactLocator.from_dict(miss_clk.w.cut_core["consumer_deployment_readback_locator"])
+    miss_clk.w.store._blobs.pop(miss_clk.w.store.get_json_artifact(cut_rb_loc)["clock_attestation_locator"]["object_ref"])
+    stv._raises("missing", lambda: verify_incident_rollback_receipt(
+        store=miss_clk.w.store, receipt_locator=miss_clk.rcpt_loc, observed_injected_query_ids=ids,
+        role_key_ids=miss_clk.roles, signature_verifier=miss_clk.w.verifier, expected_clock_key_id=clk_key,
+    ))

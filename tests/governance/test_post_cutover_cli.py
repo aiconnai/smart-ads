@@ -9,8 +9,10 @@ from typing import Any
 
 import pytest
 
+from smart_ads.adapters.storage.object_store import FilesystemCellObjectStore
 from smart_ads.application import incident_rollback_verification as irv, stabilization_verification as stv
 from smart_ads.contracts.jcs import ArtifactLocator
+from smart_ads.contracts.scalars import ClosedValidationError
 from smart_ads.reconciliation.certification_7a import _EXPECTED_PACKAGED_MODULES
 from tests.contract import test_packaging_boundary as boundary
 from tests.governance import _s16_cli_fixtures as fx
@@ -234,6 +236,8 @@ def test_path_errors_malformed_digest_and_output_preflight(built_wheel: Path, tm
     _expect(_invoke([*common, "--out", str(existing)]) == 1, "existing out")
     _expect(_invoke([*common, "--out", str(out_link), "--allow-overwrite"]) == 1, "symlink out")
     _expect(loads_strict(existing.read_text(encoding="utf-8")) == {"keep": True}, "existing out untouched")
+    with pytest.raises(ClosedValidationError, match="read-only"):
+        FilesystemCellObjectStore(store, read_only=True).put_bytes(b"ro-deny")
     empty = tmp_path / "empty_store"
     empty.mkdir()
     _expect(_invoke(["verify-stabilization-hour-bucket", "--wheel", str(wheel), "--store-root", str(empty),

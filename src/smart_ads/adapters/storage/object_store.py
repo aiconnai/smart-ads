@@ -309,6 +309,7 @@ class FilesystemCellObjectStore(CellObjectStorePort):
                 f"filesystem_object_store: expected Path or str, got {type(root).__name__}"
             )
         validate_non_empty_str(raw_str, field_name="root")
+        self._read_only = read_only
         self._root = Path(raw_str)
         self._sha_dir = self._root / "sha256"
         _validate_non_symlink_dir(self._root, create=not read_only, parents=not read_only)
@@ -320,6 +321,8 @@ class FilesystemCellObjectStore(CellObjectStorePort):
         return self._sha_dir / digest_hex, self._sha_dir / f"{digest_hex}.json"
 
     def put_bytes(self, raw: bytes) -> str:
+        if self._read_only:
+            raise ClosedValidationError("filesystem_object_store: write forbidden on read-only store")
         checked = _require_raw_bytes(raw)
         digest_hex = _sha256_hex(checked)
         object_ref = f"cell-object:sha256:{digest_hex}"

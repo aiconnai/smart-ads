@@ -25,20 +25,14 @@ from tests.governance._pr45_fixtures import build_key_registry_entry, make_ed255
 from tools.governance import p1
 from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES
 
-Key = s14.Key
-write_json = s14.write_json
+Key, write_json = s14.Key, s14.write_json
 def dummy_env(tmp: Path) -> tuple[Path, Path]:
     wheel, store = s14.dummy_env(tmp)
     (store / "sha256").mkdir(exist_ok=True)
     return wheel, store
 CLI_COMMANDS = ("verify-stabilization-hour-bucket", "verify-stabilization-period-completion", "verify-incident-rollback-result", "verify-incident-rollback-receipt")
 VERIFIED = {c: c.removeprefix("verify-").replace("-", "_") + ("_record" if "completion" in c else "") for c in CLI_COMMANDS}
-HEAD_PARAM = {
-    "verify-stabilization-hour-bucket": ("bucket_locator", "monitoring_verifier"),
-    "verify-stabilization-period-completion": ("completion_locator", "stabilization_verifier"),
-    "verify-incident-rollback-result": ("incident_rollback_result_locator", "rollback_executor"),
-    "verify-incident-rollback-receipt": ("receipt_locator", "rollback_verifier"),
-}
+HEAD_PARAM = {"verify-stabilization-hour-bucket": ("bucket_locator", "monitoring_verifier"), "verify-stabilization-period-completion": ("completion_locator", "stabilization_verifier"), "verify-incident-rollback-result": ("incident_rollback_result_locator", "rollback_executor"), "verify-incident-rollback-receipt": ("receipt_locator", "rollback_verifier")}
 SIGNER_NAMES = tuple(dict.fromkeys((*S16_STABILIZATION_ROLE_KEYS, *S16_INCIDENT_ROLLBACK_ROLE_KEYS, "clock", "capability_registry_authority", "consumer_routing_verifier")))
 _E_AUTH, _E_RESV, _E_EXE, _E_CONS, _E_PRF = ("smart_ads/authorization_receipt/v1", "smart_ads/authorization_reservation_record/v1", "smart_ads/execution_receipt/v1", "smart_ads/authorization_consumption_record/v1", "smart_ads/effect_proof/v1")
 _EF = "smart_ads/"
@@ -51,7 +45,7 @@ _ROLE_ACTIONS: dict[str, tuple[tuple[str, str], ...]] = {
     "readiness_builder": ((_E_PRF, "cutover_execution"), (_E_PRF, "incident_rollback")),
     "gate4_policy_owner": ((_EF + "gate4_freshness_profile/v1", "sign"),), "gate4_verifier": ((_EF + "gate4_verification_record/v1", "sign"),),
     "certification_head_service": ((_EF + "live_certification_head/v1", "sign"),),
-    "certification_transition_authority": ((_EF + "live_certification_certificate/v1", "sign"),),
+    "certification_transition_authority": ((_EF + "live_certification_certificate/v1", "sign"), (_EF + "live_certification_transition/v1", "sign")),
     "monitoring_verifier": ((_EF + "stabilization_hour_bucket/v1", "sign"),), "stabilization_verifier": ((_EF + "stabilization_period_completion_record/v1", "sign"),),
     "toggle_executor": ((_EF + "rollback_toggle_event/v1", "incident_rollback"),),
     "hermes_runtime": ((_EF + "feature_flag_ack_record/v1", "incident_rollback"), (_EF + "feature_flag_readback_record/v1", "incident_rollback")),
@@ -179,7 +173,16 @@ def _put_effect_tail(
 def _put_g4_record(store: FilesystemCellObjectStore, keys: Mapping[str, Key], reg: ArtifactLocator,
                    refs: dict[str, ArtifactLocator], cert_until: str) -> tuple[ArtifactLocator, str]:
     g4_ts = T_CUT_US - 30_000_000
-    g4_clk, g4_until, trn_loc = _make_clk(store, keys, reg, "g4-clk", g4_ts), compute_gate4_valid_until_utc(iso_us(g4_ts), cert_until), loc("smart_ads/live_certification_transition/v1", "trn")
+    g4_clk, g4_until, prev_head = _make_clk(store, keys, reg, "g4-clk", g4_ts), compute_gate4_valid_until_utc(iso_us(g4_ts), cert_until), loc("smart_ads/live_certification_head/v1", "prev")
+    trn_loc = _sign_put(store, keys, reg, {
+        "$schema": "smart_ads/live_certification_transition/v1", "migration_run_context_locator": refs["run"].to_dict(),
+        "transition_kind": "recertification", "certification_7b_locator": loc("smart_ads/certification_7b_record/v1", "c7b").to_dict(),
+        "gate3_selection_locator": loc("smart_ads/gate3_selection_receipt/v1", "g3").to_dict(),
+        "candidate_effect_proof_locator": loc("smart_ads/effect_proof/v1", "ce").to_dict(),
+        "reference_effect_proof_locator": loc("smart_ads/effect_proof/v1", "re").to_dict(),
+        "certified_fingerprint_digest": SHA_C, "previous_head_locator": prev_head.to_dict(),
+        "finalized_at_utc": iso_us(T_CUT_US - 130_000_000, secs=True),
+    }, "certification_transition_authority")
     refs["prof"] = _sign_put(store, keys, reg, {
         "$schema": Gate4FreshnessProfile.SCHEMA, "profile_id": "g4-prof-s16", "policy_owner": "principal:g4-policy",
         "maximum_age_seconds": GATE4_MAXIMUM_AGE_SECONDS, "maximum_clock_uncertainty_ms": GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS,
@@ -195,7 +198,7 @@ def _put_g4_record(store: FilesystemCellObjectStore, keys: Mapping[str, Key], re
     refs["head"] = _sign_put(store, keys, reg, {
         "$schema": "smart_ads/live_certification_head/v1", "migration_run_context_locator": refs["run"].to_dict(),
         "head_epoch": 3, "transition_locator": trn_loc.to_dict(), "certificate_locator": refs["cert"].to_dict(),
-        "certified_fingerprint_digest": SHA_C, "previous_head_locator": loc("smart_ads/live_certification_head/v1", "prev").to_dict(),
+        "certified_fingerprint_digest": SHA_C, "previous_head_locator": prev_head.to_dict(),
         "published_at_utc": iso_us(T_CUT_US - 110_000_000, secs=True),
     }, "certification_head_service")
     inputs = sort_artifact_locators(tuple(refs[k] for k in ("run", "man", "mvr", "pay", "att", "rep", "head", "cert", "seam", "prof")), field_name="resolved_inputs")
