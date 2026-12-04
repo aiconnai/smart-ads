@@ -97,6 +97,7 @@ from smart_ads.application.readiness_attestation_verification import (
     verify_manifest_deployment_config_slot,
     verify_readiness_attestation,
     verify_readiness_attestation_in_context,
+    verify_s16_readback_evidence,
 )
 from smart_ads.application.readiness_manifest_slots import (
     S15CheckContext,
@@ -304,6 +305,7 @@ __all__ = [
     "verify_rollback_query_log",
     "verify_rollback_test_receipt",
     "verify_rollback_toggle_result",
+    "verify_s16_readback_evidence",
     "verify_sanitized_candidate_fact_set",
     "verify_seam_parity_record",
     "verify_shadow_acceptance_record",

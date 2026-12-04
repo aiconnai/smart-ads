@@ -3,14 +3,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-import hashlib
 from types import MappingProxyType
 from typing import Any, Final
 
 from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
 from smart_ads.application.predecessor_validators import _ts_us
 from smart_ads.application.readiness_attestation_verification import (
-    chain_record, outer_clock_bounds, verify_manifest_deployment_config_slot,
+    chain_record, outer_clock_bounds, verify_manifest_deployment_config_slot, verify_s16_readback_evidence,
 )
 from smart_ads.application.readiness_manifest_slots import require_exact_predecessors
 from smart_ads.application.rollback_drill_checks import BoundClock, US_PER_MS, authenticate_bound_clock, require_equal, same_locator
@@ -484,10 +483,7 @@ def _check_final_readback(
         for rb_f, ff_f in (("live_disabled_legacy_route", "disabled_legacy_route"), ("live_adapter_artifact", "adapter_git_artifact"),
                            ("live_feature_flag_artifact", "feature_flag_git_artifact")):
             require_equal(getattr(rb_obj, rb_f), getattr(ff, ff_f), field_name=f"{rb_lbl}.{rb_f}")
-        for oref, osha, olbl in ((rb_obj.live_adapter_object_ref, rb_obj.live_adapter_artifact.file_content_sha256, "live_adapter"),
-                                 (rb_obj.live_feature_flag_object_ref, rb_obj.live_feature_flag_artifact.file_content_sha256, "live_feature_flag")):
-            if "sha256:" + hashlib.sha256(ctx.store.get_bytes(oref)).hexdigest() != osha:
-                raise ClosedValidationError(f"{rb_lbl}.{olbl}: live object SHA-256 mismatch")
+    verify_s16_readback_evidence(ctx, cut, ff, cut_rb, final_rb, label=lbl)
     return final_rb
 
 

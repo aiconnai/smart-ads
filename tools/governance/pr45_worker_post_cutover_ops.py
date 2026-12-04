@@ -29,15 +29,12 @@ _POST_CUTOVER_CLI_DIGEST = "_cli_pinned_registry_digest"
 _POST_CUTOVER_CLI_UNPINNED = "_cli_allow_unpinned"
 # Every top-level P1 issuance/action instant across PR4/PR5/S13/S14/S15/S16; worker core only checks one.
 _POST_CUTOVER_TS_FIELDS = (
-    "accepted_at_utc", "acked_at_utc", "activated_at_utc", "adjudicated_at_utc", "admitted_at_utc",
-    "assembled_at_utc", "attested_at_utc", "bucket_end_at_utc", "bucket_start_at_utc",
-    "captured_at_utc", "certified_at_utc", "committed_at_utc", "completed_at_utc", "consumed_at_utc",
-    "coverage_end_at_utc", "coverage_start_at_utc", "created_at_utc", "decided_at_utc", "drained_at_utc",
-    "effective_cutover_at_utc", "effective_legacy_path_transition_at_utc", "evaluated_at_utc",
-    "executed_at_utc", "finalized_at_utc", "generated_at_utc", "issued_at_utc", "log_captured_at_utc",
-    "published_at_utc", "readback_at_utc", "reconciled_at_utc", "recorded_at_utc", "reserved_at_utc",
-    "resolved_at_utc", "revalidated_at_utc", "toggled_at_utc", "transitioned_at_utc", "validated_at_utc",
-    "verified_at_utc", "lower_bound_utc", "upper_bound_utc",
+    "accepted_at_utc", "acked_at_utc", "activated_at_utc", "adjudicated_at_utc", "admitted_at_utc", "assembled_at_utc", "attested_at_utc",
+    "bucket_end_at_utc", "bucket_start_at_utc", "captured_at_utc", "certified_at_utc", "committed_at_utc", "completed_at_utc", "consumed_at_utc",
+    "coverage_end_at_utc", "coverage_start_at_utc", "created_at_utc", "decided_at_utc", "drained_at_utc", "effective_cutover_at_utc",
+    "effective_legacy_path_transition_at_utc", "evaluated_at_utc", "executed_at_utc", "finalized_at_utc", "generated_at_utc", "issued_at_utc",
+    "log_captured_at_utc", "published_at_utc", "readback_at_utc", "reconciled_at_utc", "recorded_at_utc", "reserved_at_utc", "resolved_at_utc",
+    "revalidated_at_utc", "toggled_at_utc", "transitioned_at_utc", "validated_at_utc", "verified_at_utc", "lower_bound_utc", "upper_bound_utc",
     "now_utc", "created_at", "generated_at", "certificate_issued_at_utc",
 )
 _POST_CUTOVER_TS_EXCLUDED = frozenset({"valid_until_utc", "shadow_authorization_expires_at_utc"})
@@ -47,9 +44,15 @@ _POST_CUTOVER_NESTED_TS = {
     "smart_ads/stabilization_hour_bucket/v1": (("monitor_heartbeat", "heartbeat_at_utc"),),
     "smart_ads/rollback_prestate_record/v1": (("flag_readback_probe", "probed_at_utc"), ("fallback_health_probe", "probed_at_utc")),
 }
-_POST_CUTOVER_LIST_NESTED_TS = {
-    "smart_ads/stabilization_hour_bucket/v1": (("flag_routing_evidence", "observed_at_utc"),),
-}
+_POST_CUTOVER_LIST_NESTED_TS = {"smart_ads/stabilization_hour_bucket/v1": (("flag_routing_evidence", "observed_at_utc"),)}
+_EFFECT_SCHEMAS = frozenset({
+    "smart_ads/authorization_receipt/v1", "smart_ads/authorization_reservation_record/v1",
+    "smart_ads/execution_receipt/v1", "smart_ads/authorization_consumption_record/v1", "smart_ads/effect_proof/v1",
+})
+_UPSTREAM_EFFECT_ACTIONS = frozenset({
+    "workload_identity_provision", "provider_call_7b_candidate", "provider_call_7b_reference",
+    "provider_operational_read", "retention_release", "retention_root_admission", "shadow_mode_enable", "rollback_toggle",
+})
 _POST_CUTOVER_TIMELESS_SCHEMAS = frozenset({
     "smart_ads/business_calendar/v1", "smart_ads/consumer_feature_flag_contract/v1", "smart_ads/ibvi_ads_delegation_contract/v1",
     "smart_ads/legacy_seam_contract/v1", "smart_ads/legacy_seam_release/v1", "smart_ads/decomposition_manifest/v1",
@@ -91,55 +94,33 @@ _POST_CUTOVER_MODE_ROLES = {
     "smart_ads/rollback_query_log/v1": "rollback_verifier",
 }
 _POST_CUTOVER_SIGN_ROLES = {
-    "smart_ads/stabilization_hour_bucket/v1": "monitoring_verifier",
-    "smart_ads/stabilization_period_completion_record/v1": "stabilization_verifier",
-    "smart_ads/cutover_execution_result/v1": "cutover_executor",
-    "smart_ads/gate4_verification_record/v1": "gate4_verifier",
-    "smart_ads/gate4_freshness_profile/v1": "gate4_policy_owner",
-    "smart_ads/live_certification_head/v1": "certification_head_service",
-    "smart_ads/live_certification_transition/v1": "certification_transition_authority",
-    "smart_ads/live_certification_certificate/v1": "certification_transition_authority",
-    "smart_ads/incident_rollback_result/v1": "rollback_executor",
-    "smart_ads/incident_rollback_receipt/v1": "rollback_verifier",
-    "smart_ads/consumer_deployment_readback/v1": "hermes_deployment_surface_verifier",
-    "smart_ads/clock_attestation/v1": "clock",
-    "smart_ads/capability_invalidation_transition/v1": "capability_registry_authority",
-    "smart_ads/consumer_feature_flag_contract/v1": "consumer_routing_verifier",
-    "smart_ads/migration_manifest/v1": "readiness_builder",
-    "smart_ads/manifest_validation_record/v1": "readiness_validator",
-    "smart_ads/readiness_attestation_payload/v1": "readiness_validator",
-    "smart_ads/readiness_attestation/v1": "readiness_attestor",
+    "smart_ads/stabilization_hour_bucket/v1": "monitoring_verifier", "smart_ads/stabilization_period_completion_record/v1": "stabilization_verifier",
+    "smart_ads/cutover_execution_result/v1": "cutover_executor", "smart_ads/gate4_verification_record/v1": "gate4_verifier",
+    "smart_ads/gate4_freshness_profile/v1": "gate4_policy_owner", "smart_ads/live_certification_head/v1": "certification_head_service",
+    "smart_ads/live_certification_transition/v1": "certification_transition_authority", "smart_ads/live_certification_certificate/v1": "certification_transition_authority",
+    "smart_ads/incident_rollback_result/v1": "rollback_executor", "smart_ads/incident_rollback_receipt/v1": "rollback_verifier",
+    "smart_ads/consumer_deployment_readback/v1": "hermes_deployment_surface_verifier", "smart_ads/clock_attestation/v1": "clock",
+    "smart_ads/capability_invalidation_transition/v1": "capability_registry_authority", "smart_ads/consumer_feature_flag_contract/v1": "consumer_routing_verifier",
+    "smart_ads/migration_manifest/v1": "readiness_builder", "smart_ads/manifest_validation_record/v1": "readiness_validator",
+    "smart_ads/readiness_attestation_payload/v1": "readiness_validator", "smart_ads/readiness_attestation/v1": "readiness_attestor",
     "smart_ads/deployment_config_execution_result/v1": "deployment_verifier",
 }
 _POST_CUTOVER_SCHEMA_TS_FIELDS = {
-    "smart_ads/stabilization_hour_bucket/v1": ("evaluated_at_utc",),
-    "smart_ads/stabilization_period_completion_record/v1": ("completed_at_utc",),
+    "smart_ads/stabilization_hour_bucket/v1": ("evaluated_at_utc",), "smart_ads/stabilization_period_completion_record/v1": ("completed_at_utc",),
     "smart_ads/incident_rollback_result/v1": ("effective_legacy_path_transition_at_utc", "completed_at_utc"),
-    "smart_ads/incident_rollback_receipt/v1": ("completed_at_utc",),
-    "smart_ads/cutover_execution_result/v1": ("effective_cutover_at_utc",),
-    "smart_ads/gate4_verification_record/v1": ("verified_at_utc",),
-    "smart_ads/gate4_freshness_profile/v1": ("issued_at_utc",),
-    "smart_ads/live_certification_head/v1": ("published_at_utc",),
-    "smart_ads/live_certification_transition/v1": ("finalized_at_utc",),
+    "smart_ads/incident_rollback_receipt/v1": ("completed_at_utc",), "smart_ads/cutover_execution_result/v1": ("effective_cutover_at_utc",),
+    "smart_ads/gate4_verification_record/v1": ("verified_at_utc",), "smart_ads/gate4_freshness_profile/v1": ("issued_at_utc",),
+    "smart_ads/live_certification_head/v1": ("published_at_utc",), "smart_ads/live_certification_transition/v1": ("finalized_at_utc",),
     "smart_ads/live_certification_certificate/v1": ("certificate_issued_at_utc", "issued_at_utc"),
-    "smart_ads/authorization_receipt/v1": ("issued_at_utc",),
-    "smart_ads/authorization_reservation_record/v1": ("reserved_at_utc",),
-    "smart_ads/execution_receipt/v1": ("executed_at_utc",),
-    "smart_ads/authorization_consumption_record/v1": ("consumed_at_utc",),
-    "smart_ads/effect_proof/v1": ("verified_at_utc",),
-    "smart_ads/rollback_prestate_record/v1": ("recorded_at_utc",),
-    "smart_ads/rollback_toggle_event/v1": ("toggled_at_utc",),
-    "smart_ads/feature_flag_ack_record/v1": ("acked_at_utc",),
-    "smart_ads/rollback_drain_record/v1": ("drained_at_utc",),
-    "smart_ads/feature_flag_readback_record/v1": ("readback_at_utc",),
-    "smart_ads/rollback_query_log/v1": ("log_captured_at_utc",),
-    "smart_ads/consumer_deployment_readback/v1": ("captured_at_utc",),
-    "smart_ads/clock_attestation/v1": ("now_utc", "issued_at_utc"),
-    "smart_ads/capability_invalidation_transition/v1": ("transitioned_at_utc",),
-    "smart_ads/migration_manifest/v1": ("generated_at_utc",),
-    "smart_ads/manifest_validation_record/v1": ("validated_at_utc",),
-    "smart_ads/readiness_attestation_payload/v1": ("finalized_at_utc",),
-    "smart_ads/readiness_attestation/v1": ("attested_at_utc",),
+    "smart_ads/authorization_receipt/v1": ("issued_at_utc",), "smart_ads/authorization_reservation_record/v1": ("reserved_at_utc",),
+    "smart_ads/execution_receipt/v1": ("executed_at_utc",), "smart_ads/authorization_consumption_record/v1": ("consumed_at_utc",),
+    "smart_ads/effect_proof/v1": ("verified_at_utc",), "smart_ads/rollback_prestate_record/v1": ("recorded_at_utc",),
+    "smart_ads/rollback_toggle_event/v1": ("toggled_at_utc",), "smart_ads/feature_flag_ack_record/v1": ("acked_at_utc",),
+    "smart_ads/rollback_drain_record/v1": ("drained_at_utc",), "smart_ads/feature_flag_readback_record/v1": ("readback_at_utc",),
+    "smart_ads/rollback_query_log/v1": ("log_captured_at_utc",), "smart_ads/consumer_deployment_readback/v1": ("captured_at_utc",),
+    "smart_ads/clock_attestation/v1": ("now_utc", "issued_at_utc"), "smart_ads/capability_invalidation_transition/v1": ("transitioned_at_utc",),
+    "smart_ads/migration_manifest/v1": ("generated_at_utc",), "smart_ads/manifest_validation_record/v1": ("validated_at_utc",),
+    "smart_ads/readiness_attestation_payload/v1": ("finalized_at_utc",), "smart_ads/readiness_attestation/v1": ("attested_at_utc",),
     "smart_ads/deployment_config_execution_result/v1": ("verified_at_utc",),
 }
 _COMMON_PIN_GRANTS = {
@@ -190,20 +171,28 @@ _PIN_GRANTS_BY_VERIFIED = {
 }
 
 
-def _post_cutover_expected_role_action(envelope: Mapping[str, Any]) -> tuple[str, str]:
+def _post_cutover_expected_role_action(envelope: Mapping[str, Any]) -> tuple[str | None, str]:
     schema_id = envelope["$schema"]
     if schema_id in _POST_CUTOVER_SIGN_ROLES:
         return _POST_CUTOVER_SIGN_ROLES[schema_id], "sign"
     if schema_id in _POST_CUTOVER_MODE_ROLES:
         mode = envelope.get("rollback_mode")
-        if mode != "incident_rollback":
-            raise ClosedValidationError(f"verifier: unexpected rollback_mode {mode!r} for {schema_id!r}")
-        return _POST_CUTOVER_MODE_ROLES[schema_id], "incident_rollback"
-    action = envelope.get("action")
-    role = _POST_CUTOVER_EFFECT_ROLES.get((schema_id, action)) if type(action) is str else None
-    if role is None:
+        if mode == "incident_rollback":
+            return _POST_CUTOVER_MODE_ROLES[schema_id], "incident_rollback"
+        if mode == "rollback_test":
+            return None, "rollback_test"
+        raise ClosedValidationError(f"verifier: unexpected rollback_mode {mode!r} for {schema_id!r}")
+    if schema_id in _EFFECT_SCHEMAS:
+        action = envelope.get("action")
+        role = _POST_CUTOVER_EFFECT_ROLES.get((schema_id, action)) if type(action) is str else None
+        if role is not None:
+            return role, action
+        if type(action) is str and action in _UPSTREAM_EFFECT_ACTIONS:
+            return None, action
         raise ClosedValidationError(f"verifier: disallowed schema/action ({schema_id!r}, {action!r})")
-    return role, action
+    if schema_id in _ALLOWED_P1_PREFIXES:
+        return None, "sign"
+    raise ClosedValidationError(f"verifier: disallowed schema/action ({schema_id!r}, 'sign')")
 
 
 def _has_exact_action_grant(entry: Mapping[str, Any], schema_id: str, action: str) -> bool:
@@ -296,10 +285,13 @@ class _RegistryPinnedVerifier(P1SignatureVerifierPort):
                 self._reg_cache[reg_loc.content_digest] = reg_doc
         self._reconcile_registry_pins(reg_doc, reg_loc.content_digest)
         exp_role, exp_action = _post_cutover_expected_role_action(envelope)
-        if exp_role in self._pins and integ.key_id != self._pins[exp_role]:
+        if exp_role is not None and exp_role in self._pins and integ.key_id != self._pins[exp_role]:
             raise ClosedValidationError(f"role_key_ids[{exp_role!r}]: signer {integ.key_id!r} != pinned {self._pins[exp_role]!r}")
         entry = _select_registry_entry(reg_doc, key_id=integ.key_id)
-        _check_entry_role_action(entry, schema_id=envelope["$schema"], expected_role=exp_role, expected_action=exp_action, label=f"role_key_ids[{exp_role!r}]")
+        if exp_role is not None:
+            _check_entry_role_action(entry, schema_id=envelope["$schema"], expected_role=exp_role, expected_action=exp_action, label=f"role_key_ids[{exp_role!r}]")
+        elif not _has_exact_action_grant(entry, envelope["$schema"], exp_action):
+            raise ClosedValidationError(f"verifier: registry signer lacks grant ({envelope['$schema']!r}, {exp_action!r})")
         ts_list = _post_cutover_envelope_ts_us(envelope)
         if not ts_list:
             _validate_registry_entry(entry, key_id=integ.key_id, schema_id=envelope["$schema"], env_ts_us=None)

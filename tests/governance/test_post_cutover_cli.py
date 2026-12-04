@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import ast
 import inspect
+import os
 from pathlib import Path
 from typing import Any
 
@@ -383,12 +384,27 @@ def test_real_wheel_rejects_out_inside_store_root(
     out_dir = tmp_path / "out_dir"
     out_dir.mkdir()
     (out_dir / "link").symlink_to(ro_store / "sha256" / "scratch")
-    for bad_out in (cas_file, out_dir / "link" / ".." / digest_hex):
+    bads = [cas_file, out_dir / "link" / ".." / digest_hex]
+    up_store = Path(str(ro_store).upper())
+    if up_store.exists() and os.path.samefile(ro_store, up_store):
+        bads.append(up_store / "sha256" / digest_hex)
+    for bad_out in bads:
         rc = _invoke(["verify-stabilization-hour-bucket", "--wheel", str(built_wheel), "--store-root", str(ro_store),
                       "--params", str(params_path), "--out", str(bad_out), "--allow-overwrite",
                       "--key-registry-snapshot-digest", head_world.registry_digest])
         _expect(rc == 1 and capsys.readouterr().err.strip(), "reject --out targeting --store-root")
         _expect(cas_file.read_bytes() == orig_bytes, "CAS object inside store_root untouched")
+
+
+def test_reject_out_inside_store_samestat_cross_platform(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = tmp_path / "ro_store"
+    (store / "sha256").mkdir(parents=True)
+    case_out = tmp_path / "RO_STORE" / "sha256" / ("a" * 64)
+    real_stat = os.stat(store)
+    monkeypatch.setattr(post_cutover_cli.os, "stat", lambda p, *a, _orig=os.stat, **kw: real_stat if Path(p).name.lower() == "ro_store" else _orig(p, *a, **kw))
+    monkeypatch.setattr(post_cutover_cli.os, "lstat", lambda p, *a, _orig=os.lstat, **kw: real_stat if Path(p).name.lower() == "ro_store" else _orig(p, *a, **kw))
+    with pytest.raises(ValueError, match="must not point inside --store-root"):
+        post_cutover_cli._reject_out_inside_store(case_out, store)
 
 
 def test_real_wheel_completion_ignores_post_window_effect_proof_under_new_registry(
@@ -419,7 +435,7 @@ def test_real_wheel_completion_ignores_post_window_effect_proof_under_new_regist
         "write_plane_and_ibvi_ads_preserved": True, "effective_legacy_path_transition_at_utc": fx.iso_ms(after_ms),
         "completed_at_utc": fx.iso_ms(after_ms + 1_000), "clock_attestation_locator": fx.loc("smart_ads/clock_attestation/v1", "cb").to_dict(),
     }, "rollback_executor")
-    fx._sign_put(store, keys, reg_b, {
+    inc_proof_b = fx._sign_put(store, keys, reg_b, {
         "$schema": "smart_ads/effect_proof/v1", "migration_run_context_locator": cut["migration_run_context_locator"],
         "action": "incident_rollback", "dag_slot": "incident_rollback_effect_proof", "effect_proof_id": "proof:b",
         "authorization_locator": fx.loc("smart_ads/authorization_receipt/v1", "ab").to_dict(),
@@ -430,3 +446,19 @@ def test_real_wheel_completion_ignores_post_window_effect_proof_under_new_regist
     }, "readiness_builder")
     rc, out = _run_cli(w, built_wheel, "verify-stabilization-period-completion", tmp_path / "run_b")
     _expect(rc == 0 and loads_strict(out.read_text(encoding="utf-8"))["status"] == "PASS", "post-window effect proof under reg B ignored")
+    obs_params = fx.write_json(tmp_path / "obs_b.json", {**w.params_for("verify-stabilization-period-completion"), "observed_incident_rollback_locators": [inc_proof_b.to_dict()]})
+    rc2 = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(w.root),
+                   "--params", str(obs_params), "--out", str(tmp_path / "out_obs.json"), "--key-registry-snapshot-digest", w.registry_digest])
+    _expect(rc2 == 0 and loads_strict((tmp_path / "out_obs.json").read_text(encoding="utf-8"))["status"] == "PASS", "explicit post-window effect proof ignored symmetrically")
+
+
+def test_real_wheel_completion_rejects_coexisting_failing_store_bucket(
+    keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    w = fx.seed_s16_world(tmp_path / "comp_fail", keys, include_completion=True, include_incident=False)
+    bad_store_root = fx.copy_store(w.root, tmp_path / "bad_bucket_store")
+    bad_store = FilesystemCellObjectStore(bad_store_root)
+    b0 = bad_store.get_json_artifact(w.locs["bucket_0"])
+    fx._sign_put(bad_store, keys, w.registry_loc, {**b0, "bucket_id": "stab-000-breach", "gateway_query_count": 100_000, "error_count": 1, "slo_met": False}, "monitoring_verifier")
+    rc, out = _run_cli(w, built_wheel, "verify-stabilization-period-completion", tmp_path / "run_bad", root=bad_store_root)
+    _expect_fail_closed(rc, out, capsys, "disqualifying bucket detected in store")

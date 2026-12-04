@@ -123,10 +123,26 @@ def _reject_out_inside_store(out_raw: object, store_root: Path) -> None:
     if out_raw is None:
         return
     store_real = store_root.resolve()
+    store_stat = os.stat(store_real)
     raw = Path(str(out_raw))
-    for cand in (raw.resolve(), raw.parent.resolve() / raw.name, Path(os.path.abspath(str(out_raw))).resolve()):
+    cands = (
+        raw,
+        raw.resolve(),
+        raw.parent.resolve() / raw.name,
+        Path(os.path.abspath(str(out_raw))),
+        Path(os.path.abspath(str(out_raw))).resolve(),
+    )
+    for cand in cands:
         if cand == store_real or cand.is_relative_to(store_real):
             raise ValueError("post_cutover_cli: --out must not point inside --store-root")
+        for cur in (cand, *cand.parents):
+            for stat_fn in (os.lstat, os.stat):
+                try:
+                    st = stat_fn(cur)
+                except OSError:
+                    continue
+                if os.path.samestat(st, store_stat):
+                    raise ValueError("post_cutover_cli: --out must not point inside --store-root")
 
 
 def run_post_cutover_command(args: argparse.Namespace) -> int:
