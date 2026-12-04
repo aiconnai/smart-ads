@@ -86,6 +86,7 @@ _POST_CUTOVER_SIGN_ROLES = {
     "smart_ads/cutover_execution_result/v1": "cutover_executor",
     "smart_ads/gate4_verification_record/v1": "gate4_verifier",
     "smart_ads/gate4_freshness_profile/v1": "gate4_policy_owner",
+    "smart_ads/live_certification_head/v1": "certification_head_service",
     "smart_ads/live_certification_certificate/v1": "certification_transition_authority",
     "smart_ads/incident_rollback_result/v1": "rollback_executor",
     "smart_ads/incident_rollback_receipt/v1": "rollback_verifier",
@@ -102,6 +103,7 @@ _POST_CUTOVER_SCHEMA_TS_FIELDS = {
     "smart_ads/cutover_execution_result/v1": ("effective_cutover_at_utc",),
     "smart_ads/gate4_verification_record/v1": ("verified_at_utc",),
     "smart_ads/gate4_freshness_profile/v1": ("issued_at_utc",),
+    "smart_ads/live_certification_head/v1": ("published_at_utc",),
     "smart_ads/live_certification_certificate/v1": ("certificate_issued_at_utc", "issued_at_utc"),
     "smart_ads/authorization_receipt/v1": ("issued_at_utc",),
     "smart_ads/authorization_reservation_record/v1": ("reserved_at_utc",),
@@ -126,6 +128,7 @@ _COMMON_PIN_GRANTS = {
     "readiness_builder": (("smart_ads/effect_proof/v1", "cutover_execution"),),
     "gate4_policy_owner": (("smart_ads/gate4_freshness_profile/v1", "sign"),),
     "gate4_verifier": (("smart_ads/gate4_verification_record/v1", "sign"),),
+    "certification_head_service": (("smart_ads/live_certification_head/v1", "sign"),),
     "certification_transition_authority": (("smart_ads/live_certification_certificate/v1", "sign"),),
     "monitoring_verifier": (("smart_ads/stabilization_hour_bucket/v1", "sign"),),
     "clock": (("smart_ads/clock_attestation/v1", "sign"),),
@@ -474,6 +477,35 @@ def _op_verify_incident_rollback_receipt(ctx: Mapping[str, Any]) -> dict[str, An
     return _post_cutover_run_verifier(verify_incident_rollback_receipt, "incident_rollback_receipt", ctx)
 
 
+def _run_post_cutover_worker_main(action_handlers: Mapping[str, Callable[[dict[str, Any]], dict[str, Any]]]) -> int:
+    try:
+        req = loads_strict_json(sys.stdin.read())
+        if type(req) is not dict:
+            raise ClosedValidationError("worker request must be JSON object")
+        action, params = req.get("action"), req.get("params")
+        if type(action) is not str or action not in action_handlers:
+            raise ClosedValidationError(f"unknown worker action {action!r}")
+        if type(params) is not dict:
+            raise ClosedValidationError("worker params must be JSON object")
+        require_signed = bool(req.get("require_signed", False))
+        pubkey_b64 = req.get("pubkey_raw_base64")
+        verifier = OpenSslP1SignatureVerifier(pubkey_b64) if require_signed or pubkey_b64 is not None else None
+        ctx = {
+            "req": req,
+            "store": FilesystemCellObjectStore(req["store_root"], read_only=True),
+            "verifier": verifier,
+            "params": params,
+            "require_signed": require_signed,
+            "duckdb_timeout": req.get("duckdb_timeout", 30),
+        }
+        result = action_handlers[action](ctx)
+        sys.stdout.write(canonicalize_jcs(result).decode("utf-8") + "\\n")
+        return 0
+    except (ClosedValidationError, ValueError, KeyError, TypeError) as exc:
+        sys.stdout.write(canonicalize_jcs({"status": "FAIL", "error": str(exc)}).decode("utf-8") + "\\n")
+        return 1
+
+
 POST_CUTOVER_ACTION_HANDLERS: Mapping[str, Callable[[dict[str, Any]], dict[str, Any]]] = MappingProxyType(
     {
         "verify_stabilization_hour_bucket": _op_verify_stabilization_hour_bucket,
@@ -484,5 +516,5 @@ POST_CUTOVER_ACTION_HANDLERS: Mapping[str, Callable[[dict[str, Any]], dict[str, 
 )
 
 if __name__ == "__main__":
-    raise SystemExit(_run_worker_main(POST_CUTOVER_ACTION_HANDLERS))
+    raise SystemExit(_run_post_cutover_worker_main(POST_CUTOVER_ACTION_HANDLERS))
 '''

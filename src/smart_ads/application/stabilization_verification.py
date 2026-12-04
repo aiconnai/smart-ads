@@ -28,14 +28,7 @@ from smart_ads.contracts.incident_rollback import INCIDENT_ROLLBACK_ACTION, Inci
 from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs, loads_strict_json
 from smart_ads.contracts.scalars import ClosedValidationError, require_mapping, validate_ed25519_key_id
 from smart_ads.contracts.shadow_proof_set import LIVE_CERTIFICATION_CERTIFICATE_SCHEMA
-from smart_ads.contracts.stabilization import (
-    STABILIZATION_BUCKET_COUNT,
-    StabilizationHourBucket,
-    StabilizationPeriodCompletionRecord,
-    compute_stabilization_bucket_window,
-    compute_stabilization_coverage_end_utc,
-    is_error_rate_below_slo,
-)
+from smart_ads.contracts.stabilization import (STABILIZATION_BUCKET_COUNT, StabilizationHourBucket, StabilizationPeriodCompletionRecord, compute_stabilization_bucket_window, compute_stabilization_coverage_end_utc, is_error_rate_below_slo)
 from smart_ads.ports.cell_runtime import ClockAttestation
 from smart_ads.ports.consumer import P1SignatureVerifierPort
 from smart_ads.ports.storage import CellObjectStorePort
@@ -44,8 +37,16 @@ _T = TypeVar("_T")
 
 S16_STABILIZATION_ROLE_KEYS: Final[tuple[str, ...]] = (
     "cutover_authorizer", "reservation_service", "cutover_executor", "consumption_ledger", "readiness_builder",
-    "gate4_policy_owner", "gate4_verifier", "certification_transition_authority", "monitoring_verifier",
-    "stabilization_verifier",
+    "gate4_policy_owner", "gate4_verifier", "certification_head_service", "certification_transition_authority",
+    "monitoring_verifier", "stabilization_verifier",
+)
+_HEAD_SCHEMA: Final[str] = "smart_ads/live_certification_head/v1"
+_HEAD_CORE_KEYS: Final[frozenset[str]] = frozenset(
+    "$schema migration_run_context_locator head_epoch transition_locator certificate_locator"
+    " certified_fingerprint_digest previous_head_locator published_at_utc".split()
+)
+_CERT_CORE_KEYS: Final[frozenset[str]] = frozenset(
+    "$schema migration_run_context_locator transition_locator certified_fingerprint_digest issued_at_utc valid_until_utc".split()
 )
 _CUTOVER_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (
     ("authorization", "cutover_authorizer"), ("reservation", "reservation_service"),
@@ -165,6 +166,38 @@ def _same_val(observed: object, expected: object, *, field_name: str) -> None:
         require_equal(observed, expected, field_name=field_name)
 
 
+def _verify_g4_head(
+    ctx: S16CheckContext, g4: Gate4VerificationRecord, cert: Mapping[str, Any],
+    g4_clk: BoundClock, cert_issued_us: int, cert_until_us: int, *, label: str,
+) -> int:
+    head_lbl = f"{label}.head"
+    head = ctx.load_dict(g4.live_certification_head_locator, _HEAD_SCHEMA, _HEAD_CORE_KEYS, label=head_lbl)
+    if ctx.role_key_ids is not None:
+        h_integ = P1Integrity.from_dict(head.get("integrity"), require_signed=ctx.require_signed)
+        if not h_integ.is_signed or h_integ.key_id != ctx.role_key_ids["certification_head_service"]:
+            raise ClosedValidationError(f"{head_lbl}.integrity.key_id: does not match role_key_ids['certification_head_service']")
+    same_locator(ArtifactLocator.from_dict(head["migration_run_context_locator"], expected_type="smart_ads/migration_run_context/v1"),
+                 g4.migration_run_context_locator, field_name=f"{head_lbl}.migration_run_context_locator")
+    same_locator(ArtifactLocator.from_dict(head["certificate_locator"], expected_type=LIVE_CERTIFICATION_CERTIFICATE_SCHEMA),
+                 g4.live_certification_certificate_locator, field_name=f"{head_lbl}.certificate_locator")
+    same_locator(ArtifactLocator.from_dict(head["transition_locator"], expected_type="smart_ads/live_certification_transition/v1"),
+                 ArtifactLocator.from_dict(cert["transition_locator"], expected_type="smart_ads/live_certification_transition/v1"),
+                 field_name=f"{head_lbl}.transition_locator")
+    require_equal(head["certified_fingerprint_digest"], g4.certified_fingerprint_digest, field_name=f"{head_lbl}.certified_fingerprint_digest")
+    if type(head["head_epoch"]) is not int or head["head_epoch"] < 1:
+        raise ClosedValidationError(f"{head_lbl}.head_epoch: expected int >= 1")
+    require_equal(head["head_epoch"], g4.live_certification_head_epoch, field_name=f"{head_lbl}.head_epoch")
+    prev = head["previous_head_locator"]
+    if (prev is None) != (head["head_epoch"] == 1):
+        raise ClosedValidationError(f"{head_lbl}.previous_head_locator: forked lineage")
+    if prev is not None:
+        ArtifactLocator.from_dict(prev, expected_type=_HEAD_SCHEMA)
+    head_pub_us = _ts_us(head["published_at_utc"], field_name=f"{head_lbl}.published_at_utc")
+    if not (cert_issued_us <= head_pub_us < cert_until_us) or g4_clk.lower_us < head_pub_us:
+        raise ClosedValidationError(f"{head_lbl}.published_at_utc: head outside certificate window or after Gate-4 clock")
+    return head_pub_us
+
+
 def _verify_g4_profile_and_cert(
     ctx: S16CheckContext, g4: Gate4VerificationRecord, g4_clk: BoundClock, target: CutoverTarget, *, label: str,
 ) -> tuple[int, int, int, int, int, int]:
@@ -177,7 +210,7 @@ def _verify_g4_profile_and_cert(
         raise ClosedValidationError(f"{label}.gate4: clock interval outside gate4_freshness_profile window")
     if g4_clk.uncertainty_ms > prof.maximum_clock_uncertainty_ms:
         raise ClosedValidationError(f"{label}.gate4: clock uncertainty exceeds profile maximum")
-    cert = ctx.load_dict(g4.live_certification_certificate_locator, LIVE_CERTIFICATION_CERTIFICATE_SCHEMA, None, label=f"{label}.cert")
+    cert = ctx.load_dict(g4.live_certification_certificate_locator, LIVE_CERTIFICATION_CERTIFICATE_SCHEMA, _CERT_CORE_KEYS, label=f"{label}.cert")
     if ctx.role_key_ids is not None:
         c_integ = P1Integrity.from_dict(cert.get("integrity"), require_signed=ctx.require_signed)
         if not c_integ.is_signed or c_integ.key_id != ctx.role_key_ids["certification_transition_authority"]:
@@ -192,11 +225,12 @@ def _verify_g4_profile_and_cert(
         raise ClosedValidationError(f"{label}.cert: issued_at_utc not before valid_until_utc")
     if g4_clk.lower_us < cert_issued_us or g4_clk.upper_us >= cert_until_us:
         raise ClosedValidationError(f"{label}.gate4: clock interval outside certificate validity window")
+    head_pub_us = _verify_g4_head(ctx, g4, cert, g4_clk, cert_issued_us, cert_until_us, label=label)
     require_equal(_ts_us(target.live_certification_certificate_valid_until_utc, field_name=f"{label}.target.cert_valid_until_utc"),
                   cert_until_us, field_name=f"{label}.cert_valid_until_utc")
     require_equal(g4.valid_until_utc, compute_gate4_valid_until_utc(g4.verified_at_utc, str(cert_until_str)),
                   field_name=f"{label}.gate4.valid_until_utc")
-    return cert_issued_us, cert_until_us, p_issued, p_until, prof.maximum_clock_uncertainty_ms, prof.maximum_cutover_dispatch_deadline_seconds
+    return max(cert_issued_us, head_pub_us), cert_until_us, p_issued, p_until, prof.maximum_clock_uncertainty_ms, prof.maximum_cutover_dispatch_deadline_seconds
 
 
 def _verify_cutover_gate4(
@@ -239,6 +273,8 @@ def _verify_cutover_boundaries(
     if canonicalize_jcs(cutover.reservation_clock_attestation_locator.to_dict()) == canonicalize_jcs(cutover.pre_io_clock_attestation_locator.to_dict()):
         raise ClosedValidationError(f"{label}: pre_io_clock must differ from reservation_clock")
     pre_clk = authenticate_bound_clock(ctx, cutover.pre_io_clock_attestation_locator, cutover.effective_cutover_at_utc, label=f"{label}.pre_io_boundary")  # type: ignore[arg-type]
+    if reserved > pre_clk.timestamp_us:
+        raise ClosedValidationError(f"{label}: reservation.reserved_at_utc later than effective_cutover_at_utc")
     verify_clock_monotonicity(res_clk.clock, pre_clk.clock)
     if pre_clk.upper_us - res_clk.lower_us > max_dispatch_s * 1_000_000:
         raise ClosedValidationError(f"{label}: cutover dispatch deadline exceeded between reservation and pre_io clocks")
@@ -431,9 +467,12 @@ def _check_no_incident_rollback(
             raise ClosedValidationError(f"stabilization_period_completion_record: incident rollback detected at observed[{idx}]")
     for ref in iter_fn():
         raw = ctx.store.get_bytes(ref)
-        if b'"$schema":"smart_ads/incident_rollback_' not in raw and b'"action":"incident_rollback"' not in raw:
+        if not raw.startswith(b"{") or (b'"$schema":"smart_ads/incident_rollback_' not in raw and b'"action":"incident_rollback"' not in raw):
             continue
-        doc = loads_strict_json(raw)
+        try:
+            doc = loads_strict_json(raw)
+        except (ClosedValidationError, UnicodeDecodeError, ValueError):
+            continue
         schema = doc.get("$schema") if isinstance(doc, Mapping) else None
         if schema in (IncidentRollbackResult.SCHEMA, IncidentRollbackReceipt.SCHEMA) or (
             schema == EffectProof.SCHEMA and doc.get("action") == INCIDENT_ROLLBACK_ACTION

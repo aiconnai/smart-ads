@@ -150,7 +150,7 @@ def test_packaged_module_lockstep_is_105_across_every_registry() -> None:
 def test_worker_dispatcher_and_verifier_signature_parity(tmp_path: Path) -> None:
     names = {n.name for n in ast.parse(_WORKER_SRC).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
     _expect({f"_op_{a}" for a in _ACTIONS.values()} <= names and "_RegistryPinnedVerifier" in names, "worker handlers")
-    _expect("raise SystemExit(_run_worker_main(POST_CUTOVER_ACTION_HANDLERS))" in _WORKER_SRC, "worker main")
+    _expect("raise SystemExit(_run_post_cutover_worker_main(POST_CUTOVER_ACTION_HANDLERS))" in _WORKER_SRC, "worker main")
     for cmd, action in _ACTIONS.items():
         _expect(f'"{action}": _op_{action}' in _WORKER_SRC and f'"{fx.VERIFIED[cmd]}", ctx)' in _WORKER_SRC, cmd)
     for fn, expected in _SIGNATURES.items():
@@ -222,7 +222,7 @@ def test_reserved_and_private_params_rejected_before_worker(
     _expect_in(needle, capsys.readouterr().err)
 
 
-def test_path_errors_malformed_digest_and_output_preflight(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_path_errors_malformed_digest_and_output_preflight(built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     wheel, store = fx.dummy_env(tmp_path)
     ok = fx.write_json(tmp_path / "p.json", {})
     _expect(_invoke(["verify-stabilization-hour-bucket", "--wheel", str(wheel), "--store-root", str(store),
@@ -240,6 +240,10 @@ def test_path_errors_malformed_digest_and_output_preflight(tmp_path: Path, capsy
                      "--params", str(ok), "--allow-unpinned"]) == 1, "missing sha256 fails before worker")
     _expect_in("store_root.sha256", capsys.readouterr().err)
     _expect(not (empty / "sha256").exists(), "failed CLI must not mutate empty store_root")
+    with pytest.raises(ValueError, match="sha256"):
+        invoke_pr45_worker(wheel_path=built_wheel, store_root=empty, action="verify_stabilization_hour_bucket",
+                           params={"_cli_allow_unpinned": True}, require_signed=True, ops_source=_WORKER_SRC)
+    _expect(not (empty / "sha256").exists(), "direct worker must not create sha256 in empty store")
     with pytest.raises(ValueError, match="unsupported command"):
         post_cutover_cli.run_post_cutover_command(argparse.Namespace(command="verify-other"))
 

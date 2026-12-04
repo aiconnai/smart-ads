@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import hashlib
 from types import MappingProxyType
 from typing import Any, Final
 
@@ -45,8 +46,9 @@ from smart_ads.ports.storage import CellObjectStorePort
 S16_INCIDENT_ROLLBACK_ROLE_KEYS: Final[tuple[str, ...]] = (
     "incident_rollback_authorizer", "cutover_authorizer", "cutover_executor", "reservation_service",
     "rollback_executor", "consumption_ledger", "readiness_builder", "gate4_policy_owner", "gate4_verifier",
-    "certification_transition_authority", "toggle_executor", "hermes_runtime", "routing_runtime",
-    "rollback_verifier", "monitoring_verifier", "hermes_deployment_surface_verifier", "consumer_routing_verifier",
+    "certification_head_service", "certification_transition_authority", "toggle_executor", "hermes_runtime",
+    "routing_runtime", "rollback_verifier", "monitoring_verifier", "hermes_deployment_surface_verifier",
+    "consumer_routing_verifier",
 )
 _INCIDENT_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (
     ("authorization", "incident_rollback_authorizer"), ("reservation", "reservation_service"),
@@ -477,6 +479,12 @@ def _check_final_readback(
             ("live_feature_flag_artifact", "feature_flag_git_artifact"),
         ):
             require_equal(getattr(rb_obj, rb_f), getattr(ff, ff_f), field_name=f"{rb_lbl}.{rb_f}")
+        for oref, osha, olbl in (
+            (rb_obj.live_adapter_object_ref, rb_obj.live_adapter_artifact.file_content_sha256, "live_adapter"),
+            (rb_obj.live_feature_flag_object_ref, rb_obj.live_feature_flag_artifact.file_content_sha256, "live_feature_flag"),
+        ):
+            if "sha256:" + hashlib.sha256(ctx.store.get_bytes(oref)).hexdigest() != osha:
+                raise ClosedValidationError(f"{rb_lbl}.{olbl}: live object SHA-256 mismatch")
     for name, expected in (
         ("migration_run_context_locator", cut.migration_run_context_locator),
         ("consumer_repository", cut.consumer_repository), ("consumer_commit_sha", cut.consumer_commit_sha),

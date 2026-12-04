@@ -61,8 +61,11 @@ def _ms_iso(ms: int) -> str:
 
 
 def _put_ff_contract(w: SimpleNamespace) -> ArtifactLocator:
-    adp = TripartiteGitArtifactRef("adapters/smart_ads.py", "a" * 40, "sha256:" + "d" * 64, stv._loc("smart_ads/git_artifact_provenance/v1", "ga"))
-    flg = TripartiteGitArtifactRef("flags/smart_ads.py", "b" * 40, "sha256:" + "e" * 64, stv._loc("smart_ads/git_artifact_provenance/v1", "gf"))
+    adp_sha = w.store.put_bytes(b"# smart_ads adapter\n").split(":", 1)[1]
+    flg_sha = w.store.put_bytes(b"# smart_ads flag\n").split(":", 1)[1]
+    adp = TripartiteGitArtifactRef("adapters/smart_ads.py", "a" * 40, adp_sha, stv._loc("smart_ads/git_artifact_provenance/v1", "ga"))
+    flg = TripartiteGitArtifactRef("flags/smart_ads.py", "b" * 40, flg_sha, stv._loc("smart_ads/git_artifact_provenance/v1", "gf"))
+    w._adp_ref, w._flg_ref = adp, flg
     alg = AlgorithmProvenanceIdentity(
         "algorithm:consumer-routing-verifier", "1.0.0", stv._loc("smart_ads/git_artifact_provenance/v1", "grv"),
         CONSUMER_REPOSITORY, _HEX40, "tools/routing.py", "d" * 40, "sha256:" + "9" * 64, "cpython-3.12", ConsumerFeatureFlagContract.SCHEMA,
@@ -77,10 +80,7 @@ def _put_ff_contract(w: SimpleNamespace) -> ArtifactLocator:
 def _put_readback(w: SimpleNamespace, tag: str, ts_ms: int, *, disabled_route: str = "/legacy") -> ArtifactLocator:
     dep_loc = stv._loc("smart_ads/deployment_config_execution_result/v1", "dep")
     clk = stv._make_clk(w.store, w.keys, w.reg_loc, f"rbk-{tag}", ts_ms * 1000)
-    adp = TripartiteGitArtifactRef("adapters/smart_ads.py", "a" * 40, "sha256:" + "d" * 64,
-                                  stv._loc("smart_ads/git_artifact_provenance/v1", "ga"))
-    flg = TripartiteGitArtifactRef("flags/smart_ads.py", "b" * 40, "sha256:" + "e" * 64,
-                                  stv._loc("smart_ads/git_artifact_provenance/v1", "gf"))
+    adp, flg = w._adp_ref, w._flg_ref
     alg = AlgorithmProvenanceIdentity(
         "algorithm:consumer-readback-capture", "1.0.0", stv._loc("smart_ads/git_artifact_provenance/v1", "cap"),
         CONSUMER_REPOSITORY, _HEX40, "tools/capture.py", "c" * 40, "sha256:" + "8" * 64,
@@ -404,3 +404,9 @@ def test_incident_rollback_ambiguous_inflight_and_disabled_route_negatives(s16_k
             store=b.w.store, receipt_locator=b.rcpt_loc, observed_injected_query_ids=ids,
             role_key_ids=b.roles, signature_verifier=b.w.verifier, expected_clock_key_id=clk_key,
         ))
+    miss = _build_incident(s16_keys)
+    miss.w.store._blobs.pop(f"cell-object:{miss.w._adp_ref.file_content_sha256}")
+    stv._raises("missing", lambda: verify_incident_rollback_receipt(
+        store=miss.w.store, receipt_locator=miss.rcpt_loc, observed_injected_query_ids=ids,
+        role_key_ids=miss.roles, signature_verifier=miss.w.verifier, expected_clock_key_id=clk_key,
+    ))

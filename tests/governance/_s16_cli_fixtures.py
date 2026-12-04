@@ -11,13 +11,7 @@ from typing import Any
 from smart_ads.adapters.storage.object_store import FilesystemCellObjectStore
 from smart_ads.application.incident_rollback_verification import S16_INCIDENT_ROLLBACK_ROLE_KEYS
 from smart_ads.application.stabilization_verification import S16_STABILIZATION_ROLE_KEYS
-from smart_ads.contracts import (
-    CUTOVER_EXECUTION_RESULT_SCHEMA, CUTOVER_ROUTING_TARGET, ArtifactLocator, ConsumerDeploymentReadback,
-    CutoverTarget, Gate4FreshnessProfile, Gate4VerificationRecord, IncidentRollbackReceipt, IncidentRollbackResult,
-    IncidentRollbackTarget, P1Integrity, RollbackQueryLog, StabilizationHourBucket,
-    StabilizationPeriodCompletionRecord, canonicalize_jcs, compute_gate4_valid_until_utc,
-    compute_stabilization_bucket_window, compute_stabilization_coverage_end_utc,
-)
+from smart_ads.contracts import (CUTOVER_EXECUTION_RESULT_SCHEMA, CUTOVER_ROUTING_TARGET, ArtifactLocator, ConsumerDeploymentReadback, CutoverTarget, Gate4FreshnessProfile, Gate4VerificationRecord, IncidentRollbackReceipt, IncidentRollbackResult, IncidentRollbackTarget, P1Integrity, RollbackQueryLog, StabilizationHourBucket, StabilizationPeriodCompletionRecord, canonicalize_jcs, compute_gate4_valid_until_utc, compute_stabilization_bucket_window, compute_stabilization_coverage_end_utc)
 from smart_ads.contracts.gate4_cutover import (GATE4_MAXIMUM_AGE_SECONDS, GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS, GATE4_MAXIMUM_CUTOVER_DISPATCH_DEADLINE_SECONDS, GATE4_VALID_UNTIL_DERIVATION_RULE)
 from smart_ads.contracts.activation_reconciliation import CONSUMER_REPOSITORY
 from smart_ads.contracts.consumer import ConsumerFeatureFlagContract, ReadEntrypointSelector, TripartiteGitArtifactRef
@@ -56,6 +50,7 @@ _ROLE_ACTIONS: dict[str, tuple[tuple[str, str], ...]] = {
     "consumption_ledger": ((_E_CONS, "cutover_execution"), (_E_CONS, "incident_rollback")),
     "readiness_builder": ((_E_PRF, "cutover_execution"), (_E_PRF, "incident_rollback")),
     "gate4_policy_owner": ((_EF + "gate4_freshness_profile/v1", "sign"),), "gate4_verifier": ((_EF + "gate4_verification_record/v1", "sign"),),
+    "certification_head_service": ((_EF + "live_certification_head/v1", "sign"),),
     "certification_transition_authority": ((_EF + "live_certification_certificate/v1", "sign"),),
     "monitoring_verifier": ((_EF + "stabilization_hour_bucket/v1", "sign"),), "stabilization_verifier": ((_EF + "stabilization_period_completion_record/v1", "sign"),),
     "toggle_executor": ((_EF + "rollback_toggle_event/v1", "incident_rollback"),),
@@ -121,8 +116,10 @@ def _make_clk(store: FilesystemCellObjectStore, keys: Mapping[str, Key], reg: Ar
 
 
 def _put_ff_contract(store: FilesystemCellObjectStore, keys: Mapping[str, Key], reg: ArtifactLocator, refs: Mapping[str, ArtifactLocator]) -> ArtifactLocator:
-    adp = TripartiteGitArtifactRef("adapters/smart_ads.py", "a" * 40, "sha256:" + "d" * 64, refs["ga"])
-    flg = TripartiteGitArtifactRef("flags/smart_ads.py", "b" * 40, "sha256:" + "e" * 64, refs["gf"])
+    adp_sha = store.put_bytes(b"# smart_ads adapter\n").split(":", 1)[1]
+    flg_sha = store.put_bytes(b"# smart_ads flag\n").split(":", 1)[1]
+    adp = TripartiteGitArtifactRef("adapters/smart_ads.py", "a" * 40, adp_sha, refs["ga"])
+    flg = TripartiteGitArtifactRef("flags/smart_ads.py", "b" * 40, flg_sha, refs["gf"])
     alg = AlgorithmProvenanceIdentity("algorithm:consumer-routing-verifier", "1.0.0", refs["gc"], CONSUMER_REPOSITORY, HEX40, "tools/routing.py", "d" * 40, "sha256:" + "9" * 64, "cpython-3.12", ConsumerFeatureFlagContract.SCHEMA)
     ff = ConsumerFeatureFlagContract(refs["run"], CONSUMER_REPOSITORY, HEX40, adp, flg, "smart_ads_live_read_enabled", False, "/legacy", CUTOVER_ROUTING_TARGET, (ReadEntrypointSelector("get_ads", "smart_ads.queries.get_ad_performance_v1"),), alg, refs["dg"])
     return _sign_put(store, keys, reg, ff.to_dict(), "consumer_routing_verifier")
@@ -131,8 +128,8 @@ def _put_ff_contract(store: FilesystemCellObjectStore, keys: Mapping[str, Key], 
 def _put_readback(store: FilesystemCellObjectStore, keys: Mapping[str, Key], reg: ArtifactLocator,
                   refs: Mapping[str, ArtifactLocator], tag: str, ts_ms: int) -> ArtifactLocator:
     clk = _make_clk(store, keys, reg, f"rb-{tag}", ts_ms * 1000)
-    adp = TripartiteGitArtifactRef("adapters/smart_ads.py", "a" * 40, "sha256:" + "d" * 64, refs["ga"])
-    flg = TripartiteGitArtifactRef("flags/smart_ads.py", "b" * 40, "sha256:" + "e" * 64, refs["gf"])
+    adp = TripartiteGitArtifactRef("adapters/smart_ads.py", "a" * 40, store.put_bytes(b"# smart_ads adapter\n").split(":", 1)[1], refs["ga"])
+    flg = TripartiteGitArtifactRef("flags/smart_ads.py", "b" * 40, store.put_bytes(b"# smart_ads flag\n").split(":", 1)[1], refs["gf"])
     alg = AlgorithmProvenanceIdentity(
         "algorithm:consumer-readback-capture", "1.0.0", refs["gc"], CONSUMER_REPOSITORY, HEX40,
         "tools/capture.py", "c" * 40, "sha256:" + "8" * 64, "cpython-3.12", ConsumerDeploymentReadback.SCHEMA,
@@ -182,8 +179,7 @@ def _put_effect_tail(
 def _put_g4_record(store: FilesystemCellObjectStore, keys: Mapping[str, Key], reg: ArtifactLocator,
                    refs: dict[str, ArtifactLocator], cert_until: str) -> tuple[ArtifactLocator, str]:
     g4_ts = T_CUT_US - 30_000_000
-    g4_clk = _make_clk(store, keys, reg, "g4-clk", g4_ts)
-    g4_until = compute_gate4_valid_until_utc(iso_us(g4_ts), cert_until)
+    g4_clk, g4_until, trn_loc = _make_clk(store, keys, reg, "g4-clk", g4_ts), compute_gate4_valid_until_utc(iso_us(g4_ts), cert_until), loc("smart_ads/live_certification_transition/v1", "trn")
     refs["prof"] = _sign_put(store, keys, reg, {
         "$schema": Gate4FreshnessProfile.SCHEMA, "profile_id": "g4-prof-s16", "policy_owner": "principal:g4-policy",
         "maximum_age_seconds": GATE4_MAXIMUM_AGE_SECONDS, "maximum_clock_uncertainty_ms": GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS,
@@ -193,9 +189,15 @@ def _put_g4_record(store: FilesystemCellObjectStore, keys: Mapping[str, Key], re
     }, "gate4_policy_owner")
     refs["cert"] = _sign_put(store, keys, reg, {
         "$schema": "smart_ads/live_certification_certificate/v1", "migration_run_context_locator": refs["run"].to_dict(),
-        "certified_fingerprint_digest": SHA_C, "transition_locator": loc("smart_ads/live_certification_transition/v1", "trn").to_dict(),
+        "certified_fingerprint_digest": SHA_C, "transition_locator": trn_loc.to_dict(),
         "issued_at_utc": iso_us(T_CUT_US - 120_000_000, secs=True), "valid_until_utc": cert_until,
     }, "certification_transition_authority")
+    refs["head"] = _sign_put(store, keys, reg, {
+        "$schema": "smart_ads/live_certification_head/v1", "migration_run_context_locator": refs["run"].to_dict(),
+        "head_epoch": 3, "transition_locator": trn_loc.to_dict(), "certificate_locator": refs["cert"].to_dict(),
+        "certified_fingerprint_digest": SHA_C, "previous_head_locator": loc("smart_ads/live_certification_head/v1", "prev").to_dict(),
+        "published_at_utc": iso_us(T_CUT_US - 110_000_000, secs=True),
+    }, "certification_head_service")
     inputs = sort_artifact_locators(tuple(refs[k] for k in ("run", "man", "mvr", "pay", "att", "rep", "head", "cert", "seam", "prof")), field_name="resolved_inputs")
     doc = {
         "$schema": Gate4VerificationRecord.SCHEMA, "verification_id": "g4-s16-01",
@@ -510,7 +512,7 @@ _PROBE_TAIL = '''def _op_probe_registry_pinned(ctx):
             out.append(str(exc))
     return {"status": "PASS", "results": out}
 if __name__ == "__main__":
-    raise SystemExit(_run_worker_main({**POST_CUTOVER_ACTION_HANDLERS, "probe_registry_pinned": _op_probe_registry_pinned}))
+    raise SystemExit(_run_post_cutover_worker_main({**POST_CUTOVER_ACTION_HANDLERS, "probe_registry_pinned": _op_probe_registry_pinned}))
 '''
 
 

@@ -295,7 +295,11 @@ def _atomic_write_readonly_blob(sha_dir: Path, target: Path, raw: bytes) -> bool
 class FilesystemCellObjectStore(CellObjectStorePort):
     """Non-symlink `<root>/sha256/<64_hex>` immutable content-addressed object store."""
 
-    def __init__(self, root: Path | str) -> None:
+    def __init__(self, root: Path | str, *, read_only: bool = False) -> None:
+        if type(read_only) is not bool:
+            raise ClosedValidationError(
+                f"filesystem_object_store: expected bool for read_only, got {type(read_only).__name__}"
+            )
         if isinstance(root, Path):
             raw_str = str(root)
         elif type(root) is str:
@@ -307,8 +311,8 @@ class FilesystemCellObjectStore(CellObjectStorePort):
         validate_non_empty_str(raw_str, field_name="root")
         self._root = Path(raw_str)
         self._sha_dir = self._root / "sha256"
-        _validate_non_symlink_dir(self._root, create=True, parents=True)
-        _validate_non_symlink_dir(self._sha_dir, create=True, parents=False)
+        _validate_non_symlink_dir(self._root, create=not read_only, parents=not read_only)
+        _validate_non_symlink_dir(self._sha_dir, create=not read_only, parents=False)
 
     def _object_paths(self, digest_hex: str) -> tuple[Path, Path]:
         _validate_non_symlink_dir(self._root, create=False, parents=False)
