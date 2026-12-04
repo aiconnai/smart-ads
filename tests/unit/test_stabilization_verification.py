@@ -42,7 +42,10 @@ from smart_ads.contracts.effects import (
     ExecutionReceipt,
     sort_artifact_locators,
 )
-from smart_ads.contracts.gate4_cutover import Gate4VerificationRecord, compute_gate4_valid_until_utc
+from smart_ads.contracts.gate4_cutover import (
+    GATE4_MAXIMUM_AGE_SECONDS, GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS, GATE4_MAXIMUM_CUTOVER_DISPATCH_DEADLINE_SECONDS,
+    GATE4_VALID_UNTIL_DERIVATION_RULE, Gate4FreshnessProfile, Gate4VerificationRecord, compute_gate4_valid_until_utc,
+)
 from smart_ads.contracts.jcs import jcs_sha256
 from smart_ads.ports.cell_runtime import ClockAttestation
 from tests.contract._s16_instances import _expect, expect_line_budgets, expect_no_asserts
@@ -59,7 +62,7 @@ _SHA_C = "sha256:" + "c" * 64
 _SIGNERS = (
     *S16_STABILIZATION_ROLE_KEYS,
     "incident_rollback_authorizer", "rollback_executor", "toggle_executor", "hermes_runtime",
-    "routing_runtime", "rollback_verifier", "consumer_routing_verifier", "clock", "cap_auth",
+    "routing_runtime", "rollback_verifier", "hermes_deployment_surface_verifier", "clock", "cap_auth",
 )
 
 
@@ -131,39 +134,42 @@ def _cutover_core_dict(
 
 def _make_g4_record(
     store: InMemoryCellObjectStore, keys: Mapping[str, rbt._Key], reg_loc: ArtifactLocator,
-    refs: Mapping[str, ArtifactLocator], cert_until: str,
+    refs: dict[str, ArtifactLocator], cert_until: str, *, prof_until_s: int = 300, cert_doc_until: str | None = None,
 ) -> tuple[ArtifactLocator, str]:
     g4_ts = _T_CUT_US - 30_000_000
     g4_clk = _make_clk(store, keys, reg_loc, "g4-clk", g4_ts)
     g4_until = compute_gate4_valid_until_utc(_iso_us(g4_ts), cert_until)
-    inputs = sort_artifact_locators((
-        refs["run"], refs["man"], refs["mvr"], refs["pay"], refs["att"], refs["rep"],
-        refs["head"], refs["cert"], refs["seam"], refs["prof"],
-    ), field_name="resolved_inputs")
+    refs["prof"] = _sign_put(store, keys, reg_loc, {
+        "$schema": Gate4FreshnessProfile.SCHEMA, "profile_id": "g4-prof-s16", "policy_owner": "principal:g4-policy",
+        "maximum_age_seconds": GATE4_MAXIMUM_AGE_SECONDS, "maximum_clock_uncertainty_ms": GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS,
+        "maximum_cutover_dispatch_deadline_seconds": GATE4_MAXIMUM_CUTOVER_DISPATCH_DEADLINE_SECONDS,
+        "valid_until_derivation_rule": GATE4_VALID_UNTIL_DERIVATION_RULE,
+        "issued_at_utc": _iso_us(_T_CUT_US - 60_000_000, secs=True), "valid_until_utc": _iso_us(_T_CUT_US + prof_until_s * 1_000_000, secs=True),
+    }, "gate4_policy_owner")
+    refs["cert"] = _sign_put(store, keys, reg_loc, {
+        "$schema": "smart_ads/live_certification_certificate/v1", "migration_run_context_locator": refs["run"].to_dict(),
+        "certified_fingerprint_digest": _SHA_C, "transition_locator": _loc("smart_ads/live_certification_transition/v1", "trn").to_dict(),
+        "issued_at_utc": _iso_us(_T_CUT_US - 120_000_000, secs=True), "valid_until_utc": cert_doc_until or cert_until,
+    }, "certification_transition_authority")
+    inputs = sort_artifact_locators(tuple(refs[k] for k in ("run", "man", "mvr", "pay", "att", "rep", "head", "cert", "seam", "prof")), field_name="resolved_inputs")
     doc = {
         "$schema": Gate4VerificationRecord.SCHEMA, "verification_id": "g4-s16-01",
-        "migration_run_context_locator": refs["run"].to_dict(), "manifest_locator": refs["man"].to_dict(),
-        "manifest_digest": _SHA_C, "manifest_validation_record_locator": refs["mvr"].to_dict(),
-        "manifest_validation_record_digest": refs["mvr"].content_digest,
-        "readiness_attestation_payload_locator": refs["pay"].to_dict(),
-        "readiness_attestation_locator": refs["att"].to_dict(),
-        "readiness_attestation_effect_proof_locator": refs["rep"].to_dict(),
-        "live_certification_head_locator": refs["head"].to_dict(), "live_certification_head_epoch": 3,
-        "live_certification_head_digest": refs["head"].content_digest,
+        "migration_run_context_locator": refs["run"].to_dict(), "manifest_locator": refs["man"].to_dict(), "manifest_digest": _SHA_C,
+        "manifest_validation_record_locator": refs["mvr"].to_dict(), "manifest_validation_record_digest": refs["mvr"].content_digest,
+        "readiness_attestation_payload_locator": refs["pay"].to_dict(), "readiness_attestation_locator": refs["att"].to_dict(),
+        "readiness_attestation_effect_proof_locator": refs["rep"].to_dict(), "live_certification_head_locator": refs["head"].to_dict(),
+        "live_certification_head_epoch": 3, "live_certification_head_digest": refs["head"].content_digest,
         "live_certification_certificate_locator": refs["cert"].to_dict(), "certified_fingerprint_digest": _SHA_C,
-        "legacy_seam_release_locator": refs["seam"].to_dict(),
-        "resolved_input_locator_set": [i.to_dict() for i in inputs],
-        "resolved_graph_digest": _SHA_C, "tripartite_equality_digest": _SHA_B,
-        "effect_proof_set_digest": _SHA_C, "verifier_build_digest": _SHA_C, "verifier_profile_digest": _SHA_C,
-        "gate4_freshness_profile_locator": refs["prof"].to_dict(),
-        "gate4_freshness_profile_digest": refs["prof"].content_digest,
-        "clock_attestation_locator": g4_clk.to_dict(), "verified_at_utc": _iso_us(g4_ts),
-        "valid_until_utc": g4_until, "verification_status": "PASS",
+        "legacy_seam_release_locator": refs["seam"].to_dict(), "resolved_input_locator_set": [i.to_dict() for i in inputs],
+        "resolved_graph_digest": _SHA_C, "tripartite_equality_digest": _SHA_B, "effect_proof_set_digest": _SHA_C,
+        "verifier_build_digest": _SHA_C, "verifier_profile_digest": _SHA_C,
+        "gate4_freshness_profile_locator": refs["prof"].to_dict(), "gate4_freshness_profile_digest": refs["prof"].content_digest,
+        "clock_attestation_locator": g4_clk.to_dict(), "verified_at_utc": _iso_us(g4_ts), "valid_until_utc": g4_until, "verification_status": "PASS",
     }
     return _sign_put(store, keys, reg_loc, doc, "gate4_verifier"), g4_until
 
 
-def _make_cutover_base(keys: Mapping[str, rbt._Key]) -> SimpleNamespace:
+def _make_cutover_base(keys: Mapping[str, rbt._Key], *, prof_until_s: int = 300, cert_doc_until: str | None = None) -> SimpleNamespace:
     store = InMemoryCellObjectStore()
     reg_loc = store.put_json_artifact("smart_ads/key_authorization_registry/v1", {
         "$schema": "smart_ads/key_authorization_registry/v1", "keys": [k.key_id for k in keys.values()],
@@ -172,14 +178,13 @@ def _make_cutover_base(keys: Mapping[str, rbt._Key]) -> SimpleNamespace:
     refs = {
         "run": _loc("smart_ads/migration_run_context/v1", "run"), "ff": _loc("smart_ads/consumer_feature_flag_contract/v1", "ff"),
         "dg": _loc("smart_ads/ibvi_ads_delegation_contract/v1", "dg"), "rb": _loc("smart_ads/consumer_deployment_readback/v1", "rb"),
-        "head": _loc("smart_ads/live_certification_head/v1", "head"), "cert": _loc("smart_ads/live_certification_certificate/v1", "cert"),
-        "man": _loc("smart_ads/migration_manifest/v1", "man"), "mvr": _loc("smart_ads/manifest_validation_record/v1", "mvr"),
-        "pay": _loc("smart_ads/readiness_attestation_payload/v1", "pay"), "att": _loc("smart_ads/readiness_attestation/v1", "att"),
-        "rep": _loc("smart_ads/effect_proof/v1", "rep"), "seam": _loc("smart_ads/legacy_seam_release/v1", "seam"),
-        "prof": _loc("smart_ads/gate4_freshness_profile/v1", "prof"),
+        "head": _loc("smart_ads/live_certification_head/v1", "head"), "man": _loc("smart_ads/migration_manifest/v1", "man"),
+        "mvr": _loc("smart_ads/manifest_validation_record/v1", "mvr"), "pay": _loc("smart_ads/readiness_attestation_payload/v1", "pay"),
+        "att": _loc("smart_ads/readiness_attestation/v1", "att"), "rep": _loc("smart_ads/effect_proof/v1", "rep"),
+        "seam": _loc("smart_ads/legacy_seam_release/v1", "seam"),
     }
     cert_until = _iso_us(_T_CUT_US + 600_000_000, secs=True)
-    g4_loc, g4_until = _make_g4_record(store, keys, reg_loc, refs, cert_until)
+    g4_loc, g4_until = _make_g4_record(store, keys, reg_loc, refs, cert_until, prof_until_s=prof_until_s, cert_doc_until=cert_doc_until)
     res_clk = _make_clk(store, keys, reg_loc, "cut-res", _T_CUT_US - 10_000_000)
     pre_clk = _make_clk(store, keys, reg_loc, "cut-pre", _T_CUT_US)
     cut_core = _cutover_core_dict(refs["run"], g4_loc, refs["ff"], refs["dg"], refs["rb"], refs["head"], refs["cert"], res_clk, pre_clk)
@@ -407,34 +412,24 @@ def test_verify_stabilization_completion_pass_and_negatives(stab_world: SimpleNa
         store=stab_world.store, completion_locator=swapped_loc, observed_incident_rollback_locators=(),
         role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key,
     ))
-    inc_res = _sign_put(stab_world.store, stab_world.keys, stab_world.reg_loc, {
-        "$schema": "smart_ads/incident_rollback_result/v1", "incident_rollback_result_id": "inc-window-01",
-        "migration_run_context_locator": stab_world.run_loc.to_dict(), "cutover_effect_proof_locator": stab_world.cut_proof.to_dict(),
-        "cutover_execution_result_locator": stab_world.cut_loc.to_dict(), "cutover_execution_result_digest": stab_world.cut_loc.content_digest,
-        "tripartite_cutover_digest": _SHA_B, "effective_cutover_at_utc": _CUTOVER_TS,
-        "disqualifying_evidence_locators": [stab_world.buckets[1].to_dict()],
-        "rollback_prestate_locator": _loc("smart_ads/rollback_prestate_record/v1", "p").to_dict(),
-        "toggle_event_locator": _loc("smart_ads/rollback_toggle_event/v1", "t").to_dict(),
-        "feature_flag_ack_locator": _loc("smart_ads/feature_flag_ack_record/v1", "a").to_dict(),
-        "rollback_drain_locator": _loc("smart_ads/rollback_drain_record/v1", "d").to_dict(),
-        "feature_flag_readback_locator": _loc("smart_ads/feature_flag_readback_record/v1", "r").to_dict(),
-        "consumer_repository": CONSUMER_REPOSITORY, "consumer_commit_sha": _HEX40,
-        "consumer_deployment_readback_locator": stab_world.rb_loc.to_dict(), "consumer_deployment_readback_digest": stab_world.rb_loc.content_digest,
-        "consumer_feature_flag_contract_locator": stab_world.ff_loc.to_dict(), "ibvi_ads_delegation_contract_locator": stab_world.dg_loc.to_dict(),
-        "flag_key": "smart_ads_live_read_enabled", "routing_target": CUTOVER_ROUTING_TARGET, "final_flag_enabled": False,
-        "write_plane_and_ibvi_ads_preserved": True, "effective_legacy_path_transition_at_utc": "2026-12-02T12:00:00.000000Z",
-        "completed_at_utc": "2026-12-02T12:00:01.000000Z", "clock_attestation_locator": stab_world.cut_core["pre_io_clock_attestation_locator"],
-    }, "rollback_executor")
+    s_win = _clone_store(stab_world.store)
+    inc_res = _inc_stub(stab_world, s_win, "2026-12-02T12:00:00.000000Z", "2026-12-02T12:00:01.000000Z", "w01")
     _raises("incident rollback detected", lambda: verify_stabilization_period_completion(
-        store=stab_world.store, completion_locator=stab_world.comp_loc,
+        store=s_win, completion_locator=stab_world.comp_loc,
         observed_incident_rollback_locators=(inc_res,),
         role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key,
     ))
 
 
-def _inc_stub(stab_world: SimpleNamespace, trans_utc: str, comp_utc: str, tag: str) -> ArtifactLocator:
-    clk = _make_clk(stab_world.store, stab_world.keys, stab_world.reg_loc, f"stub-{tag}", _T_CUT_US + 337 * 3_600_000_000)
-    return _sign_put(stab_world.store, stab_world.keys, stab_world.reg_loc, {
+def _clone_store(src: InMemoryCellObjectStore) -> InMemoryCellObjectStore:
+    dst = InMemoryCellObjectStore()
+    dst._blobs.update(src._blobs)
+    return dst
+
+
+def _inc_stub(stab_world: SimpleNamespace, store: InMemoryCellObjectStore, trans_utc: str, comp_utc: str, tag: str) -> ArtifactLocator:
+    clk = _make_clk(store, stab_world.keys, stab_world.reg_loc, f"stub-{tag}", _T_CUT_US + 337 * 3_600_000_000)
+    return _sign_put(store, stab_world.keys, stab_world.reg_loc, {
         "$schema": "smart_ads/incident_rollback_result/v1", "incident_rollback_result_id": f"inc-{tag}",
         "migration_run_context_locator": stab_world.run_loc.to_dict(), "cutover_effect_proof_locator": stab_world.cut_proof.to_dict(),
         "cutover_execution_result_locator": stab_world.cut_loc.to_dict(), "cutover_execution_result_digest": stab_world.cut_loc.content_digest,
@@ -457,62 +452,54 @@ def _inc_stub(stab_world: SimpleNamespace, trans_utc: str, comp_utc: str, tag: s
 def test_completion_window_half_open_and_post_window_rollback(stab_world: SimpleNamespace) -> None:
     clk_key = stab_world.keys["clock"].key_id
     end_us = _T_CUT_US + 336 * 3_600_000_000
-    at_end_us = ((end_us + 999) // 1000) * 1000
-    after_end_us = ((end_us // 1000) + 3_600_000) * 1000
-    inside_end_us = (end_us // 1000) * 1000
-    at_end = _inc_stub(stab_world, _iso_us(at_end_us), _iso_us(after_end_us), "at-end")
-    after_end = _inc_stub(stab_world, _iso_us(after_end_us), _iso_us(after_end_us + 1_000_000), "after-end")
-    inside_end = _inc_stub(stab_world, _iso_us(inside_end_us), _iso_us(after_end_us), "inside-end")
+    at_end_us, after_end_us, inside_end_us = ((end_us + 999) // 1000) * 1000, ((end_us // 1000) + 3_600_000) * 1000, (end_us // 1000) * 1000
+    s_post = _clone_store(stab_world.store)
+    at_end = _inc_stub(stab_world, s_post, _iso_us(at_end_us), _iso_us(after_end_us), "at-end")
+    after_end = _inc_stub(stab_world, s_post, _iso_us(after_end_us), _iso_us(after_end_us + 1_000_000), "after-end")
     ok = verify_stabilization_period_completion(
-        store=stab_world.store, completion_locator=stab_world.comp_loc,
-        observed_incident_rollback_locators=(at_end, after_end),
+        store=s_post, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(at_end, after_end),
         role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key,
     )
     _expect(ok.bucket_count_verified == 336, "post-window incident rollbacks do not invalidate completed window")
-    _raises("incident rollback detected", lambda: verify_stabilization_period_completion(
-        store=stab_world.store, completion_locator=stab_world.comp_loc,
-        observed_incident_rollback_locators=(inside_end,),
-        role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key,
-    ))
+    s_in = _clone_store(stab_world.store)
+    inside_end = _inc_stub(stab_world, s_in, _iso_us(inside_end_us), _iso_us(after_end_us), "inside-end")
+    for obs, frag in (((inside_end,), "incident rollback detected"), ((), "incident rollback detected in store")):
+        _raises(frag, lambda o=obs: verify_stabilization_period_completion(
+            store=s_in, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=o,
+            role_key_ids=stab_world.roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key,
+        ))
 
 
 def test_s16_cutover_chain_and_previous_clock_negatives(
     s16_keys: dict[str, rbt._Key], stab_world: SimpleNamespace,
 ) -> None:
-    clk_key = s16_keys["clock"].key_id
-    roles = stab_world.roles
-    bad_preds_w = _make_cutover_base(s16_keys)
-    bad_preds_proof = _add_cutover_effect(bad_preds_w, preds=())
-    bad_b0 = _make_bucket_wide_clk(bad_preds_w, 0, suffix="bp")
-    _raises("predecessor_locators", lambda: verify_stabilization_hour_bucket(
-        store=bad_preds_w.store, bucket_locator=bad_b0, cutover_effect_proof_locator=bad_preds_proof,
-        role_key_ids=roles, signature_verifier=bad_preds_w.verifier, expected_clock_key_id=clk_key,
-    ))
-    late_proof_w = _make_cutover_base(s16_keys)
-    late_proof = _add_cutover_effect(late_proof_w, verified_delta_us=-7_200_000_000)
-    late_b0 = _make_bucket_wide_clk(late_proof_w, 0, suffix="lp")
-    _raises("verified_at_utc", lambda: verify_stabilization_hour_bucket(
-        store=late_proof_w.store, bucket_locator=late_b0, cutover_effect_proof_locator=late_proof,
-        role_key_ids=roles, signature_verifier=late_proof_w.verifier, expected_clock_key_id=clk_key,
-    ))
+    clk_key, roles = s16_keys["clock"].key_id, stab_world.roles
+    for label, setup in (
+        ("predecessor_locators", lambda: (w := _make_cutover_base(s16_keys), _add_cutover_effect(w, preds=()))),
+        ("verified_at_utc", lambda: (w := _make_cutover_base(s16_keys), _add_cutover_effect(w, verified_delta_us=-7_200_000_000))),
+        ("exceeds profile", lambda: (w := _make_cutover_base(s16_keys, prof_until_s=-5), _add_cutover_effect(w))),
+        ("cert_valid_until_utc", lambda: (w := _make_cutover_base(s16_keys, cert_doc_until=_iso_us(_T_CUT_US + 599_000_000, secs=True)), _add_cutover_effect(w))),
+    ):
+        w, proof = setup()
+        _raises(label, lambda w_=w, p_=proof: verify_stabilization_hour_bucket(
+            store=w_.store, bucket_locator=_make_bucket_wide_clk(w_, 0, suffix="neg"), cutover_effect_proof_locator=p_,
+            role_key_ids=roles, signature_verifier=w_.verifier, expected_clock_key_id=clk_key,
+        ))
     bad_head_w = _make_cutover_base(s16_keys)
     bad_head_w.cut_core["reservation_observed_head_locator"] = _loc("smart_ads/live_certification_head/v1", "alt-head").to_dict()
     bad_head_w.cut_loc = _sign_put(bad_head_w.store, s16_keys, bad_head_w.reg_loc, bad_head_w.cut_core, "cutover_executor")
     bad_head_proof = _add_cutover_effect(bad_head_w)
-    bad_head_b0 = _make_bucket_wide_clk(bad_head_w, 0, suffix="bh")
     _raises("observed_head", lambda: verify_stabilization_hour_bucket(
-        store=bad_head_w.store, bucket_locator=bad_head_b0, cutover_effect_proof_locator=bad_head_proof,
-        role_key_ids=roles, signature_verifier=bad_head_w.verifier, expected_clock_key_id=clk_key,
+        store=bad_head_w.store, bucket_locator=_make_bucket_wide_clk(bad_head_w, 0, suffix="bh"),
+        cutover_effect_proof_locator=bad_head_proof, role_key_ids=roles, signature_verifier=bad_head_w.verifier, expected_clock_key_id=clk_key,
     ))
     ts_cur, ts_prev = _T_CUT_US + 400 * 3_600_000_000, _T_CUT_US + 399 * 3_600_000_000
-    cur_clk = ClockAttestation.from_dict(stab_world.store.get_json_artifact(
-        _make_clk(stab_world.store, s16_keys, stab_world.reg_loc, "oc", ts_cur)), require_signed=True)
+    cur_clk = ClockAttestation.from_dict(stab_world.store.get_json_artifact(_make_clk(stab_world.store, s16_keys, stab_world.reg_loc, "oc", ts_cur)), require_signed=True)
     bad_prev_loc = _sign_put(stab_world.store, s16_keys, stab_world.reg_loc, ClockAttestation(
         "clock:op", _iso_us(ts_prev), 10, _iso_us(ts_prev - 60_000_000, secs=True), _iso_us(ts_prev + 120_000_000, secs=True), 600,
     ).to_dict(), "monitoring_verifier")
     bad_prev = ClockAttestation.from_dict(stab_world.store.get_json_artifact(bad_prev_loc), require_signed=True)
     _raises("previous_clock.integrity.key_id", lambda: verify_stabilization_hour_bucket(
         store=stab_world.store, bucket_locator=stab_world.buckets[0], cutover_effect_proof_locator=stab_world.cut_proof,
-        clock=cur_clk, previous_clock=bad_prev, role_key_ids=roles, signature_verifier=stab_world.verifier,
-        expected_clock_key_id=clk_key,
+        clock=cur_clk, previous_clock=bad_prev, role_key_ids=roles, signature_verifier=stab_world.verifier, expected_clock_key_id=clk_key,
     ))

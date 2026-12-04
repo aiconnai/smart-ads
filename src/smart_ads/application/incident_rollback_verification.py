@@ -44,8 +44,9 @@ from smart_ads.ports.storage import CellObjectStorePort
 
 S16_INCIDENT_ROLLBACK_ROLE_KEYS: Final[tuple[str, ...]] = (
     "incident_rollback_authorizer", "cutover_authorizer", "cutover_executor", "reservation_service",
-    "rollback_executor", "consumption_ledger", "readiness_builder", "gate4_verifier", "toggle_executor",
-    "hermes_runtime", "routing_runtime", "rollback_verifier", "monitoring_verifier", "consumer_routing_verifier",
+    "rollback_executor", "consumption_ledger", "readiness_builder", "gate4_policy_owner", "gate4_verifier",
+    "certification_transition_authority", "toggle_executor", "hermes_runtime", "routing_runtime",
+    "rollback_verifier", "monitoring_verifier", "hermes_deployment_surface_verifier",
 )
 _INCIDENT_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (
     ("authorization", "incident_rollback_authorizer"), ("reservation", "reservation_service"),
@@ -393,8 +394,8 @@ def _check_log_phases(
         raise ClosedValidationError("query_log.drain: drained_query_ids != in-flight + boundary set")
     by_id = {e.query_id: e for e in entries}
     for qid in exp_drain:
-        if by_id[qid].completion_epoch_ms > drn_ms:
-            raise ClosedValidationError(f"query_log[{qid!r}]: drained completion exceeds drain_epoch_ms")
+        if (by_id[qid].completion_epoch_ms + log_clk.uncertainty_ms) * US_PER_MS > verified.drain_clock.lower_us:
+            raise ClosedValidationError(f"query_log[{qid!r}]: drained completion interval exceeds drain_clock lower bound")
     _check_receipt_stats(receipt, pre, trans, post, entries, drn_ms - tog_ms, injected_ids, tog)
 
 
@@ -453,7 +454,7 @@ def _check_final_readback(
     lbl = "incident_rollback.final_legacy_readback"
     final_rb = ctx.model(receipt.final_legacy_readback_locator, ConsumerDeploymentReadback, label=lbl)
     same_locator(final_rb.locator(), receipt.final_legacy_readback_locator, field_name=f"{lbl}.locator")
-    ctx.require_signer(final_rb, "consumer_routing_verifier", label=lbl)
+    ctx.require_signer(final_rb, "hermes_deployment_surface_verifier", label=lbl)
     rb_clk = authenticate_bound_clock(ctx, final_rb.clock_attestation_locator, final_rb.captured_at_utc, label=lbl)  # type: ignore[arg-type]
     if not (verified.readback_clock.upper_us <= rb_clk.lower_us and rb_clk.upper_us <= rcpt_lower_us):
         raise ClosedValidationError(f"{lbl}.captured_at_utc: interval outside [feature_flag_readback, receipt.completed_at_utc]")

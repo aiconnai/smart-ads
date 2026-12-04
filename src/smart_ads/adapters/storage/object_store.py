@@ -5,6 +5,7 @@ from collections.abc import Mapping
 import hashlib
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 from typing import Any, Final
@@ -24,6 +25,7 @@ from smart_ads.contracts.scalars import (
 from smart_ads.ports.storage import CellObjectStorePort
 
 _MAX_OBJECT_BYTES: Final[int] = 268_435_456  # 256 MiB safety ceiling
+_HEX64_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9a-f]{64}\Z")
 
 
 def _sha256_hex(raw: bytes) -> str:
@@ -157,6 +159,10 @@ class InMemoryCellObjectStore(CellObjectStorePort):
     def has_object(self, object_ref: str) -> bool:
         checked_ref, _, _ = _parse_object_ref(object_ref)
         return checked_ref in self._blobs
+
+    def iter_object_refs(self) -> tuple[str, ...]:
+        """Return sorted canonical `cell-object:sha256:<hex>` refs stored in memory."""
+        return tuple(sorted(self._blobs))
 
     def put_json_artifact(
         self, schema_id: str, payload: Mapping[str, Any]
@@ -379,6 +385,23 @@ class FilesystemCellObjectStore(CellObjectStorePort):
         checked_loc = _typed_locator(locator, field_name="locator")
         raw = self.get_bytes(checked_loc.object_ref)
         return _parse_verified_json_artifact(raw, locator=checked_loc)
+
+    def iter_object_refs(self) -> tuple[str, ...]:
+        """Return sorted canonical `cell-object:sha256:<hex>` refs from non-symlink regular files."""
+        _validate_non_symlink_dir(self._root, create=False, parents=False)
+        _validate_non_symlink_dir(self._sha_dir, create=False, parents=False)
+        refs: set[str] = set()
+        with os.scandir(self._sha_dir) as it:
+            for entry in it:
+                if entry.is_symlink():
+                    raise ClosedValidationError(f"filesystem_object_store: symlink forbidden at {entry.path}")
+                hex_name = entry.name[:-5] if entry.name.endswith(".json") else entry.name
+                if _HEX64_RE.fullmatch(hex_name) is None:
+                    continue
+                if not entry.is_file(follow_symlinks=False):
+                    raise ClosedValidationError(f"filesystem_object_store: non-regular object at {entry.path}")
+                refs.add(f"cell-object:sha256:{hex_name}")
+        return tuple(sorted(refs))
 
 
 __all__ = [

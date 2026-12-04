@@ -324,7 +324,7 @@ def test_real_wheel_rejects_wrong_registry_role_or_action_grant(
     cmd = "verify-incident-rollback-result"
     spoof_p = dict(head_world.params_for(cmd))
     spoof_roles = dict(spoof_p["role_key_ids"])
-    spoof_roles["incident_rollback_authorizer"] = keys["policy_owner"].key_id
+    spoof_roles["incident_rollback_authorizer"] = keys["consumer_routing_verifier"].key_id
     spoof_p["role_key_ids"] = spoof_roles
     rc_s = _invoke([cmd, "--wheel", str(built_wheel), "--store-root", str(head_world.root), "--params", str(fx.write_json(tmp_path / "spoof.json", spoof_p)), "--out", str(tmp_path / "spoof_out.json"), "--key-registry-snapshot-digest", head_world.registry_digest])
     _expect_fail_closed(rc_s, tmp_path / "spoof_out.json", capsys, "role_key_ids['incident_rollback_authorizer']")
@@ -341,3 +341,13 @@ def test_real_wheel_rejects_wrong_registry_role_or_action_grant(
         require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC),
     )
     _expect_in("disallowed schema/action", out_p["results"][0])
+
+
+def test_real_wheel_unpinned_diagnostic_status_and_rotated_key_history(
+    head_world: fx.S16World, keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path,
+) -> None:
+    rc_u, out_u = _run_cli(head_world, built_wheel, "verify-stabilization-hour-bucket", tmp_path / "unp", allow_unpinned=True)
+    _expect(rc_u == 0 and loads_strict(out_u.read_text(encoding="utf-8"))["status"] == "UNANCHORED_DIAGNOSTIC", "unpinned cannot claim PASS")
+    rot_w = fx.seed_s16_world(tmp_path / "rotated", keys, include_completion=False, key_from={"rollback_verifier": "2026-12-01T14:00:00Z"})
+    rc_r, out_r = _run_cli(rot_w, built_wheel, "verify-incident-rollback-receipt", tmp_path / "rot")
+    _expect(rc_r == 0 and loads_strict(out_r.read_text(encoding="utf-8"))["status"] == "PASS", "historical cutover ref ignored on rotated key")

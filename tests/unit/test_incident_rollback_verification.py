@@ -78,7 +78,7 @@ def _put_readback(w: SimpleNamespace, tag: str, ts_ms: int) -> ArtifactLocator:
         flg, f"cell-object:{flg.file_content_sha256}", "smart_ads_live_read_enabled", False, "/legacy", "/ibvi-ads",
         w.ff_loc, w.ff_loc.content_digest, w.dg_loc, w.dg_loc.content_digest,
     )
-    return stv._sign_put(w.store, w.keys, w.reg_loc, rb.to_dict(), "consumer_routing_verifier")
+    return stv._sign_put(w.store, w.keys, w.reg_loc, rb.to_dict(), "hermes_deployment_surface_verifier")
 
 
 def _put_events(w: SimpleNamespace, auth_loc: ArtifactLocator, pre_loc: ArtifactLocator, *,
@@ -115,14 +115,15 @@ def _put_events(w: SimpleNamespace, auth_loc: ArtifactLocator, pre_loc: Artifact
     return {"tog": tog, "ack": ack, "drn": drn, "rbk": rbk, "pre": pre_loc}
 
 
-def _put_query_log(w: SimpleNamespace, tog_loc: ArtifactLocator, *, duplicate: bool = False) -> ArtifactLocator:
+def _put_query_log(w: SimpleNamespace, tog_loc: ArtifactLocator, *, duplicate: bool = False,
+                   b_comp_off_ms: int = 150) -> ArtifactLocator:
     entries = [
         {"query_id": "g-000", "dispatch_epoch_ms": _T_TOG_MS - 5000, "completion_epoch_ms": _T_TOG_MS - 4990,
          "route": "gateway", "latency_ms": 10, "status": "ok", "observed_flag_enabled": True, "boundary_member": False},
         {"query_id": "g-001", "dispatch_epoch_ms": _T_TOG_MS - 200, "completion_epoch_ms": _T_TOG_MS + 50,
          "route": "gateway", "latency_ms": 250, "status": "ok", "observed_flag_enabled": True, "boundary_member": False},
-        {"query_id": "b-000", "dispatch_epoch_ms": _T_TOG_MS + 50, "completion_epoch_ms": _T_TOG_MS + 150,
-         "route": "legacy", "latency_ms": 100, "status": "ok", "observed_flag_enabled": False, "boundary_member": True},
+        {"query_id": "b-000", "dispatch_epoch_ms": _T_TOG_MS + 50, "completion_epoch_ms": _T_TOG_MS + b_comp_off_ms,
+         "route": "legacy", "latency_ms": b_comp_off_ms - 50, "status": "ok", "observed_flag_enabled": False, "boundary_member": True},
         {"query_id": "l-000", "dispatch_epoch_ms": _T_TOG_MS + 500, "completion_epoch_ms": _T_TOG_MS + 510,
          "route": "legacy", "latency_ms": 10, "status": "ok", "observed_flag_enabled": False, "boundary_member": False},
     ]
@@ -231,9 +232,9 @@ def _put_disq(
 def _put_receipt(
     w: SimpleNamespace, disqs: tuple[ArtifactLocator, ...], pre_loc: ArtifactLocator,
     evs: dict[str, ArtifactLocator], res_loc: ArtifactLocator, proof_loc: ArtifactLocator,
-    *, drain_delta_ms: int, duplicate_log: bool,
+    *, drain_delta_ms: int, duplicate_log: bool, b_comp_off_ms: int = 150,
 ) -> ArtifactLocator:
-    qlog = _put_query_log(w, evs["tog"], duplicate=duplicate_log)
+    qlog = _put_query_log(w, evs["tog"], duplicate=duplicate_log, b_comp_off_ms=b_comp_off_ms)
     final_rb = _put_readback(w, "final", _T_TOG_MS + drain_delta_ms + 500)
     rcpt_clk = stv._make_clk(w.store, w.keys, w.reg_loc, "rcpt", (_T_TOG_MS + 900) * 1000)
     return stv._sign_put(w.store, w.keys, w.reg_loc, {
@@ -266,7 +267,7 @@ def _build_incident(
     nonce: str = "nonce-inc-0001", drain_delta_ms: int = 200, mode: str = "incident_rollback",
     duplicate_log: bool = False, extra_pred: bool = False, cut_digest: str = _SHA_B,
     cut_ts: str = _CUTOVER_TS, flag_probe_ms: int | None = None, fb_probe_ms: int | None = None,
-    tog_center_off: int = 0, drn_center_off: int = 0, ack_delta_ms: int = 100,
+    tog_center_off: int = 0, drn_center_off: int = 0, ack_delta_ms: int = 100, b_comp_off_ms: int = 150,
 ) -> SimpleNamespace:
     w = stv._make_cutover_base(keys)
     w.rb_loc = _put_readback(w, "cut", stv._T_CUT_US // 1000 - 20_000)
@@ -288,7 +289,8 @@ def _build_incident(
         mode=mode, extra_pred=extra_pred, tog_center_off=tog_center_off, drn_center_off=drn_center_off,
         ack_delta_ms=ack_delta_ms,
     )
-    rcpt_loc = _put_receipt(w, disqs, pre_loc, evs, res_loc, proof_loc, drain_delta_ms=drain_delta_ms, duplicate_log=duplicate_log)
+    rcpt_loc = _put_receipt(w, disqs, pre_loc, evs, res_loc, proof_loc, drain_delta_ms=drain_delta_ms,
+                            duplicate_log=duplicate_log, b_comp_off_ms=b_comp_off_ms)
     roles = {role: keys[role].key_id for role in S16_INCIDENT_ROLLBACK_ROLE_KEYS}
     return SimpleNamespace(w=w, res_loc=res_loc, proof_loc=proof_loc, rcpt_loc=rcpt_loc, roles=roles, keys=keys)
 
@@ -354,6 +356,7 @@ def test_incident_rollback_capability_invalidation_and_negatives(s16_keys: dict[
         ("fallback_health_probe.probed_at_utc", {"fb_probe_ms": _T_TOG_MS - 2 * 3_600_000}),
         ("500 ms", {"drain_delta_ms": 470, "tog_center_off": -10, "drn_center_off": 10}),
         ("chronology violated", {"ack_delta_ms": 185}),
+        ("drain_clock lower bound", {"b_comp_off_ms": 195}),
     ):
         bad = _build_incident(s16_keys, **kw)
         cap_id = s16_keys["cap_auth"].key_id if kw.get("cap_invalidation") else None
@@ -361,7 +364,7 @@ def test_incident_rollback_capability_invalidation_and_negatives(s16_keys: dict[
             (lambda: verify_incident_rollback_receipt(store=bad.w.store, receipt_locator=bad.rcpt_loc,
                                                       observed_injected_query_ids=ids, role_key_ids=bad.roles,
                                                       signature_verifier=bad.w.verifier, expected_clock_key_id=clk_key))
-            if label == "duplicate query_id"
+            if label in ("duplicate query_id", "drain_clock lower bound")
             else (lambda: verify_incident_rollback_result(store=bad.w.store, effect_proof_locator=bad.proof_loc,
                                                             incident_rollback_result_locator=bad.res_loc,
                                                             role_key_ids=bad.roles, signature_verifier=bad.w.verifier,

@@ -85,12 +85,38 @@ _POST_CUTOVER_SIGN_ROLES = {
     "smart_ads/stabilization_period_completion_record/v1": "stabilization_verifier",
     "smart_ads/cutover_execution_result/v1": "cutover_executor",
     "smart_ads/gate4_verification_record/v1": "gate4_verifier",
+    "smart_ads/gate4_freshness_profile/v1": "gate4_policy_owner",
+    "smart_ads/live_certification_certificate/v1": "certification_transition_authority",
     "smart_ads/incident_rollback_result/v1": "rollback_executor",
     "smart_ads/incident_rollback_receipt/v1": "rollback_verifier",
-    "smart_ads/consumer_deployment_readback/v1": "consumer_routing_verifier",
+    "smart_ads/consumer_deployment_readback/v1": "hermes_deployment_surface_verifier",
     "smart_ads/clock_attestation/v1": "clock",
     "smart_ads/capability_invalidation_transition/v1": "capability_registry_authority",
-    "smart_ads/consumer_feature_flag_contract/v1": "policy_owner",
+    "smart_ads/consumer_feature_flag_contract/v1": "consumer_routing_verifier",
+}
+_POST_CUTOVER_SCHEMA_TS_FIELDS = {
+    "smart_ads/stabilization_hour_bucket/v1": ("evaluated_at_utc",),
+    "smart_ads/stabilization_period_completion_record/v1": ("completed_at_utc",),
+    "smart_ads/incident_rollback_result/v1": ("effective_legacy_path_transition_at_utc", "completed_at_utc"),
+    "smart_ads/incident_rollback_receipt/v1": ("completed_at_utc",),
+    "smart_ads/cutover_execution_result/v1": ("effective_cutover_at_utc",),
+    "smart_ads/gate4_verification_record/v1": ("verified_at_utc",),
+    "smart_ads/gate4_freshness_profile/v1": ("issued_at_utc",),
+    "smart_ads/live_certification_certificate/v1": ("certificate_issued_at_utc", "issued_at_utc"),
+    "smart_ads/authorization_receipt/v1": ("issued_at_utc",),
+    "smart_ads/authorization_reservation_record/v1": ("reserved_at_utc",),
+    "smart_ads/execution_receipt/v1": ("executed_at_utc",),
+    "smart_ads/authorization_consumption_record/v1": ("consumed_at_utc",),
+    "smart_ads/effect_proof/v1": ("verified_at_utc",),
+    "smart_ads/rollback_prestate_record/v1": ("recorded_at_utc",),
+    "smart_ads/rollback_toggle_event/v1": ("toggled_at_utc",),
+    "smart_ads/feature_flag_ack_record/v1": ("acked_at_utc",),
+    "smart_ads/rollback_drain_record/v1": ("drained_at_utc",),
+    "smart_ads/feature_flag_readback_record/v1": ("readback_at_utc",),
+    "smart_ads/rollback_query_log/v1": ("log_captured_at_utc",),
+    "smart_ads/consumer_deployment_readback/v1": ("captured_at_utc",),
+    "smart_ads/clock_attestation/v1": ("now_utc", "issued_at_utc"),
+    "smart_ads/capability_invalidation_transition/v1": ("transitioned_at_utc",),
 }
 _COMMON_PIN_GRANTS = {
     "cutover_authorizer": (("smart_ads/authorization_receipt/v1", "cutover_execution"),),
@@ -98,7 +124,9 @@ _COMMON_PIN_GRANTS = {
     "cutover_executor": (("smart_ads/execution_receipt/v1", "cutover_execution"), ("smart_ads/cutover_execution_result/v1", "sign")),
     "consumption_ledger": (("smart_ads/authorization_consumption_record/v1", "cutover_execution"),),
     "readiness_builder": (("smart_ads/effect_proof/v1", "cutover_execution"),),
+    "gate4_policy_owner": (("smart_ads/gate4_freshness_profile/v1", "sign"),),
     "gate4_verifier": (("smart_ads/gate4_verification_record/v1", "sign"),),
+    "certification_transition_authority": (("smart_ads/live_certification_certificate/v1", "sign"),),
     "monitoring_verifier": (("smart_ads/stabilization_hour_bucket/v1", "sign"),),
     "clock": (("smart_ads/clock_attestation/v1", "sign"),),
 }
@@ -117,7 +145,7 @@ _INC_PIN_GRANTS = {
     "hermes_runtime": (("smart_ads/feature_flag_ack_record/v1", "incident_rollback"), ("smart_ads/feature_flag_readback_record/v1", "incident_rollback")),
     "routing_runtime": (("smart_ads/rollback_drain_record/v1", "incident_rollback"),),
     "rollback_verifier": (("smart_ads/rollback_prestate_record/v1", "incident_rollback"), ("smart_ads/rollback_query_log/v1", "incident_rollback"), ("smart_ads/incident_rollback_receipt/v1", "sign")),
-    "consumer_routing_verifier": (("smart_ads/consumer_deployment_readback/v1", "sign"),),
+    "hermes_deployment_surface_verifier": (("smart_ads/consumer_deployment_readback/v1", "sign"),),
     "capability_registry_authority": (("smart_ads/capability_invalidation_transition/v1", "sign"),),
 }
 
@@ -161,6 +189,27 @@ def _check_entry_role_action(
         raise ClosedValidationError(f"{label}: registry role {entry.get('role')!r} != {expected_role!r}")
     if not _has_exact_action_grant(entry, schema_id, expected_action):
         raise ClosedValidationError(f"{label}: registry signer lacks grant ({schema_id!r}, {expected_action!r})")
+
+
+def _validate_registry_anchor(reg_doc: Mapping[str, Any]) -> None:
+    if type(reg_doc.get("trust_anchor_id")) is not str or not reg_doc["trust_anchor_id"].strip():
+        raise ClosedValidationError("key_authorization_registry: missing trust_anchor_id")
+    if type(reg_doc.get("epoch")) is not int or reg_doc["epoch"] < 1:
+        raise ClosedValidationError("key_authorization_registry: epoch must be positive int")
+    ri = reg_doc.get("integrity")
+    if not isinstance(ri, Mapping) or ri.get("key_registry_snapshot_locator") is not None:
+        raise ClosedValidationError("key_authorization_registry: expected anchor-signed integrity")
+    if ri.get("content_digest") != p1_content_digest(reg_doc):
+        raise ClosedValidationError("key_authorization_registry: anchor content_digest mismatch")
+    validate_ed25519_key_id(ri.get("key_id"), field_name="registry.integrity.key_id")
+    decode_strict_base64(ri.get("signature_base64"), field_name="registry.integrity.signature_base64", expected_len=64)
+
+
+class _EnumerableReadOnlyStore(ReadOnlyGuardStore):
+    """Read-only verifying store that exposes immutable CAS object enumeration for S16 completeness scans."""
+
+    def iter_object_refs(self) -> tuple[str, ...]:
+        return self._inner.iter_object_refs()
 
 
 class _RegistryPinnedVerifier(P1SignatureVerifierPort):
@@ -210,6 +259,7 @@ class _RegistryPinnedVerifier(P1SignatureVerifierPort):
         reg_doc = self._reg_cache.get(reg_loc.content_digest) if ro_cached else None
         if reg_doc is None:
             reg_doc = _load_verified_registry(store, reg_loc)
+            _validate_registry_anchor(reg_doc)
             if ro_cached:
                 self._reg_cache[reg_loc.content_digest] = reg_doc
         self._reconcile_registry_pins(reg_doc, reg_loc.content_digest)
@@ -230,15 +280,20 @@ class _RegistryPinnedVerifier(P1SignatureVerifierPort):
 
 
 def _post_cutover_ts_candidates(envelope: Mapping[str, Any]) -> list[tuple[str, object]]:
-    """Every non-null issuance/action instant across top-level, nested mapping and list-item timestamps."""
-    names = list(_POST_CUTOVER_TS_FIELDS)
-    names += sorted(k for k in envelope if type(k) is str and k.endswith("_at_utc") and k not in names)
+    """Signing/action instants for known schemas (excluding historical refs), plus nested & fallback instants."""
+    schema_id = envelope["$schema"]
+    if schema_id in _POST_CUTOVER_SCHEMA_TS_FIELDS:
+        names: list[str] = list(_POST_CUTOVER_SCHEMA_TS_FIELDS[schema_id])
+    else:
+        names = list(_POST_CUTOVER_TS_FIELDS) + sorted(
+            k for k in envelope if type(k) is str and k.endswith("_at_utc") and k not in _POST_CUTOVER_TS_FIELDS
+        )
     found = [(f"envelope.{n}", envelope[n]) for n in names if n not in _POST_CUTOVER_TS_EXCLUDED and envelope.get(n) is not None]
-    for parent, child in _POST_CUTOVER_NESTED_TS.get(envelope["$schema"], ()):
+    for parent, child in _POST_CUTOVER_NESTED_TS.get(schema_id, ()):
         sub = envelope.get(parent)
         if isinstance(sub, Mapping) and sub.get(child) is not None:
             found.append((f"envelope.{parent}.{child}", sub[child]))
-    for parent, child in _POST_CUTOVER_LIST_NESTED_TS.get(envelope["$schema"], ()):
+    for parent, child in _POST_CUTOVER_LIST_NESTED_TS.get(schema_id, ()):
         items = envelope.get(parent)
         if isinstance(items, (list, tuple)):
             for idx, item in enumerate(items):
@@ -382,11 +437,11 @@ def _post_cutover_run_verifier(fn: Callable[..., Any], name: str, ctx: Mapping[s
         required_grants=_PIN_GRANTS_BY_VERIFIED[name],
     )
     require_signed = ctx["require_signed"]
-    ro_store = ReadOnlyGuardStore(ctx["store"], verifier=trust["verifier"], require_signed=require_signed)
+    ro_store = _EnumerableReadOnlyStore(ctx["store"], verifier=trust["verifier"], require_signed=require_signed)
     bound = {"ro_store": ro_store, "verifier": trust["verifier"], "require_signed": require_signed, "allow_unpinned": allow_unpinned}
     result = fn(**_post_cutover_bind_kwargs(fn, params, bound))
     return {
-        "status": "PASS",
+        "status": "PASS" if (require_signed and trust["pinned"]) else "UNANCHORED_DIAGNOSTIC",
         "verified": name,
         "require_signed": require_signed,
         "registry_pinned": trust["pinned"],

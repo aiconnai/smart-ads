@@ -21,12 +21,13 @@ from smart_ads.contracts.effects import (
     AuthorizationReservationRecord, EffectProof, ExecutionReceipt, _typed_locator,
 )
 from smart_ads.contracts.gate4_cutover import (
-    GATE4_MAXIMUM_CUTOVER_DISPATCH_DEADLINE_SECONDS, CutoverExecutionResult, CutoverTarget, Gate4VerificationRecord,
+    CutoverExecutionResult, CutoverTarget, Gate4FreshnessProfile, Gate4VerificationRecord,
     compute_gate4_valid_until_utc, validate_cutover_target_subject,
 )
 from smart_ads.contracts.incident_rollback import INCIDENT_ROLLBACK_ACTION, IncidentRollbackReceipt, IncidentRollbackResult
-from smart_ads.contracts.jcs import ArtifactLocator, canonicalize_jcs
+from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs, loads_strict_json
 from smart_ads.contracts.scalars import ClosedValidationError, require_mapping, validate_ed25519_key_id
+from smart_ads.contracts.shadow_proof_set import LIVE_CERTIFICATION_CERTIFICATE_SCHEMA
 from smart_ads.contracts.stabilization import (
     STABILIZATION_BUCKET_COUNT,
     StabilizationHourBucket,
@@ -42,8 +43,9 @@ from smart_ads.ports.storage import CellObjectStorePort
 _T = TypeVar("_T")
 
 S16_STABILIZATION_ROLE_KEYS: Final[tuple[str, ...]] = (
-    "cutover_authorizer", "reservation_service", "cutover_executor", "consumption_ledger",
-    "readiness_builder", "gate4_verifier", "monitoring_verifier", "stabilization_verifier",
+    "cutover_authorizer", "reservation_service", "cutover_executor", "consumption_ledger", "readiness_builder",
+    "gate4_policy_owner", "gate4_verifier", "certification_transition_authority", "monitoring_verifier",
+    "stabilization_verifier",
 )
 _CUTOVER_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (
     ("authorization", "cutover_authorizer"), ("reservation", "reservation_service"),
@@ -163,9 +165,35 @@ def _same_val(observed: object, expected: object, *, field_name: str) -> None:
         require_equal(observed, expected, field_name=field_name)
 
 
+def _verify_g4_profile_and_cert(
+    ctx: S16CheckContext, g4: Gate4VerificationRecord, g4_clk: BoundClock, target: CutoverTarget, *, label: str,
+) -> tuple[int, int, int, int]:
+    prof = ctx.model(g4.gate4_freshness_profile_locator, Gate4FreshnessProfile, label=f"{label}.profile")
+    same_locator(prof.locator(), g4.gate4_freshness_profile_locator, field_name=f"{label}.profile.locator")
+    ctx.require_signer(prof, "gate4_policy_owner", label=f"{label}.profile")
+    p_issued = _ts_us(prof.issued_at_utc, field_name=f"{label}.profile.issued_at_utc")
+    p_until = _ts_us(prof.valid_until_utc, field_name=f"{label}.profile.valid_until_utc")
+    if g4_clk.lower_us < p_issued or g4_clk.upper_us > p_until:
+        raise ClosedValidationError(f"{label}.gate4: clock interval outside gate4_freshness_profile window")
+    if g4_clk.uncertainty_ms > prof.maximum_clock_uncertainty_ms:
+        raise ClosedValidationError(f"{label}.gate4: clock uncertainty exceeds profile maximum")
+    cert = ctx.load_dict(g4.live_certification_certificate_locator, LIVE_CERTIFICATION_CERTIFICATE_SCHEMA, None, label=f"{label}.cert")
+    if ctx.role_key_ids is not None:
+        c_integ = P1Integrity.from_dict(cert.get("integrity"), require_signed=ctx.require_signed)
+        if not c_integ.is_signed or c_integ.key_id != ctx.role_key_ids["certification_transition_authority"]:
+            raise ClosedValidationError(f"{label}.cert.integrity.key_id: does not match role_key_ids['certification_transition_authority']")
+    cert_until_str = cert.get("valid_until_utc")
+    cert_until_us = _ts_us(cert_until_str, field_name=f"{label}.cert.valid_until_utc")
+    require_equal(_ts_us(target.live_certification_certificate_valid_until_utc, field_name=f"{label}.target.cert_valid_until_utc"),
+                  cert_until_us, field_name=f"{label}.cert_valid_until_utc")
+    require_equal(g4.valid_until_utc, compute_gate4_valid_until_utc(g4.verified_at_utc, str(cert_until_str)),
+                  field_name=f"{label}.gate4.valid_until_utc")
+    return cert_until_us, p_until, prof.maximum_clock_uncertainty_ms, prof.maximum_cutover_dispatch_deadline_seconds
+
+
 def _verify_cutover_gate4(
     ctx: S16CheckContext, target: CutoverTarget, auth: Mapping[str, Any], *, label: str,
-) -> tuple[BoundClock, int, int]:
+) -> tuple[BoundClock, int, tuple[int, int, int, int]]:
     expected_preds = (
         target.manifest_locator, target.manifest_validation_record_locator, target.readiness_attestation_locator,
         target.readiness_attestation_effect_proof_locator, target.gate4_verification_record_locator,
@@ -182,17 +210,15 @@ def _verify_cutover_gate4(
         _same_val(getattr(target, name), getattr(g4, name), field_name=f"{label}.gate4.{name}")
     require_equal(target.tripartite_cutover_digest, g4.tripartite_equality_digest, field_name=f"{label}.tripartite_cutover_digest")
     require_equal(target.gate4_valid_until_utc, g4.valid_until_utc, field_name=f"{label}.gate4_valid_until_utc")
-    exp_until = compute_gate4_valid_until_utc(g4.verified_at_utc, target.live_certification_certificate_valid_until_utc)
-    require_equal(g4.valid_until_utc, exp_until, field_name=f"{label}.gate4.valid_until_utc")
-    cert_until_us = _ts_us(target.live_certification_certificate_valid_until_utc, field_name=f"{label}.cert_valid_until_utc")
-    return g4_clk, _ts_us(g4.valid_until_utc, field_name=f"{label}.gate4.valid_until_utc"), cert_until_us
+    pc = _verify_g4_profile_and_cert(ctx, g4, g4_clk, target, label=label)
+    return g4_clk, _ts_us(g4.valid_until_utc, field_name=f"{label}.gate4.valid_until_utc"), pc
 
 
 def _verify_cutover_boundaries(
     ctx: S16CheckContext, cutover: CutoverExecutionResult, target: CutoverTarget,
-    proof: Mapping[str, Any], auth: Mapping[str, Any], g4_bounds: tuple[BoundClock, int, int], *, label: str,
+    proof: Mapping[str, Any], auth: Mapping[str, Any], g4_bounds: tuple[BoundClock, int, tuple[int, int, int, int]], *, label: str,
 ) -> BoundClock:
-    g4_clk, g4_until_us, cert_until_us = g4_bounds
+    g4_clk, g4_until_us, (cert_until_us, prof_until_us, max_unc_ms, max_dispatch_s) = g4_bounds
     resv = chain_record(ctx, proof, "reservation_locator", AuthorizationReservationRecord, label="cutover_effect_proof")  # type: ignore[arg-type]
     exec_r = chain_record(ctx, proof, "execution_locator", ExecutionReceipt, label="cutover_effect_proof")  # type: ignore[arg-type]
     issued = _ts_us(auth["issued_at_utc"], field_name="cutover.authorization.issued_at_utc")
@@ -206,11 +232,13 @@ def _verify_cutover_boundaries(
         raise ClosedValidationError(f"{label}: pre_io_clock must differ from reservation_clock")
     pre_clk = authenticate_bound_clock(ctx, cutover.pre_io_clock_attestation_locator, cutover.effective_cutover_at_utc, label=f"{label}.pre_io_boundary")  # type: ignore[arg-type]
     verify_clock_monotonicity(res_clk.clock, pre_clk.clock)
-    if pre_clk.upper_us - res_clk.lower_us > GATE4_MAXIMUM_CUTOVER_DISPATCH_DEADLINE_SECONDS * 1_000_000:
+    if pre_clk.upper_us - res_clk.lower_us > max_dispatch_s * 1_000_000:
         raise ClosedValidationError(f"{label}: cutover dispatch deadline exceeded between reservation and pre_io clocks")
     for b_lbl, clk in (("reservation", res_clk), ("pre_io", pre_clk)):
-        if clk.upper_us > g4_until_us or clk.upper_us >= cert_until_us:
-            raise ClosedValidationError(f"{label}.{b_lbl}: clock upper bound exceeds gate4 or certificate valid_until_utc")
+        if clk.uncertainty_ms > max_unc_ms:
+            raise ClosedValidationError(f"{label}.{b_lbl}: clock uncertainty exceeds gate4_freshness_profile maximum")
+        if clk.upper_us > prof_until_us or clk.upper_us > g4_until_us or clk.upper_us >= cert_until_us:
+            raise ClosedValidationError(f"{label}.{b_lbl}: clock upper bound exceeds profile, gate4, or certificate valid_until_utc")
     for obs_h, obs_c in (
         (cutover.reservation_observed_head_locator, cutover.reservation_observed_certificate_locator),
         (cutover.pre_io_observed_head_locator, cutover.pre_io_observed_certificate_locator),
@@ -381,15 +409,28 @@ def _check_no_incident_rollback(
 ) -> None:
     if isinstance(observed, (str, bytes, Mapping)) or not isinstance(observed, Sequence):
         raise ClosedValidationError("observed_incident_rollback_locators: expected sequence of ArtifactLocator")
+    iter_fn = getattr(ctx.store, "iter_object_refs", None)
+    if not callable(iter_fn):
+        raise ClosedValidationError("stabilization_period_completion_record: store must support iter_object_refs() for complete incident scan")
     start_us, end_us = window
+    run_jcs = canonicalize_jcs(run_loc.to_dict())
     for idx, item in enumerate(observed):
         loc = _typed_locator(item, field_name=f"observed_incident_rollback_locators[{idx}]")
         r_run, r_ts = _incident_ref(ctx, loc, label=f"observed_incident[{idx}]")
-        if canonicalize_jcs(r_run.to_dict()) != canonicalize_jcs(run_loc.to_dict()):
-            continue
-        t_us = _ts_us(r_ts, field_name=f"observed_incident[{idx}].effective_legacy_path_transition_at_utc")
-        if start_us <= t_us < end_us:
+        if canonicalize_jcs(r_run.to_dict()) == run_jcs and start_us <= _ts_us(r_ts, field_name=f"observed_incident[{idx}].effective_legacy_path_transition_at_utc") < end_us:
             raise ClosedValidationError(f"stabilization_period_completion_record: incident rollback detected at observed[{idx}]")
+    for ref in iter_fn():
+        raw = ctx.store.get_bytes(ref)
+        if b'"$schema":"smart_ads/incident_rollback_' not in raw and b'"action":"incident_rollback"' not in raw:
+            continue
+        doc = loads_strict_json(raw)
+        schema = doc.get("$schema") if isinstance(doc, Mapping) else None
+        if schema in (IncidentRollbackResult.SCHEMA, IncidentRollbackReceipt.SCHEMA) or (
+            schema == EffectProof.SCHEMA and doc.get("action") == INCIDENT_ROLLBACK_ACTION
+        ):
+            r_run, r_ts = _incident_ref(ctx, ArtifactLocator.for_canonical_bytes(str(schema), raw), label=f"store_incident[{ref}]")
+            if canonicalize_jcs(r_run.to_dict()) == run_jcs and start_us <= _ts_us(r_ts, field_name=f"store_incident[{ref}].ts") < end_us:
+                raise ClosedValidationError(f"stabilization_period_completion_record: incident rollback detected in store at {ref}")
 
 
 def verify_stabilization_period_completion(
