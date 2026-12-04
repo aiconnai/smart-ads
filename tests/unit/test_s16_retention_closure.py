@@ -308,6 +308,7 @@ def test_retention_fails_closed_on_dropped_pin_or_dangling_bucket(world: _S16Wor
 
     from smart_ads.contracts.incident_rollback import INCIDENT_ROLLBACK_DAG_SLOT
     from smart_ads.contracts.readiness_manifest import MANIFEST_PREREQUISITE_SLOTS
-    _expect(len(MANIFEST_PREREQUISITE_SLOTS) == 19, "19-slot pre-cutover manifest unchanged")
-    _expect(INCIDENT_ROLLBACK_DAG_SLOT not in MANIFEST_PREREQUISITE_SLOTS, "post-cutover incident slot excluded from manifest")
-    _expect(not any(s in set(S16_P1_TYPES) for s in MANIFEST_PREREQUISITE_SLOTS.values()), "S16 schemas excluded from manifest")
+    manifest_slots = dict(MANIFEST_PREREQUISITE_SLOTS)
+    _expect(len(manifest_slots) == 19, "19-slot pre-cutover manifest unchanged")
+    _expect(INCIDENT_ROLLBACK_DAG_SLOT not in manifest_slots, "post-cutover incident slot excluded from manifest")
+    _expect(not any(s in {c.SCHEMA for c in S16_P1_TYPES} for s in manifest_slots.values()), "S16 schemas excluded from manifest")

@@ -39,7 +39,7 @@ _SIGNATURES = {
         "allow_unpinned", "expected_clock_key_id", "require_healthy",
     ),
     stv.verify_stabilization_period_completion: (
-        "store", "completion_locator", "cutover_effect_proof_locator", "observed_incident_rollback_locators",
+        "store", "completion_locator", "observed_incident_rollback_locators", "cutover_effect_proof_locator",
         "clock", "previous_clock", "role_key_ids", "signature_verifier", "require_signed",
         "allow_unpinned", "expected_clock_key_id",
     ),
