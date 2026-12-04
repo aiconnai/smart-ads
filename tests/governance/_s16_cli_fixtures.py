@@ -73,15 +73,16 @@ def make_keys(tmp: Path) -> dict[str, Key]:
 
 
 def _put_registry(
-    store: FilesystemCellObjectStore, keys: Mapping[str, Key], tmp: Path, *, key_until: Mapping[str, str] | None = None,
-    key_from: Mapping[str, str] | None = None, role_overrides: Mapping[str, str] | None = None,
-    action_overrides: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
+    store: FilesystemCellObjectStore, keys: Mapping[str, Key], tmp: Path | None = None, *, epoch: int = 1,
+    issued_at_utc: str = "2026-09-01T00:00:00Z", anchor_key: Key | None = None,
+    key_until: Mapping[str, str] | None = None, key_from: Mapping[str, str] | None = None,
+    role_overrides: Mapping[str, str] | None = None, action_overrides: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
 ) -> ArtifactLocator:
-    anchor_pem, _, anchor_id = make_ed25519_keypair(tmp, "s16_anchor")
+    anchor = anchor_key or keys["trust_anchor"]
     entries = build_s16_registry_entries(keys, key_until=key_until, key_from=key_from, role_overrides=role_overrides, action_overrides=action_overrides)
-    unsigned = {"$schema": s14.REG_SCHEMA, "trust_anchor_id": "anchor:s16", "epoch": 1, "issued_at_utc": "2026-09-01T00:00:00Z",
-                "entries": entries, "integrity": {"key_id": anchor_id, "key_registry_snapshot_locator": None}}
-    signed = p1.sign_envelope(unsigned, p1.DOMAIN_PREFIXES["key_authorization_registry/v1"], anchor_pem)
+    unsigned = {"$schema": s14.REG_SCHEMA, "trust_anchor_id": "anchor:s16", "epoch": epoch, "issued_at_utc": issued_at_utc,
+                "entries": entries, "integrity": {"key_id": anchor.key_id, "key_registry_snapshot_locator": None}}
+    signed = p1.sign_envelope(unsigned, p1.DOMAIN_PREFIXES["key_authorization_registry/v1"], anchor.pem)
     return store.put_json_artifact(s14.REG_SCHEMA, signed)
 
 
@@ -339,6 +340,31 @@ def signed_envelope(w: S16World, body: Mapping[str, Any], signer: str) -> dict[s
     key = w.keys[signer]
     unsigned = {**body, "integrity": P1Integrity(key.key_id, w.registry_loc).to_dict()}
     return p1.sign_envelope(unsigned, PR45_CLI_P1_DOMAIN_PREFIXES[str(body["$schema"])], key.pem)
+
+
+def seed_multi_epoch_s16_world(tmp: Path, keys: Mapping[str, Key]) -> tuple[S16World, dict[int, ArtifactLocator]]:
+    """Seed an S16 world whose upstream history spans same-anchor epochs 1..4."""
+    root = tmp / "store"
+    store = FilesystemCellObjectStore(root)
+    r1 = _put_registry(store, keys, epoch=1, issued_at_utc="2026-09-01T00:00:00Z")
+    r2 = _put_registry(store, keys, epoch=2, issued_at_utc="2026-09-01T18:00:00Z")
+    r3 = _put_registry(store, keys, epoch=3, issued_at_utc="2026-09-05T00:00:00Z")
+    r4 = _put_registry(store, keys, epoch=4, issued_at_utc="2026-09-10T00:00:00Z")
+    ep3_schemas = (
+        "legacy_step2_implementation_evidence", "decomposition_manifest", "decomposition_manifest_head",
+        "sealed_sandbox_profile", "wheel_build_provenance", "wheel_boundary_report", "mcp_rejection_matrix_report",
+        "negative_security_test_report", "certification_7a_record", "gov1_convergence_record",
+        "pipeboard_phase1_contract", "private_registry_snapshot", "expected_resource_inventory", "git_artifact_provenance",
+    )
+    reg_by_schema = {
+        "smart_ads/gate2_authority_policy/v1": r1, "smart_ads/protected_merge_evidence/v1": r1, "smart_ads/gate2_approval_receipt/v1": r1,
+        "smart_ads/migration_run_context/v1": r2, "smart_ads/delivery_mode_decision_receipt/v1": r2,
+        **{f"smart_ads/{s}/v1": r3 for s in ep3_schemas},
+    }
+    s15 = seed_s15_cutover_world(tmp / "s15", store, keys, r4, reg_by_schema=reg_by_schema)
+    bclks = (_make_clk(store, keys, r4, "me-b0", T_CUT_US), _make_clk(store, keys, r4, "me-b1", T_CUT_US + 3_600_000_000))
+    b0 = _put_bucket(store, keys, r4, s15, bclks, 0)
+    return S16World(root, keys, r4, {"bucket_0": b0, "cut_loc": s15["cut"], "cut_proof": s15["cut_proof"]}), {1: r1, 2: r2, 3: r3, 4: r4}
 
 
 _PROBE_TAIL = '''def _op_probe_registry_pinned(ctx):

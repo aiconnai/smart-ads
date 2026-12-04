@@ -9,17 +9,19 @@ from typing import Any, Final
 from smart_ads.application.consumer_verification import check_s16_readback_parity, verify_s16_cutover_readback, verify_s16_readback_evidence
 from smart_ads.application.gate3_verification import authenticate_clock_attestation, verify_clock_monotonicity
 from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
-from smart_ads.application.predecessor_validators import _ts_us, verify_stored_canonical_build_chain, verify_stored_decomposition_tip, verify_stored_migration_run_context
-from smart_ads.application.readiness_manifest_slots import S15_MANIFEST_ROLE_KEYS, S15CheckContext, dict_locator, make_s15_check_context, require_exact_predecessors, verify_delivery_mode_decision, verify_slot_gate3_selection, verify_slot_workload_identity, verify_slots_7b_pair
-from smart_ads.application.readiness_manifest_verification import ExpectedValidatorIdentity, ManifestReplayInputs, VerifiedManifestValidation, VerifiedMigrationManifest, check_validator_identity, compute_manifest_derived_digests, require_resolved_live_certification, verify_manifest_validation_record
+from smart_ads.application.predecessor_validators import _ts_us, verify_git_commit_parent_chain, verify_stored_canonical_build_chain, verify_stored_decomposition_tip, verify_stored_legacy_merge_evidence, verify_stored_migration_run_context
+from smart_ads.application.readiness_manifest_slots import S15_MANIFEST_ROLE_KEYS, S15CheckContext, dict_locator, make_s15_check_context, require_exact_predecessors, verify_delivery_mode_decision, verify_slot_deployment_config, verify_slot_gate3_selection, verify_slot_workload_identity, verify_slots_7b_pair
+from smart_ads.application.readiness_manifest_verification import ExpectedValidatorIdentity, ManifestReplayInputs, VerifiedManifestValidation, VerifiedMigrationManifest, _7b_tolerance_profiles, _load_7b_evidence, _native_projector_from_evidence, check_validator_identity, compute_manifest_derived_digests, require_resolved_live_certification, verify_manifest_validation_record
 from smart_ads.application.reconciliation_and_fork_verification import verify_live_read_activation_receipt
 from smart_ads.application.rollback_drill_checks import BoundClock, authenticate_bound_clock, require_equal, same_locator
 from smart_ads.application.rollback_verification import verify_rollback_test_receipt
 from smart_ads.application.shadow_proof_verification import verify_shadow_acceptance_record
+from smart_ads.contracts.consumer import ConsumerDeploymentReadback
 from smart_ads.contracts.effects import AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, _typed_locator, sort_artifact_locators
 from smart_ads.contracts.gate3 import MAXIMUM_CLOCK_UNCERTAINTY_MS
 from smart_ads.contracts.gate4_cutover import Gate4VerificationRecord
 from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs
+from smart_ads.contracts.operational_evidence import OperationalReadEvidence
 from smart_ads.contracts.pre_cutover_effects import DEPLOYMENT_RESULT_VERIFIED_STATUS, DeploymentConfigExecutionResult, DeploymentTarget, validate_deployment_subject
 from smart_ads.contracts.readiness_attestation import ReadinessAttestation, ReadinessAttestationPayload, ReadinessAttestationTarget, validate_readiness_attestation_subject
 from smart_ads.contracts.readiness_manifest import ManifestValidationRecord, MigrationManifest
@@ -27,6 +29,7 @@ from smart_ads.contracts.scalars import ClosedValidationError, require_mapping
 from smart_ads.contracts.schemas import AdmittedCollection, CollectionResult
 from smart_ads.contracts.seam import LegacySeamRelease, SeamParityRecord
 from smart_ads.contracts.shadow_proof_set import OperationalReadProofSet
+from smart_ads.domain.registry import PrivateRegistrySnapshot
 from smart_ads.ports.cell_runtime import ClockAttestation, ResolvedLiveCertificationState
 from smart_ads.ports.consumer import P1SignatureVerifierPort
 from smart_ads.ports.storage import CellObjectStorePort, ParquetLandingCodecPort
@@ -66,19 +69,10 @@ class VerifiedReadinessAttestation:
 
     ``clock_lower_us`` / ``clock_upper_us`` are the authenticated caller-clock bounds (``None`` without a clock).
     """
-    attestation: ReadinessAttestation
-    attestation_locator: ArtifactLocator
-    payload: ReadinessAttestationPayload
-    payload_locator: ArtifactLocator
-    effect_proof: Mapping[str, Any]
-    effect_proof_locator: ArtifactLocator
-    authorization_locator: ArtifactLocator
-    authorization_nonce: str
-    validation: VerifiedManifestValidation
-    manifest: VerifiedMigrationManifest
-    clock_lower_us: int | None
-    clock_upper_us: int | None
-    role_keys_pinned: bool
+    attestation: ReadinessAttestation; attestation_locator: ArtifactLocator; payload: ReadinessAttestationPayload
+    payload_locator: ArtifactLocator; effect_proof: Mapping[str, Any]; effect_proof_locator: ArtifactLocator
+    authorization_locator: ArtifactLocator; authorization_nonce: str; validation: VerifiedManifestValidation
+    manifest: VerifiedMigrationManifest; clock_lower_us: int | None; clock_upper_us: int | None; role_keys_pinned: bool
 
 
 def outer_clock_bounds(ctx: S15CheckContext, clock: object, previous_clock: object) -> tuple[int, int] | None:
@@ -301,9 +295,26 @@ def _s15_ctx_from_s16(ctx: Any) -> S15CheckContext:
     )
 
 
+def _verify_s16_7b_recomputation(ctx: S15CheckContext, pair: Any, gate3_state: Any) -> None:
+    from smart_ads.reconciliation.bundle_common import Bundle7BDefectError
+    from smart_ads.reconciliation.bundle_verify import verify_certification_7b_record
+    rec = pair.record
+    ev = _load_7b_evidence(ctx, rec, (pair.cand_result_locator, pair.ref_result_locator))
+    profs = _7b_tolerance_profiles(ctx, rec, None)
+    try:
+        verify_certification_7b_record(
+            rec, migration_run_context_locator=rec.migration_run_context_locator, gate3_selection=gate3_state,
+            gate3_certification_fingerprint=rec.candidate_execution.gate3_certification_fingerprint, **ev,
+            candidate_effect_proof_locator=rec.candidate_execution.effect_proof_locator, candidate_effect_result_locator=pair.cand_result_locator,
+            reference_effect_proof_locator=rec.reference_execution.effect_proof_locator, reference_effect_result_locator=pair.ref_result_locator,
+            tolerance_profiles=profs, project_native_request=_native_projector_from_evidence(ev, None), require_signed=ctx.require_signed)
+    except Bundle7BDefectError as exc:
+        raise ClosedValidationError(str(exc)) from exc
+
+
 def _verify_s16_prereq_slots(
     ctx: Any, g4: Gate4VerificationRecord, manifest: MigrationManifest, release: LegacySeamRelease, man_gen_us: int, *, label: str,
-) -> None:
+) -> Mapping[str, Any]:
     slot, run, s15_ctx = manifest.slot_locator, manifest.migration_run_context_locator, _s15_ctx_from_s16(ctx)
     run_ctx = verify_stored_migration_run_context(ctx.store, run, signature_verifier=ctx.verifier, require_signed=ctx.require_signed)
     _, decided_us = verify_delivery_mode_decision(s15_ctx, slot("delivery_mode_decision"), expected_run=run, run_ctx_dict=run_ctx)
@@ -328,7 +339,8 @@ def _verify_s16_prereq_slots(
     pair = verify_slots_7b_pair(s15_ctx, expected_run=run, cand_proof_loc=slot("candidate_live_call_7b_effect_proof"), ref_proof_loc=slot("reference_live_call_7b_effect_proof"), cert_7b_loc=slot("certification_7b"), expected_gate3_loc=slot("gate3_selection"), expected_fingerprint=g4.certified_fingerprint_digest)
     if pair.cert_7b_ts_us > man_gen_us:
         raise ClosedValidationError(f"{label}.certification_7b: after manifest.generated_at_utc")
-    verify_slot_gate3_selection(s15_ctx, slot("gate3_selection"), expected_run=run, expected_cert_7b=pair.fingerprint_digest, expected_fingerprint=g4.certified_fingerprint_digest, cand_executed_us=pair.cand_executed_us, ref_executed_us=pair.ref_executed_us)
+    gate3 = verify_slot_gate3_selection(s15_ctx, slot("gate3_selection"), expected_run=run, expected_cert_7b=pair.fingerprint_digest, expected_fingerprint=g4.certified_fingerprint_digest, cand_executed_us=pair.cand_executed_us, ref_executed_us=pair.ref_executed_us)
+    _verify_s16_7b_recomputation(s15_ctx, pair, gate3.resolved_state)
     sp = ctx.model(slot("seam_parity"), SeamParityRecord, label=f"{label}.seam_parity")
     for name, value in (("legacy_seam_release_digest", release.locator().content_digest), ("seam_contract_digest", release.seam_contract_digest), ("wheel_digest", manifest.tripartite_target.canonical_side.wheel_digest), ("parity_status", "PASS")):
         require_equal(getattr(sp, name), value, field_name=f"{label}.seam_parity.{name}")
@@ -336,6 +348,7 @@ def _verify_s16_prereq_slots(
         same_locator(getattr(sp, name), exp, field_name=f"{label}.seam_parity.{name}")
     if _ts_us(sp.evaluated_at_utc, field_name=f"{label}.seam_parity.evaluated_at_utc") > man_gen_us:
         raise ClosedValidationError(f"{label}.seam_parity.evaluated_at_utc: after manifest.generated_at_utc")
+    return run_ctx
 
 
 def _verify_s16_shadow_and_rollback(
@@ -355,6 +368,12 @@ def _verify_s16_shadow_and_rollback(
         require_equal(obs, exp, field_name=f"{label}.shadow_acceptance.{name}")
     if _ts_us(sa.record.accepted_at_utc, field_name=f"{label}.shadow_acceptance.accepted_at_utc") > man_gen_us:
         raise ClosedValidationError(f"{label}.shadow_acceptance.accepted_at_utc: after manifest.generated_at_utc")
+    shadow_rb = ctx.model(act.consumer_deployment_readback_locator, ConsumerDeploymentReadback, label=f"{label}.shadow_readback")
+    same_locator(shadow_rb.locator(), act.consumer_deployment_readback_locator, field_name=f"{label}.shadow_readback.locator")
+    ctx.require_signer(shadow_rb, "hermes_deployment_surface_verifier", label=f"{label}.shadow_readback")
+    dep = verify_slot_deployment_config(_s15_ctx_from_s16(ctx), slot("deployment_config_effect_proof"), expected_run=run, expected_wi_proof_loc=slot("workload_identity_effect_proof"), expected_repo=target.consumer_repository, expected_commit_sha=target.consumer_commit_sha, expected_readback=shadow_rb)
+    if dep.verified_us > man_gen_us:
+        raise ClosedValidationError(f"{label}.deployment_config_effect_proof: after manifest.generated_at_utc")
     rb = verify_rollback_test_receipt(store=ctx.store, receipt_locator=slot("rollback_test_receipt"), clock=mvr_clock, expected_role_key_ids=ctx.rollback_role_key_ids, signature_verifier=ctx.verifier, require_signed=ctx.require_signed, allow_unpinned=ctx.allow_unpinned, expected_clock_key_id=ctx.clock_key_id)
     for name, obs, exp in (("effect_proof", rb.receipt.rollback_test_effect_proof_locator, slot("rollback_test_effect_proof")), ("toggle_effect", rb.toggle_result_verified.effect_proof_locator, slot("rollback_test_effect_proof")), ("shadow_acceptance", rb.receipt.shadow_acceptance_locator, slot("shadow_acceptance")), ("run", rb.receipt.migration_run_context_locator, run)):
         same_locator(obs, exp, field_name=f"{label}.rollback_test_receipt.{name}")
@@ -376,7 +395,9 @@ def _verify_g4_release_and_closure(
     require_equal(release.seam_contract_digest, leg.seam_contract_digest, field_name=f"{label}.legacy_seam_release.seam_contract_digest")
     require_equal(release.protected_release_identity.commit_sha, leg.commit_sha, field_name=f"{label}.legacy_seam_release.commit_sha")
     require_equal(release.seam_git_artifact, leg.seam_git_artifact, field_name=f"{label}.legacy_seam_release.seam_git_artifact")
-    _verify_s16_prereq_slots(ctx, g4, manifest, release, man_gen_us, label=label)
+    run_ctx = _verify_s16_prereq_slots(ctx, g4, manifest, release, man_gen_us, label=label)
+    verify_git_commit_parent_chain(ctx.store, release.parent_edge_chain, release_identity=release.protected_release_identity, baseline_identity=release.baseline_identity, baseline_commit_object_ref=release.baseline_commit_object_ref)
+    verify_stored_legacy_merge_evidence(ctx.store, release.protected_merge_evidence_locator, expected_repository="mbras-tech/mbras-campaigns", expected_protected_ref=release.protected_ref, expected_pr_number=release.pr_number, expected_reviewed_head_sha=release.reviewed_head_sha, expected_protected_merge_sha=release.protected_release_identity.commit_sha, expected_adr_git_identity=run_ctx["approved_adr_git_identity"], expected_branch_policy_digest=release.branch_policy_digest, signature_verifier=ctx.verifier, require_signed=ctx.require_signed)
     _verify_s16_shadow_and_rollback(ctx, g4, manifest, release, target, man_gen_us, mvr_clock, label=label)
     proof_set = ctx.model(manifest.slot_locator("operational_read_proof_set"), OperationalReadProofSet, label=f"{label}.operational_read_proof_set")
     same_locator(proof_set.locator(), manifest.slot_locator("operational_read_proof_set"), field_name=f"{label}.operational_read_proof_set.locator")
@@ -450,58 +471,73 @@ def verify_manifest_deployment_config_slot(
     dep_proof, dep_auth, _ = verify_non_pr4_four_record_effect_proof(
         store=ctx.store, effect_proof_locator=dep_proof_loc, expected_action="deployment_config_apply",
         expected_dag_slot="deployment_config_effect_proof", expected_result_schema=DeploymentConfigExecutionResult.SCHEMA,
-        expected_result_locator=dep_res_loc,
-        subject_validator=lambda subj: validate_deployment_subject(DeploymentTarget.from_dict(subj), dep_res, require_signed=ctx.require_signed),
+        expected_result_locator=dep_res_loc, subject_validator=lambda subj: validate_deployment_subject(DeploymentTarget.from_dict(subj), dep_res, require_signed=ctx.require_signed),
         signature_verifier=ctx.verifier, require_signed=ctx.require_signed, expected_key_ids=ctx.effect_keys(_DEPLOYMENT_EFFECT_ROLES),
-        required_predecessor_types=(EffectProof.SCHEMA,), allow_unpinned=ctx.allow_unpinned,
-        max_verified_at_utc_us=_ts_us(manifest.generated_at_utc, field_name=f"{label}.manifest.generated_at_utc"))
-    same_locator(dict_locator(dep_auth, "migration_run_context_locator", "smart_ads/migration_run_context/v1", label=f"{label}.dep_auth"),
-                 manifest.migration_run_context_locator, field_name=f"{label}.dep_auth.migration_run_context_locator")
+        required_predecessor_types=(EffectProof.SCHEMA,), allow_unpinned=ctx.allow_unpinned, max_verified_at_utc_us=_ts_us(manifest.generated_at_utc, field_name=f"{label}.manifest.generated_at_utc"))
+    same_locator(dict_locator(dep_auth, "migration_run_context_locator", "smart_ads/migration_run_context/v1", label=f"{label}.dep_auth"), manifest.migration_run_context_locator, field_name=f"{label}.dep_auth.migration_run_context_locator")
     require_exact_predecessors(dep_auth, (wi_proof_loc,), label=f"{label}.deployment_config_effect_proof.authorization")
-    same_locator(DeploymentTarget.from_dict(dep_auth["subject"]).workload_identity_effect_proof_locator, wi_proof_loc,
-                 field_name=f"{label}.deployment_target.workload_identity_effect_proof_locator")
+    same_locator(DeploymentTarget.from_dict(dep_auth["subject"]).workload_identity_effect_proof_locator, wi_proof_loc, field_name=f"{label}.deployment_target.workload_identity_effect_proof_locator")
     if _ts_us(dep_res.verified_at_utc, field_name=f"{label}.dep_res.verified_at_utc") > _ts_us(dep_proof["verified_at_utc"], field_name=f"{label}.dep_proof.verified_at_utc"):
         raise ClosedValidationError(f"{label}.deployment_config_result.verified_at_utc: must not be after deployment_config_effect_proof.verified_at_utc")
-    same_locator(dep_res.migration_run_context_locator, manifest.migration_run_context_locator,
-                 field_name=f"{label}.deployment_config_result.migration_run_context_locator")
+    same_locator(dep_res.migration_run_context_locator, manifest.migration_run_context_locator, field_name=f"{label}.deployment_config_result.migration_run_context_locator")
     require_equal(dep_res.consumer_repository, expected_repo, field_name=f"{label}.deployment_config_result.consumer_repository")
     require_equal(dep_res.consumer_commit_sha, expected_commit_sha, field_name=f"{label}.deployment_config_result.consumer_commit_sha")
     require_equal(dep_res.verification_status, DEPLOYMENT_RESULT_VERIFIED_STATUS, field_name=f"{label}.deployment_config_result.verification_status")
     return dep_res_loc, dep_res
 
 
-def resolve_cutover_certified_driver(ctx: Any, cutover: Any, *, label: str) -> tuple[Certification7BRecord, AdmittedCollection]:
-    """Resolve cutover's certified `(Certification7BRecord, AdmittedCollection)` and verify scope/identity continuity."""
+def _eq(obs: object, exp: object, fn: str) -> None:
+    same_locator(obs, exp, field_name=fn) if isinstance(exp, ArtifactLocator) else require_equal(obs, exp, field_name=fn)  # type: ignore[arg-type]
+
+
+def resolve_cutover_certified_driver(ctx: Any, cutover: Any, *, label: str) -> tuple[Certification7BRecord, AdmittedCollection, ArtifactLocator, PrivateRegistrySnapshot]:
+    """Resolve cutover's certified `(cert7b, adm, auth_snap_loc, auth_snap)` anchored via 7B & op-read proof set."""
     head = ctx.load_dict(cutover.live_certification_head_locator, "smart_ads/live_certification_head/v1", None, label=f"{label}.head")
     ctx.require_dict_signer(head, "certification_head_service", label=f"{label}.head")
-    trn = ctx.load_dict(dict_locator(head, "transition_locator", "smart_ads/live_certification_transition/v1", label=f"{label}.head"),
-                        "smart_ads/live_certification_transition/v1", None, label=f"{label}.transition")
+    trn = ctx.load_dict(dict_locator(head, "transition_locator", "smart_ads/live_certification_transition/v1", label=f"{label}.head"), "smart_ads/live_certification_transition/v1", None, label=f"{label}.transition")
     ctx.require_dict_signer(trn, "certification_transition_authority", label=f"{label}.transition")
     cert7b = ctx.model(dict_locator(trn, "certification_7b_locator", Certification7BRecord.SCHEMA, label=f"{label}.transition"), Certification7BRecord, label=f"{label}.cert7b")
     adm = ctx.model(cert7b.candidate_execution.admitted_collection_locator, AdmittedCollection, label=f"{label}.admitted")
-    for name, obs, exp in (("tenant_ref", adm.tenant_ref, cutover.tenant_ref), ("binding_ref", adm.binding_ref, cutover.binding_ref), ("resource_scope_ref", adm.resource_scope_ref, cert7b.canonical_query_contract.resource_scope_ref)):
-        require_equal(obs, exp, field_name=f"{label}.admitted.{name}")
-    return cert7b, adm
+    cand, snap_loc = cert7b.candidate_execution, adm.registry_snapshot_locator
+    for name, obs, exp in (("collection_purpose", adm.collection_purpose, "live_verification_7b"), ("tenant_ref", adm.tenant_ref, cutover.tenant_ref), ("binding_ref", adm.binding_ref, cutover.binding_ref), ("resource_scope_ref", adm.resource_scope_ref, cert7b.canonical_query_contract.resource_scope_ref), ("driver_id", adm.driver_id, cand.driver_id), ("driver_contract_digest", adm.driver_contract_digest, cand.driver_contract_digest), ("driver_contract_locator", adm.driver_contract_locator, cand.driver_contract_locator), ("registry_snapshot_digest", adm.registry_snapshot_digest, snap_loc.content_digest)):
+        _eq(obs, exp, f"{label}.admitted.{name}")
+    g4 = ctx.model(cutover.gate4_verification_record_locator, Gate4VerificationRecord, label=f"{label}.gate4")
+    man = ctx.model(g4.manifest_locator, MigrationManifest, label=f"{label}.manifest")
+    ps = ctx.model(man.slot_locator("operational_read_proof_set"), OperationalReadProofSet, label=f"{label}.proof_set")
+    same_locator(ps.live_certification_head_locator, cutover.live_certification_head_locator, field_name=f"{label}.proof_set.head")
+    for idx, ev_loc in enumerate(ps.operational_read_evidence_locators):
+        ev = ctx.model(ev_loc, OperationalReadEvidence, label=f"{label}.op_read[{idx}]")
+        same_locator(ev.registry_snapshot_locator, snap_loc, field_name=f"{label}.op_read[{idx}].registry_snapshot_locator")
+    snap = ctx.model(snap_loc, PrivateRegistrySnapshot, label=f"{label}.auth_snapshot")
+    ctx.require_signer(snap, "registry_publisher", label=f"{label}.auth_snapshot")
+    return cert7b, adm, snap_loc, snap
 
 
 def verify_disqualifying_collection_result(
-    ctx: Any, ev_loc: ArtifactLocator, cutover: Any, adm: AdmittedCollection, capability_ref: str,
+    ctx: Any, ev_loc: ArtifactLocator, cutover: Any, cert7b: Certification7BRecord, adm: AdmittedCollection,
+    prior_snap_loc: ArtifactLocator, prior_snap: PrivateRegistrySnapshot, capability_ref: str,
     *, cutover_upper_us: int, inv_ts_us: int, label: str,
-) -> None:
-    """Verify a failing `collection_result/v1` bound to the cutover's certified scope, capability, and `[cutover, inv]` window."""
+) -> int:
+    """Verify failing `collection_result/v1` from applicable execution pinned to certified driver & prior snapshot."""
     cr = ctx.model(ev_loc, CollectionResult, label=label)
     cr_adm = ctx.model(cr.admitted_collection_locator, AdmittedCollection, label=f"{label}.admitted")
-    for name, obs, exp in (("tenant_ref", cr_adm.tenant_ref, cutover.tenant_ref), ("binding_ref", cr_adm.binding_ref, cutover.binding_ref), ("resource_scope_ref", cr_adm.resource_scope_ref, adm.resource_scope_ref)):
-        require_equal(obs, exp, field_name=f"{label}.admitted.{name}")
+    if (cr_adm.collection_purpose, cr.call_side) not in {("operational_read", "operational"), ("live_verification_7b", "candidate")}:
+        raise ClosedValidationError(f"{label}: collection result must be operational_read/operational or live_verification_7b/candidate")
+    if cr_adm.collection_purpose == "operational_read":
+        same_locator(cr_adm.purpose_prerequisite_locators.live_certification_head_locator, cutover.live_certification_head_locator, field_name=f"{label}.admitted.head")
+    prior_cap, cand = prior_snap.get_capability(capability_ref, adm.resource_scope_ref), cert7b.candidate_execution
+    for name, obs, exp in (("tenant_ref", cr_adm.tenant_ref, cutover.tenant_ref), ("binding_ref", cr_adm.binding_ref, cutover.binding_ref), ("account_ref", cr_adm.account_ref, adm.account_ref), ("resource_scope_ref", cr_adm.resource_scope_ref, adm.resource_scope_ref), ("driver_id", cr_adm.driver_id, cand.driver_id), ("driver_contract_digest", cr_adm.driver_contract_digest, cand.driver_contract_digest), ("driver_contract_locator", cr_adm.driver_contract_locator, cand.driver_contract_locator), ("driver_capability_snapshot_digest", cr_adm.driver_capability_snapshot_digest, prior_cap.capability_snapshot_digest), ("admitted.registry_snapshot_locator", cr_adm.registry_snapshot_locator, prior_snap_loc), ("registry_snapshot_locator", cr.registry_snapshot_locator, prior_snap_loc), ("registry_snapshot_digest", cr.registry_snapshot_digest, prior_snap_loc.content_digest)):
+        _eq(obs, exp, f"{label}.{name}")
     if capability_ref not in cr_adm.requested_capabilities or capability_ref not in cr.requested_capabilities:
         raise ClosedValidationError(f"{label}: collection result does not request invalidated capability {capability_ref!r}")
     to = cr.transport_outcome
-    failed = bool(cr.normalized_errors) or not to.network_ok or (to.http_status is not None and to.http_status >= 400) or cr.normalized_fact_set is None
-    if not failed:
+    if not (bool(cr.normalized_errors) or not to.network_ok or (to.http_status is not None and to.http_status >= 400) or cr.normalized_fact_set is None):
         raise ClosedValidationError(f"{label}: non-failing collection_result is not disqualifying evidence")
+    adm_clk = authenticate_bound_clock(ctx, cr_adm.clock_attestation_locator, cr_adm.admitted_at_utc, label=f"{label}.admitted")
     ev_us = _ts_us(cr.retrieval_context.retrieved_at_utc, field_name=f"{label}.retrieved_at_utc")
-    if not cutover_upper_us <= ev_us <= inv_ts_us:
-        raise ClosedValidationError(f"{label}.retrieved_at_utc: outside [effective_cutover_at_utc, transitioned_at_utc]")
+    if adm_clk.lower_us < cutover_upper_us or not (adm_clk.timestamp_us <= ev_us <= inv_ts_us) or not (cutover_upper_us <= ev_us <= inv_ts_us):
+        raise ClosedValidationError(f"{label}: collection admission/retrieval outside [effective_cutover_at_utc, transitioned_at_utc]")
+    return ev_us
 
 
 __all__ = [

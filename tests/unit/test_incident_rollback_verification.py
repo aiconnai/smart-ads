@@ -197,10 +197,10 @@ def _put_inc_chain(
 
 def _put_disq(
     w: SimpleNamespace, *, cap_invalidation: bool, healthy_bucket: bool,
-    fixture_cap: bool = False, alt_head: bool = False,
-    cap_new_state: str = "invalidated", cap_ev_healthy: bool = False,
-    snap_role: str = "registry_publisher", cap_scope_override: str | None = None,
-    bad_ev_kind: str | None = None, col_result_ev: bool = False,
+    fixture_cap: bool = False, alt_head: bool = False, cap_new_state: str = "invalidated", cap_ev_healthy: bool = False,
+    snap_role: str = "registry_publisher", cap_scope_override: str | None = None, bad_ev_kind: str | None = None,
+    col_result_ev: bool = False, alt_prior_snap: bool = False, early_new_snap: bool = False, mut_other_binding: bool = False,
+    col_kw: Mapping[str, Any] | None = None,
 ) -> ArtifactLocator:
     if not cap_invalidation:
         return stv._make_bucket_wide_clk(w, 1, healthy=healthy_bucket, suffix="disq")
@@ -208,33 +208,28 @@ def _put_disq(
     if bad_ev_kind == "run_ctx":
         ev_loc = w.run_loc
     elif col_result_ev:
-        ev_loc = make_failing_collection_result(w.store, sf, w.cut_core, retrieved_at_utc=stv._iso_us((_T_TOG_MS - 70_000) * 1000))
+        ev_loc = make_failing_collection_result(w.store, sf, w.cut_core, retrieved_at_utc=stv._iso_us((_T_TOG_MS - 70_000) * 1000), **(col_kw or {}))
     else:
         ev_loc = stv._make_bucket_wide_clk(w, 1, healthy=cap_ev_healthy, suffix="capev")
     drv_id, drv_dig, cap_ref, cert_scope = cutover_driver_cap_scope(w.store, w.cut_core)
-    bnd = RegistryBinding("binding:meta-primary", "account:ibvi-01", "provider:pipeboard", "meta", "BRL", drv_id)
-    scp = AuthorizedScopeRelation("front:pinna", "profile:pinna", "binding:meta-primary", cert_scope)
-    drv = ArtifactLocator.from_digest("smart_ads/pipeboard_phase1_contract/v1", drv_dig)
-    snaps = []
-    for i, (off, st) in enumerate(((120_000, "live_certified"), (90_000, cap_new_state)), 1):
-        if cap_scope_override is not None:
-            caps = (
-                DriverCapabilityEntry(cap_ref, "1.0.0", drv_id, drv, drv_dig, cert_scope, "live_certified", ("metric:spend",)),
-                DriverCapabilityEntry(cap_ref, "1.0.0", drv_id, drv, drv_dig, cap_scope_override, st, ("metric:spend",)),
-            )
-            scps = (scp, AuthorizedScopeRelation("front:pinna", "profile:pinna", "binding:meta-primary", cap_scope_override))
-        else:
-            caps = (DriverCapabilityEntry(cap_ref, "1.0.0", drv_id, drv, drv_dig, cert_scope, st, ("metric:spend",)),)
-            scps = (scp,)
-        snaps.append(sf(PrivateRegistrySnapshot(
-            f"registry-snapshot:s{i}", w.cut_core["tenant_ref"], stv._iso_us((_T_TOG_MS - off) * 1000, secs=True),
-            "2028-01-01T00:00:00Z", "hmac-sha256-b32-v1", "key:tenant-ibvi-hmac-v1", (bnd,), scps, caps,  # type: ignore[arg-type]
-        ).to_dict(), snap_role))
-    w.cap_refs = (snaps[0], snaps[1], ev_loc)
+    base_prior = PrivateRegistrySnapshot.from_dict(w.store.get_json_artifact(w.reg_snap), require_signed=True)
+    prior_loc = w.reg_snap if not alt_prior_snap else sf(replace(base_prior, snapshot_id="registry-snapshot:alt-prior", integrity=None).to_dict(), snap_role)
+    prior_snap = PrivateRegistrySnapshot.from_dict(w.store.get_json_artifact(prior_loc), require_signed=True)
+    new_caps = tuple(replace(c, state=cap_new_state) if (c.capability_ref, c.resource_scope_ref) == (cap_ref, cert_scope) else c for c in prior_snap.capabilities)  # type: ignore[arg-type]
+    new_scps = prior_snap.authorized_scopes
+    if cap_scope_override is not None:
+        drv = ArtifactLocator.from_digest("smart_ads/pipeboard_phase1_contract/v1", drv_dig)
+        new_caps = (*prior_snap.capabilities, DriverCapabilityEntry(cap_ref, "1.0.0", drv_id, drv, drv_dig, cap_scope_override, cap_new_state, ("metric:spend",)))  # type: ignore[arg-type]
+        new_scps = (*prior_snap.authorized_scopes, AuthorizedScopeRelation("front:pinna", "profile:pinna", "binding:meta-primary", cap_scope_override))
+    new_bnds = (RegistryBinding("binding:other", "account:ibvi-01", "provider:pipeboard", "meta", "BRL", drv_id),) if mut_other_binding else prior_snap.bindings
+    new_scps = (AuthorizedScopeRelation("front:pinna", "profile:pinna", "binding:other", cert_scope),) if mut_other_binding else new_scps
+    new_iso = stv._iso_us((_T_TOG_MS - (75_000 if early_new_snap else 65_000)) * 1000, secs=True)
+    new_loc = sf(replace(prior_snap, snapshot_id="registry-snapshot:ibvi-002", issued_at_utc=new_iso, bindings=new_bnds, authorized_scopes=new_scps, capabilities=new_caps, integrity=None).to_dict(), snap_role)
+    w.cap_refs = (prior_loc, new_loc, ev_loc)
     head = None if fixture_cap else (stv._loc("smart_ads/live_certification_head/v1", "other-head") if alt_head else w.head_loc)
     inv = CapabilityInvalidationTransition(
-        "transition:cap-01", cap_ref, snaps[0], snaps[0].content_digest,
-        "fixture_certified" if fixture_cap else "live_certified", snaps[1], snaps[1].content_digest, "invalidated",
+        "transition:cap-01", cap_ref, prior_loc, prior_loc.content_digest,
+        "fixture_certified" if fixture_cap else "live_certified", new_loc, new_loc.content_digest, "invalidated",
         "invalidate_fixture_certified" if fixture_cap else "invalidate_live_certified", (ev_loc,), head, "latency_breach",
         "principal:cap-auth", stv._iso_us((_T_TOG_MS - 60_000) * 1000, secs=True), 1,
     )
@@ -274,6 +269,23 @@ def _put_receipt(
     }, "rollback_verifier")
 
 
+def _maybe_rewire_cut_rb(
+    w: SimpleNamespace, keys: dict[str, rbt._Key], sign_fn: Any, cut_rb_commit: str | None, cut_rb_stale_own: bool, dep_release_id: str | None,
+) -> None:
+    if dep_release_id is not None:
+        w.rb_s = replace(w.rb_s, deployed_release_id=dep_release_id, capture_replay_digest="", integrity=None)
+    if dep_release_id is not None or cut_rb_commit is not None or cut_rb_stale_own:
+        rb_clk, cap_iso = None, None
+        if cut_rb_stale_own:
+            pre_up = w.cut_ts_us + 10_000
+            clk_doc = ClockAttestation("clock:rbk-own", stv._iso_us(pre_up), 900, stv._iso_us(pre_up - 299_133_456, secs=True), stv._iso_us(pre_up + 60_866_544, secs=True), 600).to_dict()
+            rb_clk, cap_iso = stv._sign_put(w.store, keys, w.reg_loc, clk_doc, "clock"), stv._iso_us(pre_up)
+        w.rb_loc = _put_readback(w, "cut", w.cut_ts_us // 1000 - 5_000, commit_sha=cut_rb_commit, clk_loc=rb_clk, captured_iso=cap_iso)
+        w.cut_core.update(consumer_deployment_readback_locator=w.rb_loc.to_dict(), consumer_deployment_readback_digest=w.rb_loc.content_digest)
+        w.cut_loc = sign_fn(w.cut_core, "cutover_executor")
+        w.cut_proof = rewire_cut_effect(w.store, sign_fn, w)
+
+
 def _build_incident(
     base: SimpleNamespace, keys: dict[str, rbt._Key], *, healthy_bucket: bool = False, cap_invalidation: bool = False,
     fixture_cap: bool = False, alt_head: bool = False, auth_role: str = "incident_rollback_authorizer",
@@ -283,28 +295,19 @@ def _build_incident(
     ack_delta_ms: int = 100, b_comp_off_ms: int = 150, g_comp_off_ms: int = 50, final_legacy_route: str | None = None,
     cut_rb_commit: str | None = None, cut_rb_stale_own: bool = False, dep_release_id: str | None = None,
     cap_new_state: str = "invalidated", cap_ev_healthy: bool = False, eff_off_ms: int | None = None,
-    snap_role: str = "registry_publisher", cap_scope_override: str | None = None,
-    bad_ev_kind: str | None = None, col_result_ev: bool = False,
+    snap_role: str = "registry_publisher", cap_scope_override: str | None = None, bad_ev_kind: str | None = None,
+    col_result_ev: bool = False, alt_prior_snap: bool = False, early_new_snap: bool = False,
+    mut_other_binding: bool = False, col_kw: Mapping[str, Any] | None = None,
 ) -> SimpleNamespace:
     w = stv._clone_world(base)
     sign_fn = lambda d, r: stv._sign_put(w.store, keys, w.reg_loc, d, r)
-    if dep_release_id is not None:
-        ctx = S15CheckContext(w.store, w.verifier, True, False, None, None, None, None, None, StdlibParquetLandingCodec(), None)
-        rewire_dep_slot(w.store, sign_fn, w, {"deployed_release_id": dep_release_id})
-        rewire_from_manifest(w.store, sign_fn, ctx, w, recompute_mvr=True)
-        w.rb_s = replace(w.rb_s, deployment_config_result_locator=w.dep_loc, capture_replay_digest="", integrity=None)
-    if dep_release_id is not None or cut_rb_commit is not None or cut_rb_stale_own:
-        rb_clk, cap_iso = None, None
-        if cut_rb_stale_own:
-            pre_up = w.cut_ts_us + 10_000
-            clk_doc = ClockAttestation("clock:rbk-own", stv._iso_us(pre_up), 900, stv._iso_us(pre_up - 299_133_456, secs=True),
-                                       stv._iso_us(pre_up + 60_866_544, secs=True), 600).to_dict()
-            rb_clk, cap_iso = stv._sign_put(w.store, keys, w.reg_loc, clk_doc, "clock"), stv._iso_us(pre_up)
-        w.rb_loc = _put_readback(w, "cut", w.cut_ts_us // 1000 - 5_000, commit_sha=cut_rb_commit, clk_loc=rb_clk, captured_iso=cap_iso)
-        w.cut_core.update(consumer_deployment_readback_locator=w.rb_loc.to_dict(), consumer_deployment_readback_digest=w.rb_loc.content_digest)
-        w.cut_loc = sign_fn(w.cut_core, "cutover_executor")
-        w.cut_proof = rewire_cut_effect(w.store, sign_fn, w)
-    disq_loc = _put_disq(w, cap_invalidation=cap_invalidation, healthy_bucket=healthy_bucket, fixture_cap=fixture_cap, alt_head=alt_head, cap_new_state=cap_new_state, cap_ev_healthy=cap_ev_healthy, snap_role=snap_role, cap_scope_override=cap_scope_override, bad_ev_kind=bad_ev_kind, col_result_ev=col_result_ev)
+    _maybe_rewire_cut_rb(w, keys, sign_fn, cut_rb_commit, cut_rb_stale_own, dep_release_id)
+    disq_loc = _put_disq(
+        w, cap_invalidation=cap_invalidation, healthy_bucket=healthy_bucket, fixture_cap=fixture_cap, alt_head=alt_head,
+        cap_new_state=cap_new_state, cap_ev_healthy=cap_ev_healthy, snap_role=snap_role, cap_scope_override=cap_scope_override,
+        bad_ev_kind=bad_ev_kind, col_result_ev=col_result_ev, alt_prior_snap=alt_prior_snap, early_new_snap=early_new_snap,
+        mut_other_binding=mut_other_binding, col_kw=col_kw,
+    )
     disqs = sort_artifact_locators((disq_loc,), field_name="disq")
     pre_loc = _put_prestate(w, mode, flag_probe_ms=flag_probe_ms, fb_probe_ms=fb_probe_ms)
     subj = IncidentRollbackTarget(
@@ -452,36 +455,31 @@ def _clone_store_json(base: SimpleNamespace, loc: ArtifactLocator) -> dict[str, 
     return w.store.get_json_artifact(loc)
 
 
-def test_incident_rollback_cutover_readback_and_cond_missing(
-    s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace,
-) -> None:
+def test_incident_rollback_cutover_readback_and_cond_missing(s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace) -> None:
     cap_kid, ids = s16_keys["capability_registry_authority"].key_id, ("b-000", "g-000", "g-001", "l-000")
     miss_res = _build_incident(s15_base, s16_keys)
     miss_res.w.store._blobs.pop(s15_base.rb_loc.object_ref)
-    stv._raises("missing", lambda: verify_incident_rollback_result(
-        store=miss_res.w.store, effect_proof_locator=miss_res.proof_loc, incident_rollback_result_locator=miss_res.res_loc,
-        signature_verifier=miss_res.w.verifier, **miss_res.pins,
-    ))
+    stv._raises("missing", lambda: verify_incident_rollback_result(store=miss_res.w.store, effect_proof_locator=miss_res.proof_loc, incident_rollback_result_locator=miss_res.res_loc, signature_verifier=miss_res.w.verifier, **miss_res.pins))
     for pop_ref in (s15_base.cond_ref, s15_base.rb_loc.object_ref, s15_base.ff_loc.object_ref, s15_base.dg_loc.object_ref, s15_base.dep_loc.object_ref):
         miss = _build_incident(s15_base, s16_keys)
         miss.w.store._blobs.pop(pop_ref)
-        stv._raises("missing", lambda m=miss: verify_incident_rollback_receipt(
-            store=m.w.store, receipt_locator=m.rcpt_loc, observed_injected_query_ids=ids,
-            signature_verifier=m.w.verifier, **m.pins,
-        ))
+        stv._raises("missing", lambda m=miss: verify_incident_rollback_receipt(store=m.w.store, receipt_locator=m.rcpt_loc, observed_injected_query_ids=ids, signature_verifier=m.w.verifier, **m.pins))
     for idx in range(3):
         cap_m = _build_incident(s15_base, s16_keys, cap_invalidation=True)
         cap_m.w.store._blobs.pop(cap_m.w.cap_refs[idx].object_ref)
-        stv._raises("missing", lambda m=cap_m: verify_incident_rollback_result(
-            store=m.w.store, effect_proof_locator=m.proof_loc, incident_rollback_result_locator=m.res_loc,
-            signature_verifier=m.w.verifier, expected_capability_registry_key_id=cap_kid, **m.pins,
-        ))
+        stv._raises("missing", lambda m=cap_m: verify_incident_rollback_result(store=m.w.store, effect_proof_locator=m.proof_loc, incident_rollback_result_locator=m.res_loc, signature_verifier=m.w.verifier, expected_capability_registry_key_id=cap_kid, **m.pins))
     for bad_kw, frag in (
-        ({"cap_invalidation": True, "cap_new_state": "live_certified"}, "expected 'invalidated', got 'live_certified'"),
+        ({"cap_invalidation": True, "cap_new_state": "live_certified"}, "invalid target capability CAS mutation"),
         ({"cap_invalidation": True, "cap_ev_healthy": True}, "bucket is healthy or outside"),
         ({"cap_invalidation": True, "snap_role": "capability_registry_authority"}, "registry_publisher"),
-        ({"cap_invalidation": True, "cap_scope_override": "scope:other-scope"}, "expected 'invalidated', got 'live_certified'"),
+        ({"cap_invalidation": True, "cap_scope_override": "scope:other-scope"}, "snapshot.authorized_scopes"),
         ({"cap_invalidation": True, "bad_ev_kind": "run_ctx"}, "unsupported disqualifying evidence schema"),
+        ({"cap_invalidation": True, "alt_prior_snap": True}, "prior_snapshot_locator"),
+        ({"cap_invalidation": True, "early_new_snap": True, "col_result_ev": True}, "snapshot or evidence chronology violated"),
+        ({"cap_invalidation": True, "mut_other_binding": True}, "snapshot.bindings"),
+        ({"cap_invalidation": True, "col_result_ev": True, "col_kw": {"call_side": "reference"}}, "operational_read/operational"),
+        ({"cap_invalidation": True, "col_result_ev": True, "col_kw": {"collection_purpose": "fixture_7a"}}, "operational_read/operational"),
+        ({"cap_invalidation": True, "col_result_ev": True, "col_kw": {"driver_id": "other_driver"}}, "driver_id"),
     ):
         bad_c = _build_incident(s15_base, s16_keys, **bad_kw)
         stv._raises(frag, lambda b=bad_c: verify_incident_rollback_result(

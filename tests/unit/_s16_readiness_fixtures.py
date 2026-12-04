@@ -21,16 +21,22 @@ from smart_ads.contracts.git_provenance import compute_git_blob_oid
 from smart_ads.contracts.jcs import canonicalize_jcs, p1_content_digest
 from smart_ads.contracts.readiness_manifest import MigrationManifest
 from smart_ads.contracts.rollback_events import FeatureFlagAckRecord, RollbackDrainRecord, RollbackToggleEvent
-from smart_ads.contracts.schemas import CollectionResult, TransportOutcome
+from smart_ads.contracts.schemas import AdmittedCollection, CollectionResult, PURPOSE_REQUIRED_EFFECT_ROLES, PurposePrerequisiteLocators, TransportOutcome
 from smart_ads.contracts.seam import SeamParityRecord
 from smart_ads.contracts.shadow_proof_set import OperationalReadProofSet
+from smart_ads.domain.registry import PrivateRegistrySnapshot
 from smart_ads.ports.cell_runtime import ClockAttestation
-from tests.governance import _pr45_pr4_fixtures as pr4, _pr45_pr5_seam_fixtures as seam, _s14_cli_fixtures as s14
+from tests.governance import _pr45_pr4_fixtures as pr4, _pr45_pr5_fixtures as pr5w, _pr45_pr5_seam_fixtures as seam, _s14_cli_fixtures as s14
 from tests.governance import _s15_pass_upstream as up, _s15_pass_world as s15w
 from tests.governance._pr45_fixtures import all_pr45_actions, build_key_registry_entry
+from tools.governance import p1 as gov_p1
 
 S16_ALL_SIGNER_NAMES: tuple[str, ...] = tuple(dict.fromkeys((
     *S16_STABILIZATION_ROLE_KEYS, *S16_INCIDENT_ROLLBACK_ROLE_KEYS,
+    "trust_anchor", "decomposition_owner", "decomposition_head_service",
+    "security_owner", "build_provenance_verifier", "build_boundary_verifier", "security_verifier",
+    "7a_verifier", "independent_7a_verifier", "gov1_convergence_verifier", "provider_port_policy_owner",
+    "private_registry_publisher", "git_provenance_verifier",
     "clock", "capability_registry_authority", "consumer_routing_verifier", *up.ROLE_NAMES,
 )))
 
@@ -44,46 +50,46 @@ _SHARED_ACTIONS = (
     "provider_operational_read", "shadow_mode_enable", "rollback_toggle", "readiness_attestation_sign", "cutover_execution", "incident_rollback",
 )
 S16_ROLE_ACTIONS: dict[str, tuple[tuple[str, str], ...]] = {
-    "cutover_authorizer": ((_E_AUTH, "cutover_execution"),),
-    "incident_rollback_authorizer": ((_E_AUTH, "incident_rollback"),),
-    "reservation_service": tuple((_E_RESV, a) for a in _SHARED_ACTIONS),
-    "consumption_ledger": tuple((_E_CONS, a) for a in _SHARED_ACTIONS),
+    "cutover_authorizer": ((_E_AUTH, "cutover_execution"),), "incident_rollback_authorizer": ((_E_AUTH, "incident_rollback"),),
+    "reservation_service": tuple((_E_RESV, a) for a in _SHARED_ACTIONS), "consumption_ledger": tuple((_E_CONS, a) for a in _SHARED_ACTIONS),
     "readiness_builder": (*((_E_PRF, a) for a in _SHARED_ACTIONS), (_SA + "migration_manifest/v1", "sign")),
     "cutover_executor": ((_E_EXE, "cutover_execution"), (_SA + "cutover_execution_result/v1", "sign")),
     "rollback_executor": ((_E_EXE, "incident_rollback"), (_SA + "incident_rollback_result/v1", "sign")),
     "readiness_validator": ((_SA + "manifest_validation_record/v1", "sign"), (_SA + "readiness_attestation_payload/v1", "sign")),
-    "readiness_authorizer": tuple((_E_AUTH, a) for a in (
-        "readiness_attestation_sign", "deployment_config_apply", "workload_identity_provision",
-        "provider_call_7b_candidate", "provider_call_7b_reference",
-    )),
-    "readiness_attestation_executor": ((_E_EXE, "readiness_attestation_sign"),),
-    "readiness_attestor": ((_SA + "readiness_attestation/v1", "sign"),),
+    "readiness_authorizer": tuple((_E_AUTH, a) for a in ("readiness_attestation_sign", "deployment_config_apply", "workload_identity_provision", "provider_call_7b_candidate", "provider_call_7b_reference")),
+    "readiness_attestation_executor": ((_E_EXE, "readiness_attestation_sign"),), "readiness_attestor": ((_SA + "readiness_attestation/v1", "sign"),),
     "deployment_verifier": ((_E_EXE, "deployment_config_apply"), (_SA + "deployment_config_execution_result/v1", "sign")),
     "workload_identity_verifier": ((_E_EXE, "workload_identity_provision"), (_SA + "workload_identity_execution_result/v1", "sign")),
-    "delivery_decision_owner": ((_SA + "delivery_mode_decision_receipt/v1", "sign"),),
-    "gate4_policy_owner": ((_SA + "gate4_freshness_profile/v1", "sign"),),
-    "gate4_verifier": ((_SA + "gate4_verification_record/v1", "sign"),),
+    "delivery_decision_owner": ((_SA + "gate2_approval_receipt/v1", "gate2_approve"), (_SA + "delivery_mode_decision_receipt/v1", "delivery_mode_decide")),
+    "trust_anchor": ((_SA + "key_authorization_registry/v1", "registry_issue"), (_SA + "gate2_authority_policy/v1", "policy_issue"), (_SA + "protected_merge_evidence/v1", "merge_evidence_issue"), (_SA + "migration_run_context/v1", "run_context_initialize"), (_SA + "legacy_step2_implementation_evidence/v1", "legacy_step2_evidence_resolve"), (_SA + "artifact_contract_inventory/v1", "contract_inventory_issue"), (_SA + "current_key_state/v1", "current_key_state_issue"), (_SA + "current_key_state_head/v1", "current_key_state_head_issue")),
+    "decomposition_owner": ((_SA + "decomposition_manifest/v1", "decomposition_manifest_issue"),),
+    "decomposition_head_service": ((_SA + "decomposition_manifest_head/v1", "decomposition_head_publish"),),
+    "security_owner": ((_SA + "sealed_sandbox_profile/v1", "sealed_sandbox_profile_issue"),),
+    "build_provenance_verifier": ((_SA + "wheel_build_provenance/v1", "wheel_build_provenance_issue"),),
+    "build_boundary_verifier": ((_SA + "wheel_boundary_report/v1", "wheel_boundary_report_issue"),),
+    "security_verifier": ((_SA + "mcp_rejection_matrix_report/v1", "mcp_rejection_matrix_report_issue"),),
+    "7a_verifier": ((_SA + "negative_security_test_report/v1", "negative_security_test_report_issue"),),
+    "independent_7a_verifier": ((_SA + "certification_7a_record/v1", "certification_7a_record_issue"),),
+    "gov1_convergence_verifier": ((_SA + "gov1_convergence_record/v1", "gov1_convergence_record_issue"),),
+    "provider_port_policy_owner": ((_SA + "pipeboard_phase1_contract/v1", "pipeboard_phase1_contract_issue"),),
+    "private_registry_publisher": ((_SA + "expected_resource_inventory/v1", "expected_resource_inventory_issue"),),
+    "git_provenance_verifier": ((_SA + "git_artifact_provenance/v1", "git_artifact_provenance_issue"),),
+    "gate4_policy_owner": ((_SA + "gate4_freshness_profile/v1", "sign"),), "gate4_verifier": ((_SA + "gate4_verification_record/v1", "sign"),),
     "certification_head_service": ((_SA + "live_certification_head/v1", "sign"),),
     "certification_transition_authority": ((_SA + "live_certification_certificate/v1", "sign"), (_SA + "live_certification_transition/v1", "sign")),
-    "monitoring_verifier": ((_SA + "stabilization_hour_bucket/v1", "sign"),),
-    "stabilization_verifier": ((_SA + "stabilization_period_completion_record/v1", "sign"),),
+    "monitoring_verifier": ((_SA + "stabilization_hour_bucket/v1", "sign"),), "stabilization_verifier": ((_SA + "stabilization_period_completion_record/v1", "sign"),),
     "toggle_executor": ((_SA + "rollback_toggle_event/v1", "incident_rollback"),),
     "hermes_runtime": ((_SA + "feature_flag_ack_record/v1", "incident_rollback"), (_SA + "feature_flag_readback_record/v1", "incident_rollback")),
     "routing_runtime": ((_SA + "rollback_drain_record/v1", "incident_rollback"),),
     "rollback_verifier": ((_SA + "rollback_prestate_record/v1", "incident_rollback"), (_SA + "rollback_query_log/v1", "incident_rollback"), (_SA + "incident_rollback_receipt/v1", "sign")),
-    "hermes_deployment_surface_verifier": ((_SA + "consumer_deployment_readback/v1", "sign"),),
-    "protected_release_verifier": ((_SA + "legacy_seam_release/v1", "sign"),),
-    "clock": ((_SA + "clock_attestation/v1", "sign"),),
-    "capability_registry_authority": ((_SA + "capability_invalidation_transition/v1", "sign"),),
+    "hermes_deployment_surface_verifier": ((_SA + "consumer_deployment_readback/v1", "sign"),), "protected_release_verifier": ((_SA + "legacy_seam_release/v1", "sign"),),
+    "clock": ((_SA + "clock_attestation/v1", "sign"),), "capability_registry_authority": ((_SA + "capability_invalidation_transition/v1", "sign"),),
     "registry_publisher": ((_SA + "private_registry_snapshot/v1", "private_registry_snapshot_issue"),),
     "consumer_routing_verifier": ((_SA + "consumer_feature_flag_contract/v1", "sign"), (_SA + "ibvi_ads_delegation_contract/v1", "sign")),
-    "candidate_execution": ((_E_EXE, "provider_call_7b_candidate"),),
-    "reference_execution": ((_E_EXE, "provider_call_7b_reference"),),
+    "candidate_execution": ((_E_EXE, "provider_call_7b_candidate"),), "reference_execution": ((_E_EXE, "provider_call_7b_reference"),),
     "certification_7b_record": ((_SA + "certification_7b_record/v1", "sign"),),
-    "shadow_authorizer": ((_E_AUTH, "shadow_mode_enable"),),
-    "shadow_executor": ((_E_EXE, "shadow_mode_enable"), (_SA + "shadow_mode_activation_result/v1", "sign")),
-    "rb_authorizer": ((_E_AUTH, "rollback_toggle"),),
-    "rb_consumer_routing_verifier": ((_SA + "rollback_toggle_result/v1", "sign"),),
+    "shadow_authorizer": ((_E_AUTH, "shadow_mode_enable"),), "shadow_executor": ((_E_EXE, "shadow_mode_enable"), (_SA + "shadow_mode_activation_result/v1", "sign")),
+    "rb_authorizer": ((_E_AUTH, "rollback_toggle"),), "rb_consumer_routing_verifier": ((_SA + "rollback_toggle_result/v1", "sign"),),
     "rb_toggle_executor": ((_E_EXE, "rollback_toggle"), (_SA + "rollback_toggle_event/v1", "rollback_test")),
     "rb_hermes_runtime": ((_SA + "feature_flag_ack_record/v1", "rollback_test"), (_SA + "feature_flag_readback_record/v1", "rollback_test")),
     "rb_routing_runtime": ((_SA + "rollback_drain_record/v1", "rollback_test"),),
@@ -98,30 +104,34 @@ def build_s16_registry_entries(
     keys: Mapping[str, Any], *, key_until: Mapping[str, str] | None = None, key_from: Mapping[str, str] | None = None,
     role_overrides: Mapping[str, str] | None = None, action_overrides: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build least-privilege S16 role entries plus explicit S15 upstream entries."""
+    """Build least-privilege S16 role entries plus explicit S15 upstream & D4 historical entries."""
     until, v_from, roles, acts = key_until or {}, key_from or {}, role_overrides or {}, action_overrides or {}
     generic_acts = (*all_pr45_actions(), *_UPSTREAM_FULL_ACTIONS)
     return [
         build_key_registry_entry(
-            key_id=k.key_id, raw32=k.raw32,
-            actions=acts.get(name, S16_ROLE_ACTIONS.get(name, generic_acts)),
-            role=roles.get(name, name),
-            valid_from_utc=v_from.get(name, "2025-01-01T00:00:00Z"),
-            valid_until_utc=until.get(name, "2028-01-01T00:00:00Z"),
+            key_id=k.key_id, raw32=k.raw32, actions=acts.get(name, S16_ROLE_ACTIONS.get(name, generic_acts)),
+            role=roles.get(name, "gate2_approver" if name == "delivery_decision_owner" else name),
+            valid_from_utc=v_from.get(name, "2025-01-01T00:00:00Z"), valid_until_utc=until.get(name, "2028-01-01T00:00:00Z"),
         )
         for name, k in keys.items()
     ]
 
 
-_SCHEMA_SIGNER_ROLE = {
-    _SA + "clock_attestation/v1": "clock",
-    _SA + "consumer_deployment_readback/v1": "hermes_deployment_surface_verifier",
-    _SA + "consumer_feature_flag_contract/v1": "consumer_routing_verifier",
-    _SA + "ibvi_ads_delegation_contract/v1": "consumer_routing_verifier",
-    _SA + "deployment_config_execution_result/v1": "deployment_verifier",
-    _SA + "legacy_seam_release/v1": "protected_release_verifier",
-    _SA + "private_registry_snapshot/v1": "registry_publisher",
-}
+_SCHEMA_SIGNER_ROLE = {f"{_SA}{k}": v for k, v in {
+    "clock_attestation/v1": "clock", "consumer_deployment_readback/v1": "hermes_deployment_surface_verifier",
+    "consumer_feature_flag_contract/v1": "consumer_routing_verifier", "ibvi_ads_delegation_contract/v1": "consumer_routing_verifier",
+    "deployment_config_execution_result/v1": "deployment_verifier", "legacy_seam_release/v1": "protected_release_verifier",
+    "private_registry_snapshot/v1": "registry_publisher", "gate2_authority_policy/v1": "trust_anchor",
+    "protected_merge_evidence/v1": "trust_anchor", "migration_run_context/v1": "trust_anchor",
+    "legacy_step2_implementation_evidence/v1": "trust_anchor", "gate2_approval_receipt/v1": "delivery_decision_owner",
+    "delivery_mode_decision_receipt/v1": "delivery_decision_owner", "decomposition_manifest/v1": "decomposition_owner",
+    "decomposition_manifest_head/v1": "decomposition_head_service", "sealed_sandbox_profile/v1": "security_owner",
+    "wheel_build_provenance/v1": "build_provenance_verifier", "wheel_boundary_report/v1": "build_boundary_verifier",
+    "mcp_rejection_matrix_report/v1": "security_verifier", "negative_security_test_report/v1": "7a_verifier",
+    "certification_7a_record/v1": "independent_7a_verifier", "gov1_convergence_record/v1": "gov1_convergence_verifier",
+    "pipeboard_phase1_contract/v1": "provider_port_policy_owner", "expected_resource_inventory/v1": "private_registry_publisher",
+    "git_artifact_provenance/v1": "git_provenance_verifier",
+}.items()}
 
 
 def s16_nested_pins(keys: Mapping[str, Any]) -> dict[str, dict[str, str]]:
@@ -141,13 +151,15 @@ def s16_pins(keys: Mapping[str, Any], *, stab: bool = True) -> dict[str, Any]:
     return {"role_key_ids": {r: keys[r].key_id for r in role_names}, "expected_clock_key_id": keys["clock"].key_id, **s16_nested_pins(keys)}
 
 
-def _wrap_store_sign(orig_fn: Any, keys: Mapping[str, Any]) -> Any:
+def _wrap_store_sign(orig_fn: Any, keys: Mapping[str, Any], smap: Mapping[str, ArtifactLocator] | None = None, default_reg: ArtifactLocator | None = None) -> Any:
     def _inner(st: Any, envelope: Mapping[str, Any], priv_pem: Path, *, registry_locator: Any = None, key_id: str | None = None) -> Any:
-        role = _SCHEMA_SIGNER_ROLE.get(str(envelope.get("$schema")))
+        sch = str(envelope.get("$schema"))
+        role = _SCHEMA_SIGNER_ROLE.get(sch)
+        reg_l = (smap or {}).get(sch, registry_locator if registry_locator is not None else default_reg)
         if role is not None and role in keys:
             k = keys[role]
-            return orig_fn(st, envelope, k.pem, registry_locator=registry_locator, key_id=k.key_id)
-        return orig_fn(st, envelope, priv_pem, registry_locator=registry_locator, key_id=key_id)
+            return orig_fn(st, envelope, k.pem, registry_locator=reg_l, key_id=k.key_id)
+        return orig_fn(st, envelope, priv_pem, registry_locator=reg_l, key_id=key_id)
     return _inner
 
 
@@ -158,38 +170,73 @@ def _s16_role_for(doc: Any, role: str) -> str:
     return _SCHEMA_SIGNER_ROLE.get(str(sch), role)
 
 
-def seed_s15_cutover_world(root: Path, store: Any, keys: Mapping[str, Any], reg: ArtifactLocator) -> dict[str, Any]:
-    """Seed the real stub-free S11–S15 closure + cutover into `store`, signed by `keys` under `reg`."""
-    env = up.Env(root, store, keys, reg)
-    orig_env_sign, orig_env_sdict, orig_cons_fn = env.sign, env.signed_dict, seam.build_consumer_artifacts
+def _make_multi_key_fixture_verifier(keys: Mapping[str, Any]) -> type[Any]:
+    by_kid = {k.key_id: k.raw32 for k in keys.values()}
+
+    class _MultiKeyFixtureVerifier:
+        def __init__(self, _raw32: bytes) -> None:
+            pass
+
+        def verify_p1_envelope_signature(self, *, envelope: Mapping[str, Any], domain_prefix: str, store: Any) -> None:
+            gov_p1.verify_envelope(dict(envelope), domain_prefix, by_kid[str(envelope["integrity"]["key_id"])])
+
+    return _MultiKeyFixtureVerifier
+
+
+def _install_seed_hooks(mp: pytest.MonkeyPatch, env: up.Env, keys: Mapping[str, Any], reg: ArtifactLocator, smap: dict[str, ArtifactLocator]) -> None:
+    store, orig_env_sign, orig_env_sdict = env.store, env.sign, env.signed_dict
+    orig_cons_fn, orig_drv_fn = seam.build_consumer_artifacts, pr4._store_driver_and_registry
 
     def _build_consumer(st: Any, sg_: Any, run_loc: ArtifactLocator) -> dict[str, Any]:
         res = orig_cons_fn(st, sg_, run_loc)
         st.put_bytes(res["cond_bytes"])
         ff_loc = orig_env_sign(res["ff_s"], "consumer_routing_verifier")
         ff_s = ConsumerFeatureFlagContract.from_dict(store.get_json_artifact(ff_loc), require_signed=True)
-        rb_body = replace(
-            res["rb_s"], feature_flag_contract_locator=ff_loc, feature_flag_contract_digest=ff_loc.content_digest,
-            capture_replay_digest="", integrity=None,
-        )
+        rb_body = replace(res["rb_s"], feature_flag_contract_locator=ff_loc, feature_flag_contract_digest=ff_loc.content_digest, capture_replay_digest="", integrity=None)
         rb_loc = orig_env_sign(rb_body, "hermes_deployment_surface_verifier")
-        rb_s = ConsumerDeploymentReadback.from_dict(store.get_json_artifact(rb_loc), require_signed=True)
-        return {**res, "ff_s": ff_s, "ff_loc": ff_loc, "rb_s": rb_s, "rb_loc": rb_loc}
+        return {**res, "ff_s": ff_s, "ff_loc": ff_loc, "rb_s": ConsumerDeploymentReadback.from_dict(store.get_json_artifact(rb_loc), require_signed=True), "rb_loc": rb_loc}
 
     def _consumer_readback(e: up.Env, captured: str, clock_loc: ArtifactLocator) -> ArtifactLocator:
-        rb = replace(
-            e.locs["cons"]["rb_s"], deployment_config_result_locator=e.locs["dep_res"],
-            captured_at_utc=captured, clock_attestation_locator=clock_loc, capture_replay_digest="", integrity=None,
-        )
-        return orig_env_sign(rb, "hermes_deployment_surface_verifier")
+        return orig_env_sign(replace(e.locs["cons"]["rb_s"], deployment_config_result_locator=e.locs["dep_res"], captured_at_utc=captured, clock_attestation_locator=clock_loc, capture_replay_digest="", integrity=None), "hermes_deployment_surface_verifier")
 
+    def _store_driver_reg(st: Any, sg_: Any, *, signed: bool) -> tuple[ArtifactLocator, ArtifactLocator, ArtifactLocator]:
+        reg_loc, driver_loc, clk_loc = orig_drv_fn(st, sg_, signed=signed)
+        snap_d = {**_strip(st.get_json_artifact(reg_loc)), "valid_until_utc": "2028-01-01T00:00:00Z"}
+        caps = [*snap_d["capabilities"], *([{**snap_d["capabilities"][0], "capability_ref": "cap:campaign-basic-v1"}] if all(c["capability_ref"] != "cap:campaign-basic-v1" for c in snap_d["capabilities"]) else [])]
+        snap_d["capabilities"] = sorted(caps, key=lambda c: canonicalize_jcs([c["capability_ref"], c["resource_scope_ref"]]))
+        k = keys["registry_publisher"]
+        return pr4.sign_and_store_envelope(st, snap_d, k.pem, registry_locator=smap.get(_SA + "private_registry_snapshot/v1", reg), key_id=k.key_id)[1], driver_loc, clk_loc
+
+    def _swap_reg_call(fn: Any, doc: Any, role: str) -> Any:
+        sch = str(doc.get("$schema") if isinstance(doc, Mapping) else getattr(doc, "SCHEMA", ""))
+        orig_reg = env.reg
+        if sch in smap:
+            env.reg = smap[sch]
+        try:
+            return fn(doc, _s16_role_for(doc, role))
+        finally:
+            env.reg = orig_reg
+
+    for obj, name, val in (
+        (env, "sign", lambda d, r="upstream": _swap_reg_call(orig_env_sign, d, r)),
+        (env, "signed_dict", lambda d, r="upstream": _swap_reg_call(orig_env_sdict, d, r)),
+        (pr5w, "_FixtureP1Verifier", lambda _raw32: _make_multi_key_fixture_verifier(keys)(_raw32)),
+        (pr4, "sign_and_store_envelope", _wrap_store_sign(pr4.sign_and_store_envelope, keys, smap, reg)),
+        (seam, "sign_and_store_envelope", _wrap_store_sign(seam.sign_and_store_envelope, keys, smap, reg)),
+        (pr4, "_store_driver_and_registry", _store_driver_reg),
+        (seam, "build_consumer_artifacts", _build_consumer),
+        (up, "consumer_readback", _consumer_readback),
+    ):
+        mp.setattr(obj, name, val)
+
+
+def seed_s15_cutover_world(
+    root: Path, store: Any, keys: Mapping[str, Any], reg: ArtifactLocator, *, reg_by_schema: Mapping[str, ArtifactLocator] | None = None,
+) -> dict[str, Any]:
+    """Seed the real stub-free S11–S15 closure + cutover into `store`, signed by `keys` under `reg` (or per-schema epochs)."""
+    env = up.Env(root, store, keys, reg)
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(env, "sign", lambda doc, role="upstream": orig_env_sign(doc, _s16_role_for(doc, role)))
-        mp.setattr(env, "signed_dict", lambda doc, role="upstream": orig_env_sdict(doc, _s16_role_for(doc, role)))
-        mp.setattr(pr4, "sign_and_store_envelope", _wrap_store_sign(pr4.sign_and_store_envelope, keys))
-        mp.setattr(seam, "sign_and_store_envelope", _wrap_store_sign(seam.sign_and_store_envelope, keys))
-        mp.setattr(seam, "build_consumer_artifacts", _build_consumer)
-        mp.setattr(up, "consumer_readback", _consumer_readback)
+        _install_seed_hooks(mp, env, keys, reg, dict(reg_by_schema or {}))
         for fn in (
             up.seed_run_context, up.seed_build_chain, up.seed_activation, up.seed_pre_cutover, up.seed_driver, up.seed_gate3,
             up.seed_7b_record, up.seed_live_certification, up.seed_operational_prereqs, up.seed_s13,
@@ -216,6 +263,7 @@ def _export_seeded_world(store: Any, env: up.Env) -> dict[str, Any]:
         "g4_until": store.get_json_artifact(lc["g4"])["valid_until_utc"],
         "adp_ref": cons["ff_s"].adapter_git_artifact, "flg_ref": cons["ff_s"].feature_flag_git_artifact,
         "cond_ref": f"cell-object:sha256:{hashlib.sha256(cons['cond_bytes']).hexdigest()}",
+        "reg_snap": lc["reg_snap"], "op_prereqs": lc["op_prereqs"], "op_dctx": lc["op_dctx"],
     }
 
 
@@ -249,7 +297,7 @@ def rewire_cut_effect(
         "readiness_attestation_locator": w.att_loc.to_dict(), "readiness_attestation_digest": w.att_loc.content_digest,
         "readiness_attestation_effect_proof_locator": w.rep_loc.to_dict(), "readiness_attestation_effect_proof_digest": w.rep_loc.content_digest,
         "gate4_valid_until_utc": g4_doc["valid_until_utc"], "live_certification_certificate_locator": w.cert_loc.to_dict(),
-        **(dict(target_patch) if target_patch else {}),
+        "legacy_seam_release_locator": w.seam_loc.to_dict(), "legacy_seam_release_digest": w.seam_loc.content_digest, **(dict(target_patch) if target_patch else {}),
     }
     pred_locs = sort_artifact_locators((w.man_loc, w.mvr_loc, w.att_loc, w.rep_loc, w.g4_loc, w.seam_loc), field_name="p") if preds is None else preds
     n = old_a["single_use_nonce"] if nonce is None else nonce
@@ -315,6 +363,7 @@ def _rewire_g4_and_cut(
         "readiness_attestation_effect_proof_locator": w.rep_loc.to_dict(), "live_certification_head_locator": w.head_loc.to_dict(),
         "live_certification_head_digest": w.head_loc.content_digest, "live_certification_certificate_locator": w.cert_loc.to_dict(),
         "gate4_freshness_profile_locator": w.prof_loc.to_dict(), "gate4_freshness_profile_digest": w.prof_loc.content_digest,
+        "legacy_seam_release_locator": w.seam_loc.to_dict(),
         "resolved_input_locator_set": [x.to_dict() for x in inputs], **{k: mvr_doc[k] for k in dkeys},
         **(dict(g4_patch) if g4_patch else {}),
     }
@@ -363,8 +412,7 @@ def rewire_from_manifest(
 def make_inc_events_stub(
     sign_fn: Any, run_loc: ArtifactLocator, fk: str, rt: str, *,
     tog_iso: str, ack_iso: str, drn_iso: str, tag: str, unc_ms: int = 0,
-    tog_ms: int, ack_ms: int, drn_ms: int, auth_loc: ArtifactLocator | None = None,
-    clk_offset_ms: int = 0,
+    tog_ms: int, ack_ms: int, drn_ms: int, auth_loc: ArtifactLocator | None = None, clk_offset_ms: int = 0,
 ) -> dict[str, ArtifactLocator]:
     """Store signed incident-rollback toggle/ack/drain events and their bound clocks for completion scan tests."""
     common = {"migration_run_context_locator": run_loc.to_dict(), "rollback_mode": "incident_rollback"}
@@ -372,41 +420,22 @@ def make_inc_events_stub(
     for k, iso in (("tog", tog_iso), ("ack", ack_iso), ("drn", drn_iso)):
         dt = datetime.datetime.fromisoformat(iso.replace("Z", "+00:00")) + datetime.timedelta(milliseconds=clk_offset_ms)
         now_iso = dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        iss = (dt - datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        exp = (dt + datetime.timedelta(seconds=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        iss, exp = (dt - datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ"), (dt + datetime.timedelta(seconds=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
         c[k] = sign_fn(ClockAttestation(f"clock:{tag}-{k}", now_iso, unc_ms, iss, exp, 600).to_dict(), "clock")
     auth = auth_loc or s14.ArtifactLocator.for_canonical_bytes("smart_ads/authorization_receipt/v1", b'{"a":"' + tag.encode() + b'"}')
-    tog = sign_fn({"$schema": RollbackToggleEvent.SCHEMA, **common, "authorization_locator": auth.to_dict(), "flag_key": fk,
-                   "target_flag_enabled": False, "routing_target": rt, "boundary_query_ids": ["b-000"],
-                   "toggled_at_utc": tog_iso, "toggle_epoch_ms": tog_ms, "clock_attestation_locator": c["tog"].to_dict()}, "toggle_executor")
-    ack = sign_fn({"$schema": FeatureFlagAckRecord.SCHEMA, **common, "toggle_event_locator": tog.to_dict(), "flag_key": fk,
-                   "observed_flag_enabled": False, "routing_target": rt, "observed_boundary_query_ids": ["b-000"],
-                   "acked_at_utc": ack_iso, "ack_epoch_ms": ack_ms, "clock_attestation_locator": c["ack"].to_dict()}, "hermes_runtime")
-    drn = sign_fn({"$schema": RollbackDrainRecord.SCHEMA, **common, "toggle_event_locator": tog.to_dict(),
-                   "drained_query_ids": ["b-000"], "all_inflight_drained": True, "drained_at_utc": drn_iso,
-                   "drain_epoch_ms": drn_ms, "clock_attestation_locator": c["drn"].to_dict()}, "routing_runtime")
+    tog = sign_fn({"$schema": RollbackToggleEvent.SCHEMA, **common, "authorization_locator": auth.to_dict(), "flag_key": fk, "target_flag_enabled": False, "routing_target": rt, "boundary_query_ids": ["b-000"], "toggled_at_utc": tog_iso, "toggle_epoch_ms": tog_ms, "clock_attestation_locator": c["tog"].to_dict()}, "toggle_executor")
+    ack = sign_fn({"$schema": FeatureFlagAckRecord.SCHEMA, **common, "toggle_event_locator": tog.to_dict(), "flag_key": fk, "observed_flag_enabled": False, "routing_target": rt, "observed_boundary_query_ids": ["b-000"], "acked_at_utc": ack_iso, "ack_epoch_ms": ack_ms, "clock_attestation_locator": c["ack"].to_dict()}, "hermes_runtime")
+    drn = sign_fn({"$schema": RollbackDrainRecord.SCHEMA, **common, "toggle_event_locator": tog.to_dict(), "drained_query_ids": ["b-000"], "all_inflight_drained": True, "drained_at_utc": drn_iso, "drain_epoch_ms": drn_ms, "clock_attestation_locator": c["drn"].to_dict()}, "routing_runtime")
     return {"tog": tog, "ack": ack, "drn": drn}
 
-
-def put_inc_auth_stub(
-    sign_fn: Any, run_loc: ArtifactLocator, subj_cut_loc: ArtifactLocator, *, tag: str,
-    issued_utc: str = "2026-12-01T14:59:40Z", valid_until_utc: str = "2026-12-01T15:10:00Z",
-) -> ArtifactLocator:
+def put_inc_auth_stub(sign_fn: Any, run_loc: ArtifactLocator, subj_cut_loc: ArtifactLocator, *, tag: str, issued_utc: str = "2026-12-01T14:59:40Z", valid_until_utc: str = "2026-12-01T15:10:00Z") -> ArtifactLocator:
     """Store a signed minimal `incident_rollback` `AuthorizationReceipt` targeting `subj_cut_loc`."""
-    return sign_fn({
-        "$schema": AuthorizationReceipt.SCHEMA, "migration_run_context_locator": run_loc.to_dict(),
-        "action": "incident_rollback", "dag_slot": "incident_rollback_effect_proof",
-        "authorization_id": f"auth:{tag}", "subject": {"cutover_execution_result_locator": subj_cut_loc.to_dict()},
-        "parameters_digest": "sha256:" + "c" * 64, "predecessor_locators": [], "approving_principal_ref": "principal:inc-01",
-        "single_use_nonce": f"nonce-{tag}", "issued_at_utc": issued_utc, "valid_until_utc": valid_until_utc,
-    }, "incident_rollback_authorizer")
-
+    return sign_fn({"$schema": AuthorizationReceipt.SCHEMA, "migration_run_context_locator": run_loc.to_dict(), "action": "incident_rollback", "dag_slot": "incident_rollback_effect_proof", "authorization_id": f"auth:{tag}", "subject": {"cutover_execution_result_locator": subj_cut_loc.to_dict()}, "parameters_digest": "sha256:" + "c" * 64, "predecessor_locators": [], "approving_principal_ref": "principal:inc-01", "single_use_nonce": f"nonce-{tag}", "issued_at_utc": issued_utc, "valid_until_utc": valid_until_utc}, "incident_rollback_authorizer")
 
 def cutover_driver_cap_scope(store: Any, cut_core: Mapping[str, Any]) -> tuple[str, str, str, str]:
     """Resolve `(driver_id, driver_contract_digest, capability_ref, resource_scope_ref)` from a seeded cutover."""
     head = store.get_json_artifact(ArtifactLocator.from_dict(cut_core["live_certification_head_locator"]))
-    trn = store.get_json_artifact(ArtifactLocator.from_dict(head["transition_locator"]))
-    cand = store.get_json_artifact(ArtifactLocator.from_dict(trn["certification_7b_locator"]))["candidate_execution"]
+    cand = store.get_json_artifact(ArtifactLocator.from_dict(store.get_json_artifact(ArtifactLocator.from_dict(head["transition_locator"]))["certification_7b_locator"]))["candidate_execution"]
     adm = store.get_json_artifact(ArtifactLocator.from_dict(cand["admitted_collection_locator"]))
     return cand["driver_id"], cand["driver_contract_digest"], adm["requested_capabilities"][0], adm["resource_scope_ref"]
 
@@ -450,14 +479,47 @@ def mutate_feature_flag_bytes(store: Any, sign_fn: Any, w: Any) -> None:
     w.cut_loc = sign_fn(w.cut_core, "cutover_executor")
 
 
-def make_failing_collection_result(store: Any, sign_fn: Any, cut_core: Mapping[str, Any], *, retrieved_at_utc: str) -> ArtifactLocator:
-    """Store a signed failing `collection_result/v1` bound to the cutover's admitted collection & capability."""
-    head = store.get_json_artifact(ArtifactLocator.from_dict(cut_core["live_certification_head_locator"]))
-    trn = store.get_json_artifact(ArtifactLocator.from_dict(head["transition_locator"]))
+def make_failing_collection_result(
+    store: Any, sign_fn: Any, cut_core: Mapping[str, Any], *, retrieved_at_utc: str,
+    call_side: str = "operational", collection_purpose: str = "operational_read",
+    driver_id: str | None = None, registry_snapshot_locator: ArtifactLocator | None = None,
+) -> ArtifactLocator:
+    """Store a signed failing `collection_result/v1` bound to a post-cutover admitted execution."""
+    head_loc = ArtifactLocator.from_dict(cut_core["live_certification_head_locator"])
+    trn = store.get_json_artifact(ArtifactLocator.from_dict(store.get_json_artifact(head_loc)["transition_locator"]))
     c7b = store.get_json_artifact(ArtifactLocator.from_dict(trn["certification_7b_locator"]))
     ep = store.get_json_artifact(ArtifactLocator.from_dict(c7b["candidate_execution"]["effect_proof_locator"]))
     orig = CollectionResult.from_dict(store.get_json_artifact(ArtifactLocator.from_dict(ep["action_result_locator"])), require_signed=False)
-    failed = replace(orig, retrieval_context=replace(orig.retrieval_context, retrieved_at_utc=retrieved_at_utc),
+    orig_adm = AdmittedCollection.from_dict(store.get_json_artifact(orig.admitted_collection_locator), require_signed=False)
+    adm_dt = datetime.datetime.fromisoformat(retrieved_at_utc.replace("Z", "+00:00")) - datetime.timedelta(seconds=2)
+    adm_iso = adm_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    iss, exp = (adm_dt - datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ"), (adm_dt + datetime.timedelta(seconds=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    adm_clk = sign_fn(ClockAttestation("clock:adm-disq", adm_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), 10, iss, exp, 600).to_dict(), "clock")
+    prereqs = orig_adm.purpose_prerequisite_locators
+    if collection_purpose == "operational_read":
+        man_slot = lambda s: ArtifactLocator.from_dict(next(x["locator"] for x in store.get_json_artifact(ArtifactLocator.from_dict(store.get_json_artifact(ArtifactLocator.from_dict(cut_core["gate4_verification_record_locator"]))["manifest_locator"]))["prerequisite_locators"] if x["slot"] == s))
+        prereqs = PurposePrerequisiteLocators(
+            purpose="operational_read", legacy_step2_evidence_locator=orig_adm.purpose_prerequisite_locators.legacy_step2_evidence_locator,
+            live_read_activation_receipt_locator=man_slot("legacy_live_read_activation"), live_certification_head_locator=head_loc,
+            live_certification_transition_locator=ArtifactLocator.from_dict(store.get_json_artifact(head_loc)["transition_locator"]),
+            live_certification_certificate_locator=man_slot("live_certification_certificate"),
+            gate3_operational_renewal_locator=man_slot("gate3_selection"), workload_identity_effect_proof_locator=man_slot("workload_identity_effect_proof"),
+            deployment_effect_proof_locator=man_slot("deployment_config_effect_proof"),
+            delegation_context_locator=ArtifactLocator.from_dict(store.get_json_artifact(ArtifactLocator.from_dict(store.get_json_artifact(man_slot("shadow_acceptance"))["shadow_mode_activation_result_locator"]))["ibvi_ads_delegation_context_locator"]),
+        )
+    elif collection_purpose == "fixture_7a":
+        prereqs = PurposePrerequisiteLocators(purpose="fixture_7a", sealed_sandbox_profile_locator=ArtifactLocator.from_digest("smart_ads/sealed_sandbox_profile/v1", "sha256:" + "1" * 64), regression_fixture_locator=ArtifactLocator.from_digest("smart_ads/regression_fixture/v1", "sha256:" + "2" * 64))
+    reg_loc = registry_snapshot_locator or orig_adm.registry_snapshot_locator
+    cap_dig = PrivateRegistrySnapshot.from_dict(store.get_json_artifact(reg_loc), require_signed=False).get_capability(orig_adm.requested_capabilities[0], orig_adm.resource_scope_ref).capability_snapshot_digest
+    new_adm = replace(
+        orig_adm, collection_purpose=collection_purpose, admitted_at_utc=adm_iso, clock_attestation_locator=adm_clk,  # type: ignore[arg-type]
+        registry_snapshot_locator=reg_loc, registry_snapshot_digest=reg_loc.content_digest, driver_id=driver_id or orig_adm.driver_id,
+        driver_capability_snapshot_digest=cap_dig, purpose_prerequisite_locators=prereqs, required_effect_roles=PURPOSE_REQUIRED_EFFECT_ROLES[collection_purpose], integrity=None,
+    )
+    new_adm_loc = sign_fn(new_adm.to_dict(), "upstream")
+    failed = replace(orig, admitted_collection_locator=new_adm_loc, admitted_collection_digest=new_adm_loc.content_digest,
+                     call_side=call_side, registry_snapshot_locator=reg_loc, registry_snapshot_digest=reg_loc.content_digest,  # type: ignore[arg-type]
+                     retrieval_context=replace(orig.retrieval_context, retrieved_at_utc=retrieved_at_utc),
                      transport_outcome=TransportOutcome(False, 503, False, False, False, False, False, False, False, False, False),
                      candidates=(), normalized_fact_set=None, normalized_fact_set_digest=None, integrity=None)
     return sign_fn(failed.to_dict(), "upstream")

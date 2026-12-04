@@ -19,7 +19,7 @@ from tests.contract import test_packaging_boundary as boundary
 from tests.governance import _s16_cli_fixtures as fx
 from tests.governance._pr45_fixtures import REPO_ROOT, build_clean_wheel
 from tests.security import test_ratified_tooling_completeness as completeness
-from tests.unit._s16_readiness_fixtures import make_inc_events_stub
+from tests.unit._s16_readiness_fixtures import make_inc_events_stub, put_inc_auth_stub
 from tools.governance import cli as gov_cli, gov1_wheel, p1 as gov_p1, post_cutover_cli, pr45_worker_post_cutover_ops
 from tools.governance.jcs import loads_strict
 from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES, invoke_pr45_worker
@@ -412,54 +412,36 @@ def test_reject_out_inside_store_samestat_cross_platform(tmp_path: Path, monkeyp
         post_cutover_cli._reject_out_inside_store(case_out, store)
 
 
+def _build_post_window_inc_proof(store: FilesystemCellObjectStore, keys: dict[str, fx.Key], reg: ArtifactLocator, w: fx.S16World, after_ms: int) -> tuple[ArtifactLocator, ArtifactLocator]:
+    cut, sign_2 = store.get_json_artifact(w.locs["cut_loc"]), lambda d, r: fx._sign_put(store, keys, reg, d, r)
+    run_loc = ArtifactLocator.from_dict(cut["migration_run_context_locator"])
+    auth_b = put_inc_auth_stub(sign_2, run_loc, w.locs["cut_loc"], tag="cli-b", issued_utc=fx.iso_ms(after_ms - 80), valid_until_utc=fx.iso_ms(after_ms + 60_000))
+    evs = make_inc_events_stub(sign_2, run_loc, cut["flag_key"], cut["routing_target"], tog_iso=fx.iso_ms(after_ms - 50), ack_iso=fx.iso_ms(after_ms - 30), drn_iso=fx.iso_ms(after_ms - 10), tag="cli-b", unc_ms=0, tog_ms=after_ms - 50, ack_ms=after_ms - 30, drn_ms=after_ms - 10, auth_loc=auth_b)
+    clk_res = fx._make_clk(store, keys, reg, "inc-res-b", (after_ms + 1_000) * 1000)
+    shared = {k: cut[k] for k in ("migration_run_context_locator", "tripartite_cutover_digest", "consumer_repository", "consumer_commit_sha", "consumer_deployment_readback_locator", "consumer_deployment_readback_digest", "consumer_feature_flag_contract_locator", "ibvi_ads_delegation_contract_locator", "flag_key", "routing_target")}
+    inc_res = sign_2({"$schema": "smart_ads/incident_rollback_result/v1", "incident_rollback_result_id": "inc-after-b", **shared, "cutover_effect_proof_locator": w.locs["cut_proof"].to_dict(), "cutover_execution_result_locator": w.locs["cut_loc"].to_dict(), "cutover_execution_result_digest": w.locs["cut_loc"].content_digest, "effective_cutover_at_utc": fx.CUTOVER_TS, "disqualifying_evidence_locators": [w.locs["bucket_0"].to_dict()], "rollback_prestate_locator": fx.loc("smart_ads/rollback_prestate_record/v1", "pb").to_dict(), "toggle_event_locator": evs["tog"].to_dict(), "feature_flag_ack_locator": evs["ack"].to_dict(), "rollback_drain_locator": evs["drn"].to_dict(), "feature_flag_readback_locator": fx.loc("smart_ads/feature_flag_readback_record/v1", "rb").to_dict(), "final_flag_enabled": False, "write_plane_and_ibvi_ads_preserved": True, "effective_legacy_path_transition_at_utc": fx.iso_ms(after_ms), "completed_at_utc": fx.iso_ms(after_ms + 1_000), "clock_attestation_locator": clk_res.to_dict()}, "rollback_executor")
+    inc_proof_b = sign_2({"$schema": "smart_ads/effect_proof/v1", "migration_run_context_locator": cut["migration_run_context_locator"], "action": "incident_rollback", "dag_slot": "incident_rollback_effect_proof", "effect_proof_id": "proof:b", "authorization_locator": auth_b.to_dict(), "reservation_locator": fx.loc("smart_ads/authorization_reservation_record/v1", "rb").to_dict(), "execution_locator": fx.loc("smart_ads/execution_receipt/v1", "eb").to_dict(), "consumption_locator": fx.loc("smart_ads/authorization_consumption_record/v1", "cb").to_dict(), "action_result_locator": inc_res.to_dict(), "verified_at_utc": fx.iso_ms(after_ms + 2_000)}, "readiness_builder")
+    return inc_res, inc_proof_b
+
+
 def test_real_wheel_completion_ignores_post_window_effect_proof_under_new_registry(
-    keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path,
+    keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
     w = fx.seed_s16_world(tmp_path / "comp", keys, include_completion=True, include_incident=False)
     store = FilesystemCellObjectStore(w.root)
-    reg_b = fx._put_registry(store, keys, tmp_path / "anchor_b")
-    after_ms = fx.T_CUT_US // 1000 + 337 * 3_600_000
-    cut = store.get_json_artifact(w.locs["cut_loc"])
-    sign_b = lambda d, r: fx._sign_put(store, keys, reg_b, d, r)
-    evs = make_inc_events_stub(
-        sign_b, ArtifactLocator.from_dict(cut["migration_run_context_locator"]), cut["flag_key"], cut["routing_target"],
-        tog_iso=fx.iso_ms(after_ms - 50), ack_iso=fx.iso_ms(after_ms - 30), drn_iso=fx.iso_ms(after_ms - 10),
-        tag="cli-b", unc_ms=0, tog_ms=after_ms - 50, ack_ms=after_ms - 30, drn_ms=after_ms - 10,
-    )
-    inc_res = sign_b({
-        "$schema": "smart_ads/incident_rollback_result/v1", "incident_rollback_result_id": "inc-after-b",
-        "migration_run_context_locator": cut["migration_run_context_locator"], "cutover_effect_proof_locator": w.locs["cut_proof"].to_dict(),
-        "cutover_execution_result_locator": w.locs["cut_loc"].to_dict(), "cutover_execution_result_digest": w.locs["cut_loc"].content_digest,
-        "tripartite_cutover_digest": cut["tripartite_cutover_digest"], "effective_cutover_at_utc": fx.CUTOVER_TS,
-        "disqualifying_evidence_locators": [w.locs["bucket_0"].to_dict()],
-        "rollback_prestate_locator": fx.loc("smart_ads/rollback_prestate_record/v1", "pb").to_dict(),
-        "toggle_event_locator": evs["tog"].to_dict(), "feature_flag_ack_locator": evs["ack"].to_dict(),
-        "rollback_drain_locator": evs["drn"].to_dict(),
-        "feature_flag_readback_locator": fx.loc("smart_ads/feature_flag_readback_record/v1", "rb").to_dict(),
-        "consumer_repository": cut["consumer_repository"], "consumer_commit_sha": cut["consumer_commit_sha"],
-        "consumer_deployment_readback_locator": cut["consumer_deployment_readback_locator"],
-        "consumer_deployment_readback_digest": cut["consumer_deployment_readback_digest"],
-        "consumer_feature_flag_contract_locator": cut["consumer_feature_flag_contract_locator"],
-        "ibvi_ads_delegation_contract_locator": cut["ibvi_ads_delegation_contract_locator"],
-        "flag_key": cut["flag_key"], "routing_target": cut["routing_target"], "final_flag_enabled": False,
-        "write_plane_and_ibvi_ads_preserved": True, "effective_legacy_path_transition_at_utc": fx.iso_ms(after_ms),
-        "completed_at_utc": fx.iso_ms(after_ms + 1_000), "clock_attestation_locator": fx.loc("smart_ads/clock_attestation/v1", "cb").to_dict(),
-    }, "rollback_executor")
-    inc_proof_b = fx._sign_put(store, keys, reg_b, {
-        "$schema": "smart_ads/effect_proof/v1", "migration_run_context_locator": cut["migration_run_context_locator"],
-        "action": "incident_rollback", "dag_slot": "incident_rollback_effect_proof", "effect_proof_id": "proof:b",
-        "authorization_locator": fx.loc("smart_ads/authorization_receipt/v1", "ab").to_dict(),
-        "reservation_locator": fx.loc("smart_ads/authorization_reservation_record/v1", "rb").to_dict(),
-        "execution_locator": fx.loc("smart_ads/execution_receipt/v1", "eb").to_dict(),
-        "consumption_locator": fx.loc("smart_ads/authorization_consumption_record/v1", "cb").to_dict(),
-        "action_result_locator": inc_res.to_dict(), "verified_at_utc": fx.iso_ms(after_ms + 2_000),
-    }, "readiness_builder")
-    rc, out = _run_cli(w, built_wheel, "verify-stabilization-period-completion", tmp_path / "run_b")
-    _expect(rc == 0 and loads_strict(out.read_text(encoding="utf-8"))["status"] == "PASS", "post-window effect proof under reg B ignored")
+    reg_2 = fx._put_registry(store, keys, epoch=2, issued_at_utc="2026-12-16T00:00:00Z")
+    inc_res, inc_proof_b = _build_post_window_inc_proof(store, keys, reg_2, w, fx.T_CUT_US // 1000 + 360 * 3_600_000)
     obs_params = fx.write_json(tmp_path / "obs_b.json", {**w.params_for("verify-stabilization-period-completion"), "observed_incident_rollback_locators": [inc_proof_b.to_dict()]})
-    rc2 = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(w.root),
-                   "--params", str(obs_params), "--out", str(tmp_path / "out_obs.json"), "--key-registry-snapshot-digest", w.registry_digest])
-    _expect(rc2 == 0 and loads_strict((tmp_path / "out_obs.json").read_text(encoding="utf-8"))["status"] == "PASS", "explicit post-window effect proof ignored symmetrically")
+    rc2 = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(w.root), "--params", str(obs_params), "--out", str(tmp_path / "out_obs.json"), "--key-registry-snapshot-digest", reg_2.content_digest])
+    _expect(rc2 == 0 and loads_strict((tmp_path / "out_obs.json").read_text(encoding="utf-8"))["status"] == "PASS", "authenticated post-window exemption passes under epoch 2")
+    rc_old = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(w.root), "--params", str(obs_params), "--out", str(tmp_path / "out_old.json"), "--key-registry-snapshot-digest", w.registry_digest])
+    _expect_fail_closed(rc_old, tmp_path / "out_old.json", capsys, "strictly precede pinned epoch")
+    f_root = fx.copy_store(w.root, tmp_path / "foreign_reg")
+    f_store = FilesystemCellObjectStore(f_root)
+    f_reg = fx._put_registry(f_store, keys, epoch=1, issued_at_utc="2026-12-16T00:00:00Z", anchor_key=keys["upstream"])
+    fx._sign_put(f_store, keys, f_reg, {**store.get_json_artifact(inc_res), "incident_rollback_result_id": "inc-foreign"}, "rollback_executor")
+    rc_f = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(f_root), "--params", str(obs_params), "--out", str(tmp_path / "out_f.json"), "--key-registry-snapshot-digest", reg_2.content_digest])
+    _expect_fail_closed(rc_f, tmp_path / "out_f.json", capsys, "foreign trust anchor")
 
 
 def test_real_wheel_completion_rejects_coexisting_failing_store_bucket(
@@ -510,3 +492,23 @@ def test_real_wheel_completion_rejects_noncanonical_case_and_json_suffix(
     if (alias_root / "sha256" / ("a" * 64)).exists():
         with pytest.raises(ClosedValidationError, match="non-canonical case alias"):
             FilesystemCellObjectStore(alias_root).get_bytes("cell-object:sha256:" + "a" * 64)
+
+
+def test_real_wheel_multi_epoch_lineage_and_historical_grants(
+    keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path,
+) -> None:
+    w4, regs = fx.seed_multi_epoch_s16_world(tmp_path / "multi_ep", keys)
+    rc, out = _run_cli(w4, built_wheel, "verify-stabilization-hour-bucket", tmp_path / "me_run")
+    _expect(rc == 0 and loads_strict(out.read_text(encoding="utf-8"))["status"] == "PASS", "multi-epoch CLI replay passes")
+    st = FilesystemCellObjectStore(w4.root)
+    f_reg = fx._put_registry(st, keys, epoch=1, issued_at_utc="2026-09-01T00:00:00Z", anchor_key=keys["upstream"])
+    no_run_act = fx._put_registry(st, keys, epoch=2, issued_at_utc="2026-09-01T18:00:00Z", action_overrides={"trust_anchor": (("smart_ads/key_authorization_registry/v1", "registry_issue"),)})
+    mk = lambda doc, reg, role: gov_p1.sign_envelope({**doc, "integrity": {"key_id": keys[role].key_id, "key_registry_snapshot_locator": reg.to_dict()}}, PR45_CLI_P1_DOMAIN_PREFIXES[doc["$schema"]], keys[role].pem)
+    envs = [
+        {"envelope": mk({"$schema": "smart_ads/migration_run_context/v1", "created_at_utc": "2026-09-02T00:00:00Z"}, no_run_act, "trust_anchor"), "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/migration_run_context/v1"]},
+        {"envelope": mk({"$schema": "smart_ads/delivery_mode_decision_receipt/v1", "decided_at_utc": "2026-11-01T00:00:00Z"}, regs[2], "upstream"), "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/delivery_mode_decision_receipt/v1"]},
+        {"envelope": mk({"$schema": "smart_ads/migration_run_context/v1", "created_at_utc": "2026-09-02T00:00:00Z"}, f_reg, "trust_anchor"), "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/migration_run_context/v1"]},
+    ]
+    res = invoke_pr45_worker(wheel_path=built_wheel, store_root=w4.root, action="probe_registry_pinned", params={"digest": regs[4].content_digest, "envelopes": envs}, require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC))["results"]
+    for got, frag in zip(res, ("lacks grant", "!= 'gate2_approver'", "foreign trust anchor")):
+        _expect_in(frag, got)
