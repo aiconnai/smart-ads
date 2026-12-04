@@ -1743,9 +1743,7 @@ def _register_pre_pr2_gate_subparser(sub: argparse._SubParsersAction[Any]) -> No
     p_verify_conv.set_defaults(func=cmd_gov1)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python3 -m tools.governance.cli")
-    sub = parser.add_subparsers(dest="command", required=True)
+def _register_stage_subparsers(sub: argparse._SubParsersAction[Any]) -> None:
     _register_crypto_and_store_subparsers(sub)
     _register_gate2_and_run_subparsers(sub)
     _register_legacy_and_decomposition_subparsers(sub)
@@ -1760,6 +1758,12 @@ def build_parser() -> argparse.ArgumentParser:
     gate3_cli.register_gate3_subparsers(sub)
     shadow_cli.register_shadow_subparsers(sub)
     rollback_cli.register_rollback_subparsers(sub)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python3 -m tools.governance.cli")
+    sub = parser.add_subparsers(dest="command", required=True)
+    _register_stage_subparsers(sub)
     gate4_cli.register_gate4_subparsers(sub)
     post_cutover_cli.register_post_cutover_subparsers(sub)
     return parser
