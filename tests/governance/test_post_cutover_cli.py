@@ -531,14 +531,16 @@ def test_real_wheel_multi_epoch_lineage_and_historical_grants(keys: dict[str, fx
     late_rev = invoke_pr45_worker(wheel_path=built_wheel, store_root=w4.root, action="probe_registry_pinned", params={"digest": rk4.content_digest, "head_digest": h_rk.content_digest, "envelopes": [{"envelope": mk({"$schema": "smart_ads/delivery_mode_decision_receipt/v1", "decided_at_utc": "2026-09-06T00:00:00Z"}, rk2, "delivery_decision_owner"), "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/delivery_mode_decision_receipt/v1"]}]}, require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC))["results"][0]
     _expect_in("postdates successor registry epoch issuance", late_rev)
 def test_r20_incident_receipt_rollover_cli(keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    w2, stale, rev_rcpt, crv_new = fx.seed_r20_receipt_rollover_world(tmp_path / "r20", keys)
+    w2, stale, rev_rcpt, crv_new, w2_crv = fx.seed_r20_receipt_rollover_world(tmp_path / "r20", keys)
     rc_ok, out_ok = _run_cli(w2, built_wheel, "verify-incident-rollback-receipt", tmp_path / "ok")
-    _expect(rc_ok == 0 and loads_strict(out_ok.read_text(encoding="utf-8"))["status"] == "PASS", "post-rollover rotated verifier+executor passes")
+    _expect(rc_ok == 0 and loads_strict(out_ok.read_text(encoding="utf-8"))["status"] == "PASS", "post-rollover rotated verifier+executor+clock passes")
     for tag, kw_world, frag in (
         ("st", fx.S16World(w2.root, w2.keys, w2.registry_loc, {**w2.locs, "inc_rcpt": stale}, head_loc=w2.head_loc), "must use pinned epoch"),
         ("rev_newpin", fx.S16World(w2.root, w2.keys, w2.registry_loc, {**w2.locs, "inc_rcpt": rev_rcpt}, head_loc=w2.head_loc), "role_key_ids['rollback_verifier']"),
-        ("rev_oldpin", fx.S16World(w2.root, keys, w2.registry_loc, {**w2.locs, "inc_rcpt": rev_rcpt}, head_loc=w2.head_loc), "role_key_ids['rollback_verifier']"),
-        ("timeless_rot", fx.S16World(w2.root, {**w2.keys, "consumer_routing_verifier": crv_new}, w2.registry_loc, w2.locs, head_loc=w2.head_loc), "role_key_ids['consumer_routing_verifier']"),
+        ("rev_oldpin", fx.S16World(w2.root, {**keys, "clock": w2.keys["clock"]}, w2.registry_loc, {**w2.locs, "inc_rcpt": rev_rcpt}, head_loc=w2.head_loc), "role_key_ids['rollback_verifier']"),
+        ("rev_clkpin", fx.S16World(w2.root, {**w2.keys, "clock": keys["clock"]}, w2.registry_loc, w2.locs, head_loc=w2.head_loc), "role_key_ids['clock']"),
+        ("timeless_rot", fx.S16World(w2_crv.root, {**w2_crv.keys, "consumer_routing_verifier": crv_new}, w2_crv.registry_loc, w2_crv.locs, head_loc=w2_crv.head_loc), "role_key_ids['consumer_routing_verifier']"),
+        ("timeless_rev_oldpin", w2_crv, "not active"),
     ):
         rc_bad, out_bad = _run_cli(kw_world, built_wheel, "verify-incident-rollback-receipt", tmp_path / tag)
         _expect_fail_closed(rc_bad, out_bad, capsys, frag)

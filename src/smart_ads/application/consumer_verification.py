@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from types import SimpleNamespace
 from typing import Any, Final
 
 from smart_ads.adapters.consumer.routing_analyzer import Cpython312AstConsumerRoutingAnalyzer
@@ -382,8 +383,20 @@ def verify_s16_readback_evidence(
         require_equal(rb_obj.capture_replay_digest, _recompute_readback_replay_digest(rb_obj), field_name=f"{rb_lbl}.capture_replay_digest")
 
 
+def authenticate_s16_bound_clock(
+    ctx: Any, clock_locator: object, expected_timestamp_utc: str, *, label: str,
+) -> BoundClock:
+    """Authenticate a bound clock, allowing verifier-authenticated historical `clock` keys on predecessor evidence."""
+    bound = authenticate_bound_clock(SimpleNamespace(store=ctx.store, verifier=ctx.verifier, require_signed=ctx.require_signed, clock_key_id=None), clock_locator, expected_timestamp_utc, label=label)  # type: ignore[arg-type]
+    if ctx.clock_key_id is not None and (bound.clock.integrity is None or bound.clock.integrity.key_id != ctx.clock_key_id):
+        hist = getattr(ctx.verifier, "is_authenticated_historical_role_key", None)
+        if not (callable(hist) and hist(bound.clock.integrity, "clock")):
+            raise ClosedValidationError(f"{label}.clock_attestation.integrity.key_id: does not match expected_clock_key_id")
+    return bound
+
+
 def _check_cutover_readback_clock(ctx: Any, cut_rb: ConsumerDeploymentReadback, pre_clk: BoundClock) -> None:
-    rb_clk = authenticate_bound_clock(ctx, cut_rb.clock_attestation_locator, cut_rb.captured_at_utc, label="cutover_readback")
+    rb_clk = authenticate_s16_bound_clock(ctx, cut_rb.clock_attestation_locator, cut_rb.captured_at_utc, label="cutover_readback")
     if rb_clk.uncertainty_ms > GATE4_MAXIMUM_CLOCK_UNCERTAINTY_MS:
         raise ClosedValidationError("cutover_readback.clock_attestation: uncertainty exceeds Gate-4 maximum")
     issued_us, max_age_us = _ts_us(rb_clk.clock.issued_at_utc, field_name="cutover_readback.clock.issued_at_utc"), GATE4_MAXIMUM_AGE_SECONDS * _MICROS_PER_SECOND
@@ -445,6 +458,7 @@ def verify_s16_cutover_readback(
 
 
 __all__ = [
+    "authenticate_s16_bound_clock",
     "check_s16_readback_parity",
     "verify_consumer_deployment_readback",
     "verify_consumer_feature_flag_contract",

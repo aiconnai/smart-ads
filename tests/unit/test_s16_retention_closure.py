@@ -477,27 +477,40 @@ def test_r20_s16_retention_pins_seam_blob_and_preserves_legacy_replay(world: _S1
         with pytest.raises(ClosedValidationError, match="missing"): build_retention_root(root_id=f"root:ns-{tag}", cell_ref=world.w15.rw.cell_ref, migration_run_context_locator=world.run, target_artifact_locator=tgt, created_at_utc="2026-12-15T10:25:00Z", store=st_ns, parquet_codec=world.s13.codec)
     rb_loc = world.w14.refs[ConsumerDeploymentReadback.SCHEMA]
     hist_cl = retention_service._compute_reachability((rb_loc, world.run), store=st_ns, parquet_codec=world.s13.codec, require_signed=False, conductor_blob_mode="none")
-    _expect(verify_retention_root(RetentionRoot("root:pre-s16-seam", world.w15.rw.cell_ref, world.run, rb_loc, hist_cl.reachable_object_refs, _DONE_TS), store=st_ns, parquet_codec=world.s13.codec) is not None, "legacy pre-S16 replay without seam blob")
+    hist_root = RetentionRoot("root:pre-s16-seam", world.w15.rw.cell_ref, world.run, rb_loc, hist_cl.reachable_object_refs, _DONE_TS)
+    _expect(verify_retention_root(hist_root, store=st_ns, parquet_codec=world.s13.codec) is not None, "legacy pre-S16 replay without seam blob")
+    hist_root_loc = st_ns.put_json_artifact(RetentionRoot.SCHEMA, hist_root.to_dict())
+    gen_h_loc = st_ns.put_json_artifact(RetentionRootSetHead.SCHEMA, RetentionRootSetHead("head:r23-g0", world.w15.rw.cell_ref, 0, (), None, _DONE_TS, compute_root_locator_set_digest((), allow_empty=True)).to_dict())
+    hist_head_loc = st_ns.put_json_artifact(RetentionRootSetHead.SCHEMA, RetentionRootSetHead("head:r23-hist", world.w15.rw.cell_ref, 1, (hist_root_loc,), gen_h_loc, _DONE_TS, compute_root_locator_set_digest((hist_root_loc,), allow_empty=False)).to_dict())
+    for targets in ((hist_head_loc,), (hist_root_loc, world.run)):
+        cl_h = compute_retention_reachability_graph(targets, store=st_ns, parquet_codec=world.s13.codec)
+        _expect(seam_ref not in cl_h.reachable_object_refs and hist_root_loc.object_ref in cl_h.reachable_object_refs, "historical root/head preserves legacy reachability")
+    with pytest.raises(ClosedValidationError, match="missing"): compute_retention_reachability_graph((hist_root_loc, world.completion_loc), store=st_ns, parquet_codec=world.s13.codec)
 
 def test_r21_checkpoint_retention_parser_and_clock_closure(world: _S16World) -> None:
     st = type(world.store)(); st._blobs.update(world.store._blobs)
     comp = st.get_json_artifact(world.completion_loc)
     clk_loc = ArtifactLocator.from_dict(comp["clock_attestation_locator"], expected_type=ClockAttestation.SCHEMA)
-    cp_base = {"$schema": "smart_ads/incident_event_stream_checkpoint/v1", "checkpoint_id": "cp:r21-1", "migration_run_context_locator": world.run.to_dict(), "cutover_execution_result_locator": comp["cutover_execution_result_locator"], "cutover_execution_result_digest": comp["cutover_execution_result_digest"], "coverage_start_at_utc": comp["coverage_start_at_utc"], "coverage_end_at_utc": comp["coverage_end_at_utc"], "stream_head_at_utc": _DONE_TS, "clock_attestation_locator": clk_loc.to_dict(), "observed_incident_rollback_locators": []}
-    cp_base["event_stream_digest"] = __import__("smart_ads.contracts", fromlist=["jcs_sha256"]).jcs_sha256({"migration_run_context_locator": world.run.to_dict(), "cutover_execution_result_locator": comp["cutover_execution_result_locator"], "coverage_start_at_utc": comp["coverage_start_at_utc"], "coverage_end_at_utc": comp["coverage_end_at_utc"], "observed_incident_rollback_locators": []})
-    cp_doc, cp_loc = _put_signed_envelope(st, "smart_ads/incident_event_stream_checkpoint/v1", cp_base, world.key_reg)
+    cp_base = {"$schema": "smart_ads/incident_event_stream_checkpoint/v1", "checkpoint_id": "cp:r21-1", "migration_run_context_locator": world.run.to_dict(), "cutover_execution_result_locator": comp["cutover_execution_result_locator"], "cutover_execution_result_digest": comp["cutover_execution_result_digest"], "coverage_start_at_utc": comp["coverage_start_at_utc"], "coverage_end_at_utc": comp["coverage_end_at_utc"], "stream_head_at_utc": "2026-12-16T00:00:00Z", "clock_attestation_locator": clk_loc.to_dict(), "observed_incident_rollback_locators": []}
+    _jcs = __import__("smart_ads.contracts", fromlist=["jcs_sha256"]).jcs_sha256
+    _mk_cp = lambda id_, obs, **ov: {**cp_base, **ov, "checkpoint_id": id_, "observed_incident_rollback_locators": [x.to_dict() for x in obs], "event_stream_digest": _jcs({"migration_run_context_locator": world.run.to_dict(), "cutover_execution_result_locator": comp["cutover_execution_result_locator"], "coverage_start_at_utc": ov.get("coverage_start_at_utc", comp["coverage_start_at_utc"]), "coverage_end_at_utc": ov.get("coverage_end_at_utc", comp["coverage_end_at_utc"]), "observed_incident_rollback_locators": [x.to_dict() for x in obs]})}
+    cp_doc, cp_loc = _put_signed_envelope(st, "smart_ads/incident_event_stream_checkpoint/v1", _mk_cp("cp:r21-1", ()), world.key_reg)
     parser = retention_service._schema_parsers()["smart_ads/incident_event_stream_checkpoint/v1"]
     _expect(parser(cp_doc, True)["checkpoint_id"] == "cp:r21-1", "signed checkpoint parses strictly")
-    for bad, req_s in (({**cp_doc, "extra": 1}, False), ({k: v for k, v in cp_doc.items() if k != "event_stream_digest"}, False), (cp_base, True)):
+    bad_rev = _mk_cp("cp:r23-rev", (), coverage_start_at_utc=comp["coverage_end_at_utc"], coverage_end_at_utc=comp["coverage_start_at_utc"])
+    bad_sh = _mk_cp("cp:r23-sh", (), stream_head_at_utc=comp["coverage_start_at_utc"])
+    for bad, req_s in (({**cp_doc, "extra": 1}, False), ({k: v for k, v in cp_doc.items() if k != "event_stream_digest"}, False), (cp_base, True), (bad_rev, False), (bad_sh, False)):
         with pytest.raises(ClosedValidationError): parser(bad, req_s)
     r_cp, _ = build_retention_root(root_id="root:r21-cp", cell_ref=world.w15.rw.cell_ref, migration_run_context_locator=world.run, target_artifact_locator=cp_loc, created_at_utc="2026-12-16T00:00:00Z", store=st, parquet_codec=world.s13.codec)
     _expect(cp_loc.object_ref in r_cp.pinned_object_refs and clk_loc.object_ref in r_cp.pinned_object_refs, "checkpoint root pins checkpoint and clock")
-    _jcs = __import__("smart_ads.contracts", fromlist=["jcs_sha256"]).jcs_sha256
-    bare_cp = {**cp_base, "checkpoint_id": "cp:r22-bare", "observed_incident_rollback_locators": [world.res_loc.to_dict()], "event_stream_digest": _jcs({"migration_run_context_locator": world.run.to_dict(), "cutover_execution_result_locator": comp["cutover_execution_result_locator"], "coverage_start_at_utc": comp["coverage_start_at_utc"], "coverage_end_at_utc": comp["coverage_end_at_utc"], "observed_incident_rollback_locators": [world.res_loc.to_dict()]})}
-    _, bare_cp_loc = _put_signed_envelope(st, "smart_ads/incident_event_stream_checkpoint/v1", bare_cp, world.key_reg)
-    with pytest.raises(ClosedValidationError, match="requires its retained EffectProof"): build_retention_root(root_id="root:r22-bare", cell_ref=world.w15.rw.cell_ref, migration_run_context_locator=world.run, target_artifact_locator=bare_cp_loc, created_at_utc="2026-12-16T00:00:00Z", store=st, parquet_codec=world.s13.codec)
-    obs2 = sorted((world.inc_proof, world.res_loc), key=lambda l: canonicalize_jcs(l.to_dict()))
-    pair_cp = {**cp_base, "checkpoint_id": "cp:r22-pair", "observed_incident_rollback_locators": [x.to_dict() for x in obs2], "event_stream_digest": _jcs({"migration_run_context_locator": world.run.to_dict(), "cutover_execution_result_locator": comp["cutover_execution_result_locator"], "coverage_start_at_utc": comp["coverage_start_at_utc"], "coverage_end_at_utc": comp["coverage_end_at_utc"], "observed_incident_rollback_locators": [x.to_dict() for x in obs2]})}
-    _, pair_cp_loc = _put_signed_envelope(st, "smart_ads/incident_event_stream_checkpoint/v1", pair_cp, world.key_reg)
+    _, bare_cp_loc = _put_signed_envelope(st, "smart_ads/incident_event_stream_checkpoint/v1", _mk_cp("cp:r22-bare", (world.res_loc,)), world.key_reg)
+    with pytest.raises(ClosedValidationError, match="requires its retained EffectProof"): compute_retention_reachability_graph((bare_cp_loc,), store=st, parquet_codec=world.s13.codec)
+    rcpt_doc = {k: v for k, v in st.get_json_artifact(world.rcpt_loc).items() if k != "integrity"}
+    _, bad_rcpt_loc = _put_signed_envelope(st, "smart_ads/incident_rollback_receipt/v1", {**rcpt_doc, "incident_rollback_effect_proof_locator": comp["cutover_effect_proof_locator"]}, world.key_reg)
+    obs_mis = tuple(sorted((world.res_loc, bad_rcpt_loc), key=lambda l: canonicalize_jcs(l.to_dict())))
+    _, mis_cp_loc = _put_signed_envelope(st, "smart_ads/incident_event_stream_checkpoint/v1", _mk_cp("cp:r23-mis", obs_mis), world.key_reg)
+    with pytest.raises(ClosedValidationError, match="effect proof mismatch"): compute_retention_reachability_graph((mis_cp_loc,), store=st, parquet_codec=world.s13.codec)
+    obs2 = tuple(sorted((world.inc_proof, world.res_loc), key=lambda l: canonicalize_jcs(l.to_dict())))
+    _, pair_cp_loc = _put_signed_envelope(st, "smart_ads/incident_event_stream_checkpoint/v1", _mk_cp("cp:r22-pair", obs2), world.key_reg)
     r_pair, _ = build_retention_root(root_id="root:r22-pair", cell_ref=world.w15.rw.cell_ref, migration_run_context_locator=world.run, target_artifact_locator=pair_cp_loc, created_at_utc="2026-12-16T00:00:00Z", store=st, parquet_codec=world.s13.codec)
     _expect(world.inc_proof.object_ref in r_pair.pinned_object_refs and world.res_loc.object_ref in r_pair.pinned_object_refs, "paired incident cp root pins proof + result")

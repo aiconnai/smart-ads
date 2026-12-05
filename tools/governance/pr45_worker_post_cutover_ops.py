@@ -386,6 +386,11 @@ class _RegistryPinnedVerifier(P1SignatureVerifierPort):
         elif not _has_exact_action_grant(entry, sch, exp_action): raise ClosedValidationError(f"verifier: registry signer lacks grant ({sch!r}, {exp_action!r})")
         if not ts_list:
             raw32 = _validate_registry_entry(entry, key_id=integ.key_id, schema_id=sch, env_ts_us=None)
+            if self._pinned_reg is not None and reg_loc.content_digest != self._pinned:
+                cur_e = _select_registry_entry(self._pinned_reg, key_id=integ.key_id)
+                if reg_role is not None: _check_entry_role_action(cur_e, schema_id=sch, expected_role=reg_role, expected_action=exp_action, label=f"role_key_ids[{pin_role or reg_role!r}]")
+                elif not _has_exact_action_grant(cur_e, sch, exp_action): raise ClosedValidationError(f"verifier: registry signer lacks grant ({sch!r}, {exp_action!r})")
+                if _validate_registry_entry(cur_e, key_id=integ.key_id, schema_id=sch, env_ts_us=None) != raw32: raise ClosedValidationError("verifier: pinned registry pubkey mismatch")
         for ts_us in ts_list:
             _check_registry_issued_before_envelope(reg_doc, ts_us)
             raw32 = _validate_registry_entry(entry, key_id=integ.key_id, schema_id=sch, env_ts_us=ts_us)

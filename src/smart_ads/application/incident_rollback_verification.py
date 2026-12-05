@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Final
+from smart_ads.application.consumer_verification import authenticate_s16_bound_clock
 from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
 from smart_ads.application.predecessor_validators import _ts_us
 from smart_ads.application.readiness_attestation_verification import (chain_record, check_s16_readback_parity, outer_clock_bounds, resolve_cutover_certified_driver, verify_disqualifying_collection_result, verify_manifest_deployment_config_slot, verify_s16_readback_evidence)
@@ -197,12 +198,12 @@ def _check_prestate(
     require_equal(pre.consumer_deployment_readback_locator, cutover.consumer_deployment_readback_locator,
                   field_name=f"{lbl}.consumer_deployment_readback_locator (cutover)")
     require_equal(pre.flag_readback_probe.flag_key, result.flag_key, field_name=f"{lbl}.flag_readback_probe.flag_key")
-    pre_clk = authenticate_bound_clock(ctx, pre.clock_attestation_locator, pre.recorded_at_utc, label=lbl)  # type: ignore[arg-type]
+    pre_clk = authenticate_s16_bound_clock(ctx, pre.clock_attestation_locator, pre.recorded_at_utc, label=lbl)  # type: ignore[arg-type]
     if not (min_us <= pre_clk.lower_us and pre_clk.upper_us < auth_issued_us):
         raise ClosedValidationError(f"{lbl}.recorded_at_utc: outside [disqualifying_evidence, authorization.issued_at_utc)")
     for attr in ("flag_readback_probe", "fallback_health_probe"):
         probe = getattr(pre, attr)
-        p_clk = authenticate_bound_clock(ctx, probe.probe_clock_attestation_locator, probe.probed_at_utc, label=f"{lbl}.{attr}")  # type: ignore[arg-type]
+        p_clk = authenticate_s16_bound_clock(ctx, probe.probe_clock_attestation_locator, probe.probed_at_utc, label=f"{lbl}.{attr}")  # type: ignore[arg-type]
         if p_clk.lower_us < min_us or p_clk.timestamp_us > pre_clk.timestamp_us or p_clk.upper_us > auth_issued_us:
             raise ClosedValidationError(f"{lbl}.{attr}.probed_at_utc: outside incident prestate window")
     return pre_clk
@@ -225,7 +226,7 @@ def _check_events(
         require_equal(rec.rollback_mode, INCIDENT_ROLLBACK_ACTION, field_name=f"{lbl}.rollback_mode")
         ctx.require_signer(rec, role, label=lbl)
         require_equal(rec.migration_run_context_locator, res.migration_run_context_locator, field_name=f"{lbl}.run")
-        clks.append(authenticate_bound_clock(ctx, rec.clock_attestation_locator, getattr(rec, ts_attr), label=lbl))  # type: ignore[arg-type]
+        clks.append(authenticate_s16_bound_clock(ctx, rec.clock_attestation_locator, getattr(rec, ts_attr), label=lbl))  # type: ignore[arg-type]
         recs.append(rec)
     tog, ack, drn, rbk = recs[0], recs[1], recs[2], recs[3]
     same_locator(tog.authorization_locator, inc_auth_loc, field_name="toggle_event.authorization_locator")
@@ -300,7 +301,7 @@ def _verify_result_in_context(
     result = ctx.model(res_loc, IncidentRollbackResult, label="incident_rollback_result")
     same_locator(result.locator(), res_loc, field_name="incident_rollback_result.locator")
     ctx.require_signer(result, "rollback_executor", label="incident_rollback_result")
-    res_clk = authenticate_bound_clock(ctx, result.clock_attestation_locator, result.completed_at_utc, label="incident_rollback_result")  # type: ignore[arg-type]
+    res_clk = authenticate_s16_bound_clock(ctx, result.clock_attestation_locator, result.completed_at_utc, label="incident_rollback_result")  # type: ignore[arg-type]
     if outer_upper_us is not None and res_clk.timestamp_us > outer_upper_us:
         raise ClosedValidationError("incident_rollback_result.completed_at_utc: later than caller clock upper bound")
     proof_loc = _typed_locator(effect_proof_locator, field_name="effect_proof_locator", expected_type=EffectProof.SCHEMA)
@@ -382,7 +383,7 @@ def _check_query_log(
     ctx.require_signer(log, "rollback_verifier", label=lbl)
     require_equal(log.migration_run_context_locator, receipt.migration_run_context_locator, field_name=f"{lbl}.run")
     require_equal(log.toggle_event_locator, receipt.rollback_toggle_event_locator, field_name=f"{lbl}.toggle_event_locator")
-    log_clk = authenticate_bound_clock(ctx, log.clock_attestation_locator, log.log_captured_at_utc, label=lbl)  # type: ignore[arg-type]
+    log_clk = authenticate_s16_bound_clock(ctx, log.clock_attestation_locator, log.log_captured_at_utc, label=lbl)  # type: ignore[arg-type]
     if log_clk.upper_us > rcpt_lower_us:
         raise ClosedValidationError(f"{lbl}.log_captured_at_utc: interval exceeds receipt.completed_at_utc")
     entries = tuple(log.entries)
@@ -484,7 +485,7 @@ def _check_final_readback(
     final_rb = ctx.model(receipt.final_legacy_readback_locator, ConsumerDeploymentReadback, label=lbl)
     same_locator(final_rb.locator(), receipt.final_legacy_readback_locator, field_name=f"{lbl}.locator")
     ctx.require_signer(final_rb, "hermes_deployment_surface_verifier", label=lbl)
-    rb_clk = authenticate_bound_clock(ctx, final_rb.clock_attestation_locator, final_rb.captured_at_utc, label=lbl)  # type: ignore[arg-type]
+    rb_clk = authenticate_s16_bound_clock(ctx, final_rb.clock_attestation_locator, final_rb.captured_at_utc, label=lbl)  # type: ignore[arg-type]
     if not (verified.readback_clock.upper_us <= rb_clk.lower_us and rb_clk.upper_us <= rcpt_lower_us):
         raise ClosedValidationError(f"{lbl}.captured_at_utc: interval outside [feature_flag_readback, receipt.completed_at_utc]")
     cut_rb = ctx.model(cut.consumer_deployment_readback_locator, ConsumerDeploymentReadback, label="cutover_readback")

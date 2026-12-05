@@ -239,7 +239,12 @@ def _verify_incident_checkpoint_retained_proofs(store: CellObjectStorePort, cp_o
             if doc.get("action") != "incident_rollback": raise ClosedValidationError(f"{label}: observed EffectProof must have action 'incident_rollback'")
             covered.add(canonicalize_jcs(ArtifactLocator.from_dict(doc.get("action_result_locator"), expected_type="smart_ads/incident_rollback_result/v1").to_dict()))
         elif loc.artifact_type == "smart_ads/incident_rollback_receipt/v1":
-            covered.add(canonicalize_jcs(ArtifactLocator.from_dict(store.get_json_artifact(loc).get("incident_rollback_result_locator"), expected_type="smart_ads/incident_rollback_result/v1").to_dict()))
+            rdoc = store.get_json_artifact(loc)
+            res_loc = ArtifactLocator.from_dict(rdoc.get("incident_rollback_result_locator"), expected_type="smart_ads/incident_rollback_result/v1")
+            ep_doc = store.get_json_artifact(ArtifactLocator.from_dict(rdoc.get("incident_rollback_effect_proof_locator"), expected_type=EffectProof.SCHEMA))
+            if ep_doc.get("action") != "incident_rollback" or ArtifactLocator.from_dict(ep_doc.get("action_result_locator"), expected_type="smart_ads/incident_rollback_result/v1") != res_loc:
+                raise ClosedValidationError(f"{label}: IncidentRollbackReceipt effect proof mismatch")
+            covered.add(canonicalize_jcs(res_loc.to_dict()))
     for loc in cp_obs:
         if loc.artifact_type == "smart_ads/incident_rollback_result/v1" and canonicalize_jcs(loc.to_dict()) not in covered:
             raise ClosedValidationError(f"{label}: IncidentRollbackResult requires its retained EffectProof or IncidentRollbackReceipt locator")
@@ -352,9 +357,15 @@ def _scan_json_tree_references(
 def _root_seed_locators(target_loc: ArtifactLocator, run_loc: ArtifactLocator, integrity: P1Integrity | None) -> tuple[ArtifactLocator, ...]:
     return _dedup_sorted_locators([target_loc, run_loc, *(() if integrity is None else (integrity.key_registry_snapshot_locator,))], field_name="retention_root.seeds")
 
+def _verify_blob_bytes(store: CellObjectStorePort, ref: str, exp_sha: str | None = None) -> None:
+    raw, dig = store.get_bytes(ref), ref.removeprefix("cell-object:")
+    if (exp_sha is not None and dig != exp_sha) or len(raw) < 1 or "sha256:" + hashlib.sha256(raw).hexdigest() != dig:
+        raise ClosedValidationError(f"retention_reachability_graph: missing, empty, or SHA-256-mismatched blob {ref!r}")
+
 def _verify_visited_retention_root(
     root: RetentionRoot, outer_loc: ArtifactLocator, visited: Mapping[bytes, ArtifactLocator],
     adjacency: Mapping[bytes, tuple[tuple[ArtifactLocator, ...], tuple[str, ...]]], cond_adj: Mapping[bytes, tuple[str, ...]], store: CellObjectStorePort,
+    *, hist_keys: set[bytes] | None = None, pinned_cond_refs: set[str] | None = None,
 ) -> None:
     stack = list(_root_seed_locators(root.target_artifact_locator, root.migration_run_context_locator, root.integrity))
     seen_keys: set[bytes] = set()
@@ -376,48 +387,31 @@ def _verify_visited_retention_root(
     hist_ok = legacy_eligible and root.pinned_object_refs == base_ord and root.pinned_object_set_digest == compute_object_ref_set_digest(base_ord, allow_empty=False)
     curr_ok = root.pinned_object_refs == exp_ord and root.pinned_object_set_digest == compute_object_ref_set_digest(exp_ord, allow_empty=False)
     if not hist_ok and not curr_ok: raise ClosedValidationError("retention_root: pinned_object_refs or digest mismatch against transitive closure")
+    if hist_ok and hist_keys is not None: hist_keys.update(seen_keys)
     if curr_ok and not hist_ok:
-        for cref in cond_refs - base_refs:
-            raw = store.get_bytes(cref)
-            if len(raw) < 1 or "sha256:" + hashlib.sha256(raw).hexdigest() != cref.removeprefix("cell-object:"): raise ClosedValidationError(f"retention_reachability_graph: missing, empty, or SHA-256-mismatched blob {cref!r}")
+        if pinned_cond_refs is not None: pinned_cond_refs.update(cond_refs)
+        for cref in cond_refs - base_refs: _verify_blob_bytes(store, cref)
 
 def _check_cond_blob(ref: str, exp_sha: str, *, store: CellObjectStorePort, cond_bins: list[str], mode: str, flt: frozenset[str] | None) -> None:
     cond_bins.append(ref)
-    if mode == "require" or (mode == "matching" and flt is not None and ref in flt):
-        raw = store.get_bytes(ref)
-        if len(raw) < 1 or "sha256:" + hashlib.sha256(raw).hexdigest() != exp_sha or ref.removeprefix("cell-object:") != exp_sha:
-            raise ClosedValidationError(f"retention_reachability_graph: missing, empty, or SHA-256-mismatched blob {ref!r}")
+    if mode == "require" or (mode == "matching" and flt is not None and ref in flt): _verify_blob_bytes(store, ref, exp_sha)
 
 def _verify_bare_binary_refs(
     parsed: Any, *, store: CellObjectStorePort, raw_bins: list[str], cond_bins: list[str],
     conductor_blob_mode: str = "require", pinned_cond_filter: frozenset[str] | None = None,
 ) -> None:
     if isinstance(parsed, LegacySeamRelease):
-        pairs: tuple[tuple[str, str | None], ...] = (
-            (parsed.baseline_commit_object_ref, None),
-            *((e.child_commit_object_ref, None) for e in parsed.parent_edge_chain),
-        )
+        pairs: tuple[tuple[str, str | None], ...] = ((parsed.baseline_commit_object_ref, None), *((e.child_commit_object_ref, None) for e in parsed.parent_edge_chain))
         _check_cond_blob(f"cell-object:{parsed.seam_git_artifact.file_content_sha256}", parsed.seam_git_artifact.file_content_sha256, store=store, cond_bins=cond_bins, mode=conductor_blob_mode, flt=pinned_cond_filter)
     elif isinstance(parsed, ConsumerDeploymentReadback):
-        pairs = (
-            (parsed.live_adapter_object_ref, parsed.live_adapter_artifact.file_content_sha256),
-            (parsed.live_feature_flag_object_ref, parsed.live_feature_flag_artifact.file_content_sha256),
-        )
+        pairs = ((parsed.live_adapter_object_ref, parsed.live_adapter_artifact.file_content_sha256), (parsed.live_feature_flag_object_ref, parsed.live_feature_flag_artifact.file_content_sha256))
     elif isinstance(parsed, IbviAdsDelegationContract):
-        prov = GitArtifactProvenance.from_dict(
-            store.get_json_artifact(parsed.host_conductor_git_provenance_locator), require_signed=False
-        )
+        prov = GitArtifactProvenance.from_dict(store.get_json_artifact(parsed.host_conductor_git_provenance_locator), require_signed=False)
         _check_cond_blob(f"cell-object:{prov.file_content_sha256}", prov.file_content_sha256, store=store, cond_bins=cond_bins, mode=conductor_blob_mode, flt=pinned_cond_filter)
         return
-    else:
-        return
+    else: return
     for ref, exp_sha in pairs:
-        exp_digest = ref.removeprefix("cell-object:")
-        if exp_sha is not None and exp_digest != exp_sha:
-            raise ClosedValidationError(f"retention_reachability_graph: object_ref {ref!r} != {exp_sha!r}")
-        raw = store.get_bytes(ref)
-        if len(raw) < 1 or "sha256:" + hashlib.sha256(raw).hexdigest() != exp_digest:
-            raise ClosedValidationError(f"retention_reachability_graph: missing, empty, or SHA-256-mismatched blob {ref!r}")
+        _verify_blob_bytes(store, ref, exp_sha)
         raw_bins.append(ref)
 
 def _visit_locator(
@@ -425,82 +419,76 @@ def _visit_locator(
     visiting: set[bytes], visiting_refs: set[str], visited: dict[bytes, ArtifactLocator],
     adjacency: dict[bytes, tuple[tuple[ArtifactLocator, ...], tuple[str, ...]]], cond_adj: dict[bytes, tuple[str, ...]],
     all_object_refs: set[str], conductor_blob_mode: str = "require", pinned_cond_filter: frozenset[str] | None = None,
+    hist_keys: set[bytes] | None = None, pinned_cond_refs: set[str] | None = None,
 ) -> None:
     loc_key = canonicalize_jcs(loc.to_dict())
     if loc_key in visiting or loc.object_ref in visiting_refs:
         raise ClosedValidationError(f"retention_reachability_graph: locator cycle detected at {loc.object_ref!r}")
-    if loc_key in visited:
-        return
+    if loc_key in visited: return
     visiting.add(loc_key)
     visiting_refs.add(loc.object_ref)
     raw_doc = store.get_json_artifact(loc)
     parsed = _validate_resolved_json_doc(loc, raw_doc, require_signed=require_signed)
-    raw_children: list[ArtifactLocator] = []
-    raw_bins: list[str] = []
-    cond_bins: list[str] = []
+    raw_children, raw_bins, cond_bins = [], [], []
     _scan_json_tree_references(raw_doc, is_root=True, depth=0, store=store, parquet_codec=parquet_codec, child_locs=raw_children, binary_refs=raw_bins)
     _verify_bare_binary_refs(parsed, store=store, raw_bins=raw_bins, cond_bins=cond_bins, conductor_blob_mode=conductor_blob_mode, pinned_cond_filter=pinned_cond_filter)
     sorted_children = _dedup_sorted_locators(raw_children, field_name="child_locators")
-    sorted_bins = sort_cell_object_refs(set(raw_bins), allow_empty=True, field_name="binary_refs")
-    sorted_conds = sort_cell_object_refs(set(cond_bins), allow_empty=True, field_name="conductor_refs")
+    sorted_bins, sorted_conds = sort_cell_object_refs(set(raw_bins), allow_empty=True, field_name="binary_refs"), sort_cell_object_refs(set(cond_bins), allow_empty=True, field_name="conductor_refs")
     for child_loc in sorted_children:
-        _visit_locator(child_loc, store=store, parquet_codec=parquet_codec, require_signed=require_signed, visiting=visiting, visiting_refs=visiting_refs, visited=visited, adjacency=adjacency, cond_adj=cond_adj, all_object_refs=all_object_refs, conductor_blob_mode=conductor_blob_mode, pinned_cond_filter=pinned_cond_filter)
+        _visit_locator(child_loc, store=store, parquet_codec=parquet_codec, require_signed=require_signed, visiting=visiting, visiting_refs=visiting_refs, visited=visited, adjacency=adjacency, cond_adj=cond_adj, all_object_refs=all_object_refs, conductor_blob_mode=conductor_blob_mode, pinned_cond_filter=pinned_cond_filter, hist_keys=hist_keys, pinned_cond_refs=pinned_cond_refs)
     if ArtifactLocator.for_canonical_bytes(loc.artifact_type, canonicalize_jcs(raw_doc)) != loc:
         raise ClosedValidationError(f"retention_reachability_graph: resolved JSON digest mismatch on {loc.object_ref!r}")
     visiting.remove(loc_key)
     visiting_refs.remove(loc.object_ref)
-    if loc.artifact_type == EffectProof.SCHEMA:
-        _verify_visited_effect_proof(loc, parsed, store=store, require_signed=require_signed)
-    elif isinstance(parsed, RetentionRoot):
-        _verify_visited_retention_root(parsed, loc, visited, adjacency, cond_adj, store)
+    if loc.artifact_type == EffectProof.SCHEMA: _verify_visited_effect_proof(loc, parsed, store=store, require_signed=require_signed)
+    elif isinstance(parsed, RetentionRoot): _verify_visited_retention_root(parsed, loc, visited, adjacency, cond_adj, store, hist_keys=hist_keys, pinned_cond_refs=pinned_cond_refs)
     elif isinstance(parsed, RetentionRootSetHead) and parsed.predecessor_head_locator is not None:
         pred = _load_p1(store, parsed.predecessor_head_locator, RetentionRootSetHead, field_name="head.predecessor_head_locator", require_signed=require_signed)
-        if (pred.cell_ref, pred.head_epoch) != (parsed.cell_ref, parsed.head_epoch - 1):
-            raise ClosedValidationError("retention_root_set_head: predecessor_head_locator cell_ref or head_epoch mismatch")
+        if (pred.cell_ref, pred.head_epoch) != (parsed.cell_ref, parsed.head_epoch - 1): raise ClosedValidationError("retention_root_set_head: predecessor_head_locator cell_ref or head_epoch mismatch")
     elif loc.artifact_type == _INC_CP_SCHEMA:
         _verify_incident_checkpoint_retained_proofs(store, _parse_incident_event_stream_checkpoint(parsed, require_signed=require_signed)[4], label="incident_event_stream_checkpoint")
-    visited[loc_key] = loc
-    adjacency[loc_key] = (sorted_children, sorted_bins)
-    cond_adj[loc_key] = sorted_conds
+    visited[loc_key], adjacency[loc_key], cond_adj[loc_key] = loc, (sorted_children, sorted_bins), sorted_conds
     active_conds = sorted_conds if conductor_blob_mode == "require" else (tuple(c for c in sorted_conds if pinned_cond_filter is not None and c in pinned_cond_filter) if conductor_blob_mode == "matching" else ())
     all_object_refs.update((loc.object_ref, *sorted_bins, *active_conds))
+
+def _auto_cond_bins_map(ordered_roots: tuple[ArtifactLocator, ...], ordered_keys: list[bytes], adjacency: Mapping[bytes, tuple[tuple[ArtifactLocator, ...], tuple[str, ...]]], cond_adj: Mapping[bytes, tuple[str, ...]], hist_keys: set[bytes], pinned_cond_refs: set[str], store: CellObjectStorePort) -> dict[bytes, tuple[str, ...]]:
+    stack = [canonicalize_jcs(r.to_dict()) for r in ordered_roots if r.artifact_type not in (RetentionRoot.SCHEMA, RetentionRootSetHead.SCHEMA) and canonicalize_jcs(r.to_dict()) not in hist_keys]
+    req_keys: set[bytes] = set()
+    while stack:
+        ck = stack.pop()
+        if ck not in req_keys:
+            req_keys.add(ck)
+            stack.extend(canonicalize_jcs(c.to_dict()) for c in adjacency[ck][0])
+    out: dict[bytes, tuple[str, ...]] = {}
+    for ck in ordered_keys:
+        act = tuple(cref for cref in cond_adj[ck] if ck not in hist_keys or ck in req_keys or cref in pinned_cond_refs)
+        for cref in act: _verify_blob_bytes(store, cref)
+        out[ck] = act
+    return out
 
 def _compute_reachability(
     target_locators: Sequence[ArtifactLocator], *, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort | None, require_signed: bool,
     conductor_blob_mode: str = "require", pinned_cond_filter: frozenset[str] | None = None,
 ) -> ReachabilityClosure:
-    if isinstance(target_locators, (str, bytes)) or not isinstance(target_locators, Sequence):
-        raise ClosedValidationError("target_locators: expected Sequence of ArtifactLocator")
+    if isinstance(target_locators, (str, bytes)) or not isinstance(target_locators, Sequence): raise ClosedValidationError("target_locators: expected Sequence of ArtifactLocator")
     ordered_roots = _dedup_sorted_locators(target_locators, field_name="target_locators")
-    visiting: set[bytes] = set()
-    visiting_refs: set[str] = set()
-    visited: dict[bytes, ArtifactLocator] = {}
-    adjacency: dict[bytes, tuple[tuple[ArtifactLocator, ...], tuple[str, ...]]] = {}
-    cond_adj: dict[bytes, tuple[str, ...]] = {}
-    all_refs: set[str] = set()
+    visiting, visiting_refs, visited, adjacency, cond_adj, all_refs, hist_keys, pinned_cond_refs = set(), set(), {}, {}, {}, set(), set(), set()
     for root_loc in ordered_roots:
-        _visit_locator(root_loc, store=store, parquet_codec=parquet_codec, require_signed=require_signed, visiting=visiting, visiting_refs=visiting_refs, visited=visited, adjacency=adjacency, cond_adj=cond_adj, all_object_refs=all_refs, conductor_blob_mode=conductor_blob_mode, pinned_cond_filter=pinned_cond_filter)
+        _visit_locator(root_loc, store=store, parquet_codec=parquet_codec, require_signed=require_signed, visiting=visiting, visiting_refs=visiting_refs, visited=visited, adjacency=adjacency, cond_adj=cond_adj, all_object_refs=all_refs, conductor_blob_mode=conductor_blob_mode, pinned_cond_filter=pinned_cond_filter, hist_keys=hist_keys, pinned_cond_refs=pinned_cond_refs)
     ordered_keys = sorted(visited)
-    ordered_arts = tuple(visited[k] for k in ordered_keys)
-    ordered_refs = sort_cell_object_refs(all_refs, allow_empty=True, field_name="reachable_object_refs")
+    auto_conds = _auto_cond_bins_map(ordered_roots, ordered_keys, adjacency, cond_adj, hist_keys, pinned_cond_refs, store) if conductor_blob_mode == "auto" else None
+    if auto_conds is not None: all_refs.update(c for cs in auto_conds.values() for c in cs)
+    ordered_arts, ordered_refs = tuple(visited[k] for k in ordered_keys), sort_cell_object_refs(all_refs, allow_empty=True, field_name="reachable_object_refs")
     def _bins_for(k: bytes) -> list[str]:
-        conds = cond_adj[k] if conductor_blob_mode == "require" else (tuple(c for c in cond_adj[k] if pinned_cond_filter is not None and c in pinned_cond_filter) if conductor_blob_mode == "matching" else ())
+        conds = auto_conds[k] if auto_conds is not None else (cond_adj[k] if conductor_blob_mode == "require" else (tuple(c for c in cond_adj[k] if pinned_cond_filter is not None and c in pinned_cond_filter) if conductor_blob_mode == "matching" else ()))
         return list(sort_cell_object_refs((*adjacency[k][1], *conds), allow_empty=True, field_name="binary_refs"))
     adj_list = [{"artifact_locator": visited[k].to_dict(), "artifact_edges": [c.to_dict() for c in adjacency[k][0]], "binary_object_refs": _bins_for(k)} for k in ordered_keys]
     graph_digest = jcs_sha256({"$schema": _GRAPH_PROJECTION_SCHEMA, "root_locators": [r.to_dict() for r in ordered_roots], "reachable_artifact_locators": [a.to_dict() for a in ordered_arts], "reachable_object_refs": list(ordered_refs), "adjacency": adj_list})
     return ReachabilityClosure(ordered_roots, ordered_refs, ordered_arts, graph_digest)
 
-
 def compute_retention_reachability_graph(target_locators: Sequence[ArtifactLocator], *, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort | None = None) -> ReachabilityClosure:
     """Compute the verified transitive reachability closure of `target_locators` in `store`."""
-    checked = _check_store_and_codec(store, parquet_codec)
-    if isinstance(target_locators, (str, bytes)) or not isinstance(target_locators, Sequence): raise ClosedValidationError("target_locators: expected Sequence of ArtifactLocator")
-    ordered = _dedup_sorted_locators(target_locators, field_name="target_locators")
-    if ordered and all(loc.artifact_type == RetentionRoot.SCHEMA for loc in ordered):
-        roots = [_load_p1(checked, loc, RetentionRoot, field_name="target_locators[]", require_signed=False) for loc in ordered]
-        flt = frozenset({loc.object_ref for loc in ordered} | {ref for r in roots for ref in r.pinned_object_refs})
-        return _compute_reachability(ordered, store=checked, parquet_codec=parquet_codec, require_signed=False, conductor_blob_mode="matching", pinned_cond_filter=flt)
-    return _compute_reachability(ordered, store=checked, parquet_codec=parquet_codec, require_signed=False)
+    return _compute_reachability(target_locators, store=_check_store_and_codec(store, parquet_codec), parquet_codec=parquet_codec, require_signed=False, conductor_blob_mode="auto")
 
 def build_retention_root(
     *, root_id: str, cell_ref: str, migration_run_context_locator: ArtifactLocator, target_artifact_locator: ArtifactLocator,

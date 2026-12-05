@@ -39,6 +39,7 @@ from smart_ads.domain.catalog import (
     GenerationManifest,
 )
 from smart_ads.domain.curation import CurationExecution
+from smart_ads.contracts.scalars import parse_timestamp_utc_micros
 from smart_ads.domain.registry import ExpectedResourceInventory
 
 
@@ -321,11 +322,73 @@ def _verify_retention_proofs_mode(
     }
 
 
+_INC_CP_SCHEMA = "smart_ads/incident_event_stream_checkpoint/v1"
+_INC_CP_PREFIX = "SMART-ADS:INCIDENT-EVENT-STREAM-CHECKPOINT:V1\n"
+
+
+class _RetentionP1Verifier(P1SignatureVerifierPort):
+    """Wrap core P1 verifier to support `incident_event_stream_checkpoint/v1` in retention closure CLI."""
+
+    def __init__(self, inner: P1SignatureVerifierPort) -> None:
+        self._inner = inner
+
+    def verify_p1_envelope_signature(
+        self, *, envelope: Mapping[str, Any], domain_prefix: str, store: CellObjectStorePort
+    ) -> None:
+        if not isinstance(envelope, Mapping) or envelope.get("$schema") != _INC_CP_SCHEMA:
+            self._inner.verify_p1_envelope_signature(
+                envelope=envelope, domain_prefix=domain_prefix, store=store
+            )
+            return
+        if not isinstance(store, CellObjectStorePort) or domain_prefix != _INC_CP_PREFIX:
+            raise ClosedValidationError("verifier: schema_id / domain_prefix mismatch")
+        integ = P1Integrity.from_dict(envelope.get("integrity"), require_signed=True)
+        if integ.content_digest != p1_content_digest(envelope):
+            raise ClosedValidationError("verifier: content_digest mismatch")
+        exp_key_id = getattr(self._inner, "_expected_key_id", None)
+        if exp_key_id is not None and integ.key_id != exp_key_id:
+            raise ClosedValidationError("verifier: key_id mismatch against pubkey")
+        reg_doc = _load_verified_registry(store, integ.key_registry_snapshot_locator)
+        env_ts_us = parse_timestamp_utc_micros(
+            envelope.get("stream_head_at_utc"), field_name="envelope.stream_head_at_utc", allow_whole_seconds=True
+        )
+        _check_registry_issued_before_envelope(reg_doc, env_ts_us)
+        entry = _select_registry_entry(reg_doc, key_id=integ.key_id)
+        raw32 = _validate_registry_entry(entry, key_id=integ.key_id, schema_id=_INC_CP_SCHEMA, env_ts_us=env_ts_us)
+        exp_raw32 = getattr(self._inner, "_expected_raw32", None)
+        if exp_raw32 is not None and raw32 != exp_raw32:
+            raise ClosedValidationError("verifier: pubkey bytes mismatch")
+        sig64 = decode_strict_base64(integ.signature_base64, field_name="integrity.signature_base64", expected_len=64)
+        _verify_openssl_ed25519(
+            raw32, p1_signing_message(envelope, domain_prefix), sig64, timeout=getattr(self._inner, "_timeout", 10)
+        )
+
+
+class _RetentionReadOnlyGuardStore(ReadOnlyGuardStore):
+    """ReadOnlyGuardStore extended for signed `incident_event_stream_checkpoint/v1` verification."""
+
+    def _verify_if_needed(self, locator: ArtifactLocator, doc: Mapping[str, Any]) -> None:
+        if locator.artifact_type != _INC_CP_SCHEMA:
+            super()._verify_if_needed(locator, doc)
+            return
+        integ = doc.get("integrity")
+        is_signed = isinstance(integ, Mapping) and ("signature_base64" in integ or "content_digest" in integ)
+        if not (self._require_signed or is_signed):
+            return
+        cache_key = (locator.artifact_type, locator.content_digest)
+        if cache_key in self._verified_cache:
+            return
+        if self._verifier is not None:
+            self._verifier.verify_p1_envelope_signature(envelope=doc, domain_prefix=_INC_CP_PREFIX, store=self)
+        self._verified_cache.add(cache_key)
+
+
 def _op_verify_retention_closure(ctx: Mapping[str, Any]) -> dict[str, Any]:
     params = ctx["params"]
     req_signed = ctx["require_signed"]
-    verifier = ctx["verifier"]
-    ro_store = ReadOnlyGuardStore(ctx["store"], verifier=verifier, require_signed=req_signed)
+    raw_ver = ctx["verifier"]
+    verifier = None if raw_ver is None else _RetentionP1Verifier(raw_ver)
+    ro_store = _RetentionReadOnlyGuardStore(ctx["store"], verifier=verifier, require_signed=req_signed)
     codec = StdlibParquetLandingCodec()
     mode = params.get("mode")
     if mode == "closure":

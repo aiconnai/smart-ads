@@ -503,27 +503,26 @@ def timestamp_probe_cases(w: S16World) -> list[tuple[str, dict[str, Any], str]]:
     ]
 
 
-def seed_r20_receipt_rollover_world(tmp: Path, keys: Mapping[str, Key]) -> tuple[S16World, ArtifactLocator, ArtifactLocator, Key]:
-    """Seed epoch-1 rollback records finalized by epoch-2 `IncidentRollbackReceipt` with rotated verifier + executor keys."""
+def seed_r20_receipt_rollover_world(tmp: Path, keys: Mapping[str, Key]) -> tuple[S16World, ArtifactLocator, ArtifactLocator, Key, S16World]:
+    """Seed epoch-1 rollback records finalized by epoch-2 `IncidentRollbackReceipt` with rotated verifier, executor, and clock keys."""
     w1 = seed_s16_world(tmp / "roll_rcpt", keys, include_completion=False, include_incident=True)
     st = FilesystemCellObjectStore(w1.root)
-    rv_new = Key(*make_ed25519_keypair(tmp / "r20_rot", "rollback_verifier_v2"))
-    re_new = Key(*make_ed25519_keypair(tmp / "r20_rot_ex", "rollback_executor_v2"))
-    crv_new = Key(*make_ed25519_keypair(tmp / "r20_rot_crv", "consumer_routing_v2"))
+    rv_new, re_new = Key(*make_ed25519_keypair(tmp / "r20_rot", "rollback_verifier_v2")), Key(*make_ed25519_keypair(tmp / "r20_rot_ex", "rollback_executor_v2"))
+    clk_new, crv_new = Key(*make_ed25519_keypair(tmp / "r20_rot_clk", "clock_v2")), Key(*make_ed25519_keypair(tmp / "r20_rot_crv", "consumer_routing_v2"))
     mk_ent = lambda k, role, acts: build_key_registry_entry(key_id=k.key_id, raw32=k.raw32, actions=acts, role=role, valid_from_utc="2025-01-01T00:00:00Z", valid_until_utc="2028-01-01T00:00:00Z")
-    extras = (
-        mk_ent(rv_new, "rollback_verifier", (("smart_ads/incident_rollback_receipt/v1", "sign"),)),
-        mk_ent(re_new, "rollback_executor", (("smart_ads/execution_receipt/v1", "incident_rollback"), ("smart_ads/incident_rollback_result/v1", "sign"))),
-        mk_ent(crv_new, "consumer_routing_verifier", (("smart_ads/consumer_feature_flag_contract/v1", "sign"), ("smart_ads/ibvi_ads_delegation_contract/v1", "sign"))),
-    )
-    lc_rev = {keys[r].key_id: "revoked" for r in ("rollback_verifier", "rollback_executor", "consumer_routing_verifier")}
-    reg_2 = _put_registry(st, keys, epoch=2, issued_at_utc="2026-12-01T15:00:01Z", action_overrides={"rollback_verifier": (("smart_ads/incident_rollback_receipt/v1", "sign"),)}, lifecycle_overrides=lc_rev, extra_entries=extras)
-    keys2 = {**keys, "rollback_verifier": rv_new, "rollback_executor": re_new}
-    head_2 = put_key_state_chain(st, keys, [w1.registry_loc, reg_2])
-    rcpt_ts = iso_ms(T_TOG_MS + 65_000)
-    r_clk2 = _make_clk(st, keys, reg_2, "rcpt-ep2", (T_TOG_MS + 65_000) * 1000)
-    stale_rcpt = w1.locs["inc_rcpt"]
-    ep2_doc = {**{k: v for k, v in st.get_json_artifact(stale_rcpt).items() if k != "integrity"}, "completed_at_utc": rcpt_ts, "clock_attestation_locator": r_clk2.to_dict()}
-    rcpt_ep2 = _sign_put(st, keys2, reg_2, ep2_doc, "rollback_verifier")
-    rev_rcpt = _sign_put(st, keys, reg_2, ep2_doc, "rollback_verifier")
-    return S16World(w1.root, keys2, reg_2, {**w1.locs, "inc_rcpt": rcpt_ep2}, head_loc=head_2), stale_rcpt, rev_rcpt, crv_new
+    base_ex = (mk_ent(rv_new, "rollback_verifier", (("smart_ads/incident_rollback_receipt/v1", "sign"),)), mk_ent(re_new, "rollback_executor", (("smart_ads/execution_receipt/v1", "incident_rollback"), ("smart_ads/incident_rollback_result/v1", "sign"))), mk_ent(clk_new, "clock", (("smart_ads/clock_attestation/v1", "sign"),)))
+    lc_rev = {keys[r].key_id: "revoked" for r in ("rollback_verifier", "rollback_executor", "clock")}
+    ao = {"rollback_verifier": (("smart_ads/incident_rollback_receipt/v1", "sign"),)}
+    reg_2 = _put_registry(st, keys, epoch=2, issued_at_utc="2026-12-01T15:00:01Z", action_overrides=ao, lifecycle_overrides=lc_rev, extra_entries=base_ex)
+    crv_e = mk_ent(crv_new, "consumer_routing_verifier", (("smart_ads/consumer_feature_flag_contract/v1", "sign"), ("smart_ads/ibvi_ads_delegation_contract/v1", "sign")))
+    reg_crv = _put_registry(st, keys, epoch=2, issued_at_utc="2026-12-01T15:00:02Z", action_overrides=ao, lifecycle_overrides={**lc_rev, keys["consumer_routing_verifier"].key_id: "revoked"}, extra_entries=(*base_ex, crv_e))
+    keys2 = {**keys, "rollback_verifier": rv_new, "rollback_executor": re_new, "clock": clk_new}
+    head_2, head_crv = put_key_state_chain(st, keys, [w1.registry_loc, reg_2]), put_key_state_chain(st, keys, [w1.registry_loc, reg_crv])
+    rcpt_ts, stale_rcpt = iso_ms(T_TOG_MS + 65_000), w1.locs["inc_rcpt"]
+    r_clk2 = _make_clk(st, keys2, reg_2, "rcpt-ep2", (T_TOG_MS + 65_000) * 1000)
+    r_clk_c = _make_clk(st, keys2, reg_crv, "rcpt-ep2-crv", (T_TOG_MS + 65_000) * 1000)
+    ep2_base = {k: v for k, v in st.get_json_artifact(stale_rcpt).items() if k != "integrity"}
+    rcpt_ep2 = _sign_put(st, keys2, reg_2, {**ep2_base, "completed_at_utc": rcpt_ts, "clock_attestation_locator": r_clk2.to_dict()}, "rollback_verifier")
+    rcpt_crv = _sign_put(st, keys2, reg_crv, {**ep2_base, "completed_at_utc": rcpt_ts, "clock_attestation_locator": r_clk_c.to_dict()}, "rollback_verifier")
+    rev_rcpt = _sign_put(st, keys, reg_2, {**ep2_base, "completed_at_utc": rcpt_ts, "clock_attestation_locator": r_clk2.to_dict()}, "rollback_verifier")
+    return S16World(w1.root, keys2, reg_2, {**w1.locs, "inc_rcpt": rcpt_ep2}, head_loc=head_2), stale_rcpt, rev_rcpt, crv_new, S16World(w1.root, keys2, reg_crv, {**w1.locs, "inc_rcpt": rcpt_crv}, head_loc=head_crv)

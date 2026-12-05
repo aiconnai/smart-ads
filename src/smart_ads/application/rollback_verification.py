@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final
 
+from smart_ads.application.consumer_verification import authenticate_s16_bound_clock
 from smart_ads.application.gate3_verification import authenticate_clock_attestation, verify_clock_monotonicity
 from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
 from smart_ads.application.predecessor_validators import _load_verified_p1_dict, _ts_us
@@ -180,7 +181,7 @@ def _load_toggle_result(
     res_loc = _typed_locator(locator, field_name=field_name, expected_type=RollbackToggleResult.SCHEMA)
     toggle_result = ctx.model(res_loc, RollbackToggleResult, label=_TR)
     ctx.require_signer(toggle_result, "consumer_routing_verifier", label=_TR)
-    authenticate_bound_clock(ctx, toggle_result.clock_attestation_locator, toggle_result.completed_at_utc, label=_TR)
+    authenticate_s16_bound_clock(ctx, toggle_result.clock_attestation_locator, toggle_result.completed_at_utc, label=_TR)
     return toggle_result, res_loc
 
 
@@ -426,7 +427,7 @@ def _load_receipt(ctx: RollbackCheckContext, receipt_locator: object) -> tuple[R
     loc = _typed_locator(receipt_locator, field_name="receipt_locator", expected_type=RollbackTestReceipt.SCHEMA)
     receipt = ctx.model(loc, RollbackTestReceipt, label=_RC)
     ctx.require_signer(receipt, "rollback_verifier", label=_RC)
-    authenticate_bound_clock(ctx, receipt.clock_attestation_locator, receipt.completed_at_utc, label=_RC)
+    authenticate_s16_bound_clock(ctx, receipt.clock_attestation_locator, receipt.completed_at_utc, label=_RC)
     return receipt, loc
 
 

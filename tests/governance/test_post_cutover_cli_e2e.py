@@ -120,3 +120,26 @@ def test_e2e_ast_budgets_zero_asserts_and_zero_attribution() -> None:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 span = (node.end_lineno or node.lineno) - node.lineno + 1
                 _expect(span <= 49, f"{name}.{node.name}: {span} lines > 49")
+
+
+def test_real_wheel_signed_checkpoint_cli_and_retention(stab_world: fx.S16World, built_wheel: Path, tmp_path: Path) -> None:
+    import base64, subprocess, sys
+    from smart_ads.adapters.storage.object_store import FilesystemCellObjectStore
+    from tools.governance import cli as gov_cli
+    st_root = fx.copy_store(stab_world.root, tmp_path / "ret_st")
+    cp_in, cp_out = tmp_path / "cp_in.json", tmp_path / "cp_signed.json"
+    cp_body = {k: v for k, v in dict(stab_world.checkpoint or {}).items() if k != "integrity"}
+    cp_body["integrity"] = {"key_id": stab_world.keys["consumption_ledger"].key_id, "key_registry_snapshot_locator": stab_world.registry_loc.to_dict()}
+    cp_in.write_bytes(canonicalize(cp_body))
+    cli_run = lambda argv: subprocess.run([sys.executable, "-m", "tools.governance.cli", *argv], cwd=str(REPO_ROOT), capture_output=True, text=True, check=False)
+    pub_b64 = base64.b64encode(stab_world.keys["consumption_ledger"].raw32).decode("ascii")
+    _expect(cli_run(["sign", "--schema", "smart_ads/incident_event_stream_checkpoint/v1", "--in", str(cp_in), "--out", str(cp_out), "--key", str(stab_world.keys["consumption_ledger"].pem)]).returncode == 0, "cli sign checkpoint")
+    _expect(cli_run(["verify", "--schema", "smart_ads/incident_event_stream_checkpoint/v1", "--in", str(cp_out), "--pubkey-raw-base64", pub_b64]).returncode == 0, "cli verify checkpoint")
+    cp_loc = FilesystemCellObjectStore(st_root).put_json_artifact("smart_ads/incident_event_stream_checkpoint/v1", loads_strict(cp_out.read_text(encoding="utf-8")))
+    (ret_p := tmp_path / "ret_p.json").write_bytes(canonicalize({"mode": "closure", "target_locators": [cp_loc.to_dict()]}))
+    rc_ret = gov_cli.main(["verify-retention-closure", "--wheel", str(built_wheel), "--store-root", str(st_root), "--params", str(ret_p), "--require-signed"])
+    _expect(rc_ret == 0, "verify-retention-closure --require-signed passes on signed checkpoint")
+    bad_cp = {**loads_strict(cp_out.read_text(encoding="utf-8")), "integrity": {**loads_strict(cp_out.read_text(encoding="utf-8"))["integrity"], "signature_base64": "A" * 86 + "=="}}
+    bad_loc = FilesystemCellObjectStore(st_root).put_json_artifact("smart_ads/incident_event_stream_checkpoint/v1", bad_cp)
+    (bad_p := tmp_path / "ret_bad.json").write_bytes(canonicalize({"mode": "closure", "target_locators": [bad_loc.to_dict()]}))
+    _expect(gov_cli.main(["verify-retention-closure", "--wheel", str(built_wheel), "--store-root", str(st_root), "--params", str(bad_p), "--require-signed"]) == 1, "tampered checkpoint rejected")

@@ -38,7 +38,7 @@ from smart_ads.contracts.rollback_protocol import (
     _reparse_record,
     sort_key_utf8,
 )
-from smart_ads.contracts.scalars import ClosedValidationError, require_exact_keys, require_mapping, validate_envelope_timestamp_utc, validate_sha256_prefixed
+from smart_ads.contracts.scalars import ClosedValidationError, parse_timestamp_utc_micros, require_exact_keys, require_mapping, validate_envelope_timestamp_utc, validate_sha256_prefixed
 from smart_ads.contracts.shadow_proof_set import _parse_locator
 
 _R = TypeVar("_R")
@@ -427,6 +427,11 @@ def _parse_incident_event_stream_checkpoint(
     clk_loc = _cp_loc(raw["clock_attestation_locator"], CLOCK_ATTESTATION_SCHEMA, field_name=f"{lbl}.clock_attestation_locator")
     for k in ("coverage_start_at_utc", "coverage_end_at_utc", "stream_head_at_utc"):
         validate_envelope_timestamp_utc(raw[k], field_name=f"{lbl}.{k}")
+    cs = parse_timestamp_utc_micros(raw["coverage_start_at_utc"], field_name=f"{lbl}.coverage_start_at_utc", allow_whole_seconds=True)
+    ce = parse_timestamp_utc_micros(raw["coverage_end_at_utc"], field_name=f"{lbl}.coverage_end_at_utc", allow_whole_seconds=True)
+    sh = parse_timestamp_utc_micros(raw["stream_head_at_utc"], field_name=f"{lbl}.stream_head_at_utc", allow_whole_seconds=True)
+    if not (cs < ce <= sh):
+        raise ClosedValidationError(f"{lbl}: expected coverage_start_at_utc < coverage_end_at_utc <= stream_head_at_utc")
     raw_obs = raw["observed_incident_rollback_locators"]
     if not isinstance(raw_obs, (list, tuple)):
         raise ClosedValidationError(f"{lbl}.observed_incident_rollback_locators: expected array")

@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Final
 
-from smart_ads.application.consumer_verification import check_s16_readback_parity, verify_s16_cutover_readback, verify_s16_readback_evidence
+from smart_ads.application.consumer_verification import authenticate_s16_bound_clock, check_s16_readback_parity, verify_s16_cutover_readback, verify_s16_readback_evidence
 from smart_ads.application.gate3_verification import authenticate_clock_attestation, verify_clock_monotonicity, verify_gate3_selection_chain
 from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
 from smart_ads.application.predecessor_validators import _ts_us, verify_stored_canonical_build_chain, verify_stored_decomposition_tip, verify_stored_migration_run_context
@@ -245,7 +245,7 @@ def _check_mvr_and_pay_for_g4(ctx: Any, g4: Gate4VerificationRecord, g4_clk_ts_u
     require_equal(mvr.validation_status, "PASS", field_name=f"{label}.mvr.validation_status")
     for name, g4_name in (("migration_run_context_locator", "migration_run_context_locator"), ("manifest_locator", "manifest_locator"), ("manifest_digest", "manifest_digest"), ("observed_live_certification_head_locator", "live_certification_head_locator"), ("observed_live_certification_head_epoch", "live_certification_head_epoch"), ("observed_live_certification_head_digest", "live_certification_head_digest"), ("resolved_graph_digest", "resolved_graph_digest"), ("tripartite_equality_digest", "tripartite_equality_digest"), ("effect_proof_set_digest", "effect_proof_set_digest")):
         require_equal(getattr(mvr, name), getattr(g4, g4_name), field_name=f"{label}.mvr.{name}")
-    mvr_clk = authenticate_bound_clock(ctx, mvr.clock_attestation_locator, mvr.validated_at_utc, label=f"{label}.mvr")
+    mvr_clk = authenticate_s16_bound_clock(ctx, mvr.clock_attestation_locator, mvr.validated_at_utc, label=f"{label}.mvr")
     if not (man_gen_us <= mvr_clk.timestamp_us <= g4_clk_ts_us) or mvr_clk.upper_us >= cert_until_us:
         raise ClosedValidationError(f"{label}.mvr.validated_at_utc: chronology or certificate bound violated")
     pay = ctx.model(g4.readiness_attestation_payload_locator, ReadinessAttestationPayload, label=f"{label}.readiness_payload")
@@ -338,7 +338,7 @@ def _verify_s16_shadow_and_rollback(
     dep = verify_slot_deployment_config(_s15_ctx_from_s16(ctx), slot("deployment_config_effect_proof"), expected_run=run, expected_wi_proof_loc=slot("workload_identity_effect_proof"), expected_repo=target.consumer_repository, expected_commit_sha=target.consumer_commit_sha, expected_readback=shadow_rb)
     if dep.verified_us > man_gen_us:
         raise ClosedValidationError(f"{label}.deployment_config_effect_proof: after manifest.generated_at_utc")
-    rb = verify_rollback_test_receipt(store=ctx.store, receipt_locator=slot("rollback_test_receipt"), clock=mvr_clock, expected_role_key_ids=ctx.rollback_role_key_ids, signature_verifier=ctx.verifier, require_signed=ctx.require_signed, allow_unpinned=ctx.allow_unpinned, expected_clock_key_id=ctx.clock_key_id)
+    rb = verify_rollback_test_receipt(store=ctx.store, receipt_locator=slot("rollback_test_receipt"), clock=mvr_clock, expected_role_key_ids=ctx.rollback_role_key_ids, signature_verifier=ctx.verifier, require_signed=ctx.require_signed, allow_unpinned=ctx.allow_unpinned, expected_clock_key_id=(mvr_clock.integrity.key_id if ctx.clock_key_id is not None and mvr_clock.integrity is not None else ctx.clock_key_id))
     for name, obs, exp in (("effect_proof", rb.receipt.rollback_test_effect_proof_locator, slot("rollback_test_effect_proof")), ("toggle_effect", rb.toggle_result_verified.effect_proof_locator, slot("rollback_test_effect_proof")), ("shadow_acceptance", rb.receipt.shadow_acceptance_locator, slot("shadow_acceptance")), ("run", rb.receipt.migration_run_context_locator, run)):
         same_locator(obs, exp, field_name=f"{label}.rollback_test_receipt.{name}")
     if _ts_us(rb.receipt.completed_at_utc, field_name=f"{label}.rollback_test_receipt.completed_at_utc") > man_gen_us:
@@ -527,7 +527,7 @@ def verify_disqualifying_collection_result(
     for name, obs, exp in (("tenant_ref", cr_adm.tenant_ref, cutover.tenant_ref), ("binding_ref", cr_adm.binding_ref, cutover.binding_ref), ("account_ref", cr_adm.account_ref, adm.account_ref), ("resource_scope_ref", cr_adm.resource_scope_ref, adm.resource_scope_ref), ("driver_id", cr_adm.driver_id, cand.driver_id), ("driver_contract_digest", cr_adm.driver_contract_digest, cand.driver_contract_digest), ("driver_contract_locator", cr_adm.driver_contract_locator, cand.driver_contract_locator), ("driver_capability_snapshot_digest", cr_adm.driver_capability_snapshot_digest, jcs_sha256([rc.to_dict() for rc in res_caps])), ("admitted.registry_snapshot_locator", cr_adm.registry_snapshot_locator, prior_snap_loc), ("admitted.registry_snapshot_digest", cr_adm.registry_snapshot_digest, prior_snap_loc.content_digest), ("registry_snapshot_locator", cr.registry_snapshot_locator, prior_snap_loc), ("registry_snapshot_digest", cr.registry_snapshot_digest, prior_snap_loc.content_digest)): _eq(obs, exp, f"{label}.{name}")
     to = cr.transport_outcome
     if not (bool(cr.normalized_errors) or not to.network_ok or (to.http_status is not None and to.http_status >= 400) or cr.normalized_fact_set is None): raise ClosedValidationError(f"{label}: non-failing collection_result is not disqualifying evidence")
-    adm_clk = authenticate_bound_clock(ctx, cr_adm.clock_attestation_locator, cr_adm.admitted_at_utc, label=f"{label}.admitted")
+    adm_clk = authenticate_s16_bound_clock(ctx, cr_adm.clock_attestation_locator, cr_adm.admitted_at_utc, label=f"{label}.admitted")
     _check_op_read_prereqs(ctx, cutover, adm, cr_adm, cand, adm_clk, prior_snap, label=label)
     ev_us = _ts_us(cr.retrieval_context.retrieved_at_utc, field_name=f"{label}.retrieved_at_utc")
     if adm_clk.lower_us < cutover_upper_us or not (adm_clk.timestamp_us <= ev_us <= inv_ts_us) or not (cutover_upper_us <= ev_us <= inv_ts_us): raise ClosedValidationError(f"{label}: collection admission/retrieval outside [effective_cutover_at_utc, transitioned_at_utc]")

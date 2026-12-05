@@ -726,12 +726,22 @@ _GOV1_CLI_P1_DOMAIN_PREFIXES: Final[Mapping[str, str]] = MappingProxyType(
 )
 
 
+_S16_EXTRA_CLI_P1_DOMAIN_PREFIXES: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "smart_ads/incident_event_stream_checkpoint/v1": (
+            "SMART-ADS:INCIDENT-EVENT-STREAM-CHECKPOINT:V1\n"
+        ),
+    }
+)
+
+
 def _resolve_cli_p1_domain_prefix(schema: str) -> str | None:
     return (
         p1.DOMAIN_PREFIXES.get(schema)
         or _GOV1_CLI_P1_DOMAIN_PREFIXES.get(schema)
         or _PR45_CLI_P1_DOMAIN_PREFIXES.get(schema)
         or decomposition_d4_builders.D4_CLI_P1_DOMAIN_PREFIXES.get(schema)
+        or _S16_EXTRA_CLI_P1_DOMAIN_PREFIXES.get(schema)
     )
 
 
