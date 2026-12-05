@@ -91,6 +91,7 @@ _STAB_PIN_GRANTS = {**_COMMON_PIN_GRANTS, "stabilization_verifier": ((_SA + "sta
 _COMP_PIN_GRANTS = {**_STAB_PIN_GRANTS, **_INC_EXTRA, "consumption_ledger": (*_INC_EXTRA["consumption_ledger"], (_INC_CHECKPOINT_SCHEMA, "sign"))}
 _INC_PIN_GRANTS = {**_COMMON_PIN_GRANTS, **_INC_EXTRA, "capability_registry_authority": ((_SA + "capability_invalidation_transition/v1", "sign"),)}
 _PIN_GRANTS_BY_VERIFIED = {"stabilization_hour_bucket": _STAB_PIN_GRANTS, "stabilization_period_completion_record": _COMP_PIN_GRANTS, "incident_rollback_result": _INC_PIN_GRANTS, "incident_rollback_receipt": _INC_PIN_GRANTS}
+_CUR_PIN_GRANTS = {("incident_rollback_receipt", "rollback_verifier"): ((_SA + "incident_rollback_receipt/v1", "sign"),)}
 _CURRENT_AUTH_ROLES = {"stabilization_hour_bucket": frozenset({"monitoring_verifier", "clock"}), "stabilization_period_completion_record": frozenset({"stabilization_verifier", "consumption_ledger", "clock"}), "incident_rollback_result": frozenset({*_INC_EXTRA, "capability_registry_authority", "clock"}), "incident_rollback_receipt": frozenset({"rollback_verifier", "clock"})}
 
 
@@ -161,19 +162,22 @@ def _verify_registry_lineage_pair(older: Mapping[str, Any], newer: Mapping[str, 
         raise ClosedValidationError("key_authorization_registry: lineage requires entries lists")
     by_old = {e["key_id"]: e for e in old_e if isinstance(e, Mapping) and type(e.get("key_id")) is str}
     by_new = {e["key_id"]: e for e in new_e if isinstance(e, Mapping) and type(e.get("key_id")) is str}
-    if len(by_old) != len(old_e) or len(by_new) != len(new_e):
-        raise ClosedValidationError("key_authorization_registry: duplicate key_id in registry lineage")
+    if len(by_old) != len(old_e) or len(by_new) != len(new_e): raise ClosedValidationError("key_authorization_registry: duplicate key_id in registry lineage")
     for kid, oe in by_old.items():
-        if kid not in by_new:
-            raise ClosedValidationError(f"key_authorization_registry: lineage dropped historical key {kid!r}")
+        if kid not in by_new: raise ClosedValidationError(f"key_authorization_registry: lineage dropped historical key {kid!r}")
         ne = by_new[kid]
         if any(ne.get(f) != oe.get(f) for f in _IMMUTABLE_KEY_FIELDS) or ne.get("lifecycle_state") not in _LIFECYCLE_NEXT.get(str(oe.get("lifecycle_state")), ()):
             raise ClosedValidationError(f"key_authorization_registry: lineage mutated identity or lifecycle of {kid!r}")
 
 class _EnumerableReadOnlyStore(ReadOnlyGuardStore):
     """Read-only verifying store exposing CAS object enumeration."""
-    def iter_object_refs(self) -> tuple[str, ...]:
-        return self._inner.iter_object_refs()
+    def iter_object_refs(self) -> tuple[str, ...]: return self._inner.iter_object_refs()
+    def _verify_if_needed(self, locator: ArtifactLocator, doc: Mapping[str, Any]) -> None:
+        if locator.artifact_type == _INC_CHECKPOINT_SCHEMA:
+            if self._verifier is not None and (self._require_signed or isinstance(doc.get("integrity"), Mapping)):
+                self._verifier.verify_p1_envelope_signature(envelope=doc, domain_prefix=_INC_CHECKPOINT_DOMAIN, store=self)
+            return
+        super()._verify_if_needed(locator, doc)
 
 def _verify_signed_key_node(obj: Mapping[str, Any], keys: frozenset[str], sid: str, dom: str, act: str, reg: Mapping[str, Any], reg_loc: ArtifactLocator, anchor: tuple[str, str, bytes, Mapping[str, Any]]) -> None:
     aid, akid, araw, _ = anchor
@@ -254,25 +258,21 @@ def _load_key_state_lineage(store: CellObjectStorePort, head_digest: str, pinned
     cur, seen, newer, head_regs = ArtifactLocator.from_digest(_KEY_STATE_HEAD_SCHEMA, head_digest), set(), None, []
     raw_store = store._inner if isinstance(store, ReadOnlyGuardStore) else store
     for _ in range(256):
-        if cur.content_digest in seen:
-            raise ClosedValidationError("current_key_state_head: cycle in predecessor chain")
+        if cur.content_digest in seen: raise ClosedValidationError("current_key_state_head: cycle in predecessor chain")
         seen.add(cur.content_digest)
         head, state, r_dig, h_reg, reg_ts = _load_key_state_node(store, cur, anchor)
-        if newer is None and r_dig != pinned_digest:
-            raise ClosedValidationError("current_key_state_head: tip registry != pinned key_registry_snapshot_digest")
+        if newer is None and r_dig != pinned_digest: raise ClosedValidationError("current_key_state_head: tip registry != pinned key_registry_snapshot_digest")
         if newer is not None:
             nh, ns, nr = newer
             if head["cell_id"] != nh["cell_id"] or head["epoch"] + 1 != nh["epoch"] or parse_timestamp_utc_micros(head["issued_at_utc"], field_name="h.iss", allow_whole_seconds=True) > parse_timestamp_utc_micros(nh["issued_at_utc"], field_name="nh.iss", allow_whole_seconds=True) or canonicalize_jcs(ns["predecessor_state_locator"]) != canonicalize_jcs(head["current_state_locator"]) or h_reg["epoch"] > nr["epoch"] or (h_reg["epoch"] == nr["epoch"] and canonicalize_jcs(h_reg) != canonicalize_jcs(nr)):
                 raise ClosedValidationError("current_key_state_head: broken lineage continuity")
         head_regs.append((r_dig, h_reg, reg_ts))
         if head["epoch"] == 1:
-            if head["predecessor_head_locator"] is not None or head["predecessor_head_digest"] is not None or state["predecessor_state_locator"] is not None:
-                raise ClosedValidationError("current_key_state_head: non-null genesis predecessor")
+            if head["predecessor_head_locator"] is not None or head["predecessor_head_digest"] is not None or state["predecessor_state_locator"] is not None: raise ClosedValidationError("current_key_state_head: non-null genesis predecessor")
             head_regs.reverse()
             return _merge_pre_head_regs(raw_store, head_regs, anchor, pre_head_digests)
         cur = ArtifactLocator.from_dict(head.get("predecessor_head_locator"), expected_type=_KEY_STATE_HEAD_SCHEMA)
-        if cur.content_digest != head.get("predecessor_head_digest"):
-            raise ClosedValidationError("current_key_state_head: predecessor_head_digest mismatch")
+        if cur.content_digest != head.get("predecessor_head_digest"): raise ClosedValidationError("current_key_state_head: predecessor_head_digest mismatch")
         newer = (head, state, h_reg)
     raise ClosedValidationError("current_key_state_head: predecessor chain exceeds max depth")
 
@@ -310,40 +310,40 @@ class _RegistryPinnedVerifier(P1SignatureVerifierPort):
         self._reg_cache, self._reconciled_regs, self._verified_cache = {}, set(), set()
 
     def _reconcile_registry_pins(self, reg_doc: Mapping[str, Any], reg_digest: str) -> None:
-        if reg_digest in self._reconciled_regs:
-            return
+        if reg_digest in self._reconciled_regs: return
         cur_roles, regs = _CURRENT_AUTH_ROLES.get(self._verified_name, ()), (self._lineage_regs if (self._pinned is not None and self._lineage_regs) else [("", reg_doc, 0)])
         for role_name, key_id in self._pins.items():
             entry, exp_reg_role, grants = _select_registry_entry(reg_doc, key_id=key_id), _PIN_REGISTRY_ROLES.get(role_name, role_name), self._grants.get(role_name, ())
-            if entry.get("role") != exp_reg_role:
-                raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key registry role {entry.get('role')!r} != {exp_reg_role!r}")
+            if entry.get("role") != exp_reg_role: raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key registry role {entry.get('role')!r} != {exp_reg_role!r}")
             if role_name in cur_roles or (self._pinned is not None and len(regs) <= 1):
-                if entry.get("lifecycle_state") != "active":
-                    raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key registry role {entry.get('role')!r} != {exp_reg_role!r}")
+                if entry.get("lifecycle_state") != "active": raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key registry role {entry.get('role')!r} != {exp_reg_role!r}")
+                cur_g = _CUR_PIN_GRANTS.get((self._verified_name, role_name), grants) if (self._pinned is not None and len(regs) > 1) else grants
+                for sid, act in cur_g:
+                    if not _has_exact_action_grant(entry, sid, act): raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key lacks required grant ({sid!r}, {act!r})")
                 for sid, act in grants:
-                    if not _has_exact_action_grant(entry, sid, act):
-                        raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key lacks required grant ({sid!r}, {act!r})")
-            elif self._pinned is not None:
-                if not any((ep_e := _find_reg_entry(er, key_id)) is not None and ep_e.get("lifecycle_state") == "active" and ep_e.get("role") == exp_reg_role and all(_has_exact_action_grant(ep_e, s, a) for s, a in grants) for _, er, _ in regs):
-                    raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key lacks active grant in authenticated lineage")
+                    if (sid, act) not in cur_g and not any(e.get("lifecycle_state") == "active" and e.get("role") == exp_reg_role and _has_exact_action_grant(e, sid, act) for _, er, _ in regs for e in (er.get("entries") or ()) if isinstance(e, Mapping)):
+                        raise ClosedValidationError(f"role_key_ids[{role_name!r}]: lineage lacks active historical grant ({sid!r}, {act!r})")
+            elif self._pinned is not None and not any((ep_e := _find_reg_entry(er, key_id)) is not None and ep_e.get("lifecycle_state") == "active" and ep_e.get("role") == exp_reg_role and all(_has_exact_action_grant(ep_e, s, a) for s, a in grants) for _, er, _ in regs):
+                raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key lacks active grant in authenticated lineage")
         self._reconciled_regs.add(reg_digest)
 
+    def is_authenticated_historical_role_key(self, integ: P1Integrity | None, role: str) -> bool:
+        if self._pinned is None or len(self._lineage_regs) <= 1 or integ is None or integ.key_registry_snapshot_locator is None: return False
+        rd = integ.key_registry_snapshot_locator.content_digest
+        if rd not in self._lineage_index or rd == self._pinned: return False
+        e = _find_reg_entry(self._lineage_regs[self._lineage_index[rd]][1], integ.key_id)
+        return e is not None and e.get("lifecycle_state") == "active" and e.get("role") == _PIN_REGISTRY_ROLES.get(role, role) and all(k != integ.key_id for r, k in self._pins.items() if r != role)
+
     def _ensure_pinned_loaded(self, store: CellObjectStorePort) -> dict[str, Any]:
-        if self._pinned_reg is not None:
-            return self._pinned_reg
-        if not store.has_object(f"cell-object:{self._pinned}"):
-            raise ClosedValidationError("verifier: key registry snapshot digest does not match the pinned digest")
+        if self._pinned_reg is not None: return self._pinned_reg
+        if not store.has_object(f"cell-object:{self._pinned}"): raise ClosedValidationError("verifier: key registry snapshot digest does not match the pinned digest")
         reg_doc = dict(_load_verified_registry(store, ArtifactLocator.from_digest(_KEY_REGISTRY_SCHEMA, str(self._pinned))))
         _validate_registry_anchor(reg_doc)
-        anchor_info = _extract_anchor_info(reg_doc)
-        if anchor_info is None:
-            raise ClosedValidationError("verifier: key registry anchor info missing")
+        if (anchor_info := _extract_anchor_info(reg_doc)) is None: raise ClosedValidationError("verifier: key registry anchor info missing")
         if self._head_digest is None:
-            ts_us = parse_timestamp_utc_micros(reg_doc["issued_at_utc"], field_name="pinned.issued_at_utc", allow_whole_seconds=True)
-            self._lineage_regs, self._lineage_index = [(str(self._pinned), reg_doc, ts_us)], {str(self._pinned): 0}
+            self._lineage_regs, self._lineage_index = [(str(self._pinned), reg_doc, parse_timestamp_utc_micros(reg_doc["issued_at_utc"], field_name="pinned.issued_at_utc", allow_whole_seconds=True))], {str(self._pinned): 0}
         else:
-            anchor = (reg_doc["trust_anchor_id"], reg_doc["integrity"]["key_id"], anchor_info[0], anchor_info[1])
-            self._lineage_regs, self._lineage_index = _load_key_state_lineage(store, self._head_digest, str(self._pinned), anchor, self._pre_heads)
+            self._lineage_regs, self._lineage_index = _load_key_state_lineage(store, self._head_digest, str(self._pinned), (reg_doc["trust_anchor_id"], reg_doc["integrity"]["key_id"], anchor_info[0], anchor_info[1]), self._pre_heads)
         self._reconcile_registry_pins(reg_doc, str(self._pinned))
         self._pinned_reg = reg_doc
         return reg_doc
@@ -354,33 +354,28 @@ class _RegistryPinnedVerifier(P1SignatureVerifierPort):
             if reg_doc is None:
                 reg_doc = dict(_load_verified_registry(store, reg_loc))
                 _validate_registry_anchor(reg_doc)
-                if ro_cached:
-                    self._reg_cache[reg_loc.content_digest] = reg_doc
+                if ro_cached: self._reg_cache[reg_loc.content_digest] = reg_doc
             self._reconcile_registry_pins(reg_doc, reg_loc.content_digest)
             return reg_doc, None
         self._ensure_pinned_loaded(store)
-        if _requires_pinned_epoch(schema_id, envelope, self._verified_name) and reg_loc.content_digest != self._pinned:
-            raise ClosedValidationError(f"key_authorization_registry: {schema_id} must use pinned epoch")
+        if _requires_pinned_epoch(schema_id, envelope, self._verified_name) and reg_loc.content_digest != self._pinned: raise ClosedValidationError(f"key_authorization_registry: {schema_id} must use pinned epoch")
         if reg_loc.content_digest not in self._lineage_index:
             cand = _load_verified_registry(store, reg_loc)
             _validate_registry_anchor(cand)
-            if cand["trust_anchor_id"] != self._pinned_reg["trust_anchor_id"] or cand["integrity"]["key_id"] != self._pinned_reg["integrity"]["key_id"]:
-                raise ClosedValidationError("key_authorization_registry: historical snapshot signed by foreign trust anchor")
+            if cand["trust_anchor_id"] != self._pinned_reg["trust_anchor_id"] or cand["integrity"]["key_id"] != self._pinned_reg["integrity"]["key_id"]: raise ClosedValidationError("key_authorization_registry: historical snapshot signed by foreign trust anchor")
             raise ClosedValidationError("key_authorization_registry: snapshot not in authenticated key-state predecessor lineage")
         idx = self._lineage_index[reg_loc.content_digest]
         return self._lineage_regs[idx][1], (self._lineage_regs[idx + 1][2] if idx + 1 < len(self._lineage_regs) else None)
 
     def verify_p1_envelope_signature(self, *, envelope: Mapping[str, Any], domain_prefix: str, store: CellObjectStorePort) -> None:
-        if not isinstance(envelope, Mapping) or type(envelope.get("$schema")) is not str or type(domain_prefix) is not str:
-            raise ClosedValidationError("verifier: expected envelope Mapping with $schema and str domain_prefix")
+        if not isinstance(envelope, Mapping) or type(envelope.get("$schema")) is not str or type(domain_prefix) is not str: raise ClosedValidationError("verifier: expected envelope Mapping with $schema and str domain_prefix")
         integ, sch = P1Integrity.from_dict(envelope.get("integrity"), require_signed=True), envelope["$schema"]
         reg_loc, ro_cached = integ.key_registry_snapshot_locator, isinstance(store, ReadOnlyGuardStore)
         cache_key = (hashlib.sha256(canonicalize_jcs(envelope)).hexdigest(), domain_prefix, reg_loc.content_digest)
-        if ro_cached and cache_key in self._verified_cache:
-            return
+        if ro_cached and cache_key in self._verified_cache: return
         reg_doc, next_iss_us = self._resolve_envelope_registry(store, reg_loc, sch, envelope, ro_cached)
         pin_role, reg_role, exp_action = _post_cutover_expected_role_action(envelope)
-        if pin_role is not None and pin_role in self._pins and integ.key_id != self._pins[pin_role]:
+        if pin_role is not None and pin_role in self._pins and integ.key_id != self._pins[pin_role] and (_requires_pinned_epoch(sch, envelope, self._verified_name) or not self.is_authenticated_historical_role_key(integ, pin_role)):
             raise ClosedValidationError(f"role_key_ids[{pin_role!r}]: signer {integ.key_id!r} != pinned {self._pins[pin_role]!r}")
         entry = _select_registry_entry(reg_doc, key_id=integ.key_id)
         if reg_role is not None:

@@ -413,6 +413,9 @@ def test_real_wheel_completion_ignores_post_window_effect_proof_under_new_regist
     obs_params = fx.write_json(tmp_path / "obs_b.json", {**w2.params_for("verify-stabilization-period-completion"), "observed_incident_rollback_locators": [inc_proof_b.to_dict()], "incident_event_stream_checkpoint": cp2})
     rc2 = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(w.root), "--params", str(obs_params), "--out", str(tmp_path / "out_obs.json"), "--key-registry-snapshot-digest", reg_2.content_digest, "--current-key-state-head-digest", head_2.content_digest])
     _expect(rc2 == 0 and loads_strict((tmp_path / "out_obs.json").read_text(encoding="utf-8"))["status"] == "PASS", "authenticated post-window exemption passes under epoch 2")
+    cp2_loc = store.put_json_artifact("smart_ads/incident_event_stream_checkpoint/v1", cp2)
+    cp_loc_p = fx.write_json(tmp_path / "obs_cpl.json", {**w2.params_for("verify-stabilization-period-completion"), "observed_incident_rollback_locators": [inc_proof_b.to_dict()], "incident_event_stream_checkpoint": cp2_loc.to_dict()})
+    _expect(_invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(w.root), "--params", str(cp_loc_p), "--out", str(tmp_path / "out_cpl.json"), "--key-registry-snapshot-digest", reg_2.content_digest, "--current-key-state-head-digest", head_2.content_digest]) == 0 and loads_strict((tmp_path / "out_cpl.json").read_text(encoding="utf-8"))["status"] == "PASS", "retained checkpoint locator CLI pass")
     old_p = fx.write_json(tmp_path / "old_obs.json", {**w.params_for("verify-stabilization-period-completion"), "observed_incident_rollback_locators": [inc_proof_b.to_dict()]})
     rc_old = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(w.root), "--params", str(old_p), "--out", str(tmp_path / "out_old.json"), "--key-registry-snapshot-digest", w.registry_digest])
     _expect_fail_closed(rc_old, tmp_path / "out_old.json", capsys, "snapshot not in authenticated key-state predecessor lineage")
@@ -422,8 +425,6 @@ def test_real_wheel_completion_ignores_post_window_effect_proof_under_new_regist
     fx._sign_put(f_store, keys, f_reg, {**store.get_json_artifact(inc_res), "incident_rollback_result_id": "inc-foreign"}, "rollback_executor")
     rc_f = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(f_root), "--params", str(obs_params), "--out", str(tmp_path / "out_f.json"), "--key-registry-snapshot-digest", reg_2.content_digest, "--current-key-state-head-digest", head_2.content_digest])
     _expect_fail_closed(rc_f, tmp_path / "out_f.json", capsys, "foreign trust anchor")
-
-
 def test_real_wheel_completion_rejects_coexisting_failing_store_bucket(keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     w = fx.seed_s16_world(tmp_path / "comp_fail", keys, include_completion=True, include_incident=False)
     bad_store_root = fx.copy_store(w.root, tmp_path / "bad_bucket_store")
@@ -432,8 +433,6 @@ def test_real_wheel_completion_rejects_coexisting_failing_store_bucket(keys: dic
     fx._sign_put(bad_store, keys, w.registry_loc, {**b0, "bucket_id": "stab-000-breach", "gateway_query_count": 100_000, "error_count": 1, "slo_met": False}, "monitoring_verifier")
     rc, out = _run_cli(w, built_wheel, "verify-stabilization-period-completion", tmp_path / "run_bad", root=bad_store_root)
     _expect_fail_closed(rc, out, capsys, "disqualifying bucket detected in store")
-
-
 def test_worker_pins_protected_release_verifier_on_legacy_seam_release(
     head_world: fx.S16World, keys: dict[str, fx.Key], built_wheel: Path,
 ) -> None:
@@ -536,8 +535,13 @@ def test_real_wheel_multi_epoch_lineage_and_historical_grants(keys: dict[str, fx
     late_rev = invoke_pr45_worker(wheel_path=built_wheel, store_root=w4.root, action="probe_registry_pinned", params={"digest": rk4.content_digest, "head_digest": h_rk.content_digest, "envelopes": [{"envelope": mk({"$schema": "smart_ads/delivery_mode_decision_receipt/v1", "decided_at_utc": "2026-09-06T00:00:00Z"}, rk2, "delivery_decision_owner"), "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/delivery_mode_decision_receipt/v1"]}]}, require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC))["results"][0]
     _expect_in("postdates successor registry epoch issuance", late_rev)
 def test_r20_incident_receipt_rollover_cli(keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    w2, stale = fx.seed_r20_receipt_rollover_world(tmp_path / "r20", keys)
+    w2, stale, rev_rcpt = fx.seed_r20_receipt_rollover_world(tmp_path / "r20", keys)
     rc_ok, out_ok = _run_cli(w2, built_wheel, "verify-incident-rollback-receipt", tmp_path / "ok")
-    _expect(rc_ok == 0 and loads_strict(out_ok.read_text(encoding="utf-8"))["status"] == "PASS", "post-rollover receipt passes")
-    rc_st, out_st = _run_cli(fx.S16World(w2.root, keys, w2.registry_loc, {**w2.locs, "inc_rcpt": stale}, head_loc=w2.head_loc), built_wheel, "verify-incident-rollback-receipt", tmp_path / "st")
-    _expect_fail_closed(rc_st, out_st, capsys, "must use pinned epoch")
+    _expect(rc_ok == 0 and loads_strict(out_ok.read_text(encoding="utf-8"))["status"] == "PASS", "post-rollover rotated-key receipt passes")
+    for tag, kw_world, frag in (
+        ("st", fx.S16World(w2.root, w2.keys, w2.registry_loc, {**w2.locs, "inc_rcpt": stale}, head_loc=w2.head_loc), "must use pinned epoch"),
+        ("rev_newpin", fx.S16World(w2.root, w2.keys, w2.registry_loc, {**w2.locs, "inc_rcpt": rev_rcpt}, head_loc=w2.head_loc), "role_key_ids['rollback_verifier']"),
+        ("rev_oldpin", fx.S16World(w2.root, keys, w2.registry_loc, {**w2.locs, "inc_rcpt": rev_rcpt}, head_loc=w2.head_loc), "role_key_ids['rollback_verifier']"),
+    ):
+        rc_bad, out_bad = _run_cli(kw_world, built_wheel, "verify-incident-rollback-receipt", tmp_path / tag)
+        _expect_fail_closed(rc_bad, out_bad, capsys, frag)

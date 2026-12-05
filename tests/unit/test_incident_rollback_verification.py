@@ -452,15 +452,9 @@ def test_incident_rollback_cutover_readback_and_cond_missing(s16_keys: dict[str,
             signature_verifier=b.w.verifier, expected_capability_registry_key_id=cap_kid, **b.pins,
         ))
     ok_col = _build_incident(s15_base, s16_keys, cap_invalidation=True, col_result_ev=True)
-    _expect(verify_incident_rollback_result(
-        store=ok_col.w.store, effect_proof_locator=ok_col.proof_loc, incident_rollback_result_locator=ok_col.res_loc,
-        signature_verifier=ok_col.w.verifier, expected_capability_registry_key_id=cap_kid, **ok_col.pins,
-    ).role_keys_pinned, "failing CollectionResult accepted as capability invalidation evidence")
+    _expect(verify_incident_rollback_result(store=ok_col.w.store, effect_proof_locator=ok_col.proof_loc, incident_rollback_result_locator=ok_col.res_loc, signature_verifier=ok_col.w.verifier, expected_capability_registry_key_id=cap_kid, **ok_col.pins).role_keys_pinned, "failing CollectionResult accepted as capability invalidation evidence")
     late_eff = _build_incident(s15_base, s16_keys, drain_delta_ms=480, eff_off_ms=515)
-    stv._raises("exceeds 500 ms transition bound", lambda: verify_incident_rollback_result(
-        store=late_eff.w.store, effect_proof_locator=late_eff.proof_loc, incident_rollback_result_locator=late_eff.res_loc,
-        signature_verifier=late_eff.w.verifier, **late_eff.pins,
-    ))
+    stv._raises("exceeds 500 ms transition bound", lambda: verify_incident_rollback_result(store=late_eff.w.store, effect_proof_locator=late_eff.proof_loc, incident_rollback_result_locator=late_eff.res_loc, signature_verifier=late_eff.w.verifier, **late_eff.pins))
 def _promo_base(fs: FilesystemCellObjectStore, s: Mapping[str, Any], keys: dict[str, rbt._Key], verifier: Any, promo_reg: ArtifactLocator) -> SimpleNamespace:
     mem = InMemoryCellObjectStore()
     mem._blobs.update({ref: fs.get_bytes(ref) for ref in fs.iter_object_refs()})
@@ -495,6 +489,8 @@ def test_r13_initial_promotion_op_renewal_and_7b_algo_pin(s16_keys: dict[str, rb
     r_rc, _ = __import__("smart_ads.application.retention_service", fromlist=["build_retention_root"]).build_retention_root(root_id="root:r20-rcpt", cell_ref="cell:ibvi-primary", migration_run_context_locator=ok_promo.w.run_loc, target_artifact_locator=ok_promo.rcpt_loc, created_at_utc="2026-12-16T00:00:00Z", store=ok_promo.w.store, parquet_codec=StdlibParquetLandingCodec())
     pin_i = InMemoryCellObjectStore(); pin_i._blobs.update({ref: ok_promo.w.store.get_bytes(ref) for ref in r_rc.pinned_object_refs})
     _expect(verify_incident_rollback_result(store=pin_i, effect_proof_locator=ok_promo.proof_loc, incident_rollback_result_locator=ok_promo.res_loc, signature_verifier=ok_promo.w.verifier, expected_capability_registry_key_id=cap_kid, **ok_promo.pins).role_keys_pinned and verify_incident_rollback_receipt(store=pin_i, receipt_locator=ok_promo.rcpt_loc, observed_injected_query_ids=ids, signature_verifier=ok_promo.w.verifier, expected_capability_registry_key_id=cap_kid, **ok_promo.pins).role_keys_pinned, "pinned-only inc replay")
+    _expect(verify_incident_rollback_result(store=ok_promo.w.store, effect_proof_locator=ok_promo.proof_loc, incident_rollback_result_locator=ok_promo.res_loc, signature_verifier=ok_promo.w.verifier, allow_unpinned=True, expected_capability_registry_key_id=None, **ok_promo.pins).role_keys_pinned is False, "unpinned cap key -> unpinned res")
+    _expect(verify_incident_rollback_receipt(store=ok_promo.w.store, receipt_locator=ok_promo.rcpt_loc, observed_injected_query_ids=ids, signature_verifier=ok_promo.w.verifier, allow_unpinned=True, expected_capability_registry_key_id=None, **ok_promo.pins).role_keys_pinned is False, "unpinned cap key -> unpinned rcpt")
 def test_r15_promotion_cap_digest_and_renewal_window_regressions(s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace, tmp_path: Path) -> None:
     cap_kid, ids = s16_keys["capability_registry_authority"].key_id, ("b-000", "g-000", "g-001", "l-000")
     fs0 = FilesystemCellObjectStore(tmp_path / "unpromo_store")

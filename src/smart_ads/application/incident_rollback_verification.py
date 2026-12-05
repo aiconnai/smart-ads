@@ -331,7 +331,7 @@ def _verify_result_in_context(
     return VerifiedIncidentRollbackResult(
         result, res_loc, proof_loc, cutover, cut_loc, pre_clk, clks[0], clks[1], clks[2], clks[3],
         _ts_us(proof["verified_at_utc"], field_name="verified_at_utc"), res_clk.lower_us, res_clk.upper_us,
-        ctx.all_pinned(),
+        ctx.all_pinned() and (cap_key is not None or not any(loc.artifact_type == CapabilityInvalidationTransition.SCHEMA for loc in result.disqualifying_evidence_locators)),
     )
 
 
@@ -537,7 +537,7 @@ def verify_incident_rollback_receipt(
     _check_query_log(ctx, receipt, verified, rcpt_clk.lower_us, injected_ids)
     final_rb = _check_final_readback(ctx, receipt, verified, rcpt_clk.lower_us)
     return VerifiedIncidentRollbackReceipt(receipt, rcpt_loc, verified, final_rb, rcpt_clk.lower_us, rcpt_clk.upper_us,
-                                           ctx.all_pinned())
+                                           verified.role_keys_pinned)
 
 
 __all__ = [

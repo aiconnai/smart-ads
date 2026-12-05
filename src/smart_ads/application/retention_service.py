@@ -50,6 +50,8 @@ _T = TypeVar("_T")
 _RUN_CONTEXT_SCHEMA: Final[str] = "smart_ads/migration_run_context/v1"
 _GRAPH_PROJECTION_SCHEMA: Final[str] = "smart_ads/retention_reachability_graph_projection/v1"
 _MAX_SCAN_DEPTH: Final[int] = 128
+_INC_CP_SCHEMA: Final[str] = "smart_ads/incident_event_stream_checkpoint/v1"
+_INC_CP_KEYS: Final[frozenset[str]] = frozenset("$schema checkpoint_id migration_run_context_locator cutover_execution_result_locator cutover_execution_result_digest coverage_start_at_utc coverage_end_at_utc stream_head_at_utc clock_attestation_locator observed_incident_rollback_locators event_stream_digest".split())
 _S16_SCHEMAS: Final[frozenset[str]] = frozenset(f"smart_ads/{n}/v1" for n in ("stabilization_hour_bucket", "stabilization_period_completion_record", "incident_rollback_result", "incident_rollback_receipt", "incident_event_stream_checkpoint"))
 _OTHER_ADR_EFFECT_SPECS: Final[Mapping[str, tuple[str, str, str]]] = MappingProxyType({
     "workload_identity_provision": ("workload_identity_target", "smart_ads/workload_identity_execution_result/v1", "workload_identity_effect_proof"),
@@ -87,12 +89,9 @@ class ReachabilityClosure:
         object.__setattr__(self, "root_locators", roots)
         object.__setattr__(self, "reachable_object_refs", refs)
         object.__setattr__(self, "reachable_artifact_locators", arts)
-
-
 def _check_store_and_codec(store: object, parquet_codec: object, require_signed: object = False) -> CellObjectStorePort:
     checked_store = _require_store_and_bool(store, require_signed)
-    if parquet_codec is not None:
-        _require_parquet_codec(parquet_codec)
+    if parquet_codec is not None: _require_parquet_codec(parquet_codec)
     return checked_store
 
 def _dedup_sorted_locators(locators: Iterable[ArtifactLocator], *, field_name: str) -> tuple[ArtifactLocator, ...]:
@@ -174,7 +173,6 @@ def _validate_non_pr4_effect_envelope(raw_doc: Mapping[str, Any], cls: type[Any]
         raise ClosedValidationError(f"{cls.SCHEMA}: issued_at_utc must precede valid_until_utc")
     return dict(raw_doc)
 
-
 def _verify_visited_effect_proof(loc: ArtifactLocator, parsed: Any, *, store: CellObjectStorePort, require_signed: bool) -> None:
     if isinstance(parsed, EffectProof):
         auth = _load_p1(store, parsed.authorization_locator, AuthorizationReceipt, field_name="effect_proof.authorization_locator", require_signed=require_signed)
@@ -233,6 +231,22 @@ def _s12_to_s16_p1_classes() -> tuple[type[Any], ...]:
     )
 
 
+def _parse_incident_stream_checkpoint(d: Mapping[str, Any], req: bool) -> dict[str, Any]:
+    raw, lbl = require_mapping(d, label="incident_event_stream_checkpoint"), "incident_event_stream_checkpoint"
+    require_exact_keys(raw, _INC_CP_KEYS | ({"integrity"} if ("integrity" in raw or req) else set()), label=lbl)
+    if raw["$schema"] != _INC_CP_SCHEMA: raise ClosedValidationError(f"{lbl}.$schema: expected {_INC_CP_SCHEMA!r}")
+    _strict_id(raw["checkpoint_id"], field_name=f"{lbl}.checkpoint_id")
+    if "integrity" in raw or req:
+        if (integ := P1Integrity.from_dict(raw.get("integrity"), require_signed=req)).is_signed and integ.content_digest != p1_content_digest(raw): raise ClosedValidationError(f"{lbl}.integrity.content_digest: mismatch")
+    run_loc, cut_loc = ArtifactLocator.from_dict(raw["migration_run_context_locator"], expected_type=_RUN_CONTEXT_SCHEMA), ArtifactLocator.from_dict(raw["cutover_execution_result_locator"], expected_type="smart_ads/cutover_execution_result/v1")
+    _require_locator_digest_pair(cut_loc, raw["cutover_execution_result_digest"], expected_type="smart_ads/cutover_execution_result/v1", loc_field="cutover_execution_result_locator", digest_field="cutover_execution_result_digest")
+    ArtifactLocator.from_dict(raw["clock_attestation_locator"], expected_type=ClockAttestation.SCHEMA)
+    for k in ("coverage_start_at_utc", "coverage_end_at_utc", "stream_head_at_utc"): validate_envelope_timestamp_utc(raw[k], field_name=f"{lbl}.{k}")
+    obs = _sorted_locator_tuple([ArtifactLocator.from_dict(x) for x in _require_json_list(raw, "observed_incident_rollback_locators", label=lbl)], field_name=f"{lbl}.observed_incident_rollback_locators", allow_empty=True)
+    if [canonicalize_jcs(ArtifactLocator.from_dict(x).to_dict()) for x in raw["observed_incident_rollback_locators"]] != [canonicalize_jcs(x.to_dict()) for x in obs]: raise ClosedValidationError(f"{lbl}.observed_incident_rollback_locators: unsorted or duplicate")
+    if validate_sha256_prefixed(raw["event_stream_digest"], field_name=f"{lbl}.event_stream_digest") != jcs_sha256({"migration_run_context_locator": run_loc.to_dict(), "cutover_execution_result_locator": cut_loc.to_dict(), "coverage_start_at_utc": raw["coverage_start_at_utc"], "coverage_end_at_utc": raw["coverage_end_at_utc"], "observed_incident_rollback_locators": [x.to_dict() for x in obs]}): raise ClosedValidationError(f"{lbl}.event_stream_digest: mismatch")
+    return dict(raw)
+
 @cache
 def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
     from smart_ads.reconciliation import Certification7ARecord, Certification7BRecord, NativeRequestProjection, ToleranceProfile
@@ -255,6 +269,7 @@ def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
     out[RegressionFixtureV1.SCHEMA] = lambda d, _req: RegressionFixtureV1.from_dict(d)
     out.update({sch: (lambda d, _req: canonicalize_jcs(d)) for sch in _OTHER_ADR_STANDALONE_SCHEMAS})
     out.update({c.SCHEMA: (lambda d, req, _c=c: _validate_non_pr4_effect_envelope(d, _c, require_signed=req)) for c in effects})
+    out[_INC_CP_SCHEMA] = _parse_incident_stream_checkpoint
     return MappingProxyType(out)
 
 def _validate_resolved_integrity(loc: ArtifactLocator, mapping: Mapping[str, Any], *, require_signed: bool) -> None:
@@ -528,11 +543,9 @@ def _head_pinned_object_refs(head: RetentionRootSetHead, *, store: CellObjectSto
         raise ClosedValidationError("retention_root_set_head: union of live root pinned_object_refs diverged from graph")
     return frozenset(closure.reachable_object_refs), closure.reachability_graph_digest
 
-
 def head_pinned_object_refs(head: RetentionRootSetHead, *, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort | None = None) -> tuple[frozenset[str], str]:
     """Return `(pinned_object_refs, reachability_graph_digest)` for `head`."""
     return _head_pinned_object_refs(head, store=_check_store_and_codec(store, parquet_codec), parquet_codec=parquet_codec, require_signed=False)
-
 
 def _validate_integrities_map(
     integrities: Mapping[str, P1Integrity] | None, *, required_keys: frozenset[str], allowed_keys: frozenset[str], require_signed: bool,

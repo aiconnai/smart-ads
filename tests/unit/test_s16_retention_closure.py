@@ -44,7 +44,7 @@ def test_s16_schemas_are_typed_parsers_not_standalone_stand_ins() -> None:
     parsers = retention_service._schema_parsers()
     _expect(len(_S16_SCHEMAS) == len(set(_S16_SCHEMAS)) == 4, "expected 4 distinct S16 schemas")
     _expect(len(retention_service._OTHER_ADR_STANDALONE_SCHEMAS) == 29, "expected 29 remaining standalone schemas")
-    _expect(len(parsers) == 117, "expected 117 total retention parsers")
+    _expect(len(parsers) == 118 and "smart_ads/incident_event_stream_checkpoint/v1" in parsers, "expected 118 total retention parsers incl checkpoint")
     for cls in S16_P1_TYPES:
         _expect(cls.SCHEMA in parsers, f"{cls.SCHEMA} has no typed parser")
         _expect(cls.SCHEMA not in retention_service._OTHER_ADR_STANDALONE_SCHEMAS, f"{cls.SCHEMA} still standalone")
@@ -478,3 +478,17 @@ def test_r20_s16_retention_pins_seam_blob_and_preserves_legacy_replay(world: _S1
     rb_loc = world.w14.refs[ConsumerDeploymentReadback.SCHEMA]
     hist_cl = retention_service._compute_reachability((rb_loc, world.run), store=st_ns, parquet_codec=world.s13.codec, require_signed=False, conductor_blob_mode="none")
     _expect(verify_retention_root(RetentionRoot("root:pre-s16-seam", world.w15.rw.cell_ref, world.run, rb_loc, hist_cl.reachable_object_refs, _DONE_TS), store=st_ns, parquet_codec=world.s13.codec) is not None, "legacy pre-S16 replay without seam blob")
+
+def test_r21_checkpoint_retention_parser_and_clock_closure(world: _S16World) -> None:
+    st = type(world.store)(); st._blobs.update(world.store._blobs)
+    comp = st.get_json_artifact(world.completion_loc)
+    clk_loc = ArtifactLocator.from_dict(comp["clock_attestation_locator"], expected_type=ClockAttestation.SCHEMA)
+    cp_base = {"$schema": "smart_ads/incident_event_stream_checkpoint/v1", "checkpoint_id": "cp:r21-1", "migration_run_context_locator": world.run.to_dict(), "cutover_execution_result_locator": comp["cutover_execution_result_locator"], "cutover_execution_result_digest": comp["cutover_execution_result_digest"], "coverage_start_at_utc": comp["coverage_start_at_utc"], "coverage_end_at_utc": comp["coverage_end_at_utc"], "stream_head_at_utc": _DONE_TS, "clock_attestation_locator": clk_loc.to_dict(), "observed_incident_rollback_locators": []}
+    cp_base["event_stream_digest"] = __import__("smart_ads.contracts", fromlist=["jcs_sha256"]).jcs_sha256({"migration_run_context_locator": world.run.to_dict(), "cutover_execution_result_locator": comp["cutover_execution_result_locator"], "coverage_start_at_utc": comp["coverage_start_at_utc"], "coverage_end_at_utc": comp["coverage_end_at_utc"], "observed_incident_rollback_locators": []})
+    cp_doc, cp_loc = _put_signed_envelope(st, "smart_ads/incident_event_stream_checkpoint/v1", cp_base, world.key_reg)
+    parser = retention_service._schema_parsers()["smart_ads/incident_event_stream_checkpoint/v1"]
+    _expect(parser(cp_doc, True)["checkpoint_id"] == "cp:r21-1", "signed checkpoint parses strictly")
+    for bad, req_s in (({**cp_doc, "extra": 1}, False), ({k: v for k, v in cp_doc.items() if k != "event_stream_digest"}, False), (cp_base, True)):
+        with pytest.raises(ClosedValidationError): parser(bad, req_s)
+    r_cp, _ = build_retention_root(root_id="root:r21-cp", cell_ref=world.w15.rw.cell_ref, migration_run_context_locator=world.run, target_artifact_locator=cp_loc, created_at_utc="2026-12-16T00:00:00Z", store=st, parquet_codec=world.s13.codec)
+    _expect(cp_loc.object_ref in r_cp.pinned_object_refs and clk_loc.object_ref in r_cp.pinned_object_refs, "checkpoint root pins checkpoint and clock")

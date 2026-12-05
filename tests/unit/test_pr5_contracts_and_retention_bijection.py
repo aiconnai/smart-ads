@@ -453,7 +453,7 @@ def _populate_pr5_seam_store() -> tuple[InMemoryCellObjectStore, ArtifactLocator
 def test_retention_schema_bijection_and_pr5_reachability_closure() -> None:
     parsers = retention_service._schema_parsers()
     assert len(retention_service._OTHER_ADR_STANDALONE_SCHEMAS) == 29
-    assert len(parsers) == 117
+    assert len(parsers) == 118
     for pr5_cls in (
         LegacySeamContract, LegacySeamRelease, SeamParityRecord, IbviAdsDelegationContext,
         IbviAdsDelegationContract, ConsumerFeatureFlagContract, ConsumerDeploymentReadback,
