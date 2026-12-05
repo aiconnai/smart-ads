@@ -93,7 +93,7 @@ def _put_registry(
 
 
 def put_key_state_chain(
-    store: FilesystemCellObjectStore, keys: Mapping[str, Key], regs: list[ArtifactLocator] | tuple[ArtifactLocator, ...], *, cell_id: str = "cell:c1", head_anchor: Key | None = None, epochs: tuple[int, ...] | None = None, valid_until_utc: str = "2028-01-01T00:00:00Z", maximum_age_seconds: int = 600,
+    store: FilesystemCellObjectStore, keys: Mapping[str, Key], regs: list[ArtifactLocator] | tuple[ArtifactLocator, ...], *, cell_id: str = "cell:c1", head_anchor: Key | None = None, epochs: tuple[int, ...] | None = None, valid_until_utc: str = "2028-01-01T00:00:00Z", maximum_age_seconds: int = 600, state_epoch: Any = None,
 ) -> ArtifactLocator:
     """Build and store signed `current_key_state/v1` and `current_key_state_head/v1` epochs linking `regs`."""
     anchor, prev_state, prev_head = head_anchor or keys["trust_anchor"], None, None
@@ -103,7 +103,7 @@ def put_key_state_chain(
         iss = reg["issued_at_utc"]
         st_doc = {
             "$schema": "smart_ads/current_key_state/v1", "trust_anchor_id": reg["trust_anchor_id"], "cell_id": cell_id,
-            "issued_at_utc": iss, "valid_until_utc": valid_until_utc, "maximum_age_seconds": maximum_age_seconds, "epoch": ep,
+            "issued_at_utc": iss, "valid_until_utc": valid_until_utc, "maximum_age_seconds": maximum_age_seconds, "epoch": ep if state_epoch is None else state_epoch,
             "registry_locator": r_loc.to_dict(), "predecessor_state_locator": None if prev_state is None else prev_state.to_dict(),
             "key_states": ks, "integrity": {"key_id": anchor.key_id, "key_registry_snapshot_locator": r_loc.to_dict()},
         }
@@ -453,6 +453,7 @@ def seed_r16_late_key_and_bad_window(tmp: Path, keys: Mapping[str, Key]) -> dict
         "h_late": put_key_state_chain(st, keys, [r1, r2, r3]),
         "h_bad_unt": put_key_state_chain(st, keys, [r1], valid_until_utc="2026-08-31T00:00:00Z"),
         "h_bad_age": put_key_state_chain(st, keys, [r1], maximum_age_seconds=0),
+        "h_bool_ep": put_key_state_chain(st, keys, [r1], state_epoch=True),
     }
 
 

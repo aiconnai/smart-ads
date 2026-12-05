@@ -219,7 +219,7 @@ def _load_key_state_node(store: CellObjectStorePort, head_loc: ArtifactLocator, 
         raise ClosedValidationError("current_key_state_head: invalid epoch or current_state reference")
     state = _raw_verified_doc(raw_store, s_loc)
     r_loc = ArtifactLocator.from_dict(state.get("registry_locator"), expected_type=_KEY_REGISTRY_SCHEMA)
-    if state.get("epoch") != head["epoch"] or state.get("cell_id") != head.get("cell_id") or state.get("issued_at_utc") != head.get("issued_at_utc"):
+    if type(state.get("epoch")) is not int or state.get("epoch") != head["epoch"] or state.get("cell_id") != head.get("cell_id") or state.get("issued_at_utc") != head.get("issued_at_utc"):
         raise ClosedValidationError("current_key_state: mismatch with head")
     r_dig, h_reg, reg_ts = _load_anchor_verified_reg(raw_store, r_loc, anchor)
     exp_ks = [{"key_id": e["key_id"], "public_key_sha256": e["public_key_sha256"], "lifecycle_state": e["lifecycle_state"]} for e in h_reg.get("entries", []) if isinstance(e, Mapping)]

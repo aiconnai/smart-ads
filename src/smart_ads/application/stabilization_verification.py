@@ -387,16 +387,19 @@ def _incident_exempt_after_auth(ctx: S16CheckContext, loc: ArtifactLocator, jcs_
         clks.append(authenticate_bound_clock(ctx, ev.clock_attestation_locator, getattr(ev, attr), label=f"{label}.{cls.__name__}"))  # type: ignore[arg-type]
         recs.append(ev)
     tog, ack, drn, rbk = recs
-    if ep_auth != tog.authorization_locator or ack.toggle_event_locator != tog_loc or drn.toggle_event_locator != tog_loc or rbk.drain_record_locator != parsed.rollback_drain_locator or tuple(ack.observed_boundary_query_ids) != tuple(tog.boundary_query_ids) or any((o.flag_key, o.routing_target) != (parsed.flag_key, parsed.routing_target) for o in (tog, ack, rbk)):
+    if ep_auth != tog.authorization_locator or ack.toggle_event_locator != tog_loc or drn.toggle_event_locator != tog_loc or rbk.drain_record_locator != parsed.rollback_drain_locator or tuple(ack.observed_boundary_query_ids) != tuple(tog.boundary_query_ids) or any((o.flag_key, o.routing_target) != (res_obj.flag_key, res_obj.routing_target) for o in (tog, ack, rbk)):
         raise ClosedValidationError(f"{label}: broken incident event link or identity")
-    _, subj, iss_us, unt_us, pre_clk = _verify_typed_inc_auth(ctx, tog.authorization_locator, parsed.migration_run_context_locator, parsed.cutover_execution_result_locator, cut_pins, label=label)
-    _check_inc_subj_fields(subj, parsed)
-    if res_obj is not parsed: _check_inc_subj_fields(subj, res_obj)
+    _, subj, iss_us, unt_us, pre_clk = _verify_typed_inc_auth(ctx, tog.authorization_locator, res_obj.migration_run_context_locator, res_obj.cutover_execution_result_locator, cut_pins, label=label)
+    _check_inc_subj_fields(subj, res_obj)
+    if res_obj is not parsed:
+        same_locator(parsed.rollback_toggle_event_locator, res_obj.toggle_event_locator, field_name=f"{label}.toggle_event_locator")
+        for nm in ("migration_run_context_locator", "cutover_effect_proof_locator", "cutover_execution_result_locator", "cutover_execution_result_digest", "tripartite_cutover_digest", "effective_cutover_at_utc", "disqualifying_evidence_locators", "rollback_prestate_locator", "feature_flag_ack_locator", "rollback_drain_locator", "feature_flag_readback_locator", "final_flag_enabled", "write_plane_and_ibvi_ads_preserved", "effective_legacy_path_transition_at_utc"): _same_val(getattr(parsed, nm), getattr(res_obj, nm), field_name=f"{label}.{nm}")
+    res_clk_o = res_clk if res_obj is parsed else authenticate_bound_clock(ctx, res_obj.clock_attestation_locator, res_obj.completed_at_utc, label=f"{label}.result")  # type: ignore[arg-type]
     eff_us, comp_us = _ts_us(parsed.effective_legacy_path_transition_at_utc, field_name="eff.ts"), res_clk.timestamp_us
-    if not (pre_clk.upper_us < iss_us <= clks[0].timestamp_us <= clks[1].timestamp_us <= clks[2].timestamp_us <= eff_us <= clks[3].timestamp_us <= comp_us) or clks[0].upper_us >= unt_us or ep_exec_us >= unt_us:
+    if not (pre_clk.upper_us < iss_us <= clks[0].timestamp_us <= clks[1].timestamp_us <= clks[2].timestamp_us <= eff_us <= clks[3].timestamp_us <= res_clk_o.timestamp_us <= comp_us) or clks[0].upper_us >= unt_us or ep_exec_us >= unt_us:
         raise ClosedValidationError(f"{label}: transition chronology or authorization validity violated")
-    span_low, span_up = min(pre_clk.lower_us, iss_us, *(c.lower_us for c in (*clks, res_clk))), max(iss_us, *(c.upper_us for c in (*clks, res_clk)), eff_us)
-    return span_low >= window[1] or (span_up < window[0] and canonicalize_jcs(parsed.cutover_execution_result_locator.to_dict()) != cut_jcs)
+    span_low, span_up = min(pre_clk.lower_us, iss_us, *(c.lower_us for c in (*clks, res_clk, res_clk_o))), max(iss_us, *(c.upper_us for c in (*clks, res_clk, res_clk_o)), eff_us)
+    return span_low >= window[1] or (span_up < window[0] and canonicalize_jcs(res_obj.cutover_execution_result_locator.to_dict()) != cut_jcs)
 
 def _check_store_incident_event(ctx: S16CheckContext, ref: str, ev_loc: ArtifactLocator, is_tog: bool, jcs_pins: tuple[bytes, bytes], cut_pins: tuple[CutoverExecutionResult, ArtifactLocator, ArtifactLocator], window: tuple[int, int], ep_maps: tuple[Mapping[bytes, ArtifactLocator], Mapping[bytes, ArtifactLocator]]) -> None:
     run_jcs, cut_jcs = jcs_pins

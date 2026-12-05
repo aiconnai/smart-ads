@@ -515,9 +515,9 @@ def test_r15_cli_prehead_anchor_historical_pin_and_rotation(keys: dict[str, fx.K
     lk = fx.seed_r16_late_key_and_bad_window(tmp_path / "r16_lk", keys)
     r_lk = invoke_pr45_worker(wheel_path=built_wheel, store_root=lk["root"], action="probe_registry_pinned", params={"digest": lk["r3"].content_digest, "head_digest": lk["h_late"].content_digest, "expected_pins": {"delivery_decision_owner": keys["delivery_decision_owner"].key_id}, "required_grants": {"delivery_decision_owner": [[sch, "delivery_mode_decide"]]}, "envelopes": [{"envelope": lk["env_l"], "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES[sch]}]}, require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC))
     _expect(r_lk["results"] == ["PASS"], f"late-introduced active grant lineage failed: {r_lk}")
-    for kh in ("h_bad_unt", "h_bad_age"):
+    for kh, frag in (("h_bad_unt", "invalid validity window or maximum_age_seconds"), ("h_bad_age", "invalid validity window or maximum_age_seconds"), ("h_bool_ep", "current_key_state: mismatch with head")):
         rw = invoke_pr45_worker(wheel_path=built_wheel, store_root=lk["root"], action="probe_registry_pinned", params={"digest": lk["r1"].content_digest, "head_digest": lk[kh].content_digest, "envelopes": [{"envelope": lk["env_l"], "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES[sch]}]}, require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC))
-        _expect_in("invalid validity window or maximum_age_seconds", rw["results"][0])
+        _expect_in(frag, rw["results"][0])
 
 
 def test_real_wheel_multi_epoch_lineage_and_historical_grants(keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path) -> None:
