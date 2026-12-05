@@ -313,14 +313,12 @@ def _verify_auth_cutover_link(ctx: S16CheckContext, subj: IncidentRollbackTarget
     require_equal(subj.cutover_execution_result_digest, subj.cutover_execution_result_locator.content_digest, field_name=f"{label}.auth.cut_digest")
     if canonicalize_jcs(subj.cutover_execution_result_locator.to_dict()) == canonicalize_jcs(cut_loc.to_dict()):
         same_locator(subj.cutover_effect_proof_locator, proof_loc, field_name=f"{label}.auth.cut_proof")
-        require_equal(subj.tripartite_cutover_digest, cutover.tripartite_cutover_digest, field_name=f"{label}.auth.tri")
-        require_equal(subj.effective_cutover_at_utc, cutover.effective_cutover_at_utc, field_name=f"{label}.auth.eff")
+        for nm in (*_BUCKET_IDENTITY_FIELDS, "consumer_repository", "consumer_commit_sha"): _same_val(getattr(subj, nm), getattr(cutover, nm), field_name=f"{label}.auth.{nm}")
         return
     if canonicalize_jcs(subj.cutover_effect_proof_locator.to_dict()) == canonicalize_jcs(proof_loc.to_dict()):
         raise ClosedValidationError(f"{label}.auth.cut_proof: earlier cutover cannot reuse current cutover proof")
     ecut, _, _, _, _, epre_clk = verify_s16_cutover_chain(ctx, subj.cutover_effect_proof_locator, subj.cutover_execution_result_locator, max_proof_verified_us=iss_us, label=f"{label}.earlier_cutover")
-    require_equal(subj.tripartite_cutover_digest, ecut.tripartite_cutover_digest, field_name=f"{label}.auth.tri")
-    require_equal(subj.effective_cutover_at_utc, ecut.effective_cutover_at_utc, field_name=f"{label}.auth.eff")
+    for nm in (*_BUCKET_IDENTITY_FIELDS, "consumer_repository", "consumer_commit_sha"): _same_val(getattr(subj, nm), getattr(ecut, nm), field_name=f"{label}.auth.{nm}")
     if pre_clk.lower_us < epre_clk.upper_us: raise ClosedValidationError(f"{label}.prestate: must not precede earlier cutover")
 
 def _verify_typed_inc_auth(ctx: S16CheckContext, auth_loc: ArtifactLocator, run_loc: ArtifactLocator, expected_cut_loc: ArtifactLocator | None, cut_pins: tuple[CutoverExecutionResult, ArtifactLocator, ArtifactLocator], *, label: str) -> tuple[Mapping[str, Any], IncidentRollbackTarget, int, int, BoundClock]:
@@ -400,8 +398,9 @@ def _incident_exempt_after_auth(ctx: S16CheckContext, loc: ArtifactLocator, jcs_
     span_low, span_up = min(pre_clk.lower_us, iss_us, *(c.lower_us for c in (*clks, res_clk))), max(iss_us, *(c.upper_us for c in (*clks, res_clk)), eff_us)
     return span_low >= window[1] or (span_up < window[0] and canonicalize_jcs(parsed.cutover_execution_result_locator.to_dict()) != cut_jcs)
 
-def _check_store_incident_event(ctx: S16CheckContext, ref: str, ev_loc: ArtifactLocator, is_tog: bool, jcs_pins: tuple[bytes, bytes], cut_pins: tuple[CutoverExecutionResult, ArtifactLocator, ArtifactLocator], window: tuple[int, int]) -> None:
+def _check_store_incident_event(ctx: S16CheckContext, ref: str, ev_loc: ArtifactLocator, is_tog: bool, jcs_pins: tuple[bytes, bytes], cut_pins: tuple[CutoverExecutionResult, ArtifactLocator, ArtifactLocator], window: tuple[int, int], ep_maps: tuple[Mapping[bytes, ArtifactLocator], Mapping[bytes, ArtifactLocator]]) -> None:
     run_jcs, cut_jcs = jcs_pins
+    ep_by_res, ep_by_auth = ep_maps
     ev = ctx.model(ev_loc, RollbackToggleEvent if is_tog else FeatureFlagAckRecord, label=f"store_event[{ref}]")
     ctx.require_signer(ev, "toggle_executor" if is_tog else "hermes_runtime", label=f"store_event[{ref}]", pins="incident_role_key_ids")
     ev_clk = authenticate_bound_clock(ctx, ev.clock_attestation_locator, ev.toggled_at_utc if is_tog else ev.acked_at_utc, label=f"store_event[{ref}]")  # type: ignore[arg-type]
@@ -417,6 +416,13 @@ def _check_store_incident_event(ctx: S16CheckContext, ref: str, ev_loc: Artifact
         raise ClosedValidationError(f"store_event[{ref}]: event chronology or authorization validity violated")
     low_us, up_us = min(pre_clk.lower_us, ev_clk.lower_us, t_clk.lower_us, iss_us), max(ev_clk.upper_us, t_clk.upper_us, iss_us)
     if not (low_us >= window[1] or (up_us < window[0] and canonicalize_jcs(subj.cutover_execution_result_locator.to_dict()) != cut_jcs)):
+        raise ClosedValidationError(f"stabilization_period_completion_record: incident rollback detected in store at {ref}")
+    if (ep_loc := ep_by_auth.get(canonicalize_jcs(tog.authorization_locator.to_dict()))) is None:
+        raise ClosedValidationError(f"store_event[{ref}]: incomplete incident rollback event missing EffectProof")
+    _, _, _, res_obj = _resolve_incident_ep(ctx, ep_loc, ep_by_res, run_jcs, label=f"store_event[{ref}].ep")
+    same_locator(res_obj.toggle_event_locator, tog.locator(), field_name=f"store_event[{ref}].ep.toggle")
+    if not is_tog: same_locator(res_obj.feature_flag_ack_locator, ev_loc, field_name=f"store_event[{ref}].ep.ack")
+    if not _incident_exempt_after_auth(ctx, ep_loc, jcs_pins, cut_pins, ep_by_res, window, label=f"store_event[{ref}].ep"):
         raise ClosedValidationError(f"stabilization_period_completion_record: incident rollback detected in store at {ref}")
 
 
@@ -453,8 +459,9 @@ def _verify_incident_stream_checkpoint(ctx: S16CheckContext, cp: Mapping[str, An
     require_equal(raw["event_stream_digest"], jcs_sha256({"migration_run_context_locator": cutover.migration_run_context_locator.to_dict(), "cutover_execution_result_locator": cut_loc.to_dict(), "coverage_start_at_utc": record.coverage_start_at_utc, "coverage_end_at_utc": record.coverage_end_at_utc, "observed_incident_rollback_locators": [x.to_dict() for x in cp_obs]}), field_name=f"{lbl}.event_stream_digest")
 
 
-def _check_store_scan_ref(ctx: S16CheckContext, ref: str, cut_pins: tuple[CutoverExecutionResult, ArtifactLocator, ArtifactLocator], ep_by_res: Mapping[bytes, ArtifactLocator], jcs_pins: tuple[bytes, bytes, frozenset[bytes]], window: tuple[int, int]) -> None:
+def _check_store_scan_ref(ctx: S16CheckContext, ref: str, cut_pins: tuple[CutoverExecutionResult, ArtifactLocator, ArtifactLocator], ep_maps: tuple[Mapping[bytes, ArtifactLocator], Mapping[bytes, ArtifactLocator]], jcs_pins: tuple[bytes, bytes, frozenset[bytes]], window: tuple[int, int], *, events_pass: bool = False) -> None:
     cutover, cut_loc, _ = cut_pins
+    ep_by_res, _ = ep_maps
     run_jcs, cut_jcs, selected_jcs = jcs_pins
     raw = ctx.store.get_bytes(ref)
     if not raw.startswith(b"{") or all(m not in raw for m in (b'"$schema":"smart_ads/incident_rollback_', b'"action":"incident_rollback"', b'"$schema":"smart_ads/stabilization_hour_bucket/v1"', b'"$schema":"smart_ads/rollback_toggle_event/v1"', b'"$schema":"smart_ads/feature_flag_ack_record/v1"')):
@@ -462,13 +469,14 @@ def _check_store_scan_ref(ctx: S16CheckContext, ref: str, cut_pins: tuple[Cutove
     try: doc = loads_strict_json(raw)
     except (ClosedValidationError, UnicodeDecodeError, ValueError): return
     schema = doc.get("$schema") if isinstance(doc, Mapping) else None
-    if schema == StabilizationHourBucket.SCHEMA and isinstance((dc := doc.get("cutover_execution_result_locator")), Mapping) and canonicalize_jcs(dc) == cut_jcs and canonicalize_jcs(ArtifactLocator.for_canonical_bytes(StabilizationHourBucket.SCHEMA, raw).to_dict()) not in selected_jcs:
+    if events_pass:
+        if schema in (RollbackToggleEvent.SCHEMA, FeatureFlagAckRecord.SCHEMA) and doc.get("rollback_mode") == INCIDENT_ROLLBACK_ACTION and isinstance((dr := doc.get("migration_run_context_locator")), Mapping) and canonicalize_jcs(dr) == run_jcs:
+            _check_store_incident_event(ctx, ref, ArtifactLocator.for_canonical_bytes(str(schema), raw), schema == RollbackToggleEvent.SCHEMA, (run_jcs, cut_jcs), cut_pins, window, ep_maps)
+    elif schema == StabilizationHourBucket.SCHEMA and isinstance((dc := doc.get("cutover_execution_result_locator")), Mapping) and canonicalize_jcs(dc) == cut_jcs and canonicalize_jcs(ArtifactLocator.for_canonical_bytes(StabilizationHourBucket.SCHEMA, raw).to_dict()) not in selected_jcs:
         cand_b = ctx.model(ArtifactLocator.for_canonical_bytes(StabilizationHourBucket.SCHEMA, raw), StabilizationHourBucket, label=f"store_bucket[{ref}]")
         ctx.require_signer(cand_b, "monitoring_verifier", label=f"store_bucket[{ref}]")
         slo_ok, parity_issues = _recompute_bucket_slo_and_parity(cand_b, cutover, cut_loc)
         if not slo_ok or parity_issues: raise ClosedValidationError(f"stabilization_period_completion_record: disqualifying bucket detected in store at {ref}")
-    elif schema in (RollbackToggleEvent.SCHEMA, FeatureFlagAckRecord.SCHEMA) and doc.get("rollback_mode") == INCIDENT_ROLLBACK_ACTION and isinstance((dr := doc.get("migration_run_context_locator")), Mapping) and canonicalize_jcs(dr) == run_jcs:
-        _check_store_incident_event(ctx, ref, ArtifactLocator.for_canonical_bytes(str(schema), raw), schema == RollbackToggleEvent.SCHEMA, (run_jcs, cut_jcs), cut_pins, window)
     elif (schema in (IncidentRollbackResult.SCHEMA, IncidentRollbackReceipt.SCHEMA) or (schema == EffectProof.SCHEMA and doc.get("action") == INCIDENT_ROLLBACK_ACTION)) and isinstance((dr := doc.get("migration_run_context_locator")), Mapping) and canonicalize_jcs(dr) == run_jcs:
         if not _incident_exempt_after_auth(ctx, ArtifactLocator.for_canonical_bytes(str(schema), raw), (run_jcs, cut_jcs), cut_pins, ep_by_res, window, label=f"store_incident[{ref}]"):
             raise ClosedValidationError(f"stabilization_period_completion_record: incident rollback detected in store at {ref}")
@@ -480,20 +488,23 @@ def _check_no_incident_rollback(ctx: S16CheckContext, observed: object, cut_pins
     if not callable(iter_fn): raise ClosedValidationError("stabilization_period_completion_record: store must support iter_object_refs() for complete incident scan")
     cutover, cut_loc, _ = cut_pins
     run_jcs, cut_jcs = canonicalize_jcs(cutover.migration_run_context_locator.to_dict()), canonicalize_jcs(cut_loc.to_dict())
-    refs, ep_by_res = tuple(iter_fn()), {}
+    refs, ep_by_res, ep_by_auth = tuple(iter_fn()), {}, {}
     for ref in refs:
         raw = ctx.store.get_bytes(ref)
         if raw.startswith(b"{") and b'"action":"incident_rollback"' in raw and b'"$schema":"smart_ads/effect_proof/v1"' in raw:
             try: d = loads_strict_json(raw)
             except (ClosedValidationError, UnicodeDecodeError, ValueError): continue
             if isinstance(d, Mapping) and d.get("$schema") == EffectProof.SCHEMA and d.get("action") == INCIDENT_ROLLBACK_ACTION and isinstance((ar := d.get("action_result_locator")), Mapping) and isinstance((mr := d.get("migration_run_context_locator")), Mapping) and canonicalize_jcs(mr) == run_jcs:
-                ep_by_res.setdefault(canonicalize_jcs(ar), ArtifactLocator.for_canonical_bytes(EffectProof.SCHEMA, raw))
+                ep_l = ArtifactLocator.for_canonical_bytes(EffectProof.SCHEMA, raw)
+                ep_by_res.setdefault(canonicalize_jcs(ar), ep_l)
+                if isinstance((al := d.get("authorization_locator")), Mapping): ep_by_auth.setdefault(canonicalize_jcs(al), ep_l)
     locs = tuple(_typed_locator(item, field_name=f"observed_incident_rollback_locators[{idx}]") for idx, item in enumerate(observed))
     for idx, loc in enumerate(locs):
         if not _incident_exempt_after_auth(ctx, loc, (run_jcs, cut_jcs), cut_pins, ep_by_res, window, label=f"observed_incident[{idx}]"):
             raise ClosedValidationError(f"stabilization_period_completion_record: incident rollback detected at observed[{idx}]")
-    for ref in refs:
-        _check_store_scan_ref(ctx, ref, cut_pins, ep_by_res, (run_jcs, cut_jcs, selected_jcs), window)
+    for ep_pass in (False, True):
+        for ref in refs:
+            _check_store_scan_ref(ctx, ref, cut_pins, (ep_by_res, ep_by_auth), (run_jcs, cut_jcs, selected_jcs), window, events_pass=ep_pass)
     return locs
 
 

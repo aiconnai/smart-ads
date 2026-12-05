@@ -436,7 +436,7 @@ def _eq(obs: object, exp: object, fn: str) -> None:
     same_locator(obs, exp, field_name=fn) if isinstance(exp, ArtifactLocator) else require_equal(obs, exp, field_name=fn)  # type: ignore[arg-type]
 
 
-def _verify_snapshot_promotion_cas(snap7b: PrivateRegistrySnapshot, op_snap: PrivateRegistrySnapshot, promoted: set[tuple[str, str]], times: tuple[str, str], *, label: str) -> int:
+def _verify_snapshot_promotion_cas(snap7b: PrivateRegistrySnapshot, op_snap: PrivateRegistrySnapshot, promoted: set[tuple[str, str]], times: tuple[str, ...], *, label: str) -> int:
     for attr in ("tenant_ref", "resource_ref_mapping_version", "key_identity", "domain_separator", "resource_mapping_contract_digest", "bindings", "authorized_scopes"):
         require_equal(getattr(op_snap, attr), getattr(snap7b, attr), field_name=f"{label}.auth_snapshot.{attr}")
     if op_snap.snapshot_id == snap7b.snapshot_id or len(op_snap.capabilities) != len(snap7b.capabilities):
@@ -445,8 +445,9 @@ def _verify_snapshot_promotion_cas(snap7b: PrivateRegistrySnapshot, op_snap: Pri
         exp = replace(c7, state="live_certified") if (c7.capability_ref, c7.resource_scope_ref) in promoted else c7
         if co != exp:
             raise ClosedValidationError(f"{label}.auth_snapshot: invalid capability transition or unrelated mutation for {(c7.capability_ref, c7.resource_scope_ref)!r}")
-    op_iss_us = _ts_us(op_snap.issued_at_utc, field_name=f"{label}.op.iss")
-    if op_iss_us < _ts_us(snap7b.issued_at_utc, field_name=f"{label}.s7b.iss") or op_iss_us < _ts_us(times[0], field_name=f"{label}.cert7b.ts") or op_iss_us < _ts_us(times[1], field_name=f"{label}.trn.ts"):
+    op_iss_us, s7b_us = _ts_us(op_snap.issued_at_utc, field_name=f"{label}.op.iss"), _ts_us(snap7b.issued_at_utc, field_name=f"{label}.s7b.iss")
+    ts_us = tuple(_ts_us(t, field_name=f"{label}.promo.ts[{i}]") for i, t in enumerate(times))
+    if not ts_us or ts_us[-1] < max(ts_us[:-1], default=ts_us[-1]) or op_iss_us < max(s7b_us, *ts_us):
         raise ClosedValidationError(f"{label}.auth_snapshot: promoted operational snapshot must succeed 7B transition and prior snapshot")
     return op_iss_us
 
@@ -484,7 +485,10 @@ def resolve_cutover_certified_driver(ctx: Any, cutover: Any, *, label: str) -> t
     if trn_kind == "initial" and op_loc == snap7b_loc: raise ClosedValidationError(f"{label}.auth_snapshot: initial transition requires promoted live_certified snapshot")
     op_snap = ctx.model(op_loc, PrivateRegistrySnapshot, label=f"{label}.auth_snapshot")
     ctx.require_signer(op_snap, "registry_publisher", label=f"{label}.auth_snapshot")
-    op_iss_us = _verify_snapshot_promotion_cas(snap7b, op_snap, {(c, adm.resource_scope_ref) for c in adm.requested_capabilities}, (cert7b.candidate_execution.retrieved_at_utc, trn["finalized_at_utc"]), label=label) if op_loc != snap7b_loc else _ts_us(op_snap.issued_at_utc, field_name=f"{label}.op.iss")
+    promo_ts = (cand.retrieved_at_utc, cert7b.reference_execution.retrieved_at_utc, trn["finalized_at_utc"])
+    if _ts_us(promo_ts[2], field_name=f"{label}.trn.fin") < max(_ts_us(promo_ts[0], field_name=f"{label}.cand.ret"), _ts_us(promo_ts[1], field_name=f"{label}.ref.ret")):
+        raise ClosedValidationError(f"{label}.transition.finalized_at_utc: precedes 7B candidate/reference retrieval")
+    op_iss_us = _verify_snapshot_promotion_cas(snap7b, op_snap, {(c, adm.resource_scope_ref) for c in adm.requested_capabilities}, promo_ts, label=label) if op_loc != snap7b_loc else _ts_us(op_snap.issued_at_utc, field_name=f"{label}.op.iss")
     if any(t < op_iss_us for t in adm_times): raise ClosedValidationError(f"{label}.auth_snapshot: issued after operational read admission")
     for cap_ref in adm.requested_capabilities:
         co = op_snap.get_capability(cap_ref, adm.resource_scope_ref)
@@ -511,12 +515,15 @@ def verify_disqualifying_collection_result(
     """Verify failing `collection_result/v1` from operational execution pinned to certified driver, renewal & prior snapshot."""
     cr = ctx.model(ev_loc, CollectionResult, label=label)
     cr_adm = ctx.model(cr.admitted_collection_locator, AdmittedCollection, label=f"{label}.admitted")
+    same_locator(ArtifactLocator.for_canonical_bytes(AdmittedCollection.SCHEMA, canonicalize_jcs(cr_adm.to_dict())), cr.admitted_collection_locator, field_name=f"{label}.admitted_collection_locator")
+    require_equal(cr.admitted_collection_digest, cr.admitted_collection_locator.content_digest, field_name=f"{label}.admitted_collection_digest")
     if (cr_adm.collection_purpose, cr.call_side) != ("operational_read", "operational"): raise ClosedValidationError(f"{label}: collection result must be operational_read/operational")
-    if capability_ref not in cr_adm.requested_capabilities or capability_ref not in cr.requested_capabilities: raise ClosedValidationError(f"{label}: collection result does not request invalidated capability {capability_ref!r}")
+    require_equal(cr.requested_capabilities, cr_adm.requested_capabilities, field_name=f"{label}.requested_capabilities")
+    if capability_ref not in cr_adm.requested_capabilities: raise ClosedValidationError(f"{label}: collection result does not request invalidated capability {capability_ref!r}")
     cand, res_caps = cert7b.candidate_execution, [prior_snap.get_capability(c, cr_adm.resource_scope_ref) for c in cr_adm.requested_capabilities]
     for rc in res_caps:
         for nm, obs, exp in (("state", rc.state, "live_certified"), ("driver_id", rc.driver_id, cand.driver_id), ("driver_contract_digest", rc.driver_contract_digest, cand.driver_contract_digest)): _eq(obs, exp, f"{label}.cap.{nm}")
-    for name, obs, exp in (("tenant_ref", cr_adm.tenant_ref, cutover.tenant_ref), ("binding_ref", cr_adm.binding_ref, cutover.binding_ref), ("account_ref", cr_adm.account_ref, adm.account_ref), ("resource_scope_ref", cr_adm.resource_scope_ref, adm.resource_scope_ref), ("driver_id", cr_adm.driver_id, cand.driver_id), ("driver_contract_digest", cr_adm.driver_contract_digest, cand.driver_contract_digest), ("driver_contract_locator", cr_adm.driver_contract_locator, cand.driver_contract_locator), ("driver_capability_snapshot_digest", cr_adm.driver_capability_snapshot_digest, jcs_sha256([rc.to_dict() for rc in res_caps])), ("admitted.registry_snapshot_locator", cr_adm.registry_snapshot_locator, prior_snap_loc), ("registry_snapshot_locator", cr.registry_snapshot_locator, prior_snap_loc), ("registry_snapshot_digest", cr.registry_snapshot_digest, prior_snap_loc.content_digest)): _eq(obs, exp, f"{label}.{name}")
+    for name, obs, exp in (("tenant_ref", cr_adm.tenant_ref, cutover.tenant_ref), ("binding_ref", cr_adm.binding_ref, cutover.binding_ref), ("account_ref", cr_adm.account_ref, adm.account_ref), ("resource_scope_ref", cr_adm.resource_scope_ref, adm.resource_scope_ref), ("driver_id", cr_adm.driver_id, cand.driver_id), ("driver_contract_digest", cr_adm.driver_contract_digest, cand.driver_contract_digest), ("driver_contract_locator", cr_adm.driver_contract_locator, cand.driver_contract_locator), ("driver_capability_snapshot_digest", cr_adm.driver_capability_snapshot_digest, jcs_sha256([rc.to_dict() for rc in res_caps])), ("admitted.registry_snapshot_locator", cr_adm.registry_snapshot_locator, prior_snap_loc), ("admitted.registry_snapshot_digest", cr_adm.registry_snapshot_digest, prior_snap_loc.content_digest), ("registry_snapshot_locator", cr.registry_snapshot_locator, prior_snap_loc), ("registry_snapshot_digest", cr.registry_snapshot_digest, prior_snap_loc.content_digest)): _eq(obs, exp, f"{label}.{name}")
     to = cr.transport_outcome
     if not (bool(cr.normalized_errors) or not to.network_ok or (to.http_status is not None and to.http_status >= 400) or cr.normalized_fact_set is None): raise ClosedValidationError(f"{label}: non-failing collection_result is not disqualifying evidence")
     adm_clk = authenticate_bound_clock(ctx, cr_adm.clock_attestation_locator, cr_adm.admitted_at_utc, label=f"{label}.admitted")

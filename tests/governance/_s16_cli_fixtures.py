@@ -78,10 +78,11 @@ def _put_registry(
     issued_at_utc: str = "2026-09-01T00:00:00Z", anchor_key: Key | None = None,
     key_until: Mapping[str, str] | None = None, key_from: Mapping[str, str] | None = None,
     role_overrides: Mapping[str, str] | None = None, action_overrides: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
-    lifecycle_overrides: Mapping[str, str] | None = None, extra_entries: tuple[Mapping[str, Any], ...] = (),
+    lifecycle_overrides: Mapping[str, str] | None = None, extra_entries: tuple[Mapping[str, Any], ...] = (), omit_roles: frozenset[str] = frozenset(),
 ) -> ArtifactLocator:
     anchor, lc_over = anchor_key or keys["trust_anchor"], lifecycle_overrides or {}
-    entries = [*build_s16_registry_entries(keys, key_until=key_until, key_from=key_from, role_overrides=role_overrides, action_overrides=action_overrides), *extra_entries]
+    sub_keys = {k: v for k, v in keys.items() if k not in omit_roles} if omit_roles else keys
+    entries = [*build_s16_registry_entries(sub_keys, key_until=key_until, key_from=key_from, role_overrides=role_overrides, action_overrides=action_overrides), *extra_entries]
     for e in entries:
         if e["key_id"] in lc_over:
             e["lifecycle_state"] = lc_over[e["key_id"]]
@@ -92,7 +93,7 @@ def _put_registry(
 
 
 def put_key_state_chain(
-    store: FilesystemCellObjectStore, keys: Mapping[str, Key], regs: list[ArtifactLocator] | tuple[ArtifactLocator, ...], *, cell_id: str = "cell:c1", head_anchor: Key | None = None, epochs: tuple[int, ...] | None = None,
+    store: FilesystemCellObjectStore, keys: Mapping[str, Key], regs: list[ArtifactLocator] | tuple[ArtifactLocator, ...], *, cell_id: str = "cell:c1", head_anchor: Key | None = None, epochs: tuple[int, ...] | None = None, valid_until_utc: str = "2028-01-01T00:00:00Z", maximum_age_seconds: int = 600,
 ) -> ArtifactLocator:
     """Build and store signed `current_key_state/v1` and `current_key_state_head/v1` epochs linking `regs`."""
     anchor, prev_state, prev_head = head_anchor or keys["trust_anchor"], None, None
@@ -102,14 +103,14 @@ def put_key_state_chain(
         iss = reg["issued_at_utc"]
         st_doc = {
             "$schema": "smart_ads/current_key_state/v1", "trust_anchor_id": reg["trust_anchor_id"], "cell_id": cell_id,
-            "issued_at_utc": iss, "valid_until_utc": "2028-01-01T00:00:00Z", "maximum_age_seconds": 600, "epoch": ep,
+            "issued_at_utc": iss, "valid_until_utc": valid_until_utc, "maximum_age_seconds": maximum_age_seconds, "epoch": ep,
             "registry_locator": r_loc.to_dict(), "predecessor_state_locator": None if prev_state is None else prev_state.to_dict(),
             "key_states": ks, "integrity": {"key_id": anchor.key_id, "key_registry_snapshot_locator": r_loc.to_dict()},
         }
         prev_state = store.put_json_artifact(st_doc["$schema"], p1.sign_envelope(st_doc, "SMART-ADS:CURRENT-KEY-STATE:V1\n", anchor.pem))
         hd_doc = {
             "$schema": "smart_ads/current_key_state_head/v1", "trust_anchor_id": reg["trust_anchor_id"], "cell_id": cell_id,
-            "issued_at_utc": iss, "valid_until_utc": "2028-01-01T00:00:00Z", "maximum_age_seconds": 600, "epoch": ep,
+            "issued_at_utc": iss, "valid_until_utc": valid_until_utc, "maximum_age_seconds": maximum_age_seconds, "epoch": ep,
             "current_state_locator": prev_state.to_dict(), "current_state_digest": prev_state.content_digest,
             "predecessor_head_locator": None if prev_head is None else prev_head.to_dict(),
             "predecessor_head_digest": None if prev_head is None else prev_head.content_digest,
@@ -439,8 +440,25 @@ def seed_r15_prehead_rotation_world(tmp: Path, keys: Mapping[str, Key]) -> dict[
     return {"w": w, "r1": r1, "r2": r2, "r3": r3, "r4": r4, "h_ok": h_ok, "h_gap": h_gap, "h_bad_anc": h_bad_anc, "a2": a2}
 
 
+def seed_r16_late_key_and_bad_window(tmp: Path, keys: Mapping[str, Key]) -> dict[str, Any]:
+    """Seed late-introduced active key lineage plus expired/zero-age key-state heads."""
+    st = FilesystemCellObjectStore(tmp / "r16_store")
+    r1 = _put_registry(st, keys, epoch=1, issued_at_utc="2026-09-01T00:00:00Z", omit_roles=frozenset({"delivery_decision_owner"}))
+    r2 = _put_registry(st, keys, epoch=2, issued_at_utc="2026-09-05T00:00:00Z")
+    r3 = _put_registry(st, keys, epoch=3, issued_at_utc="2026-09-10T00:00:00Z", lifecycle_overrides={keys["delivery_decision_owner"].key_id: "revoked"})
+    ddo, sch = keys["delivery_decision_owner"], "smart_ads/delivery_mode_decision_receipt/v1"
+    env_l = p1.sign_envelope({"$schema": sch, "decided_at_utc": "2026-09-06T00:00:00Z", "integrity": P1Integrity(ddo.key_id, r2).to_dict()}, PR45_CLI_P1_DOMAIN_PREFIXES[sch], ddo.pem)
+    return {
+        "root": tmp / "r16_store", "r1": r1, "r3": r3, "env_l": env_l,
+        "h_late": put_key_state_chain(st, keys, [r1, r2, r3]),
+        "h_bad_unt": put_key_state_chain(st, keys, [r1], valid_until_utc="2026-08-31T00:00:00Z"),
+        "h_bad_age": put_key_state_chain(st, keys, [r1], maximum_age_seconds=0),
+    }
+
+
 _PROBE_TAIL = '''def _op_probe_registry_pinned(ctx):
-    pinned = _RegistryPinnedVerifier(ctx["verifier"], ctx["params"]["digest"], head_digest=ctx["params"].get("head_digest"), pre_head_digests=tuple(ctx["params"].get("pre_heads") or ()), verified_name=ctx["params"].get("verified_name"))
+    grants = {k: tuple(tuple(g) for g in gs) for k, gs in (ctx["params"].get("required_grants") or {}).items()}
+    pinned = _RegistryPinnedVerifier(ctx["verifier"], ctx["params"]["digest"], expected_pins=ctx["params"].get("expected_pins"), required_grants=grants, head_digest=ctx["params"].get("head_digest"), pre_head_digests=tuple(ctx["params"].get("pre_heads") or ()), verified_name=ctx["params"].get("verified_name"))
     out = []
     for item in ctx["params"]["envelopes"]:
         try:

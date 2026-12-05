@@ -184,6 +184,9 @@ def _verify_signed_key_node(obj: Mapping[str, Any], keys: frozenset[str], sid: s
     if integ.key_id != akid:
         raise ClosedValidationError(f"{sid}: signer key_id != pinned trust anchor")
     ts_us = parse_timestamp_utc_micros(obj["issued_at_utc"], field_name=f"{sid}.issued_at_utc", allow_whole_seconds=True)
+    until_us = parse_timestamp_utc_micros(obj["valid_until_utc"], field_name=f"{sid}.valid_until_utc", allow_whole_seconds=True)
+    if ts_us >= until_us or type(obj["maximum_age_seconds"]) is not int or obj["maximum_age_seconds"] < 1:
+        raise ClosedValidationError(f"{sid}: invalid validity window or maximum_age_seconds")
     _check_registry_issued_before_envelope(reg, ts_us)
     entry = _select_registry_entry(reg, key_id=akid)
     _check_entry_role_action(entry, schema_id=sid, expected_role="trust_anchor", expected_action=act, label=sid)
@@ -281,6 +284,12 @@ def _requires_pinned_epoch(schema_id: str, envelope: Mapping[str, Any], verified
         return schema_id in {"smart_ads/incident_rollback_result/v1", "smart_ads/incident_rollback_receipt/v1", "smart_ads/capability_invalidation_transition/v1"} or envelope.get("action") == "incident_rollback" or envelope.get("rollback_mode") == "incident_rollback"
     return False
 
+def _find_reg_entry(reg_doc: Mapping[str, Any], key_id: str) -> Mapping[str, Any] | None:
+    ms = [e for e in (reg_doc.get("entries") or ()) if isinstance(e, Mapping) and e.get("key_id") == key_id]
+    if len(ms) > 1:
+        raise ClosedValidationError(f"key_authorization_registry: duplicate entry for {key_id!r}")
+    return ms[0] if ms else None
+
 class _RegistryPinnedVerifier(P1SignatureVerifierPort):
     """Multi-key trust anchor: pins key-state predecessor lineage, active epoch intervals, role/action grants, and timestamps."""
 
@@ -312,7 +321,7 @@ class _RegistryPinnedVerifier(P1SignatureVerifierPort):
                     if not _has_exact_action_grant(entry, sid, act):
                         raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key lacks required grant ({sid!r}, {act!r})")
             elif self._pinned is not None:
-                if not any((ep_e := _select_registry_entry(er, key_id=key_id)).get("lifecycle_state") == "active" and ep_e.get("role") == exp_reg_role and all(_has_exact_action_grant(ep_e, s, a) for s, a in grants) for _, er, _ in regs):
+                if not any((ep_e := _find_reg_entry(er, key_id)) is not None and ep_e.get("lifecycle_state") == "active" and ep_e.get("role") == exp_reg_role and all(_has_exact_action_grant(ep_e, s, a) for s, a in grants) for _, er, _ in regs):
                     raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key lacks active grant in authenticated lineage")
         self._reconciled_regs.add(reg_digest)
 

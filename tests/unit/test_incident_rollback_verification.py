@@ -513,8 +513,16 @@ def test_r15_promotion_cap_digest_and_renewal_window_regressions(s16_keys: dict[
     adm7b = AdmittedCollection.from_dict(ok_adm.w.store.get_json_artifact(c7b.candidate_execution.admitted_collection_locator), require_signed=True)
     s7b = PrivateRegistrySnapshot.from_dict(ok_adm.w.store.get_json_artifact(adm7b.registry_snapshot_locator), require_signed=True)
     for mod, frag in (({"capabilities": tuple(replace(c, required_metrics=("metric:tamper",)) for c in rsnap.capabilities)}, "invalid capability transition"), ({"issued_at_utc": "2026-11-28T23:59:59Z"}, "must succeed 7B transition")):
-        stv._raises(frag, lambda m=mod: rav._verify_snapshot_promotion_cas(s7b, replace(rsnap, integrity=None, **m), {(cap_ref, scp)}, (c7b.candidate_execution.retrieved_at_utc, trn_d["finalized_at_utc"]), label="r15"))
-    cut_a = ctx_a.model(ok_adm.w.cut_loc, stv.CutoverExecutionResult, label="r15.cut")
+        stv._raises(frag, lambda m=mod: rav._verify_snapshot_promotion_cas(s7b, replace(rsnap, integrity=None, **m), {(cap_ref, scp)}, (c7b.candidate_execution.retrieved_at_utc, c7b.reference_execution.retrieved_at_utc, trn_d["finalized_at_utc"]), label="r15"))
+    stv._raises("must succeed 7B transition", lambda: rav._verify_snapshot_promotion_cas(s7b, rsnap, {(cap_ref, scp)}, (c7b.candidate_execution.retrieved_at_utc, "2026-12-01T00:00:00Z", trn_d["finalized_at_utc"]), label="r16"))
+    cut_a, c_ret = ctx_a.model(ok_adm.w.cut_loc, stv.CutoverExecutionResult, label="r15.cut"), c7b.candidate_execution.retrieved_at_utc
+    r_lat = (datetime.datetime.fromisoformat(c_ret.replace("Z", "+00:00")) + datetime.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    ctx_ref = SimpleNamespace(**{k: getattr(ctx_a, k) for k in ("store", "verifier", "require_signed", "allow_unpinned", "require_dict_signer", "require_signer")}, load_dict=lambda loc, sch, ks=None, *, label: {**ctx_a.load_dict(loc, sch, ks, label=label), "finalized_at_utc": c_ret} if sch == "smart_ads/live_certification_transition/v1" else ctx_a.load_dict(loc, sch, ks, label=label), model=lambda loc, cls, *, label: replace(o := ctx_a.model(loc, cls, label=label), reference_execution=replace(o.reference_execution, retrieved_at_utc=r_lat), integrity=None) if cls is rav.Certification7BRecord else ctx_a.model(loc, cls, label=label))
+    stv._raises("precedes 7B candidate/reference retrieval", lambda: rav.resolve_cutover_certified_driver(ctx_ref, cut_a, label="r16"))
+    cr_raw = {k: v for k, v in cr_d.items() if k != "integrity"}
+    for ovr, frag in (({"call_side": "candidate"}, "operational_read/operational"), ({"requested_capabilities": [cap_ref, "cap:other"]}, "requested_capabilities")):
+        bad_cr = stv._sign_put(ok_adm.w.store, s16_keys, ok_adm.w.reg_loc, {**cr_raw, **ovr}, "upstream")
+        stv._raises(frag, lambda l=bad_cr: rav.verify_disqualifying_collection_result(ctx_a, l, cut_a, c7b, adm7b, ArtifactLocator.from_dict(cr_d["registry_snapshot_locator"]), rsnap, cap_ref, cutover_upper_us=0, inv_ts_us=9 * 10**15, label="r16"))
     for mod, frag in (({"valid_until_utc": "2026-12-01T14:00:00Z"}, "certificate or registry snapshot expired"), ({"resource_ref_mapping_version": "v2-tamper", "resource_mapping_contract_digest": ""}, "resource_mapping")):
         stv._raises(frag, lambda m=mod: rav._check_op_read_prereqs(ctx_a, cut_a, adm7b, orig_adm, c7b.candidate_execution, adm_clk, replace(rsnap, integrity=None, **m), label="r15"))
     _expect(jcs_sha256([rsnap.get_capability(c, orig_adm.resource_scope_ref).to_dict() for c in orig_adm.requested_capabilities]) == orig_adm.driver_capability_snapshot_digest != single_dig, "admit_collection matches array digest")
