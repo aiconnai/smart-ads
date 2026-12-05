@@ -9,7 +9,7 @@ receipt statistic and ID-set digest. Every rejection raises ``ClosedValidationEr
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Final
 
@@ -18,7 +18,7 @@ from smart_ads.application.gate3_verification import authenticate_clock_attestat
 from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
 from smart_ads.application.predecessor_validators import _load_verified_p1_dict, _ts_us
 from smart_ads.application.rollback_drill_checks import (
-    US_PER_MS, DerivedQueryLogStats, RollbackCheckContext, VerifiedEventChain, VerifiedRollbackTarget,
+    BoundClock, US_PER_MS, DerivedQueryLogStats, RollbackCheckContext, VerifiedEventChain, VerifiedRollbackTarget,
     authenticate_bound_clock, effect_key_map_from_roles, make_rollback_check_context, require_equal, same_locator,
     verify_rollback_event_chain, verify_rollback_query_log_semantics, verify_rollback_target_bindings,
 )
@@ -234,15 +234,59 @@ def _check_effect_times(
         raise ClosedValidationError(f"{_EP}.verified_at_utc: precedes {_TR}.completed_at_utc")
 
 
+def _drill_ctx(ctx: RollbackCheckContext) -> RollbackCheckContext:
+    if ctx.clock_key_id is not None and callable(getattr(ctx.verifier, "is_authenticated_historical_role_key", None)):
+        return replace(ctx, clock_key_id=None)
+    return ctx
+
+
+def _check_drill_clocks(ctx: RollbackCheckContext, clocks: tuple[tuple[BoundClock, str], ...]) -> None:
+    if ctx.clock_key_id is None:
+        return
+    hist = getattr(ctx.verifier, "is_authenticated_historical_role_key", None)
+    for bound, label in clocks:
+        integ = bound.clock.integrity
+        if integ is None or (integ.key_id != ctx.clock_key_id and not (callable(hist) and hist(integ, "clock"))):
+            raise ClosedValidationError(f"{label}.clock_attestation.integrity.key_id: does not match expected_clock_key_id")
+
+
+def _verify_target_bindings(
+    ctx: RollbackCheckContext, subject: Mapping[str, Any], *,
+    toggle_result: RollbackToggleResult | None = None, receipt: RollbackTestReceipt | None = None,
+) -> VerifiedRollbackTarget:
+    target = verify_rollback_target_bindings(_drill_ctx(ctx), subject, toggle_result=toggle_result, receipt=receipt)
+    _check_drill_clocks(ctx, (
+        (target.prestate_clock, "rollback_target.rollback_prestate"),
+        (target.flag_probe_clock, "rollback_target.rollback_prestate.flag_readback_probe"),
+        (target.health_probe_clock, "rollback_target.rollback_prestate.fallback_health_probe"),
+    ))
+    return target
+
+
+def _verify_query_log_semantics(
+    ctx: RollbackCheckContext, target: VerifiedRollbackTarget, chain: VerifiedEventChain, *, query_log_locator: ArtifactLocator,
+) -> DerivedQueryLogStats:
+    stats = verify_rollback_query_log_semantics(_drill_ctx(ctx), target, chain, query_log_locator=query_log_locator)
+    _check_drill_clocks(ctx, ((stats.log_clock, _QL),))
+    return stats
+
+
 def _verify_chain(
     ctx: RollbackCheckContext, target: VerifiedRollbackTarget, event_locs: tuple[ArtifactLocator, ...],
     auth_loc: ArtifactLocator, auth: Mapping[str, Any], reserved_at_utc: str,
 ) -> VerifiedEventChain:
-    return verify_rollback_event_chain(
-        ctx, target, toggle_event_locator=event_locs[0], feature_flag_ack_locator=event_locs[1],
+    chain = verify_rollback_event_chain(
+        _drill_ctx(ctx), target, toggle_event_locator=event_locs[0], feature_flag_ack_locator=event_locs[1],
         rollback_drain_locator=event_locs[2], feature_flag_readback_locator=event_locs[3], authorization_locator=auth_loc,
         authorization_issued_at_utc=auth["issued_at_utc"], reservation_reserved_at_utc=reserved_at_utc,
     )
+    _check_drill_clocks(ctx, (
+        (chain.toggle_clock, "rollback_event_chain.toggle_event"),
+        (chain.ack_clock, "rollback_event_chain.feature_flag_ack"),
+        (chain.drain_clock, "rollback_event_chain.rollback_drain"),
+        (chain.readback_clock, "rollback_event_chain.feature_flag_readback"),
+    ))
+    return chain
 
 
 # --- rollback toggle result -----------------------------------------------------------------
@@ -253,7 +297,7 @@ def _toggle_core(
     toggle_result, res_loc = _load_toggle_result(ctx, toggle_result_locator, field_name="toggle_result_locator")
     effect = _load_effect_and_timing(ctx, effect_proof_locator, res_loc, toggle_result, bounds[1], allow_unpinned)
     subject = _require_rollback_authorization(effect.auth, label=_AUTH)
-    target = verify_rollback_target_bindings(ctx, subject, toggle_result=toggle_result)
+    target = _verify_target_bindings(ctx, subject, toggle_result=toggle_result)
     event_locs = tuple(getattr(toggle_result, name) for name in _EVENT_LOCATOR_NAMES)
     chain = _verify_chain(ctx, target, event_locs, effect.auth_locator, effect.auth, effect.reserved_at_utc)
     _check_effect_times(target, chain, effect, toggle_result, bounds[1])
@@ -353,11 +397,11 @@ def verify_rollback_query_log(
     auth_loc, auth, subject = _query_log_authorization(ctx, event_locs[0], rollback_protocol_locator)
     toggle_result, effect = _query_log_effect(ctx, effect_proof_locator, rollback_toggle_result_locator, event_locs,
                                               auth_loc, bounds, allow_unpinned)
-    target = verify_rollback_target_bindings(ctx, subject, toggle_result=toggle_result)
+    target = _verify_target_bindings(ctx, subject, toggle_result=toggle_result)
     reserved = str(auth["issued_at_utc"]) if effect is None else effect.reserved_at_utc
     chain = _verify_chain(ctx, target, event_locs, auth_loc, auth, reserved)
     _check_effect_times(target, chain, effect, toggle_result, bounds[1])
-    stats = verify_rollback_query_log_semantics(ctx, target, chain, query_log_locator=query_log_locator)
+    stats = _verify_query_log_semantics(ctx, target, chain, query_log_locator=query_log_locator)
     _not_after(stats.log_clock.timestamp_us, bounds[1], field_name=f"{_QL}.log_captured_at_utc", bound_name="clock upper bound")
     return VerifiedRollbackQueryLog(stats.query_log, stats.query_log_locator, stats, ctx.role_key_ids is not None, *bounds)
 
@@ -451,10 +495,10 @@ def verify_rollback_test_receipt(
     receipt, receipt_loc = _load_receipt(ctx, receipt_locator)
     toggle, chain = _toggle_core(ctx, receipt.rollback_toggle_result_locator, receipt.rollback_test_effect_proof_locator,
                                  bounds, allow_unpinned)
-    target = verify_rollback_target_bindings(ctx, toggle.verified_target.subject, toggle_result=toggle.toggle_result,
-                                             receipt=receipt)
+    target = _verify_target_bindings(ctx, toggle.verified_target.subject, toggle_result=toggle.toggle_result,
+                                     receipt=receipt)
     _check_receipt_locators(receipt, toggle.toggle_result, target, chain)
-    stats = verify_rollback_query_log_semantics(ctx, target, chain, query_log_locator=receipt.rollback_query_log_locator)
+    stats = _verify_query_log_semantics(ctx, target, chain, query_log_locator=receipt.rollback_query_log_locator)
     _check_receipt_times(receipt, toggle, chain, stats, bounds[1])
     _check_receipt_stats(receipt, stats, chain)
     role_ok = ctx.role_key_ids is not None

@@ -357,18 +357,13 @@ def test_real_signed_end_to_end_store(base: _World) -> None:
     for schema in (EffectProof.SCHEMA, RollbackToggleResult.SCHEMA, AuthorizationReceipt.SCHEMA, ShadowAcceptanceRecord.SCHEMA,
                    "smart_ads/clock_attestation/v1", "smart_ads/consumer_deployment_readback/v1"):
         _expect(schema in verifier.verified, f"{schema} never signature-verified")
-    log = _qlog(base, previous_clock=base.prev, effect_proof_locator=base.locs["proof"],
-                rollback_toggle_result_locator=base.locs["result"], rollback_protocol_locator=base.locs["protocol"])
-    _expect(log.query_log_locator == base.locs["log"] and log.stats.gateway_success_count == 200)
-    _expect(_qlog(base).stats.injected_id_set_digest == jcs_id_set_digest(PRECOMMITTED))
+    log = _qlog(base, previous_clock=base.prev, effect_proof_locator=base.locs["proof"], rollback_toggle_result_locator=base.locs["result"], rollback_protocol_locator=base.locs["protocol"])
+    _expect(log.query_log_locator == base.locs["log"] and log.stats.gateway_success_count == 200 and _qlog(base).stats.injected_id_set_digest == jcs_id_set_digest(PRECOMMITTED))
     unsigned = _qlog(base, effect_proof_locator=None, require_signed=False, clock=None)
     _expect(unsigned.stats.injected_id_set_digest == jcs_id_set_digest(PRECOMMITTED) and unsigned.clock_upper_us is None)
     rec = _receipt(base, previous_clock=base.prev)
-    _expect(rec.receipt_locator == base.locs["receipt"])
-    _expect(rec.toggle_result_verified.toggle_result_locator == base.locs["result"])
-    _expect(rec.query_log_verified.stats.legacy_id_set_digest == jcs_id_set_digest(LG) and rec.role_key_ids_verified)
-    _expect(rec.receipt.transition_duration_ms == rec.query_log_verified.stats.transition_duration_ms == 200)
-    _expect(rec.receipt.dispatch_rate_per_second == rec.query_log_verified.stats.dispatch_rate_per_second == 10)
+    _expect(rec.receipt_locator == base.locs["receipt"] and rec.toggle_result_verified.toggle_result_locator == base.locs["result"] and rec.query_log_verified.stats.legacy_id_set_digest == jcs_id_set_digest(LG) and rec.role_key_ids_verified)
+    _expect(rec.receipt.transition_duration_ms == rec.query_log_verified.stats.transition_duration_ms == 200 and rec.receipt.dispatch_rate_per_second == rec.query_log_verified.stats.dispatch_rate_per_second == 10)
 
 
 def test_clock_and_pin_requirements(base: _World) -> None:
@@ -519,6 +514,17 @@ def test_wrong_argument_types_rejected(base: _World) -> None:
     _raises("rollback_query_log", lambda: _qlog(base, query_log_locator=base.locs["toggle"]))
     _raises("store: expected CellObjectStorePort", lambda: _receipt(base, store=object()))
 
+
+def test_r24_nested_drill_historical_clock_rotation(base: _World, tmp_path: Path) -> None:
+    pem = tmp_path / "clk_k1.pem"
+    subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(pem)], check=True, capture_output=True)
+    raw32 = gov_p1.raw_public_key_from_pem(pem); k1 = _Key(pem, raw32, gov_p1.key_id_for(raw32))
+    r2 = base.store.put_json_artifact(REG_SCHEMA, {**base.store.get_json_artifact(base.reg), "keys": [*base.store.get_json_artifact(base.reg)["keys"], k1.key_id]})
+    out_k1 = _outer(replace(base, reg=r2, keys={**base.keys, "clock": k1}), T0 + 70_000, 250, "r24-k1")
+    v_cls = type("_HistClkV", (_Ed25519Verifier,), {"is_authenticated_historical_role_key": lambda self, integ, r: r == "clock" and integ is not None and integ.key_id == base.keys["clock"].key_id})
+    _expect(_receipt(base, signature_verifier=v_cls({**base.keys, "clk1": k1}), clock=out_k1, expected_clock_key_id=k1.key_id).receipt_locator == base.locs["receipt"])
+    _raises("expected_clock_key_id", lambda: _receipt(base, signature_verifier=_Ed25519Verifier({**base.keys, "clk1": k1}), clock=out_k1, expected_clock_key_id=k1.key_id))
+    _expect(rv.verify_rollback_test_receipt.__name__ == "verify_rollback_test_receipt")
 
 def test_module_structural_budgets_pure_layer_and_exports() -> None:
     for path in (_MODULE_PATH, Path(__file__).resolve()):

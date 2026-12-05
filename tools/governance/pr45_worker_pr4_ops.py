@@ -354,6 +354,16 @@ class _RetentionP1Verifier(P1SignatureVerifierPort):
         )
         _check_registry_issued_before_envelope(reg_doc, env_ts_us)
         entry = _select_registry_entry(reg_doc, key_id=integ.key_id)
+        if entry.get("role") != "consumption_ledger":
+            raise ClosedValidationError(
+                f"verifier: checkpoint signer role {entry.get('role')!r} != 'consumption_ledger'"
+            )
+        allowed = entry.get("allowed_actions")
+        if not isinstance(allowed, list) or not any(
+            isinstance(i, Mapping) and i.get("schema") == _INC_CP_SCHEMA and i.get("action") == "sign"
+            for i in allowed
+        ):
+            raise ClosedValidationError(f"verifier: checkpoint signer lacks grant ({_INC_CP_SCHEMA!r}, 'sign')")
         raw32 = _validate_registry_entry(entry, key_id=integ.key_id, schema_id=_INC_CP_SCHEMA, env_ts_us=env_ts_us)
         exp_raw32 = getattr(self._inner, "_expected_raw32", None)
         if exp_raw32 is not None and raw32 != exp_raw32:

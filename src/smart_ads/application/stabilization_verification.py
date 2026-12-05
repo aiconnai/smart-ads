@@ -248,12 +248,12 @@ def _recompute_bucket_slo_and_parity(bucket: StabilizationHourBucket, cutover: C
     return slo_ok, issues
 
 
-def _load_bucket_clock(ctx: S16CheckContext, bucket_locator: object, *, outer_upper_us: int | None, max_eval_us: int | None, label: str) -> tuple[StabilizationHourBucket, ArtifactLocator, BoundClock]:
+def _load_bucket_clock(ctx: S16CheckContext, bucket_locator: object, *, outer_upper_us: int | None, max_eval_us: int | None, label: str, strict_clock: bool = False) -> tuple[StabilizationHourBucket, ArtifactLocator, BoundClock]:
     b_loc = _typed_locator(bucket_locator, field_name=f"{label}_locator", expected_type=StabilizationHourBucket.SCHEMA)
     bucket = ctx.model(b_loc, StabilizationHourBucket, label=label)
     same_locator(bucket.locator(), b_loc, field_name=f"{label}.locator")
     ctx.require_signer(bucket, "monitoring_verifier", label=label)
-    b_clk = authenticate_s16_bound_clock(ctx, bucket.clock_attestation_locator, bucket.evaluated_at_utc, label=label)  # type: ignore[arg-type]
+    b_clk = (authenticate_bound_clock if strict_clock else authenticate_s16_bound_clock)(ctx, bucket.clock_attestation_locator, bucket.evaluated_at_utc, label=label)  # type: ignore[arg-type]
     if outer_upper_us is not None and b_clk.timestamp_us > outer_upper_us: raise ClosedValidationError(f"{label}.evaluated_at_utc: later than caller clock upper bound")
     if max_eval_us is not None and b_clk.timestamp_us > max_eval_us: raise ClosedValidationError(f"{label}.evaluated_at_utc: later than max bound")
     return bucket, b_loc, b_clk
@@ -293,7 +293,7 @@ def verify_stabilization_hour_bucket(
     ctx = make_s16_check_context(store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids, allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id, required_roles=S16_STABILIZATION_ROLE_KEYS, rollback_role_key_ids=rollback_role_key_ids, shadow_operator_key_ids=shadow_operator_key_ids, shadow_effect_key_ids=shadow_effect_key_ids, cert_7b_role_key_ids=cert_7b_role_key_ids, cert_7b_algorithm_digests=cert_7b_algorithm_digests, routing_analyzer=routing_analyzer)
     bounds = outer_clock_bounds(ctx, clock, previous_clock)  # type: ignore[arg-type]
     outer_up = None if bounds is None else bounds[1]
-    preloaded = _load_bucket_clock(ctx, bucket_locator, outer_upper_us=outer_up, max_eval_us=None, label="stabilization_hour_bucket")
+    preloaded = _load_bucket_clock(ctx, bucket_locator, outer_upper_us=outer_up, max_eval_us=None, label="stabilization_hour_bucket", strict_clock=True)
     cutover, cut_loc, proof_loc, _, _, _ = verify_s16_cutover_chain(ctx, cutover_effect_proof_locator, cutover_execution_result_locator, max_proof_verified_us=preloaded[2].timestamp_us, label="stabilization_hour_bucket")
     bucket, b_loc, b_clk, slo_ok, identity_ok = verify_bucket_in_context(ctx, bucket_locator, cutover, cut_loc, expected_index=None, outer_upper_us=outer_up, max_eval_us=None, require_healthy=require_healthy, label="stabilization_hour_bucket", preloaded=preloaded)
     return VerifiedStabilizationBucket(bucket, b_loc, cutover, cut_loc, proof_loc, slo_ok, identity_ok, b_clk.lower_us, b_clk.upper_us, ctx.all_pinned())
@@ -472,7 +472,7 @@ def _check_store_scan_ref(ctx: S16CheckContext, ref: str, cut_pins: tuple[Cutove
         return
     try: doc = loads_strict_json(raw)
     except (ClosedValidationError, UnicodeDecodeError, ValueError): return
-    schema = doc.get("$schema") if isinstance(doc, Mapping) else None
+    if not isinstance(doc, Mapping) or type(schema := doc.get("$schema")) is not str: return
     if events_pass:
         if schema in _INC_EVENT_SPECS and doc.get("rollback_mode") == INCIDENT_ROLLBACK_ACTION and isinstance((dr := doc.get("migration_run_context_locator")), Mapping) and canonicalize_jcs(dr) == run_jcs:
             _check_store_incident_event(ctx, ref, ArtifactLocator.for_canonical_bytes(str(schema), raw), str(schema), (run_jcs, cut_jcs), cut_pins, window, ep_maps)

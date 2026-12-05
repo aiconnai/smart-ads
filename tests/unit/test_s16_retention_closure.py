@@ -409,6 +409,9 @@ def test_r13_historical_proof_replays_without_conductor_blob(world: _S16World) -
     st_nc = type(st)()
     st_nc._blobs.update({k: v for k, v in st._blobs.items() if k != cond_ref})
     _expect(retention_service.verify_retention_root_admission_proof(p5_proof, store=st_nc, parquet_codec=world.s13.codec, require_signed=False) == p5_proof, "historical proof replays without conductor blob")
+    p5_loc = st_nc.put_json_artifact(RetentionRootAdmissionProof.SCHEMA, p5_proof.to_dict())
+    cl_p5 = compute_retention_reachability_graph((p5_loc,), store=st_nc, parquet_codec=world.s13.codec)
+    _expect(p5_loc.object_ref in cl_p5.reachable_object_refs and cond_ref not in cl_p5.reachable_object_refs, "proof closure preserves historical exemption")
     with pytest.raises(ClosedValidationError, match="must pin current reachability closure|missing"):
         RetentionRootSetService(st_nc, gen_loc, parquet_codec=world.s13.codec, require_signed=False).admit_roots(authorization_locator=au2, reservation_id="r:n", reserved_at_utc=ts, cas_receipt_id="c:n", cas_linearization_id="l:n", committed_at_utc=ts, new_head_id="h:n", execution_id="e:n", consumption_id="n:n", effect_proof_id="p:n", verified_at_utc=ts)
 

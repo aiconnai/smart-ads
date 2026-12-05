@@ -458,7 +458,7 @@ def _auto_cond_bins_map(ordered_roots: tuple[ArtifactLocator, ...], ordered_keys
         ck = stack.pop()
         if ck not in req_keys:
             req_keys.add(ck)
-            stack.extend(canonicalize_jcs(c.to_dict()) for c in adjacency[ck][0])
+            stack.extend(canonicalize_jcs(c.to_dict()) for c in adjacency[ck][0] if c.artifact_type not in (RetentionRoot.SCHEMA, RetentionRootSetHead.SCHEMA))
     out: dict[bytes, tuple[str, ...]] = {}
     for ck in ordered_keys:
         act = tuple(cref for cref in cond_adj[ck] if ck not in hist_keys or ck in req_keys or cref in pinned_cond_refs)

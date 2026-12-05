@@ -295,13 +295,13 @@ def _check_auth_independence(
 
 def _verify_result_in_context(
     ctx: S16CheckContext, *, effect_proof_locator: object, result_locator: object,
-    outer_upper_us: int | None, cap_key: str | None,
+    outer_upper_us: int | None, cap_key: str | None, allow_hist_res_clk: bool = False,
 ) -> VerifiedIncidentRollbackResult:
     res_loc = _typed_locator(result_locator, field_name="incident_rollback_result_locator", expected_type=IncidentRollbackResult.SCHEMA)
     result = ctx.model(res_loc, IncidentRollbackResult, label="incident_rollback_result")
     same_locator(result.locator(), res_loc, field_name="incident_rollback_result.locator")
     ctx.require_signer(result, "rollback_executor", label="incident_rollback_result")
-    res_clk = authenticate_s16_bound_clock(ctx, result.clock_attestation_locator, result.completed_at_utc, label="incident_rollback_result")  # type: ignore[arg-type]
+    res_clk = (authenticate_s16_bound_clock if allow_hist_res_clk else authenticate_bound_clock)(ctx, result.clock_attestation_locator, result.completed_at_utc, label="incident_rollback_result")  # type: ignore[arg-type]
     if outer_upper_us is not None and res_clk.timestamp_us > outer_upper_us:
         raise ClosedValidationError("incident_rollback_result.completed_at_utc: later than caller clock upper bound")
     proof_loc = _typed_locator(effect_proof_locator, field_name="effect_proof_locator", expected_type=EffectProof.SCHEMA)
@@ -356,7 +356,7 @@ def verify_incident_rollback_result(
     bounds = outer_clock_bounds(ctx, clock, previous_clock)  # type: ignore[arg-type]
     return _verify_result_in_context(
         ctx, effect_proof_locator=effect_proof_locator, result_locator=incident_rollback_result_locator,
-        outer_upper_us=None if bounds is None else bounds[1], cap_key=cap_key,
+        outer_upper_us=None if bounds is None else bounds[1], cap_key=cap_key, allow_hist_res_clk=True,
     )
 
 
@@ -527,7 +527,7 @@ def verify_incident_rollback_receipt(
     verified = _verify_result_in_context(
         ctx, effect_proof_locator=receipt.incident_rollback_effect_proof_locator,
         result_locator=receipt.incident_rollback_result_locator,
-        outer_upper_us=None if bounds is None else bounds[1], cap_key=cap_key,
+        outer_upper_us=None if bounds is None else bounds[1], cap_key=cap_key, allow_hist_res_clk=True,
     )
     res = verified.result
     for name in _RECEIPT_RESULT_PARITY:
