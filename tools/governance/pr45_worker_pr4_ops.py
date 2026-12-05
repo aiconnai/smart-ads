@@ -387,7 +387,40 @@ def _load_ret_key_state_node(raw_store: CellObjectStorePort, h_loc: ArtifactLoca
     _verify_ret_key_node(head, _KEY_HEAD_KEYS, _KEY_STATE_HEAD_SCHEMA, _KEY_HEAD_DOMAIN, "current_key_state_head_issue", h_reg, r_loc, anchor, timeout)
     _verify_ret_key_node(state, _KEY_STATE_KEYS, _KEY_STATE_SCHEMA, _KEY_STATE_DOMAIN, "current_key_state_issue", h_reg, r_loc, anchor, timeout)
     return head, state, r_dig, h_reg
-def _load_ret_lineage(raw_store: CellObjectStorePort, head_digest: str, pinned_digest: str, anchor: tuple[str, str, bytes, Mapping[str, Any]], timeout: int, pre_heads: tuple[str, ...] = ()) -> dict[str, Mapping[str, Any]]:
+_RET_TS_EXCLUDED = frozenset({"valid_until_utc", "shadow_authorization_expires_at_utc", "coverage_start_at_utc", "coverage_end_at_utc", "bucket_start_at_utc", "bucket_end_at_utc", "started_at_utc", "ended_at_utc", "effective_cutover_at_utc"})
+_RET_SCHEMA_TS_FIELDS = {f"smart_ads/{k}": v for k, v in {"cutover_execution_result/v1": ("effective_cutover_at_utc",), "stabilization_hour_bucket/v1": ("evaluated_at_utc",), "stabilization_period_completion_record/v1": ("completed_at_utc",), "incident_rollback_result/v1": ("effective_legacy_path_transition_at_utc", "completed_at_utc"), "incident_rollback_receipt/v1": ("completed_at_utc",), "clock_attestation/v1": ("now_utc", "issued_at_utc")}.items()}
+_RET_NESTED_TS = (("candidate_execution", "retrieved_at_utc"), ("reference_execution", "retrieved_at_utc"), ("retrieval_context", "retrieved_at_utc"), ("flag_readback_probe", "probed_at_utc"), ("fallback_health_probe", "probed_at_utc"))
+_S16_INC_EFFECT_ROLES = {**{(f"smart_ads/{s}/v1", a): (r, a) for a in ("incident_rollback", "cutover_execution") for s, r in (("authorization_reservation_record", "reservation_service"), ("authorization_consumption_record", "consumption_ledger"), ("effect_proof", "readiness_builder"))}, ("smart_ads/authorization_receipt/v1", "incident_rollback"): ("incident_rollback_authorizer", "incident_rollback"), ("smart_ads/authorization_receipt/v1", "cutover_execution"): ("cutover_authorizer", "cutover_execution"), ("smart_ads/execution_receipt/v1", "incident_rollback"): ("rollback_executor", "incident_rollback"), ("smart_ads/execution_receipt/v1", "cutover_execution"): ("cutover_executor", "cutover_execution")}
+_S16_INC_MODE_ROLES = {f"smart_ads/{k}": v for k, v in {"rollback_prestate_record/v1": "rollback_verifier", "rollback_toggle_event/v1": "toggle_executor", "feature_flag_ack_record/v1": "hermes_runtime", "rollback_drain_record/v1": "routing_runtime", "feature_flag_readback_record/v1": "hermes_runtime", "rollback_query_log/v1": "rollback_verifier"}.items()}
+_S16_SIGN_ROLES = {f"smart_ads/{k}": v for k, v in {"stabilization_hour_bucket/v1": "monitoring_verifier", "stabilization_period_completion_record/v1": "stabilization_verifier", "incident_rollback_result/v1": "rollback_executor", "incident_rollback_receipt/v1": "rollback_verifier", "incident_event_stream_checkpoint/v1": "consumption_ledger"}.items()}
+def _ret_envelope_ts_us(envelope: Mapping[str, Any]) -> list[int]:
+    if (s_fields := _RET_SCHEMA_TS_FIELDS.get(str(envelope.get("$schema")))) is not None:
+        vals = [envelope[k] for k in s_fields if envelope.get(k) is not None]
+    else:
+        top = {k: envelope[k] for k in ("now_utc", "issued_at_utc", "created_at", "generated_at", "certificate_issued_at_utc") if envelope.get(k) is not None}
+        top.update({k: v for k, v in envelope.items() if type(k) is str and k.endswith("_at_utc") and k not in _RET_TS_EXCLUDED and v is not None})
+        vals = [*top.values(), *(envelope[p][c] for p, c in _RET_NESTED_TS if isinstance(envelope.get(p), Mapping) and envelope[p].get(c) is not None)]
+    return sorted({parse_timestamp_utc_micros(v, field_name="envelope.ts", allow_whole_seconds=True) for v in vals})
+def _check_s16_ret_role_grant(envelope: Mapping[str, Any], reg_doc: Mapping[str, Any], key_id: str) -> None:
+    sch, act, mode = envelope.get("$schema"), envelope.get("action"), envelope.get("rollback_mode")
+    req = _S16_INC_EFFECT_ROLES.get((sch, act)) or ((_S16_INC_MODE_ROLES[sch], "incident_rollback") if sch in _S16_INC_MODE_ROLES and mode == "incident_rollback" else ((_S16_SIGN_ROLES[sch], "sign") if sch in _S16_SIGN_ROLES else None))
+    if req is None: return
+    exp_role, exp_act = req; entry = _select_registry_entry(reg_doc, key_id=key_id)
+    if entry.get("role") != exp_role: raise ClosedValidationError(f"verifier: {sch} signer role {entry.get('role')!r} != {exp_role!r}")
+    if not isinstance(al := entry.get("allowed_actions"), list) or not any(isinstance(i, Mapping) and i.get("schema") == sch and i.get("action") == exp_act for i in al):
+        raise ClosedValidationError(f"verifier: {sch} signer lacks grant ({sch!r}, {exp_act!r})")
+def _check_ret_dep_epoch(envelope: Mapping[str, Any], integ: P1Integrity, reg_doc: Mapping[str, Any], next_iss_us: int | None, pinned_reg: Mapping[str, Any]) -> None:
+    sch, entry, ts_list = envelope["$schema"], _select_registry_entry(reg_doc, key_id=integ.key_id), _ret_envelope_ts_us(envelope)
+    if ts_list:
+        for ts_us in ts_list:
+            _check_registry_issued_before_envelope(reg_doc, ts_us); _validate_registry_entry(entry, key_id=integ.key_id, schema_id=sch, env_ts_us=ts_us)
+            if next_iss_us is not None and ts_us >= next_iss_us: raise ClosedValidationError("verifier: envelope timestamp postdates successor registry epoch issuance")
+    elif next_iss_us is not None:
+        raw32 = _validate_registry_entry(entry, key_id=integ.key_id, schema_id=sch, env_ts_us=None)
+        if _validate_registry_entry(_select_registry_entry(pinned_reg, key_id=integ.key_id), key_id=integ.key_id, schema_id=sch, env_ts_us=None) != raw32:
+            raise ClosedValidationError("verifier: pinned registry pubkey mismatch for timeless envelope")
+        _check_s16_ret_role_grant(envelope, pinned_reg, integ.key_id)
+def _load_ret_lineage(raw_store: CellObjectStorePort, head_digest: str, pinned_digest: str, anchor: tuple[str, str, bytes, Mapping[str, Any]], timeout: int, pre_heads: tuple[str, ...] = ()) -> tuple[dict[str, Mapping[str, Any]], dict[str, int | None]]:
     cur, seen, newer, head_regs = ArtifactLocator.from_digest(_KEY_STATE_HEAD_SCHEMA, head_digest), set(), None, []
     for _ in range(256):
         if cur.content_digest in seen: raise ClosedValidationError("current_key_state_head: cycle in predecessor chain")
@@ -410,7 +443,8 @@ def _load_ret_lineage(raw_store: CellObjectStorePort, head_digest: str, pinned_d
             if len(by_ep) != tip_ep or set(by_ep) != set(range(1, tip_ep + 1)): raise ClosedValidationError("key_authorization_registry: non-contiguous epoch sequence")
             ordered = [by_ep[ep] for ep in range(1, tip_ep + 1)]
             for (_, ro), (_, rn) in zip(ordered, ordered[1:]): _verify_ret_lineage_pair(ro, rn)
-            return {d: r for d, r in ordered}
+            next_iss = {ordered[i][0]: (parse_timestamp_utc_micros(ordered[i + 1][1]["issued_at_utc"], field_name="next.iss", allow_whole_seconds=True) if i + 1 < len(ordered) else None) for i in range(len(ordered))}
+            return {d: r for d, r in ordered}, next_iss
         cur = ArtifactLocator.from_dict(head.get("predecessor_head_locator"), expected_type=_KEY_STATE_HEAD_SCHEMA)
         if cur.content_digest != head.get("predecessor_head_digest"): raise ClosedValidationError("current_key_state_head: predecessor_head_digest mismatch")
         newer = (head, state, h_reg)
@@ -421,21 +455,25 @@ class _RetentionP1Verifier(P1SignatureVerifierPort):
         self._inner = inner; self._trusted_reg_digest = None if trusted_reg_digest is None else validate_sha256_prefixed(trusted_reg_digest, field_name="key_registry_snapshot_digest")
         self._head_digest = None if head_digest is None else validate_sha256_prefixed(head_digest, field_name="current_key_state_head_digest")
         self._pre_heads, self._lineage = tuple(validate_sha256_prefixed(d, field_name="pre_head_registry_digest") for d in pre_heads), None
-    def _ensure_lineage(self, store: CellObjectStorePort) -> dict[str, Mapping[str, Any]]:
+    def _ensure_lineage(self, store: CellObjectStorePort) -> tuple[dict[str, Mapping[str, Any]], dict[str, int | None]]:
         if self._lineage is None:
-            raw_store, timeout = (store._inner if isinstance(store, ReadOnlyGuardStore) else store), getattr(self._inner, "_timeout", 10)
-            pinned = _raw_ret_doc(raw_store, ArtifactLocator.from_digest(_KEY_REGISTRY_SCHEMA, str(self._trusted_reg_digest))); anchor = _verify_anchor_reg_doc(pinned, timeout)
-            self._lineage = {str(self._trusted_reg_digest): pinned} if self._head_digest is None else _load_ret_lineage(raw_store, self._head_digest, str(self._trusted_reg_digest), anchor, timeout, self._pre_heads)
+            raw_store, timeout, pin = (store._inner if isinstance(store, ReadOnlyGuardStore) else store), getattr(self._inner, "_timeout", 10), str(self._trusted_reg_digest)
+            pinned = _raw_ret_doc(raw_store, ArtifactLocator.from_digest(_KEY_REGISTRY_SCHEMA, pin)); anchor = _verify_anchor_reg_doc(pinned, timeout)
+            self._lineage = ({pin: pinned}, {pin: None}) if self._head_digest is None else _load_ret_lineage(raw_store, self._head_digest, pin, anchor, timeout, self._pre_heads)
         return self._lineage
     def verify_registry_read(self, *, locator: ArtifactLocator, store: CellObjectStorePort) -> None:
-        if self._trusted_reg_digest is not None and locator.content_digest not in self._ensure_lineage(store):
+        if self._trusted_reg_digest is not None and locator.content_digest not in self._ensure_lineage(store)[0]:
             raise ClosedValidationError("verifier: key_authorization_registry digest not in authenticated trust-anchor lineage")
     def verify_p1_envelope_signature(self, *, envelope: Mapping[str, Any], domain_prefix: str, store: CellObjectStorePort) -> None:
         timeout = getattr(self._inner, "_timeout", 10)
         if not isinstance(envelope, Mapping) or envelope.get("$schema") != _INC_CP_SCHEMA:
             self._inner.verify_p1_envelope_signature(envelope=envelope, domain_prefix=domain_prefix, store=store)
-            if self._trusted_reg_digest is not None and P1Integrity.from_dict(envelope.get("integrity"), require_signed=True).key_registry_snapshot_locator.content_digest not in self._ensure_lineage(store):
-                raise ClosedValidationError("verifier: dependency key_registry_snapshot_locator not in authenticated trust-anchor lineage")
+            integ = P1Integrity.from_dict(envelope.get("integrity"), require_signed=True)
+            if self._trusted_reg_digest is None: _check_s16_ret_role_grant(envelope, _load_verified_registry(store, integ.key_registry_snapshot_locator), integ.key_id)
+            else:
+                lineage, next_iss = self._ensure_lineage(store)
+                if (r_d := integ.key_registry_snapshot_locator.content_digest) not in lineage: raise ClosedValidationError("verifier: dependency key_registry_snapshot_locator not in authenticated trust-anchor lineage")
+                _check_s16_ret_role_grant(envelope, lineage[r_d], integ.key_id); _check_ret_dep_epoch(envelope, integ, lineage[r_d], next_iss[r_d], lineage[self._trusted_reg_digest])
             return
         if self._trusted_reg_digest is None: raise ClosedValidationError("verifier: --key-registry-snapshot-digest is required for checkpoint verification")
         if not isinstance(store, CellObjectStorePort) or domain_prefix != _INC_CP_PREFIX: raise ClosedValidationError("verifier: schema_id / domain_prefix mismatch")
@@ -443,11 +481,9 @@ class _RetentionP1Verifier(P1SignatureVerifierPort):
         if integ.content_digest != p1_content_digest(envelope): raise ClosedValidationError("verifier: content_digest mismatch")
         if (exp_kid := getattr(self._inner, "_expected_key_id", None)) is not None and integ.key_id != exp_kid: raise ClosedValidationError("verifier: key_id mismatch against pubkey")
         if integ.key_registry_snapshot_locator.content_digest != self._trusted_reg_digest: raise ClosedValidationError("verifier: key_registry_snapshot_locator digest mismatch against pinned trust anchor")
-        reg_doc = self._ensure_lineage(store)[self._trusted_reg_digest]; env_ts_us = parse_timestamp_utc_micros(envelope.get("stream_head_at_utc"), field_name="envelope.stream_head_at_utc", allow_whole_seconds=True)
-        _check_registry_issued_before_envelope(reg_doc, env_ts_us); entry = _select_registry_entry(reg_doc, key_id=integ.key_id)
-        if entry.get("role") != "consumption_ledger": raise ClosedValidationError(f"verifier: checkpoint signer role {entry.get('role')!r} != 'consumption_ledger'")
-        if not isinstance(al := entry.get("allowed_actions"), list) or not any(isinstance(i, Mapping) and i.get("schema") == _INC_CP_SCHEMA and i.get("action") == "sign" for i in al): raise ClosedValidationError(f"verifier: checkpoint signer lacks grant ({_INC_CP_SCHEMA!r}, 'sign')")
-        raw32 = _validate_registry_entry(entry, key_id=integ.key_id, schema_id=_INC_CP_SCHEMA, env_ts_us=env_ts_us)
+        reg_doc = self._ensure_lineage(store)[0][self._trusted_reg_digest]; env_ts_us = parse_timestamp_utc_micros(envelope.get("stream_head_at_utc"), field_name="envelope.stream_head_at_utc", allow_whole_seconds=True)
+        _check_registry_issued_before_envelope(reg_doc, env_ts_us); _check_s16_ret_role_grant(envelope, reg_doc, integ.key_id)
+        raw32 = _validate_registry_entry(_select_registry_entry(reg_doc, key_id=integ.key_id), key_id=integ.key_id, schema_id=_INC_CP_SCHEMA, env_ts_us=env_ts_us)
         if (exp_raw := getattr(self._inner, "_expected_raw32", None)) is not None and raw32 != exp_raw: raise ClosedValidationError("verifier: pubkey bytes mismatch")
         _verify_openssl_ed25519(raw32, p1_signing_message(envelope, domain_prefix), decode_strict_base64(integ.signature_base64, field_name="integrity.signature_base64", expected_len=64), timeout=timeout)
 class _RetentionReadOnlyGuardStore(ReadOnlyGuardStore):
@@ -455,6 +491,9 @@ class _RetentionReadOnlyGuardStore(ReadOnlyGuardStore):
     def get_json_artifact(self, locator: ArtifactLocator) -> dict[str, Any]:
         doc = super().get_json_artifact(locator)
         if locator.artifact_type == _KEY_REGISTRY_SCHEMA and isinstance(self._verifier, _RetentionP1Verifier): self._verifier.verify_registry_read(locator=locator, store=self)
+        if self._require_signed and locator.artifact_type == RetentionRoot.SCHEMA and isinstance(self._verifier, _RetentionP1Verifier) and self._verifier._trusted_reg_digest is None:
+            if isinstance((tgt := doc.get("target_artifact_locator")), Mapping) and tgt.get("artifact_type") == _KEY_REGISTRY_SCHEMA:
+                raise ClosedValidationError("verifier: --key-registry-snapshot-digest is required to verify RetentionRoot targeting key_authorization_registry/v1")
         return doc
     def _verify_if_needed(self, locator: ArtifactLocator, doc: Mapping[str, Any]) -> None:
         if locator.artifact_type != _INC_CP_SCHEMA:
@@ -474,56 +513,24 @@ def _build_retention_verifier(params: Mapping[str, Any], req_signed: bool, raw_v
 def _op_verify_retention_closure(ctx: Mapping[str, Any]) -> dict[str, Any]:
     params, req_signed = ctx["params"], ctx["require_signed"]
     verifier = _build_retention_verifier(params, req_signed, ctx["verifier"])
-    ro_store = _RetentionReadOnlyGuardStore(ctx["store"], verifier=verifier, require_signed=req_signed)
-    codec = StdlibParquetLandingCodec()
-    mode = params.get("mode")
+    ro_store, codec, mode = _RetentionReadOnlyGuardStore(ctx["store"], verifier=verifier, require_signed=req_signed), StdlibParquetLandingCodec(), params.get("mode")
     if mode == "closure":
         locs = _parse_locators(params.get("target_locators"), label="params.target_locators")
         if req_signed and params.get("_cli_trusted_registry_digest") is None and any(x.artifact_type == _KEY_REGISTRY_SCHEMA for x in locs):
             raise ClosedValidationError("verifier: --key-registry-snapshot-digest is required to verify key_authorization_registry/v1 directly")
         cl = compute_retention_reachability_graph(locs, store=ro_store, parquet_codec=codec)
-        return {
-            "status": "PASS",
-            "mode": "closure",
-            "root_locators": [x.to_dict() for x in cl.root_locators],
-            "reachable_object_refs": list(cl.reachable_object_refs),
-            "reachable_artifact_locators": [x.to_dict() for x in cl.reachable_artifact_locators],
-            "reachability_graph_digest": cl.reachability_graph_digest,
-        }
+        return {"status": "PASS", "mode": "closure", "root_locators": [x.to_dict() for x in cl.root_locators], "reachable_object_refs": list(cl.reachable_object_refs), "reachable_artifact_locators": [x.to_dict() for x in cl.reachable_artifact_locators], "reachability_graph_digest": cl.reachability_graph_digest}
     if mode == "verify_root":
-        root = _load_and_verify_retention_obj(
-            params.get("root"), cls=RetentionRoot, ro_store=ro_store,
-            verifier=verifier, require_signed=req_signed, label="params.root",
-        )
+        root = _load_and_verify_retention_obj(params.get("root"), cls=RetentionRoot, ro_store=ro_store, verifier=verifier, require_signed=req_signed, label="params.root")
+        if req_signed and params.get("_cli_trusted_registry_digest") is None and root.target_artifact_locator.artifact_type == _KEY_REGISTRY_SCHEMA:
+            raise ClosedValidationError("verifier: --key-registry-snapshot-digest is required to verify RetentionRoot targeting key_authorization_registry/v1")
         cl = verify_retention_root(root, store=ro_store, parquet_codec=codec, require_signed=req_signed)
-        return {
-            "status": "PASS", "mode": "verify_root", "root_locator": root.locator().to_dict(),
-            "pinned_object_refs": list(cl.reachable_object_refs), "reachability_graph_digest": cl.reachability_graph_digest,
-        }
+        return {"status": "PASS", "mode": "verify_root", "root_locator": root.locator().to_dict(), "pinned_object_refs": list(cl.reachable_object_refs), "reachability_graph_digest": cl.reachability_graph_digest}
     if mode == "verify_head":
-        head = _load_and_verify_retention_obj(
-            params.get("head"), cls=RetentionRootSetHead, ro_store=ro_store,
-            verifier=verifier, require_signed=req_signed, label="params.head",
-        )
+        head = _load_and_verify_retention_obj(params.get("head"), cls=RetentionRootSetHead, ro_store=ro_store, verifier=verifier, require_signed=req_signed, label="params.head")
         refs, g_dig = head_pinned_object_refs(head, store=ro_store, parquet_codec=codec)
-        return {
-            "status": "PASS", "mode": "verify_head", "head_locator": head.locator().to_dict(),
-            "pinned_object_refs": sorted(refs), "reachability_graph_digest": g_dig,
-        }
-    if mode == "verify_proofs":
-        return _verify_retention_proofs_mode(
-            params, ro_store=ro_store, codec=codec, verifier=verifier, require_signed=req_signed
-        )
+        return {"status": "PASS", "mode": "verify_head", "head_locator": head.locator().to_dict(), "pinned_object_refs": sorted(refs), "reachability_graph_digest": g_dig}
+    if mode == "verify_proofs": return _verify_retention_proofs_mode(params, ro_store=ro_store, codec=codec, verifier=verifier, require_signed=req_signed)
     raise ClosedValidationError(f"verify_retention_closure: unsupported mode {mode!r}")
-
-
-PR4_ACTION_HANDLERS: Mapping[str, Callable[[dict[str, Any]], dict[str, Any]]] = MappingProxyType(
-    {
-        "publish_dataset_snapshot": _op_publish_dataset_snapshot,
-        "verify_dataset_snapshot": _op_verify_dataset_snapshot,
-        "execute_analysis_replay": _op_execute_analysis_replay,
-        "execute_certified_report": _op_execute_certified_report,
-        "verify_retention_closure": _op_verify_retention_closure,
-    }
-)
+PR4_ACTION_HANDLERS: Mapping[str, Callable[[dict[str, Any]], dict[str, Any]]] = MappingProxyType({"publish_dataset_snapshot": _op_publish_dataset_snapshot, "verify_dataset_snapshot": _op_verify_dataset_snapshot, "execute_analysis_replay": _op_execute_analysis_replay, "execute_certified_report": _op_execute_certified_report, "verify_retention_closure": _op_verify_retention_closure})
 '''

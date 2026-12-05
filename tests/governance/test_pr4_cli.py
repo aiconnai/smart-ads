@@ -516,3 +516,34 @@ def test_pr4_verifiers_reject_private_key_fields(
         "verify-retention-closure", "--wheel", str(built_wheel),
         "--store-root", str(store_root), "--params", str(bad_params),
     ]) == 1
+def test_r27_retention_epoch_cutoff_root_registry_pin_and_incident_grants(built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    import datetime; from smart_ads.adapters.storage.parquet import StdlibParquetLandingCodec; from smart_ads.application.retention_service import compute_retention_reachability_graph
+    from smart_ads.contracts import ArtifactLocator, RetentionRoot, RetentionRootSetHead; from tests.governance import _s16_cli_fixtures as s16; from tests.unit import _s16_readiness_fixtures as s16_r
+    keys = s16.make_keys(tmp_path / "k"); w = s16.seed_s16_world(tmp_path / "w", keys, include_completion=False, include_incident=False); st, codec = FilesystemCellObjectStore(w.root), StdlibParquetLandingCodec()
+    act1 = {**s16_r.S16_ROLE_ACTIONS, "readiness_builder": (*s16_r.S16_ROLE_ACTIONS["readiness_builder"], (RetentionRoot.SCHEMA, "sign"), (RetentionRootSetHead.SCHEMA, "sign"))}
+    r1 = s16._put_registry(st, keys, epoch=2, issued_at_utc="2026-12-05T00:00:00Z", action_overrides=act1)
+    r2 = s16._put_registry(st, keys, epoch=3, issued_at_utc="2026-12-16T00:00:00Z", action_overrides=act1, lifecycle_overrides={keys["clock"].key_id: "revoked"})
+    head_12, head_123 = s16.put_key_state_chain(st, keys, [w.registry_loc, r1]), s16.put_key_state_chain(st, keys, [w.registry_loc, r1, r2])
+    def chk(tag: str, pl: dict[str, Any], *, reg: str | None = None, head: str | None = None, err: str | None = None) -> None:
+        capsys.readouterr(); pf = _write_json(tmp_path / f"p_{tag}.json", pl)
+        args = ["verify-retention-closure", "--wheel", str(built_wheel), "--store-root", str(w.root), "--params", str(pf), "--require-signed"]
+        if reg: args += ["--key-registry-snapshot-digest", reg]
+        if head: args += ["--current-key-state-head-digest", head]
+        rc, eo = _invoke_pr4(args), capsys.readouterr().err
+        if not ((rc == 0 and err is None) or (rc == 1 and err is not None and err in eo)): raise AssertionError(f"{tag}: rc={rc} exp={err!r} err={eo!r}")
+    tb = int((datetime.datetime(2026, 12, 16, tzinfo=datetime.timezone.utc) - s16._EPOCH).total_seconds() * 1_000_000)
+    chk("clk_ok", {"mode": "closure", "target_locators": [s16._make_clk(st, keys, r1, "r27ok", tb - 1_000_000).to_dict()]}, reg=r2.content_digest, head=head_123.content_digest)
+    chk("clk_late", {"mode": "closure", "target_locators": [s16._make_clk(st, keys, r1, "r27lt", tb).to_dict()]}, reg=r2.content_digest, head=head_123.content_digest, err="postdates successor registry epoch issuance")
+    run_loc = ArtifactLocator.from_dict(st.get_json_artifact(w.locs["cut_loc"])["migration_run_context_locator"])
+    refs = compute_retention_reachability_graph((r1, run_loc), store=st, parquet_codec=codec).reachable_object_refs
+    rt_loc = s16._sign_put(st, keys, r1, RetentionRoot("root:r27", "cell:c1", run_loc, r1, refs, "2026-12-07T00:00:00Z").to_dict(), "readiness_builder")
+    hd_doc = st.get_json_artifact(s16._sign_put(st, keys, r1, RetentionRootSetHead("head:r27", "cell:c1", 1, (rt_loc,), s16._sign_put(st, keys, r1, RetentionRootSetHead("head:r27z", "cell:c1", 0, (), None, "2026-12-06T00:00:00Z").to_dict(), "readiness_builder"), "2026-12-07T00:00:00Z").to_dict(), "readiness_builder"))
+    rt_doc = st.get_json_artifact(rt_loc)
+    for tag, pl in (("rt_e", {"mode": "verify_root", "root": rt_doc}), ("rt_l", {"mode": "verify_root", "root": rt_loc.to_dict()}), ("hd", {"mode": "verify_head", "head": hd_doc})):
+        chk(f"{tag}_no", pl, err="--key-registry-snapshot-digest is required")
+        chk(f"{tag}_bad", pl, reg=r2.content_digest, err="not in authenticated trust-anchor lineage"); chk(f"{tag}_ok", pl, reg=r1.content_digest, head=head_12.content_digest)
+    auth_raw = st.get_json_artifact(ArtifactLocator.from_dict(st.get_json_artifact(w.locs["cut_proof"])["authorization_locator"]))
+    inc_a = {**auth_raw, "action": "incident_rollback", "dag_slot": "incident_rollback_effect_proof", "issued_at_utc": "2026-12-06T00:00:00Z", "valid_until_utc": "2026-12-07T00:00:00Z"}
+    r_wa = s16._put_registry(st, keys, epoch=1, issued_at_utc="2026-09-01T00:00:00Z", action_overrides={**act1, "incident_rollback_authorizer": (("smart_ads/authorization_receipt/v1", "cutover_execution"),)})
+    chk("bad_role", {"mode": "closure", "target_locators": [s16._sign_put(st, keys, r1, inc_a, "cutover_authorizer").to_dict()]}, reg=r1.content_digest, head=head_12.content_digest, err="!= 'incident_rollback_authorizer'")
+    chk("bad_act", {"mode": "closure", "target_locators": [s16._sign_put(st, keys, r_wa, inc_a, "incident_rollback_authorizer").to_dict()]}, reg=r_wa.content_digest, err="lacks grant")
