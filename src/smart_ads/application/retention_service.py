@@ -366,6 +366,13 @@ def _verify_visited_retention_root(
             raw = store.get_bytes(cref)
             if len(raw) < 1 or "sha256:" + hashlib.sha256(raw).hexdigest() != cref.removeprefix("cell-object:"): raise ClosedValidationError(f"retention_reachability_graph: missing, empty, or SHA-256-mismatched blob {cref!r}")
 
+def _check_cond_blob(ref: str, exp_sha: str, *, store: CellObjectStorePort, cond_bins: list[str], mode: str, flt: frozenset[str] | None) -> None:
+    cond_bins.append(ref)
+    if mode == "require" or (mode == "matching" and flt is not None and ref in flt):
+        raw = store.get_bytes(ref)
+        if len(raw) < 1 or "sha256:" + hashlib.sha256(raw).hexdigest() != exp_sha or ref.removeprefix("cell-object:") != exp_sha:
+            raise ClosedValidationError(f"retention_reachability_graph: missing, empty, or SHA-256-mismatched blob {ref!r}")
+
 def _verify_bare_binary_refs(
     parsed: Any, *, store: CellObjectStorePort, raw_bins: list[str], cond_bins: list[str],
     conductor_blob_mode: str = "require", pinned_cond_filter: frozenset[str] | None = None,
@@ -375,6 +382,7 @@ def _verify_bare_binary_refs(
             (parsed.baseline_commit_object_ref, None),
             *((e.child_commit_object_ref, None) for e in parsed.parent_edge_chain),
         )
+        _check_cond_blob(f"cell-object:{parsed.seam_git_artifact.file_content_sha256}", parsed.seam_git_artifact.file_content_sha256, store=store, cond_bins=cond_bins, mode=conductor_blob_mode, flt=pinned_cond_filter)
     elif isinstance(parsed, ConsumerDeploymentReadback):
         pairs = (
             (parsed.live_adapter_object_ref, parsed.live_adapter_artifact.file_content_sha256),
@@ -384,12 +392,7 @@ def _verify_bare_binary_refs(
         prov = GitArtifactProvenance.from_dict(
             store.get_json_artifact(parsed.host_conductor_git_provenance_locator), require_signed=False
         )
-        cond_ref = f"cell-object:{prov.file_content_sha256}"
-        cond_bins.append(cond_ref)
-        if conductor_blob_mode == "require" or (conductor_blob_mode == "matching" and pinned_cond_filter is not None and cond_ref in pinned_cond_filter):
-            raw = store.get_bytes(cond_ref)
-            if len(raw) < 1 or "sha256:" + hashlib.sha256(raw).hexdigest() != prov.file_content_sha256 or cond_ref.removeprefix("cell-object:") != prov.file_content_sha256:
-                raise ClosedValidationError(f"retention_reachability_graph: missing, empty, or SHA-256-mismatched blob {cond_ref!r}")
+        _check_cond_blob(f"cell-object:{prov.file_content_sha256}", prov.file_content_sha256, store=store, cond_bins=cond_bins, mode=conductor_blob_mode, flt=pinned_cond_filter)
         return
     else:
         return

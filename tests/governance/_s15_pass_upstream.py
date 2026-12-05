@@ -167,6 +167,7 @@ def seed_build_chain(env: Env) -> None:
     lc["dm_head"], lc["dm"] = seam.build_real_decomp_artifacts(env.store, sg)
     _, lc["seam_contract"], lc["release_model"], lc["release"], lc["seam_bytes"] = seam.build_legacy_seam_artifacts(
         env.store, sg, run, lc["dm_head"], lc["dm"])
+    env.store.put_bytes(lc["seam_bytes"])
     real_7a = seam.build_valid_7a_world
 
     def build_7a(**kw: Any) -> Any:  # the 7A world's private evidence, really signed and copied into the shared store

@@ -467,3 +467,14 @@ def test_r15_mixed_roots_compute_graph_matches_head_and_service(world: _S16World
     mix_head = RetentionRootSetHead("head:mix", world.w15.rw.cell_ref, 1, mix_roots, gen_h, ts, compute_root_locator_set_digest(mix_roots, allow_empty=False))
     hp_refs, hp_dig = head_pinned_object_refs(mix_head, store=st, parquet_codec=world.s13.codec)
     _expect(frozenset(mix_cl.reachable_object_refs) == hp_refs and mix_cl.reachability_graph_digest == hp_dig and cond_b_ref in hp_refs and cond_a not in hp_refs, "mixed compute_retention_reachability_graph matches head_pinned_object_refs")
+
+def test_r20_s16_retention_pins_seam_blob_and_preserves_legacy_replay(world: _S16World) -> None:
+    seam_ref, st_ns = world.s13.seam_info["seam_blob_ref"], type(world.store)()
+    st_ns._blobs.update({k: v for k, v in world.store._blobs.items() if k != seam_ref})
+    for tgt, tag in ((world.completion_loc, "comp"), (world.rcpt_loc, "rcpt")):
+        root_ok, _ = build_retention_root(root_id=f"root:seam-{tag}", cell_ref=world.w15.rw.cell_ref, migration_run_context_locator=world.run, target_artifact_locator=tgt, created_at_utc="2026-12-15T10:25:00Z", store=world.store, parquet_codec=world.s13.codec)
+        _expect(seam_ref in root_ok.pinned_object_refs, f"{tag} retention root must pin {seam_ref}")
+        with pytest.raises(ClosedValidationError, match="missing"): build_retention_root(root_id=f"root:ns-{tag}", cell_ref=world.w15.rw.cell_ref, migration_run_context_locator=world.run, target_artifact_locator=tgt, created_at_utc="2026-12-15T10:25:00Z", store=st_ns, parquet_codec=world.s13.codec)
+    rb_loc = world.w14.refs[ConsumerDeploymentReadback.SCHEMA]
+    hist_cl = retention_service._compute_reachability((rb_loc, world.run), store=st_ns, parquet_codec=world.s13.codec, require_signed=False, conductor_blob_mode="none")
+    _expect(verify_retention_root(RetentionRoot("root:pre-s16-seam", world.w15.rw.cell_ref, world.run, rb_loc, hist_cl.reachable_object_refs, _DONE_TS), store=st_ns, parquet_codec=world.s13.codec) is not None, "legacy pre-S16 replay without seam blob")

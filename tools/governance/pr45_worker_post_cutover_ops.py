@@ -91,7 +91,7 @@ _STAB_PIN_GRANTS = {**_COMMON_PIN_GRANTS, "stabilization_verifier": ((_SA + "sta
 _COMP_PIN_GRANTS = {**_STAB_PIN_GRANTS, **_INC_EXTRA, "consumption_ledger": (*_INC_EXTRA["consumption_ledger"], (_INC_CHECKPOINT_SCHEMA, "sign"))}
 _INC_PIN_GRANTS = {**_COMMON_PIN_GRANTS, **_INC_EXTRA, "capability_registry_authority": ((_SA + "capability_invalidation_transition/v1", "sign"),)}
 _PIN_GRANTS_BY_VERIFIED = {"stabilization_hour_bucket": _STAB_PIN_GRANTS, "stabilization_period_completion_record": _COMP_PIN_GRANTS, "incident_rollback_result": _INC_PIN_GRANTS, "incident_rollback_receipt": _INC_PIN_GRANTS}
-_CURRENT_AUTH_ROLES = {"stabilization_hour_bucket": frozenset({"monitoring_verifier", "clock"}), "stabilization_period_completion_record": frozenset({"stabilization_verifier", "consumption_ledger", "clock"}), "incident_rollback_result": frozenset({*_INC_EXTRA, "capability_registry_authority", "clock"}), "incident_rollback_receipt": frozenset({*_INC_EXTRA, "capability_registry_authority", "clock"})}
+_CURRENT_AUTH_ROLES = {"stabilization_hour_bucket": frozenset({"monitoring_verifier", "clock"}), "stabilization_period_completion_record": frozenset({"stabilization_verifier", "consumption_ledger", "clock"}), "incident_rollback_result": frozenset({*_INC_EXTRA, "capability_registry_authority", "clock"}), "incident_rollback_receipt": frozenset({"rollback_verifier", "clock"})}
 
 
 def _post_cutover_expected_role_action(envelope: Mapping[str, Any]) -> tuple[str | None, str | None, str]:
@@ -281,8 +281,10 @@ def _requires_pinned_epoch(schema_id: str, envelope: Mapping[str, Any], verified
         return schema_id == "smart_ads/stabilization_hour_bucket/v1"
     if verified_name == "stabilization_period_completion_record":
         return schema_id in {"smart_ads/stabilization_period_completion_record/v1", _INC_CHECKPOINT_SCHEMA}
-    if verified_name in ("incident_rollback_result", "incident_rollback_receipt"):
-        return schema_id in {"smart_ads/incident_rollback_result/v1", "smart_ads/incident_rollback_receipt/v1", "smart_ads/capability_invalidation_transition/v1"} or envelope.get("action") == "incident_rollback" or envelope.get("rollback_mode") == "incident_rollback"
+    if verified_name == "incident_rollback_result":
+        return schema_id in {"smart_ads/incident_rollback_result/v1", "smart_ads/capability_invalidation_transition/v1"} or envelope.get("action") == "incident_rollback" or envelope.get("rollback_mode") == "incident_rollback"
+    if verified_name == "incident_rollback_receipt":
+        return schema_id == "smart_ads/incident_rollback_receipt/v1"
     return False
 
 def _find_reg_entry(reg_doc: Mapping[str, Any], key_id: str) -> Mapping[str, Any] | None:

@@ -186,6 +186,7 @@ def _seam_release(
         "surface:a_campaign", "smart_ads/collection_result/v1", "smart_ads/analytics_landing_row/v1", "mapping:campaign-v1",
     )
     seam_sha = _digest("seam-file")
+    put_bytes(b"seam-file")
     contract_loc = put_model(LegacySeamContract(
         run_loc, base_id, rel_id, dm_loc, dm_loc.content_digest, prov_loc, seam_sha, "seam-v1", (surf,),
     ))

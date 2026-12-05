@@ -247,8 +247,6 @@ def test_path_errors_malformed_digest_and_output_preflight(built_wheel: Path, tm
     _expect(not (empty / "sha256").exists(), "direct worker must not create sha256 in empty store")
     with pytest.raises(ValueError, match="unsupported command"):
         post_cutover_cli.run_post_cutover_command(argparse.Namespace(command="verify-other"))
-
-
 @pytest.mark.parametrize(
     "extra,needle,require_signed",
     [
@@ -288,8 +286,6 @@ def test_registry_pinned_verifier_bounds_s16_and_nested_timestamps(
     )
     for (label, _, expected), actual in zip(cases, out["results"], strict=True):
         _expect(expected in actual, f"{label}: expected {expected!r} in {actual!r}")
-
-
 def _run_cli(w: fx.S16World, wheel: Path, cmd: str, tmp: Path, *, digest: str | None = None, head_digest: str | None = None,
              pre_heads: tuple[str, ...] = (), root: Path | None = None, allow_unpinned: bool = False) -> tuple[int, Path]:
     params_path = fx.write_json(tmp / "params.json", w.params_for(cmd))
@@ -304,8 +300,6 @@ def _run_cli(w: fx.S16World, wheel: Path, cmd: str, tmp: Path, *, digest: str | 
         for ph in pre_heads:
             argv += ["--pre-head-registry-digest", ph]
     return _invoke(argv), out
-
-
 @pytest.mark.parametrize("cmd", ("verify-stabilization-hour-bucket", "verify-incident-rollback-result", "verify-incident-rollback-receipt"))
 def test_real_wheel_negatives_tamper_wrong_digest_and_wrong_role(
     cmd: str, head_world: fx.S16World, keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -320,8 +314,6 @@ def test_real_wheel_negatives_tamper_wrong_digest_and_wrong_role(
     wrong_w = fx.seed_s16_world(tmp_path / "wrong_signer", keys, include_completion=False, signer={cmd: "clock"})
     rc_w, out_w = _run_cli(wrong_w, built_wheel, cmd, tmp_path / "w")
     _expect_fail_closed(rc_w, out_w, capsys, f"role_key_ids[{role!r}]")
-
-
 def test_real_wheel_rejects_unhealthy_flag_and_completion_missing_rollback_arg(
     head_world: fx.S16World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -335,8 +327,6 @@ def test_real_wheel_rejects_unhealthy_flag_and_completion_missing_rollback_arg(
     rc_c = _invoke(["verify-stabilization-period-completion", "--wheel", str(built_wheel), "--store-root", str(head_world.root),
                     "--params", str(comp_params), "--out", str(out_c), "--allow-unpinned"])
     _expect_fail_closed(rc_c, out_c, capsys, "observed_incident_rollback_locators")
-
-
 def test_real_wheel_rejects_wrong_registry_role_or_action_grant(
     head_world: fx.S16World, keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -356,8 +346,6 @@ def test_real_wheel_rejects_wrong_registry_role_or_action_grant(
     bad_action_env = fx.signed_envelope(head_world, {"$schema": "smart_ads/authorization_receipt/v1", "action": "shadow_mode_activation", "issued_at_utc": fx.TS_EARLY}, "cutover_authorizer")
     out_p = invoke_pr45_worker(wheel_path=built_wheel, store_root=head_world.root, action="probe_registry_pinned", params={"digest": head_world.registry_digest, "envelopes": [{"envelope": bad_action_env, "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/authorization_receipt/v1"]}]}, require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC))
     _expect_in("disallowed schema/action", out_p["results"][0])
-
-
 def test_real_wheel_unpinned_diagnostic_status_and_rotated_key_history(head_world: fx.S16World, keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path) -> None:
     rc_u, out_u = _run_cli(head_world, built_wheel, "verify-stabilization-hour-bucket", tmp_path / "unp", allow_unpinned=True)
     _expect(rc_u == 0 and loads_strict(out_u.read_text(encoding="utf-8"))["status"] == "UNANCHORED_DIAGNOSTIC", "unpinned cannot claim PASS")
@@ -547,3 +535,9 @@ def test_real_wheel_multi_epoch_lineage_and_historical_grants(keys: dict[str, fx
     h_rk = fx.put_key_state_chain(st, keys, [rk1, rk2, rk3, rk4])
     late_rev = invoke_pr45_worker(wheel_path=built_wheel, store_root=w4.root, action="probe_registry_pinned", params={"digest": rk4.content_digest, "head_digest": h_rk.content_digest, "envelopes": [{"envelope": mk({"$schema": "smart_ads/delivery_mode_decision_receipt/v1", "decided_at_utc": "2026-09-06T00:00:00Z"}, rk2, "delivery_decision_owner"), "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/delivery_mode_decision_receipt/v1"]}]}, require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC))["results"][0]
     _expect_in("postdates successor registry epoch issuance", late_rev)
+def test_r20_incident_receipt_rollover_cli(keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    w2, stale = fx.seed_r20_receipt_rollover_world(tmp_path / "r20", keys)
+    rc_ok, out_ok = _run_cli(w2, built_wheel, "verify-incident-rollback-receipt", tmp_path / "ok")
+    _expect(rc_ok == 0 and loads_strict(out_ok.read_text(encoding="utf-8"))["status"] == "PASS", "post-rollover receipt passes")
+    rc_st, out_st = _run_cli(fx.S16World(w2.root, keys, w2.registry_loc, {**w2.locs, "inc_rcpt": stale}, head_loc=w2.head_loc), built_wheel, "verify-incident-rollback-receipt", tmp_path / "st")
+    _expect_fail_closed(rc_st, out_st, capsys, "must use pinned epoch")

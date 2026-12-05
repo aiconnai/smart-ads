@@ -501,3 +501,17 @@ def timestamp_probe_cases(w: S16World) -> list[tuple[str, dict[str, Any], str]]:
         ("authorization future valid_until_utc ignored", env("authorization_receipt", "cutover_authorizer", action="cutover_execution", issued_at_utc=TS_EARLY, valid_until_utc=TS_LATE), "PASS"),
         ("timeless schema passes", env("consumer_feature_flag_contract", "consumer_routing_verifier", flag_key="f"), "PASS"),
     ]
+
+
+def seed_r20_receipt_rollover_world(tmp: Path, keys: Mapping[str, Key]) -> tuple[S16World, ArtifactLocator]:
+    """Seed an epoch-1 rollback result/proof/query-log/readback finalized by an epoch-2 `IncidentRollbackReceipt`."""
+    w1 = seed_s16_world(tmp / "roll_rcpt", keys, include_completion=False, include_incident=True)
+    st = FilesystemCellObjectStore(w1.root)
+    reg_2 = _put_registry(st, keys, epoch=2, issued_at_utc="2026-12-01T15:00:01Z")
+    head_2 = put_key_state_chain(st, keys, [w1.registry_loc, reg_2])
+    rcpt_ts = iso_ms(T_TOG_MS + 65_000)
+    r_clk2 = _make_clk(st, keys, reg_2, "rcpt-ep2", (T_TOG_MS + 65_000) * 1000)
+    stale_rcpt = w1.locs["inc_rcpt"]
+    body = {k: v for k, v in st.get_json_artifact(stale_rcpt).items() if k != "integrity"}
+    rcpt_ep2 = _sign_put(st, keys, reg_2, {**body, "completed_at_utc": rcpt_ts, "clock_attestation_locator": r_clk2.to_dict()}, "rollback_verifier")
+    return S16World(w1.root, keys, reg_2, {**w1.locs, "inc_rcpt": rcpt_ep2}, head_loc=head_2), stale_rcpt
