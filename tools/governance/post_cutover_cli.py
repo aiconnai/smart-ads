@@ -67,7 +67,7 @@ def register_post_cutover_subparsers(
             help="explicitly skip signature verification (default: signed-by-default)",
         )
         parser.add_argument("--params", required=True)
-        parser.set_defaults(func=fn, require_signed=True)
+        parser.set_defaults(func=fn, require_signed=True, worker_timeout=300 if name == "verify-stabilization-period-completion" else 60)
 
 
 def _validate_registry_digest(raw: object) -> str | None:
@@ -164,7 +164,7 @@ def run_post_cutover_command(args: argparse.Namespace) -> int:
     store_root = validate_regular_non_symlink_path(args.store_root, expect_dir=True, label="store_root")
     validate_regular_non_symlink_path(store_root / "sha256", expect_dir=True, label="store_root.sha256")
     _reject_out_inside_store(out_raw, store_root)
-    worker_timeout = normalize_worker_timeout(getattr(args, "worker_timeout", 60))
+    worker_timeout = normalize_worker_timeout(getattr(args, "worker_timeout", 300 if cmd == "verify-stabilization-period-completion" else 60))
     require_signed, allow_unpinned, digest, head_digest, pre_head_digests = _resolve_trust_flags(args)
     allowed_statuses = ("PASS",) if (require_signed and digest is not None and not allow_unpinned) else ("UNANCHORED_DIAGNOSTIC",)
     action, params = _build_post_cutover_dispatch(args, registry_digest=digest, allow_unpinned=allow_unpinned, head_digest=head_digest, pre_head_digests=pre_head_digests)

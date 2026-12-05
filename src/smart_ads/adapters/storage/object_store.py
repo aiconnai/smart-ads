@@ -229,6 +229,13 @@ def _verify_exact_basename(fd: int, fst: os.stat_result, expected_name: str, pat
         if os.path.basename(os.fsdecode(raw_path)) != expected_name:
             raise ClosedValidationError(f"filesystem_object_store: non-canonical case alias at {path}")
         return
+    alt_name = expected_name.upper()
+    if alt_name == expected_name:
+        return
+    if _lstat_or_none(path.parent / alt_name) is None:
+        cur_st = _lstat_or_none(path)
+        if cur_st is not None and stat.S_ISREG(cur_st.st_mode) and cur_st.st_ino == fst.st_ino and cur_st.st_dev == fst.st_dev:
+            return
     with os.scandir(path.parent) as it:
         matches = [entry for entry in it if entry.name == expected_name]
     if len(matches) != 1:

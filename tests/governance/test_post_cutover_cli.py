@@ -164,6 +164,7 @@ def test_command_set_and_parser_registration() -> None:
     base = ["verify-stabilization-hour-bucket", "--wheel", "w", "--store-root", "s", "--params", "p"]
     args = parser.parse_args(base)
     _expect(args.out is None and args.require_signed is True and args.allow_unpinned is False and args.worker_timeout == 60, "defaults")
+    _expect(parser.parse_args(["verify-stabilization-period-completion", *base[1:]]).worker_timeout == 300, "completion default timeout")
     _expect(args.key_registry_snapshot_digest is None and not hasattr(args, "pubkey_raw_base64"), "no single pubkey flag")
     _expect(parser.parse_args([*base, "--allow-unsigned"]).require_signed is False, "--allow-unsigned")
 

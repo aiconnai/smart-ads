@@ -17,7 +17,7 @@ from tools.governance import post_cutover_cli
 from tools.governance.jcs import canonicalize, loads_strict
 
 _TESTS_GOV = REPO_ROOT / "tests" / "governance"
-_WORKER_TIMEOUT = "120"
+_WORKER_TIMEOUT = "300"
 
 
 def _expect(condition: object, message: str = "expectation failed") -> None:
