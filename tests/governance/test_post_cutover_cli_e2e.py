@@ -133,13 +133,13 @@ def test_real_wheel_signed_checkpoint_cli_and_retention(stab_world: fx.S16World,
     cli_run = lambda argv: subprocess.run([sys.executable, "-m", "tools.governance.cli", *argv], cwd=str(REPO_ROOT), capture_output=True, text=True, check=False)
     _expect(cli_run(["sign", "--schema", cp_s, "--in", str(cp_in), "--out", str(cp_out), "--key", str(ck.pem)]).returncode == 0, "cli sign checkpoint")
     _expect(cli_run(["verify", "--schema", cp_s, "--in", str(cp_out), "--pubkey-raw-base64", base64.b64encode(ck.raw32).decode("ascii")]).returncode == 0, "cli verify checkpoint")
-    ret = lambda pf, reg=None: gov_cli.main(["verify-retention-closure", "--wheel", str(built_wheel), "--store-root", str(st_root), "--params", str(pf), "--require-signed", *(["--key-registry-snapshot-digest", reg] if reg else [])])
+    ret = lambda pf, reg=None, req=True: gov_cli.main(["verify-retention-closure", "--wheel", str(built_wheel), "--store-root", str(st_root), "--params", str(pf), *(["--require-signed"] if req else []), *(["--key-registry-snapshot-digest", reg] if reg else [])])
     cp_doc = loads_strict(cp_out.read_text(encoding="utf-8"))
     def mk_p(n: str, doc: Any) -> Path:
         (p := tmp_path / n).write_bytes(canonicalize({"mode": "closure", "target_locators": [st_obj.put_json_artifact(cp_s, doc).to_dict()]}))
         return p
     ret_p, bad_p = mk_p("ret_p.json", cp_doc), mk_p("ret_bad.json", {**cp_doc, "integrity": {**cp_doc["integrity"], "signature_base64": "A" * 86 + "=="}})
-    _expect(ret(ret_p) == 1 and ret(ret_p, stab_world.registry_digest) == 0 and ret(bad_p, stab_world.registry_digest) == 1, "unpinned fails, pinned passes, tampered fails")
+    _expect(ret(ret_p) == 1 and ret(ret_p, stab_world.registry_digest, False) == 1 and ret(ret_p, stab_world.registry_digest) == 0 and ret(bad_p, stab_world.registry_digest) == 1, "unpinned/unsigned-with-digest fail, pinned passes, tampered fails")
     r0, sv = st_obj.get_json_artifact(stab_world.registry_loc), stab_world.keys["stabilization_verifier"]
     r_wr = {**{k: v for k, v in r0.items() if k != "integrity"}, "entries": [{**e, "allowed_actions": [*e["allowed_actions"], {"schema": cp_s, "action": "sign"}]} if e["role"] == "stabilization_verifier" else e for e in r0["entries"]], "integrity": {"key_id": r0["integrity"]["key_id"], "key_registry_snapshot_locator": None}}
     wr_reg = st_obj.put_json_artifact(r_wr["$schema"], gov_p1.sign_envelope(r_wr, "SMART-ADS:KEY-REGISTRY:V1\n", stab_world.keys["trust_anchor"].pem))

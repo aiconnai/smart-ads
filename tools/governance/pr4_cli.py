@@ -126,6 +126,8 @@ def _build_worker_dispatch(args: argparse.Namespace) -> tuple[str, dict[str, Any
         if cmd == "execute-analysis-replay":
             duckdb_timeout = normalize_duckdb_timeout(getattr(args, "duckdb_timeout", 30))
         elif cmd == "verify-retention-closure" and getattr(args, "key_registry_snapshot_digest", None) is not None:
+            if not bool(getattr(args, "require_signed", False)):
+                raise ValueError("--key-registry-snapshot-digest requires --require-signed")
             params["_cli_trusted_registry_digest"] = str(args.key_registry_snapshot_digest)
         action = cmd.replace("-", "_")
     return action, params, duckdb_timeout

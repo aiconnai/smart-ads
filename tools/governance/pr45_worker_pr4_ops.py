@@ -457,8 +457,10 @@ class _RetentionReadOnlyGuardStore(ReadOnlyGuardStore):
 def _op_verify_retention_closure(ctx: Mapping[str, Any]) -> dict[str, Any]:
     params = ctx["params"]
     req_signed = ctx["require_signed"]
-    raw_ver = ctx["verifier"]
-    verifier = None if raw_ver is None else _RetentionP1Verifier(raw_ver, params.get("_cli_trusted_registry_digest"))
+    raw_ver, trusted_reg = ctx["verifier"], params.get("_cli_trusted_registry_digest")
+    if trusted_reg is not None and (not req_signed or raw_ver is None):
+        raise ClosedValidationError("verifier: _cli_trusted_registry_digest requires --require-signed and active verifier")
+    verifier = None if raw_ver is None else _RetentionP1Verifier(raw_ver, trusted_reg)
     ro_store = _RetentionReadOnlyGuardStore(ctx["store"], verifier=verifier, require_signed=req_signed)
     codec = StdlibParquetLandingCodec()
     mode = params.get("mode")
