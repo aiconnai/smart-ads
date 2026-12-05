@@ -122,28 +122,28 @@ def test_e2e_ast_budgets_zero_asserts_and_zero_attribution() -> None:
                 _expect(span <= 49, f"{name}.{node.name}: {span} lines > 49")
 
 
-def test_real_wheel_signed_checkpoint_cli_and_retention(stab_world: fx.S16World, built_wheel: Path, tmp_path: Path) -> None:
-    import base64, subprocess, sys
-    from smart_ads.adapters.storage.object_store import FilesystemCellObjectStore
-    from tools.governance import cli as gov_cli, p1 as gov_p1
+def test_real_wheel_signed_checkpoint_cli_and_retention(stab_world: fx.S16World, built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    import base64, subprocess, sys; from smart_ads.adapters.storage.object_store import FilesystemCellObjectStore; from tools.governance import cli as gov_cli, p1 as gov_p1
     st_root, cp_s, ck = fx.copy_store(stab_world.root, tmp_path / "ret_st"), "smart_ads/incident_event_stream_checkpoint/v1", stab_world.keys["consumption_ledger"]
     cp_in, cp_out, st_obj = tmp_path / "cp_in.json", tmp_path / "cp_signed.json", FilesystemCellObjectStore(st_root)
     cp_raw = {k: v for k, v in dict(stab_world.checkpoint or {}).items() if k != "integrity"}
     cp_in.write_bytes(canonicalize({**cp_raw, "integrity": {"key_id": ck.key_id, "key_registry_snapshot_locator": stab_world.registry_loc.to_dict()}}))
     cli_run = lambda argv: subprocess.run([sys.executable, "-m", "tools.governance.cli", *argv], cwd=str(REPO_ROOT), capture_output=True, text=True, check=False)
-    _expect(cli_run(["sign", "--schema", cp_s, "--in", str(cp_in), "--out", str(cp_out), "--key", str(ck.pem)]).returncode == 0, "cli sign checkpoint")
-    _expect(cli_run(["verify", "--schema", cp_s, "--in", str(cp_out), "--pubkey-raw-base64", base64.b64encode(ck.raw32).decode("ascii")]).returncode == 0, "cli verify checkpoint")
-    ret = lambda pf, reg=None, req=True: gov_cli.main(["verify-retention-closure", "--wheel", str(built_wheel), "--store-root", str(st_root), "--params", str(pf), *(["--require-signed"] if req else []), *(["--key-registry-snapshot-digest", reg] if reg else [])])
+    _expect(cli_run(["sign", "--schema", cp_s, "--in", str(cp_in), "--out", str(cp_out), "--key", str(ck.pem)]).returncode == 0 and cli_run(["verify", "--schema", cp_s, "--in", str(cp_out), "--pubkey-raw-base64", base64.b64encode(ck.raw32).decode("ascii")]).returncode == 0, "cli sign/verify")
+    def chk(pf: Path, reg: str | None = None, req: bool = True, err: str | None = None) -> None:
+        capsys.readouterr()
+        rc = gov_cli.main(["verify-retention-closure", "--wheel", str(built_wheel), "--store-root", str(st_root), "--params", str(pf), *(["--require-signed"] if req else []), *(["--key-registry-snapshot-digest", reg] if reg else [])])
+        eo = capsys.readouterr().err; _expect((rc == 0 and err is None) or (rc == 1 and err is not None and err in eo), f"chk rc={rc} exp={err!r} err={eo!r}")
     cp_doc = loads_strict(cp_out.read_text(encoding="utf-8"))
-    def mk_p(n: str, doc: Any) -> Path:
-        (p := tmp_path / n).write_bytes(canonicalize({"mode": "closure", "target_locators": [st_obj.put_json_artifact(cp_s, doc).to_dict()]}))
-        return p
-    ret_p, bad_p = mk_p("ret_p.json", cp_doc), mk_p("ret_bad.json", {**cp_doc, "integrity": {**cp_doc["integrity"], "signature_base64": "A" * 86 + "=="}})
-    _expect(ret(ret_p) == 1 and ret(ret_p, stab_world.registry_digest, False) == 1 and ret(ret_p, stab_world.registry_digest) == 0 and ret(bad_p, stab_world.registry_digest) == 1, "unpinned/unsigned-with-digest fail, pinned passes, tampered fails")
-    r0, sv = st_obj.get_json_artifact(stab_world.registry_loc), stab_world.keys["stabilization_verifier"]
+    mk_l = lambda n, loc: ((p := tmp_path / n).write_bytes(canonicalize({"mode": "closure", "target_locators": [loc.to_dict()]})), p)[1]
+    mk_c = lambda n, doc: mk_l(n, st_obj.put_json_artifact(cp_s, doc))
+    chk(ret_p := mk_c("ret_p.json", cp_doc), err="--key-registry-snapshot-digest is required"); chk(ret_p, stab_world.registry_digest, False, "require --require-signed")
+    chk(ret_p, stab_world.registry_digest); chk(mk_c("ret_bad.json", {**cp_doc, "integrity": {**cp_doc["integrity"], "signature_base64": "A" * 86 + "=="}}), stab_world.registry_digest, err="signature")
+    r0, sv, ta = st_obj.get_json_artifact(stab_world.registry_loc), stab_world.keys["stabilization_verifier"], stab_world.keys["trust_anchor"]
     r_wr = {**{k: v for k, v in r0.items() if k != "integrity"}, "entries": [{**e, "allowed_actions": [*e["allowed_actions"], {"schema": cp_s, "action": "sign"}]} if e["role"] == "stabilization_verifier" else e for e in r0["entries"]], "integrity": {"key_id": r0["integrity"]["key_id"], "key_registry_snapshot_locator": None}}
-    wr_reg = st_obj.put_json_artifact(r_wr["$schema"], gov_p1.sign_envelope(r_wr, "SMART-ADS:KEY-REGISTRY:V1\n", stab_world.keys["trust_anchor"].pem))
-    fg_reg = st_obj.put_json_artifact(r_wr["$schema"], gov_p1.sign_envelope({**r_wr, "integrity": {"key_id": sv.key_id, "key_registry_snapshot_locator": None}}, "SMART-ADS:KEY-REGISTRY:V1\n", sv.pem))
-    wr_p = mk_p("ret_wr.json", gov_p1.sign_envelope({**cp_raw, "integrity": {"key_id": sv.key_id, "key_registry_snapshot_locator": wr_reg.to_dict()}}, "SMART-ADS:INCIDENT-EVENT-STREAM-CHECKPOINT:V1\n", sv.pem))
-    fg_p = mk_p("ret_fg.json", gov_p1.sign_envelope({**cp_raw, "integrity": {"key_id": sv.key_id, "key_registry_snapshot_locator": fg_reg.to_dict()}}, "SMART-ADS:INCIDENT-EVENT-STREAM-CHECKPOINT:V1\n", sv.pem))
-    _expect(ret(wr_p, stab_world.registry_digest) == 1 and ret(wr_p, wr_reg.content_digest) == 1 and ret(fg_p, fg_reg.content_digest) == 1, "forged/wrong-role/non-anchor registry rejected")
+    wr_reg, oth_reg = st_obj.put_json_artifact(r0["$schema"], gov_p1.sign_envelope(r_wr, "SMART-ADS:KEY-REGISTRY:V1\n", ta.pem)), st_obj.put_json_artifact(r0["$schema"], gov_p1.sign_envelope({**r_wr, "epoch": 2}, "SMART-ADS:KEY-REGISTRY:V1\n", ta.pem))
+    fg_reg = st_obj.put_json_artifact(r0["$schema"], gov_p1.sign_envelope({**r_wr, "integrity": {"key_id": sv.key_id, "key_registry_snapshot_locator": None}}, "SMART-ADS:KEY-REGISTRY:V1\n", sv.pem))
+    s_cp = lambda n, k, rl: mk_c(n, gov_p1.sign_envelope({**cp_raw, "integrity": {"key_id": k.key_id, "key_registry_snapshot_locator": rl.to_dict()}}, "SMART-ADS:INCIDENT-EVENT-STREAM-CHECKPOINT:V1\n", k.pem))
+    chk(s_cp("oth.json", ck, oth_reg), stab_world.registry_digest, err="digest mismatch against pinned trust anchor"); chk(s_cp("fg.json", ck, fg_reg), fg_reg.content_digest, err="!= 'trust_anchor'"); chk(s_cp("wr.json", sv, wr_reg), wr_reg.content_digest, err="!= 'consumption_ledger'")
+    chk(mk_l("reg_p.json", stab_world.registry_loc), err="--key-registry-snapshot-digest is required"); chk(tmp_path / "reg_p.json", stab_world.registry_digest)
+    chk(mk_l("rfg_p.json", fg_reg), stab_world.registry_digest, err="not in authenticated trust-anchor lineage"); chk(tmp_path / "rfg_p.json", fg_reg.content_digest, err="!= 'trust_anchor'")
