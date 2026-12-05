@@ -356,7 +356,7 @@ def verify_incident_rollback_result(
     bounds = outer_clock_bounds(ctx, clock, previous_clock)  # type: ignore[arg-type]
     return _verify_result_in_context(
         ctx, effect_proof_locator=effect_proof_locator, result_locator=incident_rollback_result_locator,
-        outer_upper_us=None if bounds is None else bounds[1], cap_key=cap_key, allow_hist_res_clk=True,
+        outer_upper_us=None if bounds is None else bounds[1], cap_key=cap_key,
     )
 
 

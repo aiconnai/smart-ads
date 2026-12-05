@@ -452,7 +452,7 @@ def _visit_locator(
     all_object_refs.update((loc.object_ref, *sorted_bins, *active_conds))
 
 def _auto_cond_bins_map(ordered_roots: tuple[ArtifactLocator, ...], ordered_keys: list[bytes], adjacency: Mapping[bytes, tuple[tuple[ArtifactLocator, ...], tuple[str, ...]]], cond_adj: Mapping[bytes, tuple[str, ...]], hist_keys: set[bytes], pinned_cond_refs: set[str], store: CellObjectStorePort) -> dict[bytes, tuple[str, ...]]:
-    stack = [canonicalize_jcs(r.to_dict()) for r in ordered_roots if r.artifact_type not in (RetentionRoot.SCHEMA, RetentionRootSetHead.SCHEMA) and canonicalize_jcs(r.to_dict()) not in hist_keys]
+    stack = [canonicalize_jcs(r.to_dict()) for r in ordered_roots if r.artifact_type not in (RetentionRoot.SCHEMA, RetentionRootSetHead.SCHEMA)]
     req_keys: set[bytes] = set()
     while stack:
         ck = stack.pop()

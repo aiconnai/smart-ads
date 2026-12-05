@@ -324,22 +324,83 @@ def _verify_retention_proofs_mode(
 
 _INC_CP_SCHEMA = "smart_ads/incident_event_stream_checkpoint/v1"
 _INC_CP_PREFIX = "SMART-ADS:INCIDENT-EVENT-STREAM-CHECKPOINT:V1\n"
+_KEY_REG_DOMAIN = "SMART-ADS:KEY-REGISTRY:V1\n"
+
+
+def _verify_anchor_reg_doc(reg_doc: Mapping[str, Any], timeout: int) -> None:
+    reg_integ = reg_doc.get("integrity")
+    req_keys = {"key_id", "key_registry_snapshot_locator", "content_digest", "signature_base64"}
+    if not isinstance(reg_integ, Mapping) or set(reg_integ.keys()) != req_keys:
+        raise ClosedValidationError("verifier: pinned registry integrity invalid")
+    if reg_integ.get("key_registry_snapshot_locator") is not None:
+        raise ClosedValidationError("verifier: pinned registry integrity locator must be null")
+    key_id = validate_ed25519_key_id(reg_integ.get("key_id"), field_name="registry.integrity.key_id")
+    if reg_integ.get("content_digest") != p1_content_digest(reg_doc):
+        raise ClosedValidationError("verifier: pinned registry content_digest mismatch")
+    anchor = _select_registry_entry(reg_doc, key_id=key_id)
+    if anchor.get("role") != "trust_anchor":
+        raise ClosedValidationError(f"verifier: registry signer role {anchor.get('role')!r} != 'trust_anchor'")
+    allowed = anchor.get("allowed_actions")
+    if not isinstance(allowed, list) or not any(
+        isinstance(i, Mapping) and i.get("schema") == _KEY_REGISTRY_SCHEMA and i.get("action") == "registry_issue"
+        for i in allowed
+    ):
+        raise ClosedValidationError("verifier: registry signer lacks registry_issue grant")
+    reg_ts = parse_timestamp_utc_micros(
+        reg_doc.get("issued_at_utc"), field_name="registry.issued_at_utc", allow_whole_seconds=True
+    )
+    raw32 = _validate_registry_entry(anchor, key_id=key_id, schema_id=_KEY_REGISTRY_SCHEMA, env_ts_us=reg_ts)
+    sig64 = decode_strict_base64(
+        reg_integ.get("signature_base64"), field_name="registry.integrity.signature_base64", expected_len=64
+    )
+    _verify_openssl_ed25519(raw32, p1_signing_message(reg_doc, _KEY_REG_DOMAIN), sig64, timeout=timeout)
+
+
+def _verify_pinned_registry(
+    store: CellObjectStorePort, reg_loc: ArtifactLocator | None, trusted_digest: str, timeout: int
+) -> Mapping[str, Any]:
+    if reg_loc is None or reg_loc.content_digest != trusted_digest:
+        raise ClosedValidationError("verifier: key_registry_snapshot_locator digest mismatch against pinned trust anchor")
+    reg_doc = _load_verified_registry(store, reg_loc)
+    _verify_anchor_reg_doc(reg_doc, timeout)
+    return reg_doc
 
 
 class _RetentionP1Verifier(P1SignatureVerifierPort):
-    """Wrap core P1 verifier to support `incident_event_stream_checkpoint/v1` in retention closure CLI."""
+    """Wrap core P1 verifier to support `incident_event_stream_checkpoint/v1` and pinned trust anchor in retention CLI."""
 
-    def __init__(self, inner: P1SignatureVerifierPort) -> None:
+    def __init__(self, inner: P1SignatureVerifierPort, trusted_reg_digest: str | None = None) -> None:
         self._inner = inner
+        self._trusted_reg_digest = (
+            None if trusted_reg_digest is None else validate_sha256_prefixed(
+                trusted_reg_digest, field_name="key_registry_snapshot_digest"
+            )
+        )
+
+    def _verify_trusted_anchor_for_non_cp(
+        self, envelope: Any, store: CellObjectStorePort, timeout: int
+    ) -> None:
+        if self._trusted_reg_digest is None:
+            return
+        if isinstance(envelope, Mapping) and envelope.get("$schema") == _KEY_REGISTRY_SCHEMA:
+            dig = ArtifactLocator.for_canonical_bytes(_KEY_REGISTRY_SCHEMA, canonicalize_jcs(envelope)).content_digest
+            if dig != self._trusted_reg_digest:
+                raise ClosedValidationError("verifier: key_authorization_registry digest mismatch against trust anchor")
+            _verify_anchor_reg_doc(envelope, timeout)
+            return
+        integ = P1Integrity.from_dict(envelope.get("integrity"), require_signed=True)
+        _verify_pinned_registry(store, integ.key_registry_snapshot_locator, self._trusted_reg_digest, timeout)
 
     def verify_p1_envelope_signature(
         self, *, envelope: Mapping[str, Any], domain_prefix: str, store: CellObjectStorePort
     ) -> None:
+        timeout = getattr(self._inner, "_timeout", 10)
         if not isinstance(envelope, Mapping) or envelope.get("$schema") != _INC_CP_SCHEMA:
-            self._inner.verify_p1_envelope_signature(
-                envelope=envelope, domain_prefix=domain_prefix, store=store
-            )
+            self._inner.verify_p1_envelope_signature(envelope=envelope, domain_prefix=domain_prefix, store=store)
+            self._verify_trusted_anchor_for_non_cp(envelope, store, timeout)
             return
+        if self._trusted_reg_digest is None:
+            raise ClosedValidationError("verifier: --key-registry-snapshot-digest is required for checkpoint verification")
         if not isinstance(store, CellObjectStorePort) or domain_prefix != _INC_CP_PREFIX:
             raise ClosedValidationError("verifier: schema_id / domain_prefix mismatch")
         integ = P1Integrity.from_dict(envelope.get("integrity"), require_signed=True)
@@ -348,7 +409,9 @@ class _RetentionP1Verifier(P1SignatureVerifierPort):
         exp_key_id = getattr(self._inner, "_expected_key_id", None)
         if exp_key_id is not None and integ.key_id != exp_key_id:
             raise ClosedValidationError("verifier: key_id mismatch against pubkey")
-        reg_doc = _load_verified_registry(store, integ.key_registry_snapshot_locator)
+        reg_doc = _verify_pinned_registry(
+            store, integ.key_registry_snapshot_locator, self._trusted_reg_digest, timeout
+        )
         env_ts_us = parse_timestamp_utc_micros(
             envelope.get("stream_head_at_utc"), field_name="envelope.stream_head_at_utc", allow_whole_seconds=True
         )
@@ -369,9 +432,7 @@ class _RetentionP1Verifier(P1SignatureVerifierPort):
         if exp_raw32 is not None and raw32 != exp_raw32:
             raise ClosedValidationError("verifier: pubkey bytes mismatch")
         sig64 = decode_strict_base64(integ.signature_base64, field_name="integrity.signature_base64", expected_len=64)
-        _verify_openssl_ed25519(
-            raw32, p1_signing_message(envelope, domain_prefix), sig64, timeout=getattr(self._inner, "_timeout", 10)
-        )
+        _verify_openssl_ed25519(raw32, p1_signing_message(envelope, domain_prefix), sig64, timeout=timeout)
 
 
 class _RetentionReadOnlyGuardStore(ReadOnlyGuardStore):
@@ -397,7 +458,7 @@ def _op_verify_retention_closure(ctx: Mapping[str, Any]) -> dict[str, Any]:
     params = ctx["params"]
     req_signed = ctx["require_signed"]
     raw_ver = ctx["verifier"]
-    verifier = None if raw_ver is None else _RetentionP1Verifier(raw_ver)
+    verifier = None if raw_ver is None else _RetentionP1Verifier(raw_ver, params.get("_cli_trusted_registry_digest"))
     ro_store = _RetentionReadOnlyGuardStore(ctx["store"], verifier=verifier, require_signed=req_signed)
     codec = StdlibParquetLandingCodec()
     mode = params.get("mode")

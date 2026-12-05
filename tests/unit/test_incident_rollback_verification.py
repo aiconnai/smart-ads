@@ -404,9 +404,9 @@ def test_incident_rollback_ambiguous_inflight_and_disabled_route_negatives(
     for pop_ref in (f"cell-object:{s15_base.adp_ref.file_content_sha256}", _clone_store_json(s15_base, cut_rb_loc)["clock_attestation_locator"]["object_ref"], s15_base.rb_s.capture_tool_identity.git_artifact_provenance_locator.object_ref, dg.host_conductor_git_provenance_locator.object_ref):
         miss = _build_incident(s15_base, s16_keys); miss.w.store._blobs.pop(pop_ref)
         stv._raises("missing", lambda m=miss: verify_incident_rollback_receipt(store=m.w.store, receipt_locator=m.rcpt_loc, observed_injected_query_ids=ids, signature_verifier=m.w.verifier, **m.pins))
-    clk2 = rbt._Key(*__import__("tests.governance._s13_cli_fixtures", fromlist=["make_ed25519_keypair"]).make_ed25519_keypair(s16_keys["clock"].pem.parent, "inc_clk2"))
+    clk2 = rbt._Key(*__import__("tests.governance._pr45_fixtures", fromlist=["make_ed25519_keypair"]).make_ed25519_keypair(s16_keys["clock"].pem.parent, "inc_clk2"))
     w_r2 = _build_incident(s15_base, s16_keys)
-    r2_clk = stv._sign_put(w_r2.w.store, {**s16_keys, "clock": clk2}, w_r2.w.reg_loc, ClockAttestation("clk:r24", stv._iso_us((_T_TOG_MS + 900) * 1000), 10, stv._iso_us((_T_TOG_MS - 60_000) * 1000, secs=True), stv._iso_us((_T_TOG_MS + 120_000) * 1000, secs=True), 600).to_dict(), "clock")
+    r2_clk = stv._sign_put(w_r2.w.store, {**s16_keys, "clock": clk2}, w_r2.w.reg_loc, ClockAttestation("clock:r24", stv._iso_us((_T_TOG_MS + 900) * 1000), 10, stv._iso_us((_T_TOG_MS - 60_000) * 1000, secs=True), stv._iso_us((_T_TOG_MS + 120_000) * 1000, secs=True), 600).to_dict(), "clock")
     rcpt2 = stv._sign_put(w_r2.w.store, s16_keys, w_r2.w.reg_loc, {**stv._strip(w_r2.w.store.get_json_artifact(w_r2.rcpt_loc)), "clock_attestation_locator": r2_clk.to_dict()}, "rollback_verifier")
     v_h_w = SimpleNamespace(verify_p1_envelope_signature=lambda *, envelope, domain_prefix, store: (stv.gov_p1.verify_envelope(dict(envelope), domain_prefix, clk2.raw32) if envelope["integrity"]["key_id"] == clk2.key_id else w_r2.w.verifier.verify_p1_envelope_signature(envelope=envelope, domain_prefix=domain_prefix, store=store)), is_authenticated_historical_role_key=lambda integ, role: role == "clock" and integ is not None and integ.key_id == s16_keys["clock"].key_id)
     out_c2 = ClockAttestation.from_dict(w_r2.w.store.get_json_artifact(r2_clk))

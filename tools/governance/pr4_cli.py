@@ -75,6 +75,7 @@ def register_pr4_subparsers(
     p_ret = sub.add_parser("verify-retention-closure")
     _add_common_pr4_args(p_ret, with_verifier=True, out_required=False)
     p_ret.add_argument("--params", required=True)
+    p_ret.add_argument("--key-registry-snapshot-digest", default=None)
     p_ret.set_defaults(func=fn)
 
 
@@ -120,8 +121,12 @@ def _build_worker_dispatch(args: argparse.Namespace) -> tuple[str, dict[str, Any
     else:
         params = _read_strict_json_object(args.params, label="params")
         _reject_private_key_fields(params, label="params")
+        if any(isinstance(k, str) and k.startswith("_cli_") for k in params):
+            raise ValueError("params must not contain reserved _cli_* keys")
         if cmd == "execute-analysis-replay":
             duckdb_timeout = normalize_duckdb_timeout(getattr(args, "duckdb_timeout", 30))
+        elif cmd == "verify-retention-closure" and getattr(args, "key_registry_snapshot_digest", None) is not None:
+            params["_cli_trusted_registry_digest"] = str(args.key_registry_snapshot_digest)
         action = cmd.replace("-", "_")
     return action, params, duckdb_timeout
 
