@@ -284,8 +284,10 @@ def _check_lineage(head: Mapping[str, Any], transition: Mapping[str, Any]) -> in
     return epoch
 
 
-def _check_live_times(head: Mapping[str, Any], transition: Mapping[str, Any], cert: Mapping[str, Any]) -> tuple[int, int, int]:
+def _check_live_times(head: Mapping[str, Any], transition: Mapping[str, Any], cert: Mapping[str, Any], min_finalized_us: int | None = None) -> tuple[int, int, int]:
     finalized = _ts_us(transition["finalized_at_utc"], field_name="live_certification_transition.finalized_at_utc")
+    if min_finalized_us is not None and finalized < min_finalized_us:
+        raise ClosedValidationError("live_certification_transition.finalized_at_utc: precedes 7B candidate/reference retrieval")
     issued = _ts_us(cert["issued_at_utc"], field_name="live_certification_certificate.issued_at_utc")
     until = _ts_us(cert["valid_until_utc"], field_name="live_certification_certificate.valid_until_utc")
     published = _ts_us(head["published_at_utc"], field_name="live_certification_head.published_at_utc")
@@ -336,9 +338,11 @@ def verify_live_certification_head_chain(
         require_equal(doc["certified_fingerprint_digest"], fingerprint, field_name=f"{name}.certified_fingerprint_digest")
     if expected_fingerprint is not None:
         require_equal(fingerprint, expected_fingerprint, field_name=f"{lbl}.certified_fingerprint_digest")
-    issued, until, published = _check_live_times(head, transition, cert)
-    bundle = VerifiedLiveCertBundle(checked, epoch, checked.content_digest, canonicalize_jcs(head), expected_transition_loc,
-                                    expected_certificate_loc, fingerprint, issued, until, published)
+    from smart_ads.reconciliation.bundle_record import Certification7BRecord
+    c7b = ctx.model(expected_7b_loc, Certification7BRecord, label=_CERT_7B_LBL)
+    min_fin = max(_ts_us(getattr(c7b, a).retrieved_at_utc, field_name=f"{_CERT_7B_LBL}.{a}.retrieved_at_utc") for a in ("candidate_execution", "reference_execution"))
+    issued, until, published = _check_live_times(head, transition, cert, min_fin)
+    bundle = VerifiedLiveCertBundle(checked, epoch, checked.content_digest, canonicalize_jcs(head), expected_transition_loc, expected_certificate_loc, fingerprint, issued, until, published)
     if resolved_state is not None:
         _check_resolved_live_state(resolved_state, bundle)
     return bundle

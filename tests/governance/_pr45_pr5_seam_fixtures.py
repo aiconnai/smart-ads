@@ -374,6 +374,7 @@ def build_consumer_artifacts(
     })
     store.put_bytes(adp_bytes)
     store.put_bytes(flag_bytes)
+    store.put_bytes(cond_bytes)
     _, cond_loc = put_git_prov(store, signer, "limaronaldo/hermes-ronaldo", c_sha, "conductor/ibvi_ads.py", cond_bytes)
     adp_p, adp_loc = put_git_prov(store, signer, "limaronaldo/hermes-ronaldo", c_sha, "ibvi_ads/adapter.py", adp_bytes)
     flg_p, flg_loc = put_git_prov(store, signer, "limaronaldo/hermes-ronaldo", c_sha, "ibvi_ads/flags.json", flag_bytes)

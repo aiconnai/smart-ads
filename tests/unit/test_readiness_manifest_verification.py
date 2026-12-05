@@ -57,13 +57,10 @@ ALGOS = {"candidate": b7w.CAND_ALGO, "reference": b7w.REF_ALGO}  # pinned native
 
 
 def _expect(condition: bool, msg: str = "expectation failed") -> None:
-    if not condition:
-        raise AssertionError(msg)
-
+    if not condition: raise AssertionError(msg)
 
 def _raises(fragment: str, fn: Callable[[], Any]) -> None:
-    with pytest.raises(ClosedValidationError) as info:
-        fn()
+    with pytest.raises(ClosedValidationError) as info: fn()
     _expect(fragment in str(info.value), f"{fragment!r} not in {info.value}")
 
 
@@ -152,12 +149,14 @@ def _seed_7b(w: SimpleNamespace) -> None:
     """The 7B world re-signed with real Ed25519 keys and bound to RUN; its evidence is stored for the M-3 recomputation."""
     sign = functools.partial(_signed, w, role="clock")
     with pytest.MonkeyPatch.context() as mp:
-        for module in (b7w, b7b):
-            mp.setattr(module, "RUN_LOC", RUN)
+        for module in (b7w, b7b): mp.setattr(module, "RUN_LOC", RUN)
         mp.setattr(b7w, "sign_p1_dict", sign)
         mp.setattr(b7w, "profile_dict", lambda metric, **kw: sign(b7b.profile_dict(metric, **{**kw, "run": RUN, "signed": False})))
         seven = b7w.build_world(signed_p1=True)
     kw, w.rec7b = seven.kwargs, copy.deepcopy(seven.record)
+    for side in ("candidate", "reference"):
+        w.rec7b[f"{side}_execution"]["native_request_projection"] = np = _signed(w, w.rec7b[f"{side}_execution"]["native_request_projection"], f"{side}_execution")
+        w.rec7b[f"{side}_execution"]["native_request_digest"] = jcs_sha256(np)
     for doc in (*(kw[n].to_dict() for n in ("driver_contract", "candidate_admission", "reference_admission")), *kw["tolerance_profiles"].values()):
         w.store.put_json_artifact(doc["$schema"], doc)  # resolved by the record's locators during the M-3 recomputation
     w.profiles = kw["tolerance_profiles"]
@@ -407,8 +406,13 @@ def test_validator_identity_and_profile_pins(world: SimpleNamespace, stubs: Simp
     _raises("schema_bundle_digest", lambda: _validate(world, _record(world, vm, schema_bundle_digest=SHA)))
     _raises("profile_inventory_digest", lambda: _validate(world, _record(world, vm, profile_inventory_digest=SHA)))
     _raises("validator_build_digest", lambda: _validate(world, _record(world, vm, validator_build_digest=SHA)))
-    record = _record(world, vm)
-    _raises("expected_validator_identity: required", lambda: rmv.verify_manifest_validation_record(validation_record_locator=record, **_pins(world)))
+    _raises("expected_validator_identity: required", lambda: rmv.verify_manifest_validation_record(validation_record_locator=_record(world, vm), **_pins(world)))
+    s15_schema, s15_prof = min((a, b) for a, b in rmv.allowed_inventory_digest_pairs() if a != compute_schema_bundle_digest())
+    _expect(rmv.verify_manifest_validation_record(
+        validation_record_locator=_record(world, vm, schema_bundle_digest=s15_schema, profile_inventory_digest=s15_prof),
+        **_pins(world, expected_validator_identity=rmv.ExpectedValidatorIdentity(*IDENTITY, s15_prof)),
+    ).record.profile_inventory_digest == s15_prof, "historical S15 mvr accepted")
+    _raises("pair mismatch", lambda: _validate(world, _record(world, vm, schema_bundle_digest=s15_schema)))
 
 
 def test_tampered_derived_digests_fail_closed(world: SimpleNamespace, stubs: SimpleNamespace) -> None:
@@ -474,7 +478,7 @@ def _packaged(w: SimpleNamespace, **over: Any) -> rmv.ManifestReplayInputs:
 
 def _native_tampered(w: SimpleNamespace, **over: Any) -> ArtifactLocator:
     rec = copy.deepcopy(w.rec7b)  # the reference native request re-signed and digest-resealed with ``over``
-    native = _signed(w, {**rec["reference_execution"]["native_request_projection"], **over}, "clock")
+    native = _signed(w, {**rec["reference_execution"]["native_request_projection"], **over}, "reference_execution")
     rec["reference_execution"].update(native_request_projection=native, native_request_digest=jcs_sha256(native))
     return _manifest(w, dict(zip(_7B_SLOTS, _build_7b(w, rec))))
 
@@ -486,10 +490,8 @@ def test_packaged_projector_recomputes_7b_from_pinned_algorithm_digests(world: S
                               ({"candidate": SHA}, "digests: expected exactly"), ({**ALGOS, "reference": "sha256:x"}, "digests['reference']")):
         _raises(fragment, functools.partial(_verify_manifest, world, replay=_packaged(world, cert_7b_algorithm_digests=digests)))
     _raises("replay.cert_7b_project_native_request / cert_7b_algorithm_digests: required", lambda: _verify_manifest(world, replay=_packaged(world)))
-    for over in ({"metrics": ["clicks", "impressions"]}, {"metrics": ["clicks", "impressions", "reach"]}, {"currency": "USD"},
-                 {"pagination": "first_page_only"}):  # tampered native requests fail closed under the packaged projector
-        manifest = _native_tampered(world, **over)
-        _raises("native_projection_mismatch", lambda: _verify_manifest(world, manifest, replay=_packaged(world, cert_7b_algorithm_digests=ALGOS)))
+    for over in ({"metrics": ["clicks", "impressions"]}, {"metrics": ["clicks", "impressions", "reach"]}, {"currency": "USD"}, {"pagination": "first_page_only"}):
+        _raises("native_projection_mismatch", lambda: _verify_manifest(world, _native_tampered(world, **over), replay=_packaged(world, cert_7b_algorithm_digests=ALGOS)))
 
 
 def test_allow_unpinned_still_recomputes_7b(world: SimpleNamespace, stubs: SimpleNamespace) -> None:
@@ -516,25 +518,21 @@ def test_7b_pair_shares_no_record_nonce_target_or_result(world: SimpleNamespace,
         auth = _view(auth, single_use_nonce=cand[1].single_use_nonce)
     else:
         auth = _view(auth, subject=_view(auth.subject, **{member: SHA if "digest" in member else cand[1].subject.provider_target_ref}))
-    fragment = "certification_7b_pair.canonical_query_digest" if "digest" in member else f"{member}: candidate and reference must be distinct"
-    _raises(fragment, lambda: rms._check_7b_distinct(cand, (proof, auth, *ref[2:])))
+    _raises("certification_7b_pair.canonical_query_digest" if "digest" in member else f"{member}: candidate and reference must be distinct",
+            lambda: rms._check_7b_distinct(cand, (proof, auth, *ref[2:])))
 
 
 def test_role_map_duplicates_missing_and_shared_service_mismatch(world: SimpleNamespace) -> None:
     kw = {"rollback_role_key_ids": world.rw.roles, "require_signed": True, "allow_unpinned": False, "cert_7b_role_key_ids": world.cert7b_roles,
           "shadow_operator_key_ids": {"operator": world.keys["policy_owner"].key_id}, "shadow_effect_key_ids": world.effect_roles}
     _expect(rms.check_s15_role_map(world.roles, **kw).cert_7b == world.cert7b_roles, "exact 7B pins kept")
-    dup = {**world.roles, "readiness_attestor": world.roles["readiness_validator"]}
-    _raises("pairwise distinct", lambda: rms.check_s15_role_map(dup, **kw))
+    _raises("pairwise distinct", lambda: rms.check_s15_role_map({**world.roles, "readiness_attestor": world.roles["readiness_validator"]}, **kw))
     _raises("must pin exactly", lambda: rms.check_s15_role_map({k: v for k, v in world.roles.items() if k != "readiness_attestor"}, **kw))
-    rollback = {**world.rw.roles, "reservation_service": world.keys["clock"].key_id}
-    _raises("shared service", lambda: rms.check_s15_role_map(world.roles, **{**kw, "rollback_role_key_ids": rollback}))
-    effect = {**world.effect_roles, "consumption": world.keys["clock"].key_id}
-    _raises("shared service", lambda: rms.check_s15_role_map(world.roles, **{**kw, "shadow_effect_key_ids": effect}))
+    _raises("shared service", lambda: rms.check_s15_role_map(world.roles, **{**kw, "rollback_role_key_ids": {**world.rw.roles, "reservation_service": world.keys["clock"].key_id}}))
+    _raises("shared service", lambda: rms.check_s15_role_map(world.roles, **{**kw, "shadow_effect_key_ids": {**world.effect_roles, "consumption": world.keys["clock"].key_id}}))
     _raises("required when require_signed=True", lambda: rms.check_s15_role_map(None, **kw))
     _raises("required when require_signed=True", lambda: rms.check_s15_role_map(world.roles, **{**kw, "cert_7b_role_key_ids": None}))
-    same_side = {**world.cert7b_roles, "reference_execution": world.cert7b_roles["candidate_execution"]}
-    _raises("must be distinct keys", lambda: rms.check_s15_role_map(world.roles, **{**kw, "cert_7b_role_key_ids": same_side}))
+    _raises("must be distinct keys", lambda: rms.check_s15_role_map(world.roles, **{**kw, "cert_7b_role_key_ids": {**world.cert7b_roles, "reference_execution": world.cert7b_roles["candidate_execution"]}}))
     _raises("must pin exactly", lambda: rms.check_s15_role_map(world.roles, **{**kw, "cert_7b_role_key_ids": world.roles}))
 
 

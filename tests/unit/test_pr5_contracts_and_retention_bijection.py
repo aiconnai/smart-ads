@@ -24,6 +24,7 @@ import smart_ads.contracts.consumer as consumer_mod
 import smart_ads.contracts.fork_adjudication as fork_mod
 import smart_ads.contracts.gate3 as gate3_mod
 import smart_ads.contracts.gate4_cutover as gate4_cutover_mod
+import smart_ads.contracts.incident_rollback as incident_rollback_mod
 import smart_ads.contracts.pre_cutover_effects as pre_cutover_effects_mod
 import smart_ads.contracts.readiness_attestation as readiness_attestation_mod
 import smart_ads.contracts.readiness_manifest as readiness_manifest_mod
@@ -34,6 +35,7 @@ import smart_ads.contracts.shadow_acceptance as shadow_acceptance_mod
 import smart_ads.contracts.shadow_calendar as shadow_calendar_mod
 import smart_ads.contracts.shadow_proof_set as shadow_proof_set_mod
 import smart_ads.contracts.seam as seam_mod
+import smart_ads.contracts.stabilization as stabilization_mod
 from smart_ads.contracts import (
     ADR_DATA_DOMAIN_PREFIXES, ADR_P1_DOMAIN_PREFIXES, SUPPLEMENTAL_DOMAIN_PREFIXES,
     AlgorithmProvenanceIdentity, ArtifactLocator, ClosedValidationError, CompatibilitySurfaceSpec,
@@ -53,6 +55,7 @@ from tests.contract._s12_instances import S12_P1_TYPES
 from tests.contract._s13_instances import S13_P1_TYPES
 from tests.contract._s14_instances import S14_P1_TYPES
 from tests.contract._s15_instances import S15_P1_TYPES
+from tests.contract._s16_instances import S16_P1_TYPES
 from smart_ads.contracts.activation_reconciliation import ReservationReconciliationRecord
 from smart_ads.contracts.effects import AuthorizationReceipt, AuthorizationReservationRecord, ProviderCallTarget
 from smart_ads.contracts.fork_adjudication import DecompositionForkAdjudication
@@ -180,13 +183,14 @@ def test_pr5_domain_prefixes_and_contracts_pure_isolation() -> None:
     for sid, pfx in expected_new.items():
         assert ADR_P1_DOMAIN_PREFIXES[sid] == pfx
     all_prefixes = [*ADR_P1_DOMAIN_PREFIXES.values(), *ADR_DATA_DOMAIN_PREFIXES.values(), *SUPPLEMENTAL_DOMAIN_PREFIXES.values()]
-    assert len(ADR_P1_DOMAIN_PREFIXES) == 92 and len(all_prefixes) == len(set(all_prefixes)) == 103
+    assert len(ADR_P1_DOMAIN_PREFIXES) == 96 and len(all_prefixes) == len(set(all_prefixes)) == 107
     assert WheelObjectLocator is AppWheelObjectLocator is contracts_pkg.WheelObjectLocator
 
     pure_layer_mods = (
         seam_mod, consumer_mod, gate3_mod, activation_mod, fork_mod, shadow_calendar_mod, shadow_acceptance_mod,
         shadow_proof_set_mod, rollback_protocol_mod, rollback_events_mod, rollback_execution_mod,
         pre_cutover_effects_mod, readiness_manifest_mod, readiness_attestation_mod, gate4_cutover_mod,
+        stabilization_mod, incident_rollback_mod,
     )
     for mod in pure_layer_mods:
         src = Path(mod.__file__).read_text(encoding="utf-8")
@@ -415,6 +419,7 @@ def _populate_pr5_seam_store() -> tuple[InMemoryCellObjectStore, ArtifactLocator
     run_loc = store.put_json_artifact("smart_ads/migration_run_context/v1", {"$schema": "smart_ads/migration_run_context/v1", "run_id": "run:pr5"})
     key_reg_loc = store.put_json_artifact("smart_ads/key_authorization_registry/v1", {"$schema": "smart_ads/key_authorization_registry/v1", "keys": [_KEY_ID]})
     raw_blob = b"def seam_or_consumer():\n    return True\n"
+    seam_blob_ref = store.put_bytes(raw_blob)
     prov = _sign_model(
         GitArtifactProvenance("aiconnai/smart-ads", "b" * 40, "src/smart_ads/contracts/seam.py", compute_git_blob_oid(raw_blob), "sha256:" + hashlib.sha256(raw_blob).hexdigest(), "2026-11-12T12:00:00Z"),
         key_reg_loc,
@@ -432,27 +437,27 @@ def _populate_pr5_seam_store() -> tuple[InMemoryCellObjectStore, ArtifactLocator
     e1_ref = store.put_bytes(b"commit 10\x00edge-one-1")
     e2_ref = store.put_bytes(b"commit 10\x00edge-two-2")
     contract, release, parity = _build_seam_stack()
-    s_con = _sign_model(replace(contract, migration_run_context_locator=run_loc, decomposition_manifest_locator=dm_loc, decomposition_manifest_digest=dm_loc.content_digest, seam_git_provenance_locator=prov_loc), key_reg_loc)
+    s_con = _sign_model(replace(contract, migration_run_context_locator=run_loc, decomposition_manifest_locator=dm_loc, decomposition_manifest_digest=dm_loc.content_digest, seam_git_provenance_locator=prov_loc, seam_file_content_sha256=prov.file_content_sha256), key_reg_loc)
     c_loc = store.put_json_artifact(s_con.SCHEMA, s_con.to_dict())
     real_edges = (
         GitParentEdge(release.parent_edge_chain[0].child_sha, release.parent_edge_chain[0].parent_sha, e1_ref),
         GitParentEdge(release.parent_edge_chain[1].child_sha, release.parent_edge_chain[1].parent_sha, e2_ref),
     )
-    s_rel = _sign_model(replace(release, migration_run_context_locator=run_loc, baseline_commit_object_ref=base_ref, parent_edge_chain=real_edges, parent_edge_chain_digest="", decomposition_manifest_head_locator=dmh_loc, decomposition_manifest_locator=dm_loc, decomposition_manifest_digest=dm_loc.content_digest, protected_merge_evidence_locator=pme_loc, seam_git_artifact=replace(release.seam_git_artifact, git_provenance_locator=prov_loc), seam_contract_locator=c_loc, seam_contract_digest=c_loc.content_digest), key_reg_loc)
+    s_rel = _sign_model(replace(release, migration_run_context_locator=run_loc, baseline_commit_object_ref=base_ref, parent_edge_chain=real_edges, parent_edge_chain_digest="", decomposition_manifest_head_locator=dmh_loc, decomposition_manifest_locator=dm_loc, decomposition_manifest_digest=dm_loc.content_digest, protected_merge_evidence_locator=pme_loc, seam_git_artifact=replace(release.seam_git_artifact, git_provenance_locator=prov_loc, git_blob_oid=prov.git_blob_oid, file_content_sha256=prov.file_content_sha256), seam_contract_locator=c_loc, seam_contract_digest=c_loc.content_digest), key_reg_loc)
     r_loc = store.put_json_artifact(s_rel.SCHEMA, s_rel.to_dict())
     s_par = _sign_model(replace(parity, migration_run_context_locator=run_loc, legacy_seam_release_locator=r_loc, legacy_seam_release_digest=r_loc.content_digest, seam_contract_locator=c_loc, seam_contract_digest=c_loc.content_digest, decomposition_manifest_head_locator=dmh_loc, decomposition_manifest_locator=dm_loc, wheel_build_provenance_locator=whl_prov_loc, wheel_digest=whl_obj.wheel_digest, seam_adapter_algorithm_identity=_make_alg_id(SeamParityRecord.SCHEMA, prov_loc)), key_reg_loc)
     p_loc = store.put_json_artifact(s_par.SCHEMA, s_par.to_dict())
-    return store, run_loc, key_reg_loc, {"c_loc": c_loc, "r_loc": r_loc, "p_loc": p_loc, "whl_ref": whl_ref, "s_con": s_con, "base_ref": base_ref, "e1_ref": e1_ref, "e2_ref": e2_ref}
+    return store, run_loc, key_reg_loc, {"c_loc": c_loc, "r_loc": r_loc, "p_loc": p_loc, "whl_ref": whl_ref, "s_con": s_con, "base_ref": base_ref, "e1_ref": e1_ref, "e2_ref": e2_ref, "seam_blob_ref": seam_blob_ref}
 
 
 def test_retention_schema_bijection_and_pr5_reachability_closure() -> None:
     parsers = retention_service._schema_parsers()
-    assert len(retention_service._OTHER_ADR_STANDALONE_SCHEMAS) == 33
-    assert len(parsers) == 117
+    assert len(retention_service._OTHER_ADR_STANDALONE_SCHEMAS) == 29
+    assert len(parsers) == 118
     for pr5_cls in (
         LegacySeamContract, LegacySeamRelease, SeamParityRecord, IbviAdsDelegationContext,
         IbviAdsDelegationContract, ConsumerFeatureFlagContract, ConsumerDeploymentReadback,
-        *S12_P1_TYPES, *S13_P1_TYPES, *S14_P1_TYPES, *S15_P1_TYPES,
+        *S12_P1_TYPES, *S13_P1_TYPES, *S14_P1_TYPES, *S15_P1_TYPES, *S16_P1_TYPES,
     ):
         assert pr5_cls.SCHEMA in parsers and pr5_cls.SCHEMA not in retention_service._OTHER_ADR_STANDALONE_SCHEMAS
 
@@ -466,7 +471,7 @@ def test_retention_schema_bijection_and_pr5_reachability_closure() -> None:
     closure = verify_retention_root(root_signed, store=store, require_signed=True)
     assert {
         info["c_loc"].object_ref, info["r_loc"].object_ref, info["p_loc"].object_ref,
-        info["whl_ref"], info["base_ref"], info["e1_ref"], info["e2_ref"],
+        info["whl_ref"], info["base_ref"], info["e1_ref"], info["e2_ref"], info["seam_blob_ref"],
     }.issubset(set(closure.reachable_object_refs))
 
     store._blobs[info["c_loc"].object_ref] = canonicalize_jcs({**info["s_con"].to_dict(), "extra_field": 1})

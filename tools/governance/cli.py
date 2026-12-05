@@ -39,6 +39,7 @@ from tools.governance import (
     gov1_wheel,
     legacy_step2,
     p1,
+    post_cutover_cli,
     pr4_cli,
     pr5_cli,
     rollback_cli,
@@ -725,12 +726,22 @@ _GOV1_CLI_P1_DOMAIN_PREFIXES: Final[Mapping[str, str]] = MappingProxyType(
 )
 
 
+_S16_EXTRA_CLI_P1_DOMAIN_PREFIXES: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "smart_ads/incident_event_stream_checkpoint/v1": (
+            "SMART-ADS:INCIDENT-EVENT-STREAM-CHECKPOINT:V1\n"
+        ),
+    }
+)
+
+
 def _resolve_cli_p1_domain_prefix(schema: str) -> str | None:
     return (
         p1.DOMAIN_PREFIXES.get(schema)
         or _GOV1_CLI_P1_DOMAIN_PREFIXES.get(schema)
         or _PR45_CLI_P1_DOMAIN_PREFIXES.get(schema)
         or decomposition_d4_builders.D4_CLI_P1_DOMAIN_PREFIXES.get(schema)
+        or _S16_EXTRA_CLI_P1_DOMAIN_PREFIXES.get(schema)
     )
 
 
@@ -1742,9 +1753,7 @@ def _register_pre_pr2_gate_subparser(sub: argparse._SubParsersAction[Any]) -> No
     p_verify_conv.set_defaults(func=cmd_gov1)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python3 -m tools.governance.cli")
-    sub = parser.add_subparsers(dest="command", required=True)
+def _register_stage_subparsers(sub: argparse._SubParsersAction[Any]) -> None:
     _register_crypto_and_store_subparsers(sub)
     _register_gate2_and_run_subparsers(sub)
     _register_legacy_and_decomposition_subparsers(sub)
@@ -1759,7 +1768,14 @@ def build_parser() -> argparse.ArgumentParser:
     gate3_cli.register_gate3_subparsers(sub)
     shadow_cli.register_shadow_subparsers(sub)
     rollback_cli.register_rollback_subparsers(sub)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python3 -m tools.governance.cli")
+    sub = parser.add_subparsers(dest="command", required=True)
+    _register_stage_subparsers(sub)
     gate4_cli.register_gate4_subparsers(sub)
+    post_cutover_cli.register_post_cutover_subparsers(sub)
     return parser
 
 

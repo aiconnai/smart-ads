@@ -43,6 +43,7 @@ from smart_ads.ports.provider import (
 from smart_ads.ports.storage import (
     CellObjectStorePort,
     DuckDbEnginePort,
+    EnumerableCellObjectStorePort,
     ParquetCompression,
     ParquetLandingCodecPort,
 )
@@ -59,6 +60,7 @@ __all__ = [
     "ConsumerRoutingAnalyzerPort",
     "DuckDbEnginePort",
     "EntrypointRouteFacts",
+    "EnumerableCellObjectStorePort",
     "EnvelopeSignerPort",
     "ExpectedInventoryPort",
     "ExternalIOCounters",

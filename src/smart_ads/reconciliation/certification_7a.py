@@ -14,10 +14,10 @@ from smart_ads.analytics.lattice import RegressionFixtureV1
 from smart_ads.application.admission import AdmittedCollectionBundle, admit_collection
 from smart_ads.application.collection import evaluate_fixture_collection
 from smart_ads.contracts.git_provenance import GitArtifactProvenance, sort_git_provenance_locators, verify_git_provenance_against_bytes
-from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, MAX_JCS_SAFE_INT, ArtifactLocator, P1Integrity, canonicalize_jcs, jcs_sha256, loads_strict_json, p1_content_digest, sort_utf8_strings
+from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, MAX_JCS_SAFE_INT, ArtifactLocator, P1Integrity, canonicalize_jcs, domain_jcs_sha256, jcs_sha256, loads_strict_json, p1_content_digest, sort_utf8_strings
 from smart_ads.contracts.negative_security import _RUN_CONTEXT_SCHEMA, _SANDBOX_PROFILE_SCHEMA, _SHARED_RUNTIME_16_FIELDS, _SPEC_17_FIELDS, _WHEEL_PROVENANCE_SCHEMA, NegativeSecurityTestReport, SandboxResourceLimits, SandboxRuntimeReadback, SandboxTermination, SandboxUsageCounters, _exact_str, _reparse, _require_typed_locator, _strict_bool, _strict_str, _utc_sec_micros, evaluate_breach_predicates, verify_negative_security_report_against_profile
 from smart_ads.contracts.scalars import ClosedValidationError, parse_timestamp_utc_micros, require_exact_keys, require_mapping, validate_hex40, validate_opaque_ref, validate_sha256_prefixed
-from smart_ads.contracts.schemas import CollectionRequest, PurposePrerequisiteLocators, RetrievalContext, validate_source_metric_ref
+from smart_ads.contracts.schemas import CORE_SCHEMA_DESCRIPTORS, SUPPLEMENTAL_DOMAIN_PREFIXES, CollectionRequest, PurposePrerequisiteLocators, RetrievalContext, validate_source_metric_ref
 from smart_ads.domain.pipeboard_contract import PINNED_LEGACY_COMMIT, PINNED_LEGACY_REPO, PINNED_PIPEBOARD_D26_SPECS, PipeboardPhase1Contract
 from smart_ads.domain.registry import ExpectedResourceInventory, PrivateRegistrySnapshot
 from smart_ads.domain.resource_ref import BidirectionalResourceDirectory, TenantResourceKeyHandle, derive_resource_ref
@@ -53,7 +53,15 @@ _COMPLETENESS_STATUSES: Final[frozenset[str]] = frozenset({"complete", "partial"
 _SOURCE_CONTRACT_REF_RE: Final[re.Pattern[str]] = re.compile(r"\Aopaque-driver-contract:sha256:[0-9a-f]{64}\Z")
 _HEX64_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9a-f]{64}\Z")
 _WHEEL_BOUNDARY_ENVELOPE_17_KEYS: Final[frozenset[str]] = frozenset("$schema integrity migration_run_context_locator build_run_id verified_at_utc repository source_commit_sha wheel_digest build_backend_digest schema_bundle_digest sorted_record_entries sorted_record_digest archive_allowlist_passed ast_boundary_scan_passed isolated_venv_import_passed packaged_modules wheel_build_provenance_locator".split())
-_EXPECTED_PACKAGED_MODULES: Final[tuple[str, ...]] = tuple(sorted(("smart_ads " + " ".join(f"smart_ads.{s}" for s in "adapters adapters.consumer adapters.consumer.routing_analyzer adapters.duckdb adapters.duckdb.cli_engine adapters.pipeboard adapters.pipeboard.adapter adapters.pipeboard.reducer adapters.pipeboard.wire adapters.storage adapters.storage.object_store adapters.storage.parquet analytics analytics.cells analytics.certification analytics.formulas analytics.intelligence analytics.lattice analytics.policy analytics.replay_bundle analytics.reporting analytics.results application application.admission application.collection application.completeness application.conductor application.consumer_verification application.curation_pipeline application.duckdb_execution application.gate3_verification application.gate4_cutover_verification application.mcp_read_handler application.non_pr4_effect_verification application.predecessor_validators application.readiness_attestation_verification application.readiness_manifest_slots application.readiness_manifest_verification application.reconciliation_and_fork_verification application.retention_service application.rollback_drill_checks application.rollback_verification application.seam_parity application.shadow_acceptance_verification application.shadow_proof_verification contracts contracts.activation_reconciliation contracts.consumer contracts.effects contracts.fork_adjudication contracts.gate3 contracts.gate4_cutover contracts.git_provenance contracts.jcs contracts.negative_security contracts.numerics contracts.operational_evidence contracts.pre_cutover_effects contracts.readiness_attestation contracts.readiness_manifest contracts.retention contracts.rollback_events contracts.rollback_execution contracts.rollback_protocol contracts.scalars contracts.schemas contracts.seam contracts.shadow_acceptance contracts.shadow_calendar contracts.shadow_proof_set domain domain.capabilities domain.catalog domain.curation domain.pipeboard_contract domain.registry domain.resource_ref ports ports.cell_runtime ports.consumer ports.provider ports.storage reconciliation reconciliation.bundle_7b reconciliation.bundle_common reconciliation.bundle_evidence reconciliation.bundle_executions reconciliation.bundle_native reconciliation.bundle_reconcile reconciliation.bundle_record reconciliation.bundle_universe reconciliation.bundle_verify reconciliation.certification_7a reconciliation.tolerance transports transports.mcp transports.mcp.delegation transports.mcp.gateway transports.mcp.protocol transports.mcp.schemas".split())).split(), key=lambda s: s.encode("utf-8")))
+_EXPECTED_PACKAGED_MODULES: Final[tuple[str, ...]] = tuple(sorted(("smart_ads " + " ".join(f"smart_ads.{s}" for s in "adapters adapters.consumer adapters.consumer.routing_analyzer adapters.duckdb adapters.duckdb.cli_engine adapters.pipeboard adapters.pipeboard.adapter adapters.pipeboard.reducer adapters.pipeboard.wire adapters.storage adapters.storage.object_store adapters.storage.parquet analytics analytics.cells analytics.certification analytics.formulas analytics.intelligence analytics.lattice analytics.policy analytics.replay_bundle analytics.reporting analytics.results application application.admission application.collection application.completeness application.conductor application.consumer_verification application.curation_pipeline application.duckdb_execution application.gate3_verification application.gate4_cutover_verification application.incident_rollback_verification application.mcp_read_handler application.non_pr4_effect_verification application.predecessor_validators application.readiness_attestation_verification application.readiness_manifest_slots application.readiness_manifest_verification application.reconciliation_and_fork_verification application.retention_service application.rollback_drill_checks application.rollback_verification application.seam_parity application.shadow_acceptance_verification application.shadow_proof_verification application.stabilization_verification contracts contracts.activation_reconciliation contracts.consumer contracts.effects contracts.fork_adjudication contracts.gate3 contracts.gate4_cutover contracts.git_provenance contracts.incident_rollback contracts.jcs contracts.negative_security contracts.numerics contracts.operational_evidence contracts.pre_cutover_effects contracts.readiness_attestation contracts.readiness_manifest contracts.retention contracts.rollback_events contracts.rollback_execution contracts.rollback_protocol contracts.scalars contracts.schemas contracts.seam contracts.shadow_acceptance contracts.shadow_calendar contracts.shadow_proof_set contracts.stabilization domain domain.capabilities domain.catalog domain.curation domain.pipeboard_contract domain.registry domain.resource_ref ports ports.cell_runtime ports.consumer ports.provider ports.storage reconciliation reconciliation.bundle_7b reconciliation.bundle_common reconciliation.bundle_evidence reconciliation.bundle_executions reconciliation.bundle_native reconciliation.bundle_reconcile reconciliation.bundle_record reconciliation.bundle_universe reconciliation.bundle_verify reconciliation.certification_7a reconciliation.tolerance transports transports.mcp transports.mcp.delegation transports.mcp.gateway transports.mcp.protocol transports.mcp.schemas".split())).split(), key=lambda s: s.encode("utf-8")))
+_S16_ONLY_MODULES: Final[frozenset[str]] = frozenset({"smart_ads.application.incident_rollback_verification", "smart_ads.application.stabilization_verification", "smart_ads.contracts.incident_rollback", "smart_ads.contracts.stabilization"})
+_HISTORICAL_S15_PACKAGED_MODULES: Final[tuple[str, ...]] = tuple(m for m in _EXPECTED_PACKAGED_MODULES if m not in _S16_ONLY_MODULES)
+_S16_ONLY_SCHEMA_IDS: Final[frozenset[str]] = frozenset({"smart_ads/stabilization_hour_bucket/v1", "smart_ads/stabilization_period_completion_record/v1", "smart_ads/incident_rollback_result/v1", "smart_ads/incident_rollback_receipt/v1"})
+_HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST: Final[str] = domain_jcs_sha256(SUPPLEMENTAL_DOMAIN_PREFIXES["schema_bundle"], [d for d in CORE_SCHEMA_DESCRIPTORS if d["schema_id"] not in _S16_ONLY_SCHEMA_IDS])
+
+
+def _expected_packaged_modules_for_schema_bundle(schema_bundle_digest: str | None) -> tuple[str, ...]:
+    return _HISTORICAL_S15_PACKAGED_MODULES if schema_bundle_digest == _HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST else _EXPECTED_PACKAGED_MODULES
 _CASE_SUBOBJ_TYPES: Final[tuple[tuple[str, type[Any]], ...]] = (("runtime_readback", SandboxRuntimeReadback), ("effective_resource_limits", SandboxResourceLimits), ("usage", SandboxUsageCounters), ("termination", SandboxTermination), ("observation_batch", ProviderObservationBatch))
 _CASE_SCALAR_KEYS: Final[tuple[str, ...]] = ("case_id", "admitted_collection_digest", "source_contract_ref", "sandbox_instance_ref", "execution_binding_digest", "started_at_utc", "ended_at_utc", "expected_completeness_status", "observed_completeness_status", "normalized_fact_set_digest")
 _RECORD_LOCATOR_SPECS: Final[tuple[tuple[str, str], ...]] = (("migration_run_context_locator", _RUN_CONTEXT_SCHEMA), ("sealed_sandbox_profile_locator", _SANDBOX_PROFILE_SCHEMA), ("wheel_build_provenance_locator", _WHEEL_PROVENANCE_SCHEMA), ("wheel_boundary_report_locator", _WHEEL_BOUNDARY_SCHEMA), ("negative_security_test_report_locator", NegativeSecurityTestReport.SCHEMA))
@@ -153,7 +161,7 @@ def _parse_record_csv_line(line: str) -> tuple[str, str, str]:
         raise ClosedValidationError("wheel RECORD: expected exact 3 CSV columns")
     return fields[0], fields[1], fields[2]
 
-def _verify_pep427_record(members: Mapping[str, bytes]) -> tuple[list[dict[str, Any]], str, list[str]]:
+def _verify_pep427_record(members: Mapping[str, bytes], *, expected_modules: tuple[str, ...] = _EXPECTED_PACKAGED_MODULES) -> tuple[list[dict[str, Any]], str, list[str]]:
     raw_rec = members[_WHEEL_RECORD_MEMBER]
     if len(raw_rec) > _MAX_WHEEL_RECORD_BYTES:
         raise ClosedValidationError("wheel RECORD: exceeds 256 KiB ceiling")
@@ -193,12 +201,12 @@ def _verify_pep427_record(members: Mapping[str, bytes]) -> tuple[list[dict[str, 
                 raise ClosedValidationError(f"wheel_bytes: invalid or package-less Python member {p!r}")
             mods.append(p[:-12].replace("/", ".") if p.endswith("/__init__.py") else p[:-3].replace("/", "."))
     sorted_mods = sorted(set(mods), key=lambda s: s.encode("utf-8"))
-    if len(sorted_mods) != len(mods) or tuple(sorted_mods) != _EXPECTED_PACKAGED_MODULES:
-        raise ClosedValidationError(f"wheel_bytes: packaged_modules mismatch against expected {len(_EXPECTED_PACKAGED_MODULES)} modules")
+    if len(sorted_mods) != len(mods) or tuple(sorted_mods) != expected_modules:
+        raise ClosedValidationError(f"wheel_bytes: packaged_modules mismatch against expected {len(expected_modules)} modules")
     sorted_entries = sorted(entries, key=lambda e: e["path"].encode("utf-8"))
     return sorted_entries, jcs_sha256(sorted_entries), sorted_mods
 
-def _extract_verified_wheel_members(wheel_bytes: bytes) -> tuple[dict[str, bytes], list[dict[str, Any]], str, list[str]]:
+def _extract_verified_wheel_members(wheel_bytes: bytes, *, expected_modules: tuple[str, ...] = _EXPECTED_PACKAGED_MODULES) -> tuple[dict[str, bytes], list[dict[str, Any]], str, list[str]]:
     if len(wheel_bytes) < 22 or (len(wheel_bytes) >= 42 and wheel_bytes[-42:-38] == b"PK\x06\x07") or wheel_bytes[-22:-18] != b"PK\x05\x06":
         raise ClosedValidationError("wheel_bytes: missing standard 22-byte ZIP EOCD or forbidden Zip64 locator")
     eocd = wheel_bytes[-22:]
@@ -223,7 +231,7 @@ def _extract_verified_wheel_members(wheel_bytes: bytes) -> tuple[dict[str, bytes
         lfh_cursor = span_end
     if cd_cursor != cd_end or lfh_cursor != cd_offset or _WHEEL_RECORD_MEMBER not in members:
         raise ClosedValidationError(f"wheel_bytes: central directory span mismatch or missing {_WHEEL_RECORD_MEMBER!r}")
-    rec_entries, rec_digest, mods = _verify_pep427_record(members)
+    rec_entries, rec_digest, mods = _verify_pep427_record(members, expected_modules=expected_modules)
     return members, rec_entries, rec_digest, mods
 
 def _require_sorted_git_locators(locators: object, expected_len: int, *, label: str) -> tuple[ArtifactLocator, ...]:
@@ -593,7 +601,7 @@ def _verify_stage7_and_negative_report(record: Certification7ARecord, resolver: 
     verify_negative_security_report_against_profile(neg_report, sandbox_profile=sbx_env, wheel_provenance_payload=prov_env, wheel_bytes=wheel_bytes)
     if _utc_sec_micros(neg_report.executed_at_utc, label="neg_report.executed_at_utc") > certified_us:
         raise ClosedValidationError("certification_7a_record: negative_report.executed_at_utc > certified_at_utc")
-    wheel_members, rec_entries, rec_digest, mods = _extract_verified_wheel_members(wheel_bytes)
+    wheel_members, rec_entries, rec_digest, mods = _extract_verified_wheel_members(wheel_bytes, expected_modules=_expected_packaged_modules_for_schema_bundle(prov_env["schema_bundle_digest"]))
     if type(bound_env["sorted_record_entries"]) is not list or type(bound_env["packaged_modules"]) is not list or bound_env["sorted_record_digest"] != rec_digest or canonicalize_jcs(bound_env["sorted_record_entries"]) != canonicalize_jcs(rec_entries) or canonicalize_jcs(bound_env["packaged_modules"]) != canonicalize_jcs(mods):
         raise ClosedValidationError("wheel_boundary_report: RECORD entries, digest, or packaged_modules mismatch against wheel archive")
     sbx_payload = {k: v for k, v in sbx_env.items() if k not in {"$schema", "integrity"}}
