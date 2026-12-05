@@ -19,6 +19,7 @@ from smart_ads.contracts.effects import (
     _SubjectBase,
     _typed_locator,
     _verify_p1_integrity,
+    sort_artifact_locators,
 )
 from smart_ads.contracts.gate4_cutover import (
     CUTOVER_EXECUTION_RESULT_SCHEMA,
@@ -27,7 +28,7 @@ from smart_ads.contracts.gate4_cutover import (
     _micros_to_utc6,
     _utc6_micros,
 )
-from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity, canonicalize_jcs
+from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity, canonicalize_jcs, jcs_sha256, p1_content_digest
 from smart_ads.contracts.rollback_protocol import (
     CLOCK_ATTESTATION_SCHEMA,
     CONSUMER_FEATURE_FLAG_CONTRACT_SCHEMA,
@@ -37,7 +38,7 @@ from smart_ads.contracts.rollback_protocol import (
     _reparse_record,
     sort_key_utf8,
 )
-from smart_ads.contracts.scalars import ClosedValidationError, require_exact_keys
+from smart_ads.contracts.scalars import ClosedValidationError, require_exact_keys, require_mapping, validate_envelope_timestamp_utc, validate_sha256_prefixed
 from smart_ads.contracts.shadow_proof_set import _parse_locator
 
 _R = TypeVar("_R")
@@ -58,6 +59,14 @@ STABILIZATION_WINDOW_MICROS: Final[int] = STABILIZATION_BUCKET_COUNT * STABILIZA
 STABILIZATION_SLO_DENOMINATOR: Final[int] = 100_000
 STABILIZATION_SLO_MAX_ERROR_RATE_PPM: Final[int] = 10
 MONITOR_HEARTBEAT_STATUSES: Final[frozenset[str]] = frozenset({"healthy", "degraded", "unhealthy"})
+_INC_CP_SCHEMA: Final[str] = "smart_ads/incident_event_stream_checkpoint/v1"
+_INC_CP_KEYS: Final[frozenset[str]] = frozenset(
+    "$schema checkpoint_id migration_run_context_locator cutover_execution_result_locator cutover_execution_result_digest"
+    " coverage_start_at_utc coverage_end_at_utc stream_head_at_utc clock_attestation_locator observed_incident_rollback_locators event_stream_digest".split()
+)
+_INC_CP_OBS_SCHEMAS: Final[frozenset[str]] = frozenset({
+    EffectProof.SCHEMA, "smart_ads/incident_rollback_result/v1", "smart_ads/incident_rollback_receipt/v1",
+})
 _FLAG_EVIDENCE_COUNT: Final[int] = 2
 
 
@@ -392,6 +401,45 @@ class StabilizationPeriodCompletionRecord(_StabilizationEnvelopeBase):
             raise ClosedValidationError(f"{lbl}.bucket_locators: duplicate bucket locator")
         object.__setattr__(self, "bucket_locators", buckets)
         _verify_p1_integrity(self.integrity, self.to_dict, label=lbl)
+
+
+def _cp_loc(val: object, expected_type: str | None, *, field_name: str) -> ArtifactLocator:
+    return _typed_locator(val, field_name=field_name, expected_type=expected_type) if isinstance(val, ArtifactLocator) else ArtifactLocator.from_dict(val, expected_type=expected_type)
+
+
+def _parse_incident_event_stream_checkpoint(
+    data: object, *, require_signed: bool = False,
+) -> tuple[dict[str, Any], ArtifactLocator, ArtifactLocator, ArtifactLocator, tuple[ArtifactLocator, ...]]:
+    lbl = "incident_event_stream_checkpoint"
+    raw = require_mapping(data, label=lbl)
+    require_exact_keys(raw, _INC_CP_KEYS | ({"integrity"} if ("integrity" in raw or require_signed) else set()), label=lbl)
+    if raw["$schema"] != _INC_CP_SCHEMA:
+        raise ClosedValidationError(f"{lbl}.$schema: expected {_INC_CP_SCHEMA!r}")
+    _strict_id(raw["checkpoint_id"], field_name=f"{lbl}.checkpoint_id")
+    if "integrity" in raw or require_signed:
+        integ = P1Integrity.from_dict(raw.get("integrity"), require_signed=require_signed)
+        if integ.is_signed and integ.content_digest != p1_content_digest(raw):
+            raise ClosedValidationError(f"{lbl}.integrity.content_digest: mismatch")
+    run_loc = _cp_loc(raw["migration_run_context_locator"], RUN_CONTEXT_SCHEMA, field_name=f"{lbl}.migration_run_context_locator")
+    cut_loc = _cp_loc(raw["cutover_execution_result_locator"], CUTOVER_EXECUTION_RESULT_SCHEMA, field_name=f"{lbl}.cutover_execution_result_locator")
+    if raw["cutover_execution_result_digest"] != cut_loc.content_digest:
+        raise ClosedValidationError(f"{lbl}.cutover_execution_result_digest: must equal locator.content_digest")
+    clk_loc = _cp_loc(raw["clock_attestation_locator"], CLOCK_ATTESTATION_SCHEMA, field_name=f"{lbl}.clock_attestation_locator")
+    for k in ("coverage_start_at_utc", "coverage_end_at_utc", "stream_head_at_utc"):
+        validate_envelope_timestamp_utc(raw[k], field_name=f"{lbl}.{k}")
+    raw_obs = raw["observed_incident_rollback_locators"]
+    if not isinstance(raw_obs, (list, tuple)):
+        raise ClosedValidationError(f"{lbl}.observed_incident_rollback_locators: expected array")
+    parsed_obs = [_cp_loc(x, None, field_name=f"{lbl}.obs[{i}]") for i, x in enumerate(raw_obs)]
+    if any(x.artifact_type not in _INC_CP_OBS_SCHEMAS for x in parsed_obs):
+        raise ClosedValidationError(f"{lbl}.observed_incident_rollback_locators: unsupported artifact_type")
+    cp_obs = sort_artifact_locators(parsed_obs, allow_empty=True, field_name=f"{lbl}.observed_incident_rollback_locators")
+    if [canonicalize_jcs(x.to_dict()) for x in parsed_obs] != [canonicalize_jcs(x.to_dict()) for x in cp_obs]:
+        raise ClosedValidationError(f"{lbl}.observed_incident_rollback_locators: unsorted or duplicate locator")
+    exp_dig = jcs_sha256({"migration_run_context_locator": run_loc.to_dict(), "cutover_execution_result_locator": cut_loc.to_dict(), "coverage_start_at_utc": raw["coverage_start_at_utc"], "coverage_end_at_utc": raw["coverage_end_at_utc"], "observed_incident_rollback_locators": [x.to_dict() for x in cp_obs]})
+    if validate_sha256_prefixed(raw["event_stream_digest"], field_name=f"{lbl}.event_stream_digest") != exp_dig:
+        raise ClosedValidationError(f"{lbl}.event_stream_digest: mismatch")
+    return dict(raw), run_loc, cut_loc, clk_loc, cp_obs
 
 
 __all__ = [

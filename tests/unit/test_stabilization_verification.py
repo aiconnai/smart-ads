@@ -62,41 +62,31 @@ class _S16UnitVerifier:
         ckey = (domain, p1_content_digest(env), integ.key_id, integ.signature_base64 or "", reg_dig)
         if ckey in self._cache:
             return
-        try:
-            gov_p1.verify_envelope(copy.deepcopy(env), domain, raw32)
-        except (KeyError, ValueError) as exc:
-            raise ClosedValidationError(f"verifier: {exc!r}") from None
+        try: gov_p1.verify_envelope(copy.deepcopy(env), domain, raw32)
+        except (KeyError, ValueError) as exc: raise ClosedValidationError(f"verifier: {exc!r}") from None
         self._cache.add(ckey)
     def verify_p1_envelope_signature(self, *, envelope: Mapping[str, Any], domain_prefix: str, store: Any) -> None:
         integ, env_dict = P1Integrity.from_dict(envelope.get("integrity"), require_signed=True), dict(envelope)
         if str(envelope["$schema"]) == "smart_ads/key_authorization_registry/v1":
-            if integ.key_id != self._anchor_id or integ.key_registry_snapshot_locator is not None:
-                raise ClosedValidationError("verifier: invalid root registry anchor")
-            self._verify_sig(env_dict, domain_prefix, self._anchor_raw32, integ, "anchor")
-            return
-        if integ.key_registry_snapshot_locator is None:
-            raise ClosedValidationError("verifier: key_registry_snapshot_locator required")
+            if integ.key_id != self._anchor_id or integ.key_registry_snapshot_locator is not None: raise ClosedValidationError("verifier: invalid root registry anchor")
+            self._verify_sig(env_dict, domain_prefix, self._anchor_raw32, integ, "anchor"); return
+        if integ.key_registry_snapshot_locator is None: raise ClosedValidationError("verifier: key_registry_snapshot_locator required")
         reg = store.get_json_artifact(integ.key_registry_snapshot_locator)
-        if integ.key_id not in ({e["key_id"] for e in reg.get("entries", ()) if isinstance(e, Mapping)} | set(reg.get("keys", ()))):
-            raise ClosedValidationError("verifier: key not in registry snapshot")
+        if integ.key_id not in ({e["key_id"] for e in reg.get("entries", ()) if isinstance(e, Mapping)} | set(reg.get("keys", ()))): raise ClosedValidationError("verifier: key not in registry snapshot")
         self._verify_sig(env_dict, domain_prefix, self._raw[integ.key_id], integ, integ.key_registry_snapshot_locator.content_digest)
 def _raises(fragment: str, fn: Callable[[], Any]) -> None:
-    with pytest.raises(ClosedValidationError) as info:
-        fn()
+    with pytest.raises(ClosedValidationError) as info: fn()
     _expect(fragment in str(info.value), f"{fragment!r} not in {info.value}")
 def _iso_us(us: int, *, secs: bool = False) -> str:
-    dt = _EPOCH + datetime.timedelta(microseconds=us)
-    return dt.strftime("%Y-%m-%dT%H:%M:%SZ" if secs else "%Y-%m-%dT%H:%M:%S.%fZ")
-def _loc(schema: str, tag: str) -> ArtifactLocator:
-    return ArtifactLocator.for_canonical_bytes(schema, canonicalize_jcs({"tag": tag}))
+    return (_EPOCH + datetime.timedelta(microseconds=us)).strftime("%Y-%m-%dT%H:%M:%SZ" if secs else "%Y-%m-%dT%H:%M:%S.%fZ")
+def _loc(schema: str, tag: str) -> ArtifactLocator: return ArtifactLocator.for_canonical_bytes(schema, canonicalize_jcs({"tag": tag}))
 @pytest.fixture(scope="module")
 def s16_keys(tmp_path_factory: pytest.TempPathFactory) -> dict[str, rbt._Key]:
     directory, out = tmp_path_factory.mktemp("s16_stab_keys"), {}
     for name in S16_ALL_SIGNER_NAMES:
         pem = directory / f"{name}.pem"
         subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(pem)], check=True, capture_output=True)
-        raw32 = gov_p1.raw_public_key_from_pem(pem)
-        out[name] = rbt._Key(pem, raw32, gov_p1.key_id_for(raw32))
+        raw32 = gov_p1.raw_public_key_from_pem(pem); out[name] = rbt._Key(pem, raw32, gov_p1.key_id_for(raw32))
     return out
 def _build_signed_registry(store: Any, keys: Mapping[str, rbt._Key]) -> ArtifactLocator:
     anchor = keys["trust_anchor"]
@@ -114,9 +104,7 @@ def s15_base(s16_keys: dict[str, rbt._Key], tmp_path_factory: pytest.TempPathFac
     return SimpleNamespace(base_blobs=base_blobs, keys=s16_keys, anchor_key=s16_keys["trust_anchor"], verifier=_S16UnitVerifier(s16_keys, s16_keys["trust_anchor"]), reg_loc=reg_loc, **{b: s[a] for a, b in kmap}, **{k: s[k] for k in ("cut_proof", "cut_core", "dep_proof", "ff_s", "rb_s", "tri_digest", "cut_ts", "cut_ts_us", "c_sha", "flag_key", "routing_target", "disabled_legacy_route", "cert_until", "g4_until", "adp_ref", "flg_ref", "cond_ref", "reg_snap")})
 
 def _clone_store(src: InMemoryCellObjectStore) -> InMemoryCellObjectStore:
-    dst = InMemoryCellObjectStore()
-    dst._blobs.update(src._blobs)
-    return dst
+    dst = InMemoryCellObjectStore(); dst._blobs.update(src._blobs); return dst
 def _clone_world(base: SimpleNamespace) -> SimpleNamespace:
     store = InMemoryCellObjectStore()
     store._blobs.update(base.base_blobs if hasattr(base, "base_blobs") else base.store._blobs)
@@ -217,16 +205,12 @@ def _inc_stub(stab_world: SimpleNamespace, store: InMemoryCellObjectStore, trans
 def test_verify_stabilization_completion_pass_and_negatives(stab_world: SimpleNamespace) -> None:
     comp = verify_stabilization_period_completion(store=stab_world.store, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **stab_world.comp_pins)
     _expect(comp.bucket_count_verified == 336 and comp.role_keys_pinned, "336-hour completion PASS")
-    comp_doc = stab_world.store.get_json_artifact(stab_world.comp_loc)
-    swapped = list(comp_doc["bucket_locators"])
-    swapped[4], swapped[5] = swapped[5], swapped[4]
+    comp_doc = stab_world.store.get_json_artifact(stab_world.comp_loc); swapped = list(comp_doc["bucket_locators"]); swapped[4], swapped[5] = swapped[5], swapped[4]
     swapped_loc = _sign_put(stab_world.store, stab_world.keys, stab_world.reg_loc, {**comp_doc, "bucket_locators": swapped}, "stabilization_verifier")
     _raises("bucket_index", lambda: verify_stabilization_period_completion(store=stab_world.store, completion_locator=swapped_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **stab_world.comp_pins))
-    s_win = _clone_store(stab_world.store)
-    inc_res = _inc_stub(stab_world, s_win, "2026-12-02T12:00:00.000000Z", "2026-12-02T12:00:01.000000Z", "w01")
+    inc_res = _inc_stub(stab_world, s_win := _clone_store(stab_world.store), "2026-12-02T12:00:00.000000Z", "2026-12-02T12:00:01.000000Z", "w01")
     _raises("incident rollback detected", lambda: verify_stabilization_period_completion(store=s_win, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(inc_res,), signature_verifier=stab_world.verifier, **_comp_kw(stab_world, s_win, (inc_res,))))
-    w_bad = SimpleNamespace(**{**vars(stab_world), "store": _clone_store(stab_world.store)})
-    _make_bucket_wide_clk(w_bad, 2, healthy=False, suffix="coexist-fail")
+    _make_bucket_wide_clk(w_bad := SimpleNamespace(**{**vars(stab_world), "store": _clone_store(stab_world.store)}), 2, healthy=False, suffix="coexist-fail")
     _raises("disqualifying bucket detected in store", lambda: verify_stabilization_period_completion(store=w_bad.store, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=w_bad.verifier, **stab_world.comp_pins))
 
 def test_completion_window_half_open_and_post_window_rollback(stab_world: SimpleNamespace) -> None:
@@ -235,7 +219,10 @@ def test_completion_window_half_open_and_post_window_rollback(stab_world: Simple
     s_post = _clone_store(stab_world.store)
     at_end = _inc_stub(stab_world, s_post, _iso_us(at_end_us), _iso_us(after_end_us), "at-end")
     after_end = _inc_stub(stab_world, s_post, _iso_us(after_end_us), _iso_us(after_end_us + 1_000_000), "after-end")
-    _expect(verify_stabilization_period_completion(store=s_post, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(at_end, after_end), signature_verifier=stab_world.verifier, **_comp_kw(stab_world, s_post, (at_end, after_end))).bucket_count_verified == 336, "post-window passes")
+    def _ep_of(res_l: ArtifactLocator) -> ArtifactLocator: return next(ArtifactLocator.from_digest(EffectProof.SCHEMA, r.removeprefix("cell-object:")) for r in s_post.iter_object_refs() if (b := s_post.get_bytes(r)).startswith(b'{"$schema":"smart_ads/effect_proof/v1"') and res_l.content_digest.encode() in b)
+    at_ep, after_ep = _ep_of(at_end), _ep_of(after_end)
+    _raises("requires its retained EffectProof", lambda: verify_stabilization_period_completion(store=s_post, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(after_end,), signature_verifier=stab_world.verifier, **_comp_kw(stab_world, s_post, (after_end,))))
+    _expect(verify_stabilization_period_completion(store=s_post, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(at_end, at_ep, after_end, after_ep), signature_verifier=stab_world.verifier, **_comp_kw(stab_world, s_post, sort_artifact_locators((at_end, at_ep, after_end, after_ep)))).bucket_count_verified == 336, "post-window passes")
     s_in = _clone_store(stab_world.store)
     inside_end = _inc_stub(stab_world, s_in, _iso_us(inside_end_us), _iso_us(after_end_us), "inside-end")
     _raises("incident rollback detected", lambda: verify_stabilization_period_completion(store=s_in, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(inside_end,), signature_verifier=stab_world.verifier, **_comp_kw(stab_world, s_in, (inside_end,))))
@@ -250,7 +237,7 @@ def test_completion_window_half_open_and_post_window_rollback(stab_world: Simple
                 raise ClosedValidationError("pinned registry mismatch")
             stab_world.verifier.verify_p1_envelope_signature(envelope=envelope, domain_prefix=domain_prefix, store=store)
 
-    _expect(verify_stabilization_period_completion(store=s_post, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(after_end,), signature_verifier=_PinVer(), **_comp_kw(stab_world, s_post, (after_end,))).bucket_count_verified == 336, "pinned post-window")
+    _expect(verify_stabilization_period_completion(store=s_post, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(after_ep,), signature_verifier=_PinVer(), **_comp_kw(stab_world, s_post, (after_ep,))).bucket_count_verified == 336, "pinned post-window")
     s_ext = _clone_store(stab_world.store)
     other_ext = _sign_put(s_ext, stab_world.keys, other_reg, {**after_doc, "incident_rollback_result_id": "inc-same-run-after-new-reg"}, "rollback_executor")
     _raises("pinned registry mismatch", lambda: verify_stabilization_period_completion(store=s_ext, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(other_ext,), signature_verifier=_PinVer(), **_comp_kw(stab_world, s_ext, (other_ext,))))
@@ -450,7 +437,7 @@ def test_r13_7b_algo_inc_auth_and_checkpoint_regressions(stab_world: SimpleNames
     _raises("incident_event_stream_checkpoint: required", lambda: verify_stabilization_period_completion(store=stab_world.store, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **{**stab_world.comp_pins, "incident_event_stream_checkpoint": None}))
     end_us, s_early = stab_world.end_us, _clone_store(stab_world.store)
     _raises("stream_head_at_utc", lambda: verify_stabilization_period_completion(store=s_early, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **_comp_kw(stab_world, s_early, (), head_us=end_us - 1_000)))
-    _raises("differs from verified", lambda: verify_stabilization_period_completion(store=s_early, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **_comp_kw(stab_world, s_early, (stab_world.buckets[0],))))
+    _raises("differs from verified", lambda: verify_stabilization_period_completion(store=s_early, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **_comp_kw(stab_world, s_early, (stab_world.cut_proof,))))
     _raises("role_key_ids['consumption_ledger']", lambda: verify_stabilization_period_completion(store=s_early, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **_comp_kw(stab_world, s_early, (), signer="stabilization_verifier")))
     s_bad_ex = _clone_store(stab_world.store)
     sf_ex = lambda d, r: _sign_put(s_bad_ex, stab_world.keys, stab_world.reg_loc, d, r)
@@ -526,6 +513,18 @@ def test_r19_seam_blob_and_routing_analyzer_port(stab_world: SimpleNamespace, s1
     _expect(seam_ref in pinned_refs and cp_loc.object_ref in pinned_refs and ArtifactLocator.from_dict(stab_world.cp["clock_attestation_locator"]).object_ref in pinned_refs, "head pins seam, cp & clock")
     pin_st = InMemoryCellObjectStore(); pin_st._blobs.update({ref: stab_world.store.get_bytes(ref) for ref in pinned_refs})
     _expect(verify_stabilization_hour_bucket(store=pin_st, bucket_locator=stab_world.buckets[0], cutover_effect_proof_locator=stab_world.cut_proof, signature_verifier=stab_world.verifier, **stab_world.pins).role_keys_pinned and verify_stabilization_period_completion(store=pin_st, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **{**stab_world.comp_pins, "incident_event_stream_checkpoint": cp_loc}).role_keys_pinned, "pinned-only S16 replay")
+    s_incp = _clone_store(stab_world.store)
+    i_res = _inc_stub(stab_world, s_incp, _iso_us(stab_world.end_us + 3_600_000_000), _iso_us(stab_world.end_us + 3_601_000_000), "r22-pin")
+    i_ep = next(ArtifactLocator.from_digest(EffectProof.SCHEMA, r.removeprefix("cell-object:")) for r in s_incp.iter_object_refs() if (b := s_incp.get_bytes(r)).startswith(b'{"$schema":"smart_ads/effect_proof/v1"') and i_res.content_digest.encode() in b)
+    cp_inc = make_incident_stream_checkpoint(lambda d, r: _sign_put(s_incp, stab_world.keys, stab_world.reg_loc, d, r), stab_world.keys, stab_world.reg_loc, cut_loc=stab_world.cut_loc, run_loc=stab_world.run_loc, start_utc=stab_world.cut_ts, end_utc=stab_world.end_utc, head_us=stab_world.end_us + 60_000_000, observed=sort_artifact_locators((i_res, i_ep)), tag="r22-obs")
+    cp_il = s_incp.put_json_artifact(sv.INCIDENT_EVENT_STREAM_CHECKPOINT_SCHEMA, cp_inc)
+    _, r_ipl = ret.build_retention_root(root_id="root:r22-icp", cell_ref="cell:ibvi-primary", migration_run_context_locator=stab_world.run_loc, target_artifact_locator=cp_il, created_at_utc="2026-12-16T00:00:00Z", store=s_incp, parquet_codec=StdlibParquetLandingCodec())
+    iroots = sort_artifact_locators((r_cl, r_ipl), allow_empty=False)
+    igen_h = s_incp.put_json_artifact(RetHead.RetentionRootSetHead.SCHEMA, RetHead.RetentionRootSetHead("head:r22-0", "cell:ibvi-primary", 0, (), None, "2026-12-16T00:00:00Z", RetHead.compute_root_locator_set_digest((), allow_empty=True)).to_dict())
+    irefs, _ = ret.head_pinned_object_refs(RetHead.RetentionRootSetHead("head:r22-i", "cell:ibvi-primary", 1, iroots, igen_h, "2026-12-16T00:00:00Z", RetHead.compute_root_locator_set_digest(iroots, allow_empty=False)), store=s_incp, parquet_codec=StdlibParquetLandingCodec())
+    pin_i = InMemoryCellObjectStore(); pin_i._blobs.update({ref: s_incp.get_bytes(ref) for ref in irefs})
+    _expect(verify_stabilization_period_completion(store=pin_i, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(i_res, i_ep), signature_verifier=stab_world.verifier, **{**stab_world.comp_pins, "incident_event_stream_checkpoint": cp_il}).role_keys_pinned, "nonempty inc pinned replay")
+    _raises("checkpoint_id", lambda: verify_stabilization_period_completion(store=stab_world.store, completion_locator=stab_world.comp_loc, observed_incident_rollback_locators=(), signature_verifier=stab_world.verifier, **{**stab_world.comp_pins, "incident_event_stream_checkpoint": {**cp_inc, "checkpoint_id": "   "}}))
 def test_r21_store_port_entry_and_inc_only_exec_pin(stab_world: SimpleNamespace, s16_keys: dict[str, rbt._Key]) -> None:
     reads, base = [0], stab_world.store
     def _rd(*_a: Any, **_k: Any) -> Any: reads[0] += 1; return {}

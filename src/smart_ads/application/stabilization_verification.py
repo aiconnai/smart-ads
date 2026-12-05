@@ -11,6 +11,7 @@ from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_fou
 from smart_ads.application.predecessor_validators import _check_store_and_verifier, _load_verified_p1_dict, _load_verified_p1_model, _ts_us
 from smart_ads.application.readiness_attestation_verification import chain_record, outer_clock_bounds, verify_gate4_readiness_predecessors, verify_s16_cutover_readback
 from smart_ads.application.readiness_manifest_slots import check_s15_role_map, require_exact_predecessors, verify_live_certification_head_chain
+from smart_ads.application.retention_service import _verify_incident_checkpoint_retained_proofs
 from smart_ads.application.rollback_drill_checks import BoundClock, authenticate_bound_clock, require_equal, same_locator
 from smart_ads.contracts.activation_reconciliation import RUN_CONTEXT_SCHEMA
 from smart_ads.contracts.effects import AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, _typed_locator, sort_artifact_locators
@@ -22,7 +23,7 @@ from smart_ads.contracts.rollback_events import FeatureFlagAckRecord, FeatureFla
 from smart_ads.contracts.rollback_protocol import RollbackPrestateRecord
 from smart_ads.contracts.scalars import ClosedValidationError, require_exact_keys, require_mapping, validate_ed25519_key_id, validate_sha256_prefixed
 from smart_ads.contracts.shadow_proof_set import LIVE_CERTIFICATION_CERTIFICATE_SCHEMA
-from smart_ads.contracts.stabilization import STABILIZATION_BUCKET_COUNT, StabilizationHourBucket, StabilizationPeriodCompletionRecord, compute_stabilization_bucket_window, compute_stabilization_coverage_end_utc, is_error_rate_below_slo
+from smart_ads.contracts.stabilization import STABILIZATION_BUCKET_COUNT, StabilizationHourBucket, StabilizationPeriodCompletionRecord, _parse_incident_event_stream_checkpoint, compute_stabilization_bucket_window, compute_stabilization_coverage_end_utc, is_error_rate_below_slo
 from smart_ads.ports.cell_runtime import ClockAttestation
 from smart_ads.ports.consumer import ConsumerRoutingAnalyzerPort, P1SignatureVerifierPort
 from smart_ads.ports.storage import CellObjectStorePort, EnumerableCellObjectStorePort, ParquetLandingCodecPort
@@ -41,9 +42,6 @@ INCIDENT_EVENT_STREAM_CHECKPOINT_PREFIX: Final[str] = "SMART-ADS:INCIDENT-EVENT-
 _INC_EXEMPT_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (
     ("authorization", "incident_rollback_authorizer"), ("reservation", "reservation_service"), ("execution", "rollback_executor"),
     ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"))
-_CP_CORE_KEYS: Final[frozenset[str]] = frozenset(
-    "$schema checkpoint_id migration_run_context_locator cutover_execution_result_locator cutover_execution_result_digest"
-    " coverage_start_at_utc coverage_end_at_utc stream_head_at_utc clock_attestation_locator observed_incident_rollback_locators event_stream_digest".split())
 _CERT_CORE_KEYS: Final[frozenset[str]] = frozenset("$schema migration_run_context_locator transition_locator certified_fingerprint_digest issued_at_utc valid_until_utc".split())
 _CUTOVER_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (("authorization", "cutover_authorizer"), ("reservation", "reservation_service"), ("execution", "cutover_executor"), ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"))
 _CUTOVER_PREDECESSOR_TYPES: Final[tuple[str, ...]] = ("smart_ads/migration_manifest/v1", "smart_ads/manifest_validation_record/v1", "smart_ads/readiness_attestation/v1", EffectProof.SCHEMA, Gate4VerificationRecord.SCHEMA, "smart_ads/legacy_seam_release/v1")
@@ -437,28 +435,20 @@ def _verify_incident_stream_checkpoint(ctx: S16CheckContext, cp: Mapping[str, An
         cp_loc = _typed_locator(cp, field_name=lbl, expected_type=INCIDENT_EVENT_STREAM_CHECKPOINT_SCHEMA)
         raw = ctx.store.get_json_artifact(cp_loc)
         same_locator(ArtifactLocator.for_canonical_bytes(INCIDENT_EVENT_STREAM_CHECKPOINT_SCHEMA, canonicalize_jcs(raw)), cp_loc, field_name=f"{lbl}.locator")
-    else: raw = require_mapping(cp, label=lbl)
-    require_exact_keys(raw, _CP_CORE_KEYS | ({"integrity"} if ("integrity" in raw or ctx.require_signed) else set()), label=lbl)
-    require_equal(raw["$schema"], INCIDENT_EVENT_STREAM_CHECKPOINT_SCHEMA, field_name=f"{lbl}.$schema")
-    if "integrity" in raw or ctx.require_signed:
-        integ = P1Integrity.from_dict(raw.get("integrity"), require_signed=ctx.require_signed)
-        require_equal(integ.content_digest, p1_content_digest(raw), field_name=f"{lbl}.integrity.content_digest")
-        ctx.require_dict_signer(raw, "consumption_ledger", label=lbl)
+    else: raw = cp
+    raw_d, run_loc, cp_cut_loc, clk_loc, cp_obs = _parse_incident_event_stream_checkpoint(raw, require_signed=ctx.require_signed)
+    if "integrity" in raw_d or ctx.require_signed:
+        integ = P1Integrity.from_dict(raw_d.get("integrity"), require_signed=ctx.require_signed)
+        ctx.require_dict_signer(raw_d, "consumption_ledger", label=lbl)
         if ctx.verifier is not None and integ.is_signed:
-            ctx.verifier.verify_p1_envelope_signature(envelope=raw, domain_prefix=INCIDENT_EVENT_STREAM_CHECKPOINT_PREFIX, store=ctx.store)
-    cp_l = lambda v, exp, fn: _typed_locator(v, field_name=fn, expected_type=exp) if isinstance(v, ArtifactLocator) else ArtifactLocator.from_dict(v, expected_type=exp)
-    for nm, obs, exp in (("run", cp_l(raw["migration_run_context_locator"], RUN_CONTEXT_SCHEMA, f"{lbl}.run"), cutover.migration_run_context_locator), ("cutover", cp_l(raw["cutover_execution_result_locator"], CutoverExecutionResult.SCHEMA, f"{lbl}.cut"), cut_loc), ("cutover_digest", raw["cutover_execution_result_digest"], cut_loc.content_digest), ("start", raw["coverage_start_at_utc"], record.coverage_start_at_utc), ("end", raw["coverage_end_at_utc"], record.coverage_end_at_utc)):
+            ctx.verifier.verify_p1_envelope_signature(envelope=raw_d, domain_prefix=INCIDENT_EVENT_STREAM_CHECKPOINT_PREFIX, store=ctx.store)
+    for nm, obs, exp in (("run", run_loc, cutover.migration_run_context_locator), ("cutover", cp_cut_loc, cut_loc), ("start", raw_d["coverage_start_at_utc"], record.coverage_start_at_utc), ("end", raw_d["coverage_end_at_utc"], record.coverage_end_at_utc)):
         _same_val(obs, exp, field_name=f"{lbl}.{nm}")
-    cp_clk = authenticate_bound_clock(ctx, cp_l(raw["clock_attestation_locator"], ClockAttestation.SCHEMA, f"{lbl}.clock"), raw["stream_head_at_utc"], label=lbl)  # type: ignore[arg-type]
+    cp_clk = authenticate_bound_clock(ctx, clk_loc, raw_d["stream_head_at_utc"], label=lbl)  # type: ignore[arg-type]
     if cp_clk.lower_us < window[1] or (outer_up is not None and cp_clk.timestamp_us > outer_up): raise ClosedValidationError(f"{lbl}.stream_head_at_utc: does not cover full 336h window or exceeds outer clock")
-    raw_obs = raw["observed_incident_rollback_locators"]
-    if not isinstance(raw_obs, (list, tuple)): raise ClosedValidationError(f"{lbl}.observed_incident_rollback_locators: expected array")
-    parsed_obs = [cp_l(x, None, f"{lbl}.obs[{i}]") for i, x in enumerate(raw_obs)]
-    cp_obs = sort_artifact_locators(parsed_obs, allow_empty=True, field_name=f"{lbl}.observed_incident_rollback_locators")
-    if [canonicalize_jcs(x.to_dict()) for x in parsed_obs] != [canonicalize_jcs(x.to_dict()) for x in cp_obs]: raise ClosedValidationError(f"{lbl}.observed_incident_rollback_locators: unsorted or duplicate locator")
     exp_obs = sort_artifact_locators(observed_locs, allow_empty=True, field_name="observed_incident_rollback_locators")
     if [canonicalize_jcs(x.to_dict()) for x in cp_obs] != [canonicalize_jcs(x.to_dict()) for x in exp_obs]: raise ClosedValidationError(f"{lbl}.observed_incident_rollback_locators: differs from verified observed list")
-    require_equal(raw["event_stream_digest"], jcs_sha256({"migration_run_context_locator": cutover.migration_run_context_locator.to_dict(), "cutover_execution_result_locator": cut_loc.to_dict(), "coverage_start_at_utc": record.coverage_start_at_utc, "coverage_end_at_utc": record.coverage_end_at_utc, "observed_incident_rollback_locators": [x.to_dict() for x in cp_obs]}), field_name=f"{lbl}.event_stream_digest")
+    _verify_incident_checkpoint_retained_proofs(ctx.store, cp_obs, label=f"{lbl}.observed_incident_rollback_locators")
 
 def _check_store_scan_ref(ctx: S16CheckContext, ref: str, cut_pins: tuple[CutoverExecutionResult, ArtifactLocator, ArtifactLocator], ep_maps: tuple[Mapping[bytes, ArtifactLocator], Mapping[bytes, ArtifactLocator]], jcs_pins: tuple[bytes, bytes, frozenset[bytes]], window: tuple[int, int], *, events_pass: bool = False) -> None:
     cutover, cut_loc, _ = cut_pins

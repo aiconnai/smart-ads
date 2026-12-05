@@ -31,6 +31,15 @@ from smart_ads.ports.consumer import P1SignatureVerifierPort
 from smart_ads.ports.storage import CellObjectStorePort
 
 _LABEL: Final[str] = "non_pr4_effect_proof"
+_PRE_A = ("cutover_execution", "readiness_attestation_sign", "deployment_config_apply", "workload_identity_provision")
+_EFFECT_SLOT_PIN_ROLES: Final[Mapping[tuple[str, str], str]] = MappingProxyType({
+    ("cutover_execution", "authorization"): "cutover_authorizer", ("incident_rollback", "authorization"): "incident_rollback_authorizer",
+    **{(a, "authorization"): "readiness_authorizer" for a in _PRE_A[1:]},
+    ("cutover_execution", "execution"): "cutover_executor", ("incident_rollback", "execution"): "rollback_executor",
+    ("readiness_attestation_sign", "execution"): "readiness_attestation_executor", ("deployment_config_apply", "execution"): "deployment_verifier",
+    ("workload_identity_provision", "execution"): "workload_identity_verifier",
+    **{(a, s): r for a in (*_PRE_A, "incident_rollback") for s, r in (("reservation", "reservation_service"), ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"))},
+})
 _ROLE_CLASSES: Final[Mapping[str, type[Any]]] = MappingProxyType({
     "authorization": AuthorizationReceipt,
     "reservation": AuthorizationReservationRecord,
@@ -250,12 +259,18 @@ def _record_integrity(record: Mapping[str, Any]) -> P1Integrity | None:
     return P1Integrity.from_dict(record["integrity"], require_signed=False)
 
 
-def _check_key_bindings(records: Mapping[str, Mapping[str, Any]], expected_key_ids: Mapping[str, str]) -> None:
+def _check_key_bindings(
+    records: Mapping[str, Mapping[str, Any]], expected_key_ids: Mapping[str, str], *,
+    signature_verifier: P1SignatureVerifierPort | None = None, action: str = "",
+) -> None:
     integrities = {role: _record_integrity(rec) for role, rec in records.items()}
+    hist = getattr(signature_verifier, "is_authenticated_historical_role_key", None)
     for role, key_id in expected_key_ids.items():
         integ = integrities[role]
         if integ is None or integ.key_id != key_id:
-            raise ClosedValidationError(f"{_LABEL}.{role}.integrity.key_id: expected pinned key {key_id!r}")
+            pin_role = _EFFECT_SLOT_PIN_ROLES.get((action, role))
+            if not (callable(hist) and pin_role is not None and hist(integ, pin_role)):
+                raise ClosedValidationError(f"{_LABEL}.{role}.integrity.key_id: expected pinned key {key_id!r}")
     registries = {integ.key_registry_snapshot_locator for integ in integrities.values() if integ is not None}
     if len(registries) > 1:
         raise ClosedValidationError(f"{_LABEL}: key_registry_snapshot_locator mismatch across chain")
@@ -298,7 +313,7 @@ def verify_non_pr4_four_record_effect_proof(
     _check_authorization_fields(records["authorization"], required_types)
     subject = _check_subjects(records, run_loc=run_loc)
     _check_chronology(records, max_verified_at_utc_us)
-    _check_key_bindings(records, key_ids)
+    _check_key_bindings(records, key_ids, signature_verifier=signature_verifier, action=action)
     if subject_validator is not None:
         subject_validator(subject)
     return dict(records["effect_proof"]), dict(records["authorization"]), res_loc

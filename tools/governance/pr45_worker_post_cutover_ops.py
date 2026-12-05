@@ -307,7 +307,7 @@ class _RegistryPinnedVerifier(P1SignatureVerifierPort):
         self._pinned_reg: dict[str, Any] | None = None
         self._lineage_regs: list[tuple[str, dict[str, Any], int]] = []
         self._lineage_index: dict[str, int] = {}
-        self._reg_cache, self._reconciled_regs, self._verified_cache = {}, set(), set()
+        self._reg_cache, self._reconciled_regs, self._verified_cache, self._auth_hist_keys = {}, set(), set(), set()
 
     def _reconcile_registry_pins(self, reg_doc: Mapping[str, Any], reg_digest: str) -> None:
         if reg_digest in self._reconciled_regs: return
@@ -327,12 +327,15 @@ class _RegistryPinnedVerifier(P1SignatureVerifierPort):
                 raise ClosedValidationError(f"role_key_ids[{role_name!r}]: key lacks active grant in authenticated lineage")
         self._reconciled_regs.add(reg_digest)
 
-    def is_authenticated_historical_role_key(self, integ: P1Integrity | None, role: str) -> bool:
+    def _can_use_historical_role_key(self, integ: P1Integrity | None, role: str) -> bool:
         if self._pinned is None or len(self._lineage_regs) <= 1 or integ is None or integ.key_registry_snapshot_locator is None: return False
         rd = integ.key_registry_snapshot_locator.content_digest
         if rd not in self._lineage_index or rd == self._pinned: return False
         e = _find_reg_entry(self._lineage_regs[self._lineage_index[rd]][1], integ.key_id)
         return e is not None and e.get("lifecycle_state") == "active" and e.get("role") == _PIN_REGISTRY_ROLES.get(role, role) and all(k != integ.key_id for r, k in self._pins.items() if r != role)
+
+    def is_authenticated_historical_role_key(self, integ: P1Integrity | None, role: str) -> bool:
+        return integ is not None and integ.key_registry_snapshot_locator is not None and (role, integ.key_id, integ.content_digest, integ.key_registry_snapshot_locator.content_digest) in self._auth_hist_keys
 
     def _ensure_pinned_loaded(self, store: CellObjectStorePort) -> dict[str, Any]:
         if self._pinned_reg is not None: return self._pinned_reg
@@ -375,27 +378,25 @@ class _RegistryPinnedVerifier(P1SignatureVerifierPort):
         if ro_cached and cache_key in self._verified_cache: return
         reg_doc, next_iss_us = self._resolve_envelope_registry(store, reg_loc, sch, envelope, ro_cached)
         pin_role, reg_role, exp_action = _post_cutover_expected_role_action(envelope)
-        if pin_role is not None and pin_role in self._pins and integ.key_id != self._pins[pin_role] and (_requires_pinned_epoch(sch, envelope, self._verified_name) or not self.is_authenticated_historical_role_key(integ, pin_role)):
+        ts_list = _post_cutover_envelope_ts_us(envelope)
+        if pin_role is not None and pin_role in self._pins and integ.key_id != self._pins[pin_role] and (_requires_pinned_epoch(sch, envelope, self._verified_name) or not ts_list or not self._can_use_historical_role_key(integ, pin_role)):
             raise ClosedValidationError(f"role_key_ids[{pin_role!r}]: signer {integ.key_id!r} != pinned {self._pins[pin_role]!r}")
         entry = _select_registry_entry(reg_doc, key_id=integ.key_id)
-        if reg_role is not None:
-            _check_entry_role_action(entry, schema_id=sch, expected_role=reg_role, expected_action=exp_action, label=f"role_key_ids[{pin_role or reg_role!r}]")
-        elif not _has_exact_action_grant(entry, sch, exp_action):
-            raise ClosedValidationError(f"verifier: registry signer lacks grant ({sch!r}, {exp_action!r})")
-        ts_list = _post_cutover_envelope_ts_us(envelope)
+        if reg_role is not None: _check_entry_role_action(entry, schema_id=sch, expected_role=reg_role, expected_action=exp_action, label=f"role_key_ids[{pin_role or reg_role!r}]")
+        elif not _has_exact_action_grant(entry, sch, exp_action): raise ClosedValidationError(f"verifier: registry signer lacks grant ({sch!r}, {exp_action!r})")
         if not ts_list:
             raw32 = _validate_registry_entry(entry, key_id=integ.key_id, schema_id=sch, env_ts_us=None)
         for ts_us in ts_list:
             _check_registry_issued_before_envelope(reg_doc, ts_us)
             raw32 = _validate_registry_entry(entry, key_id=integ.key_id, schema_id=sch, env_ts_us=ts_us)
-            if next_iss_us is not None and ts_us >= next_iss_us:
-                raise ClosedValidationError("verifier: envelope timestamp postdates successor registry epoch issuance")
+            if next_iss_us is not None and ts_us >= next_iss_us: raise ClosedValidationError("verifier: envelope timestamp postdates successor registry epoch issuance")
         if sch == _INC_CHECKPOINT_SCHEMA:
-            if domain_prefix != _INC_CHECKPOINT_DOMAIN or integ.content_digest != p1_content_digest(envelope):
-                raise ClosedValidationError("verifier: checkpoint domain prefix or digest mismatch")
+            if domain_prefix != _INC_CHECKPOINT_DOMAIN or integ.content_digest != p1_content_digest(envelope): raise ClosedValidationError("verifier: checkpoint domain prefix or digest mismatch")
             _verify_openssl_ed25519(raw32, p1_signing_message(envelope, domain_prefix), decode_strict_base64(integ.signature_base64, field_name="sig", expected_len=64), timeout=10)
         else:
             self._inner.verify_p1_envelope_signature(envelope=envelope, domain_prefix=domain_prefix, store=store)
+        if pin_role is not None and ts_list and self._pinned is not None and reg_loc.content_digest != self._pinned:
+            self._auth_hist_keys.add((pin_role, integ.key_id, integ.content_digest, reg_loc.content_digest))
         if ro_cached:
             self._verified_cache.add(cache_key)
 

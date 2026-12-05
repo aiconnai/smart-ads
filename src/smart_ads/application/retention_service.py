@@ -38,6 +38,7 @@ from smart_ads.contracts.retention import (
     RetentionRootSetHead, compute_object_ref_set_digest, compute_root_locator_set_digest,
 )
 from smart_ads.contracts.seam import LegacySeamContract, LegacySeamRelease, SeamParityRecord, WheelObjectLocator
+from smart_ads.contracts.stabilization import _parse_incident_event_stream_checkpoint
 from smart_ads.domain import (
     CapabilityInvalidationTransition, CapabilityRevalidationTransition, CurationExecution, DatasetCatalog,
     DatasetCatalogCutReceipt, DatasetCatalogGenesisConsumptionRecord, DatasetCatalogGenesisRecord, DatasetSnapshot,
@@ -51,7 +52,6 @@ _RUN_CONTEXT_SCHEMA: Final[str] = "smart_ads/migration_run_context/v1"
 _GRAPH_PROJECTION_SCHEMA: Final[str] = "smart_ads/retention_reachability_graph_projection/v1"
 _MAX_SCAN_DEPTH: Final[int] = 128
 _INC_CP_SCHEMA: Final[str] = "smart_ads/incident_event_stream_checkpoint/v1"
-_INC_CP_KEYS: Final[frozenset[str]] = frozenset("$schema checkpoint_id migration_run_context_locator cutover_execution_result_locator cutover_execution_result_digest coverage_start_at_utc coverage_end_at_utc stream_head_at_utc clock_attestation_locator observed_incident_rollback_locators event_stream_digest".split())
 _S16_SCHEMAS: Final[frozenset[str]] = frozenset(f"smart_ads/{n}/v1" for n in ("stabilization_hour_bucket", "stabilization_period_completion_record", "incident_rollback_result", "incident_rollback_receipt", "incident_event_stream_checkpoint"))
 _OTHER_ADR_EFFECT_SPECS: Final[Mapping[str, tuple[str, str, str]]] = MappingProxyType({
     "workload_identity_provision": ("workload_identity_target", "smart_ads/workload_identity_execution_result/v1", "workload_identity_effect_proof"),
@@ -231,21 +231,21 @@ def _s12_to_s16_p1_classes() -> tuple[type[Any], ...]:
     )
 
 
+def _verify_incident_checkpoint_retained_proofs(store: CellObjectStorePort, cp_obs: tuple[ArtifactLocator, ...], *, label: str) -> None:
+    covered: set[bytes] = set()
+    for loc in cp_obs:
+        if loc.artifact_type == EffectProof.SCHEMA:
+            doc = store.get_json_artifact(loc)
+            if doc.get("action") != "incident_rollback": raise ClosedValidationError(f"{label}: observed EffectProof must have action 'incident_rollback'")
+            covered.add(canonicalize_jcs(ArtifactLocator.from_dict(doc.get("action_result_locator"), expected_type="smart_ads/incident_rollback_result/v1").to_dict()))
+        elif loc.artifact_type == "smart_ads/incident_rollback_receipt/v1":
+            covered.add(canonicalize_jcs(ArtifactLocator.from_dict(store.get_json_artifact(loc).get("incident_rollback_result_locator"), expected_type="smart_ads/incident_rollback_result/v1").to_dict()))
+    for loc in cp_obs:
+        if loc.artifact_type == "smart_ads/incident_rollback_result/v1" and canonicalize_jcs(loc.to_dict()) not in covered:
+            raise ClosedValidationError(f"{label}: IncidentRollbackResult requires its retained EffectProof or IncidentRollbackReceipt locator")
+
 def _parse_incident_stream_checkpoint(d: Mapping[str, Any], req: bool) -> dict[str, Any]:
-    raw, lbl = require_mapping(d, label="incident_event_stream_checkpoint"), "incident_event_stream_checkpoint"
-    require_exact_keys(raw, _INC_CP_KEYS | ({"integrity"} if ("integrity" in raw or req) else set()), label=lbl)
-    if raw["$schema"] != _INC_CP_SCHEMA: raise ClosedValidationError(f"{lbl}.$schema: expected {_INC_CP_SCHEMA!r}")
-    _strict_id(raw["checkpoint_id"], field_name=f"{lbl}.checkpoint_id")
-    if "integrity" in raw or req:
-        if (integ := P1Integrity.from_dict(raw.get("integrity"), require_signed=req)).is_signed and integ.content_digest != p1_content_digest(raw): raise ClosedValidationError(f"{lbl}.integrity.content_digest: mismatch")
-    run_loc, cut_loc = ArtifactLocator.from_dict(raw["migration_run_context_locator"], expected_type=_RUN_CONTEXT_SCHEMA), ArtifactLocator.from_dict(raw["cutover_execution_result_locator"], expected_type="smart_ads/cutover_execution_result/v1")
-    _require_locator_digest_pair(cut_loc, raw["cutover_execution_result_digest"], expected_type="smart_ads/cutover_execution_result/v1", loc_field="cutover_execution_result_locator", digest_field="cutover_execution_result_digest")
-    ArtifactLocator.from_dict(raw["clock_attestation_locator"], expected_type=ClockAttestation.SCHEMA)
-    for k in ("coverage_start_at_utc", "coverage_end_at_utc", "stream_head_at_utc"): validate_envelope_timestamp_utc(raw[k], field_name=f"{lbl}.{k}")
-    obs = _sorted_locator_tuple([ArtifactLocator.from_dict(x) for x in _require_json_list(raw, "observed_incident_rollback_locators", label=lbl)], field_name=f"{lbl}.observed_incident_rollback_locators", allow_empty=True)
-    if [canonicalize_jcs(ArtifactLocator.from_dict(x).to_dict()) for x in raw["observed_incident_rollback_locators"]] != [canonicalize_jcs(x.to_dict()) for x in obs]: raise ClosedValidationError(f"{lbl}.observed_incident_rollback_locators: unsorted or duplicate")
-    if validate_sha256_prefixed(raw["event_stream_digest"], field_name=f"{lbl}.event_stream_digest") != jcs_sha256({"migration_run_context_locator": run_loc.to_dict(), "cutover_execution_result_locator": cut_loc.to_dict(), "coverage_start_at_utc": raw["coverage_start_at_utc"], "coverage_end_at_utc": raw["coverage_end_at_utc"], "observed_incident_rollback_locators": [x.to_dict() for x in obs]}): raise ClosedValidationError(f"{lbl}.event_stream_digest: mismatch")
-    return dict(raw)
+    return _parse_incident_event_stream_checkpoint(d, require_signed=req)[0]
 
 @cache
 def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
@@ -457,6 +457,8 @@ def _visit_locator(
         pred = _load_p1(store, parsed.predecessor_head_locator, RetentionRootSetHead, field_name="head.predecessor_head_locator", require_signed=require_signed)
         if (pred.cell_ref, pred.head_epoch) != (parsed.cell_ref, parsed.head_epoch - 1):
             raise ClosedValidationError("retention_root_set_head: predecessor_head_locator cell_ref or head_epoch mismatch")
+    elif loc.artifact_type == _INC_CP_SCHEMA:
+        _verify_incident_checkpoint_retained_proofs(store, _parse_incident_event_stream_checkpoint(parsed, require_signed=require_signed)[4], label="incident_event_stream_checkpoint")
     visited[loc_key] = loc
     adjacency[loc_key] = (sorted_children, sorted_bins)
     cond_adj[loc_key] = sorted_conds
