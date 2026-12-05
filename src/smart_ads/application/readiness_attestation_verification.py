@@ -9,7 +9,8 @@ from typing import Any, Final
 from smart_ads.application.consumer_verification import check_s16_readback_parity, verify_s16_cutover_readback, verify_s16_readback_evidence
 from smart_ads.application.gate3_verification import authenticate_clock_attestation, verify_clock_monotonicity, verify_gate3_selection_chain
 from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
-from smart_ads.application.predecessor_validators import _ts_us, verify_git_commit_parent_chain, verify_stored_canonical_build_chain, verify_stored_decomposition_tip, verify_stored_legacy_merge_evidence, verify_stored_migration_run_context
+from smart_ads.application.predecessor_validators import _ts_us, verify_stored_canonical_build_chain, verify_stored_decomposition_tip, verify_stored_migration_run_context
+from smart_ads.application.seam_parity import verify_legacy_seam_release
 from smart_ads.application.readiness_manifest_slots import S15_MANIFEST_ROLE_KEYS, S15CheckContext, dict_locator, make_s15_check_context, require_exact_predecessors, verify_delivery_mode_decision, verify_slot_deployment_config, verify_slot_gate3_selection, verify_slot_workload_identity, verify_slots_7b_pair
 from smart_ads.application.readiness_manifest_verification import ExpectedValidatorIdentity, ManifestReplayInputs, VerifiedManifestValidation, VerifiedMigrationManifest, _7b_tolerance_profiles, _load_7b_evidence, _native_projector_from_evidence, check_validator_identity, compute_manifest_derived_digests, require_resolved_live_certification, verify_manifest_validation_record
 from smart_ads.application.reconciliation_and_fork_verification import verify_live_read_activation_receipt
@@ -359,8 +360,8 @@ def _verify_g4_release_and_closure(
     require_equal(release.protected_release_identity.commit_sha, leg.commit_sha, field_name=f"{label}.legacy_seam_release.commit_sha")
     require_equal(release.seam_git_artifact, leg.seam_git_artifact, field_name=f"{label}.legacy_seam_release.seam_git_artifact")
     run_ctx = _verify_s16_prereq_slots(ctx, g4, manifest, release, man_gen_us, label=label)
-    verify_git_commit_parent_chain(ctx.store, release.parent_edge_chain, release_identity=release.protected_release_identity, baseline_identity=release.baseline_identity, baseline_commit_object_ref=release.baseline_commit_object_ref)
-    verify_stored_legacy_merge_evidence(ctx.store, release.protected_merge_evidence_locator, expected_repository="mbras-tech/mbras-campaigns", expected_protected_ref=release.protected_ref, expected_pr_number=release.pr_number, expected_reviewed_head_sha=release.reviewed_head_sha, expected_protected_merge_sha=release.protected_release_identity.commit_sha, expected_adr_git_identity=run_ctx["approved_adr_git_identity"], expected_branch_policy_digest=release.branch_policy_digest, signature_verifier=ctx.verifier, require_signed=ctx.require_signed)
+    seam_raw = ctx.store.get_bytes(f"cell-object:{release.seam_git_artifact.file_content_sha256}")
+    verify_legacy_seam_release(release, expected_active_decomposition_head_locator=release.decomposition_manifest_head_locator, seam_raw_bytes=seam_raw, store=ctx.store, signature_verifier=ctx.verifier, require_signed=ctx.require_signed)
     _verify_s16_shadow_and_rollback(ctx, g4, manifest, release, target, man_gen_us, mvr_clock, label=label)
     proof_set = ctx.model(manifest.slot_locator("operational_read_proof_set"), OperationalReadProofSet, label=f"{label}.operational_read_proof_set")
     same_locator(proof_set.locator(), manifest.slot_locator("operational_read_proof_set"), field_name=f"{label}.operational_read_proof_set.locator")

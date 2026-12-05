@@ -368,7 +368,8 @@ def verify_s16_readback_evidence(
     require_equal(cond_prov.commit_sha, cut.consumer_commit_sha, field_name=f"{label}.host_conductor_git_provenance.commit_sha")
     cond_b = ctx.store.get_bytes(f"cell-object:{cond_prov.file_content_sha256}")
     verify_git_provenance_against_bytes(cond_prov, cond_b)
-    analyzer = Cpython312AstConsumerRoutingAnalyzer()
+    ra = getattr(ctx, "routing_analyzer", None)
+    analyzer = Cpython312AstConsumerRoutingAnalyzer() if ra is None else _require_routing_analyzer(ra)
     rbs = (("cutover_readback", cut_rb),) + (() if final_rb is None else ((label, final_rb),))
     for rb_lbl, rb_obj in rbs:
         _verify_algorithm_with_sig(rb_obj.capture_tool_identity, expected_schema_id=ConsumerDeploymentReadback.SCHEMA, store=ctx.store, signature_verifier=ctx.verifier, require_signed=ctx.require_signed, label=f"{rb_lbl}.capture_tool_identity")

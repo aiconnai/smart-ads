@@ -24,7 +24,7 @@ from smart_ads.contracts.scalars import ClosedValidationError, require_exact_key
 from smart_ads.contracts.shadow_proof_set import LIVE_CERTIFICATION_CERTIFICATE_SCHEMA
 from smart_ads.contracts.stabilization import STABILIZATION_BUCKET_COUNT, StabilizationHourBucket, StabilizationPeriodCompletionRecord, compute_stabilization_bucket_window, compute_stabilization_coverage_end_utc, is_error_rate_below_slo
 from smart_ads.ports.cell_runtime import ClockAttestation
-from smart_ads.ports.consumer import P1SignatureVerifierPort
+from smart_ads.ports.consumer import ConsumerRoutingAnalyzerPort, P1SignatureVerifierPort
 from smart_ads.ports.storage import CellObjectStorePort, ParquetLandingCodecPort
 
 _T = TypeVar("_T")
@@ -75,6 +75,7 @@ class S16CheckContext:
     rollback_role_key_ids: Mapping[str, str] | None = None; shadow_operator_key_ids: Mapping[str, str] | None = None
     shadow_effect_key_ids: Mapping[str, str] | None = None; cert_7b_role_key_ids: Mapping[str, str] | None = None
     cert_7b_algorithm_digests: Mapping[str, str] | None = None; incident_role_key_ids: Mapping[str, str] | None = None
+    routing_analyzer: ConsumerRoutingAnalyzerPort | None = None
 
     def model(self, locator: object, cls: type[_T], *, label: str) -> _T:
         return _load_verified_p1_model(self.store, _typed_locator(locator, field_name=label, expected_type=cls.SCHEMA), cls, signature_verifier=self.verifier, require_signed=self.require_signed, label=label)  # type: ignore[attr-defined]
@@ -97,9 +98,11 @@ class S16CheckContext:
         self._pinned(None if raw is None else P1Integrity.from_dict(raw, require_signed=self.require_signed), role, label=label, pins=pins)
 
     def effect_keys(self, mapping: tuple[tuple[str, str], ...]) -> Mapping[str, str] | None:
-        if self.role_key_ids is None:
-            return None
+        if self.role_key_ids is None: return None
         merged = {**self.role_key_ids, **(self.incident_role_key_ids or {})}
+        if any(role not in merged for _, role in mapping):
+            if self.allow_unpinned: return None
+            raise ClosedValidationError("incident_role_key_ids: missing required effect role pin")
         return MappingProxyType({slot: merged[role] for slot, role in mapping})
 
 
@@ -124,10 +127,11 @@ def make_s16_check_context(
     *, store: object, signature_verifier: object, require_signed: object, role_key_ids: object,
     allow_unpinned: object, expected_clock_key_id: object, required_roles: Iterable[str],
     rollback_role_key_ids: object = None, shadow_operator_key_ids: object = None, shadow_effect_key_ids: object = None,
-    cert_7b_role_key_ids: object = None, cert_7b_algorithm_digests: object = None, incident_role_key_ids: object = None, require_incident_roles: bool = False,
+    cert_7b_role_key_ids: object = None, cert_7b_algorithm_digests: object = None, incident_role_key_ids: object = None, require_incident_roles: bool = False, routing_analyzer: object = None,
 ) -> S16CheckContext:
     checked_store, checked_ver, checked_req = _check_store_and_verifier(store, signature_verifier, require_signed)
     if type(allow_unpinned) is not bool: raise ClosedValidationError("allow_unpinned: expected bool")
+    if routing_analyzer is not None and (not isinstance(routing_analyzer, ConsumerRoutingAnalyzerPort) or not callable(getattr(routing_analyzer, "analyze_consumer_routing", None))): raise ClosedValidationError("routing_analyzer: expected ConsumerRoutingAnalyzerPort")
     if role_key_ids is None and checked_req and not allow_unpinned: raise ClosedValidationError("role_key_ids: required when require_signed=True and allow_unpinned=False")
     maps = check_s15_role_map(role_key_ids, required_roles=required_roles, rollback_role_key_ids=rollback_role_key_ids, shadow_operator_key_ids=shadow_operator_key_ids, shadow_effect_key_ids=shadow_effect_key_ids, require_signed=checked_req, allow_unpinned=allow_unpinned, cert_7b_role_key_ids=cert_7b_role_key_ids)
     clock_key = None
@@ -136,7 +140,7 @@ def make_s16_check_context(
         clock_key = validate_ed25519_key_id(expected_clock_key_id, field_name="expected_clock_key_id")
         if maps.roles is not None and clock_key in set(maps.roles.values()): raise ClosedValidationError("expected_clock_key_id: must be distinct from role_key_ids")
     alg_map, inc_map = _check_extra_pins(checked_req, allow_unpinned, maps.roles, clock_key, cert_7b_algorithm_digests, incident_role_key_ids, require_incident_roles)
-    return S16CheckContext(checked_store, checked_ver, checked_req, allow_unpinned, maps.roles, clock_key, None, maps.rollback, maps.shadow_operator, maps.shadow_effect, maps.cert_7b, alg_map, inc_map)
+    return S16CheckContext(checked_store, checked_ver, checked_req, allow_unpinned, maps.roles, clock_key, None, maps.rollback, maps.shadow_operator, maps.shadow_effect, maps.cert_7b, alg_map, inc_map, routing_analyzer)
 
 def _same_val(observed: object, expected: object, *, field_name: str) -> None:
     same_locator(_typed_locator(observed, field_name=field_name), expected, field_name=field_name) if isinstance(expected, ArtifactLocator) else require_equal(observed, expected, field_name=field_name)
@@ -254,10 +258,8 @@ def _load_bucket_clock(ctx: S16CheckContext, bucket_locator: object, *, outer_up
     same_locator(bucket.locator(), b_loc, field_name=f"{label}.locator")
     ctx.require_signer(bucket, "monitoring_verifier", label=label)
     b_clk = authenticate_bound_clock(ctx, bucket.clock_attestation_locator, bucket.evaluated_at_utc, label=label)  # type: ignore[arg-type]
-    if outer_upper_us is not None and b_clk.timestamp_us > outer_upper_us:
-        raise ClosedValidationError(f"{label}.evaluated_at_utc: later than caller clock upper bound")
-    if max_eval_us is not None and b_clk.timestamp_us > max_eval_us:
-        raise ClosedValidationError(f"{label}.evaluated_at_utc: later than max bound")
+    if outer_upper_us is not None and b_clk.timestamp_us > outer_upper_us: raise ClosedValidationError(f"{label}.evaluated_at_utc: later than caller clock upper bound")
+    if max_eval_us is not None and b_clk.timestamp_us > max_eval_us: raise ClosedValidationError(f"{label}.evaluated_at_utc: later than max bound")
     return bucket, b_loc, b_clk
 
 
@@ -289,12 +291,11 @@ def verify_stabilization_hour_bucket(
     rollback_role_key_ids: Mapping[str, str] | None = None, shadow_operator_key_ids: Mapping[str, str] | None = None,
     shadow_effect_key_ids: Mapping[str, str] | None = None, cert_7b_role_key_ids: Mapping[str, str] | None = None,
     cert_7b_algorithm_digests: Mapping[str, str] | None = None, signature_verifier: P1SignatureVerifierPort | None = None,
-    require_signed: bool = True, allow_unpinned: bool = False, expected_clock_key_id: str | None = None, require_healthy: bool = True,
+    require_signed: bool = True, allow_unpinned: bool = False, expected_clock_key_id: str | None = None, routing_analyzer: ConsumerRoutingAnalyzerPort | None = None, require_healthy: bool = True,
 ) -> VerifiedStabilizationBucket:
     """Verify one `stabilization_hour_bucket/v1` against its cutover identity, 4 clocks and SLO."""
-    if type(require_healthy) is not bool:
-        raise ClosedValidationError("require_healthy: expected bool")
-    ctx = make_s16_check_context(store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids, allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id, required_roles=S16_STABILIZATION_ROLE_KEYS, rollback_role_key_ids=rollback_role_key_ids, shadow_operator_key_ids=shadow_operator_key_ids, shadow_effect_key_ids=shadow_effect_key_ids, cert_7b_role_key_ids=cert_7b_role_key_ids, cert_7b_algorithm_digests=cert_7b_algorithm_digests)
+    if type(require_healthy) is not bool: raise ClosedValidationError("require_healthy: expected bool")
+    ctx = make_s16_check_context(store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids, allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id, required_roles=S16_STABILIZATION_ROLE_KEYS, rollback_role_key_ids=rollback_role_key_ids, shadow_operator_key_ids=shadow_operator_key_ids, shadow_effect_key_ids=shadow_effect_key_ids, cert_7b_role_key_ids=cert_7b_role_key_ids, cert_7b_algorithm_digests=cert_7b_algorithm_digests, routing_analyzer=routing_analyzer)
     bounds = outer_clock_bounds(ctx, clock, previous_clock)  # type: ignore[arg-type]
     outer_up = None if bounds is None else bounds[1]
     preloaded = _load_bucket_clock(ctx, bucket_locator, outer_upper_us=outer_up, max_eval_us=None, label="stabilization_hour_bucket")
@@ -347,7 +348,7 @@ def _verify_typed_inc_auth(ctx: S16CheckContext, auth_loc: ArtifactLocator, run_
     _verify_auth_cutover_link(ctx, subj, iss_us, pre_clk, cut_pins, label=label)
     return auth, subj, iss_us, unt_us, pre_clk
 
-def _resolve_incident_ep(ctx: S16CheckContext, loc: ArtifactLocator, ep_by_res: Mapping[bytes, ArtifactLocator], run_jcs: bytes, *, label: str) -> tuple[Any, ArtifactLocator, int, IncidentRollbackResult]:
+def _resolve_incident_ep(ctx: S16CheckContext, loc: ArtifactLocator, ep_by_res: Mapping[bytes, ArtifactLocator], run_jcs: bytes, *, label: str) -> tuple[Any, ArtifactLocator, tuple[int, int], IncidentRollbackResult]:
     if loc.artifact_type == EffectProof.SCHEMA:
         ep = ctx.load_dict(loc, EffectProof.SCHEMA, EffectProof.CORE_KEYS, label=label)
         if canonicalize_jcs(ep["migration_run_context_locator"]) != run_jcs: raise ClosedValidationError(f"{label}: migration_run_context_locator mismatch")
@@ -368,12 +369,12 @@ def _resolve_incident_ep(ctx: S16CheckContext, loc: ArtifactLocator, ep_by_res: 
     ctx.require_signer(res_obj, "rollback_executor", label=f"{label}.result", pins="incident_role_key_ids")
     proof, _, _ = verify_non_pr4_four_record_effect_proof(store=ctx.store, effect_proof_locator=ep_loc, expected_action=INCIDENT_ROLLBACK_ACTION, expected_dag_slot=INCIDENT_ROLLBACK_DAG_SLOT, expected_result_schema=IncidentRollbackResult.SCHEMA, expected_result_locator=res_obj.locator(), subject_validator=lambda s: validate_incident_rollback_target_subject(s, res_obj), signature_verifier=ctx.verifier, require_signed=ctx.require_signed, expected_key_ids=ctx.effect_keys(_INC_EXEMPT_EFFECT_ROLES), allow_unpinned=ctx.allow_unpinned)
     ep_auth = ArtifactLocator.from_dict(proof["authorization_locator"], expected_type=AuthorizationReceipt.SCHEMA)
-    ep_exec_us = _ts_us(chain_record(ctx, proof, "execution_locator", ExecutionReceipt, label=label)["executed_at_utc"], field_name=f"{label}.executed_at_utc")
-    return parsed, ep_auth, ep_exec_us, res_obj
+    ep_exec_us, ep_ver_us = _ts_us(chain_record(ctx, proof, "execution_locator", ExecutionReceipt, label=label)["executed_at_utc"], field_name=f"{label}.executed_at_utc"), _ts_us(proof["verified_at_utc"], field_name=f"{label}.verified_at_utc")
+    return parsed, ep_auth, (ep_exec_us, ep_ver_us), res_obj
 
 def _incident_exempt_after_auth(ctx: S16CheckContext, loc: ArtifactLocator, jcs_pins: tuple[bytes, bytes], cut_pins: tuple[CutoverExecutionResult, ArtifactLocator, ArtifactLocator], ep_by_res: Mapping[bytes, ArtifactLocator], window: tuple[int, int], *, label: str) -> bool:
     run_jcs, cut_jcs = jcs_pins
-    parsed, ep_auth, ep_exec_us, res_obj = _resolve_incident_ep(ctx, loc, ep_by_res, run_jcs, label=label)
+    parsed, ep_auth, (ep_exec_us, ep_ver_us), res_obj = _resolve_incident_ep(ctx, loc, ep_by_res, run_jcs, label=label)
     ctx.require_signer(parsed, "rollback_executor" if parsed.SCHEMA == IncidentRollbackResult.SCHEMA else "rollback_verifier", label=label, pins="incident_role_key_ids")
     if canonicalize_jcs(parsed.migration_run_context_locator.to_dict()) != run_jcs: raise ClosedValidationError(f"{label}: migration_run_context_locator mismatch")
     res_clk = authenticate_bound_clock(ctx, parsed.clock_attestation_locator, parsed.completed_at_utc, label=label)  # type: ignore[arg-type]
@@ -395,10 +396,11 @@ def _incident_exempt_after_auth(ctx: S16CheckContext, loc: ArtifactLocator, jcs_
         same_locator(parsed.rollback_toggle_event_locator, res_obj.toggle_event_locator, field_name=f"{label}.toggle_event_locator")
         for nm in ("migration_run_context_locator", "cutover_effect_proof_locator", "cutover_execution_result_locator", "cutover_execution_result_digest", "tripartite_cutover_digest", "effective_cutover_at_utc", "disqualifying_evidence_locators", "rollback_prestate_locator", "feature_flag_ack_locator", "rollback_drain_locator", "feature_flag_readback_locator", "final_flag_enabled", "write_plane_and_ibvi_ads_preserved", "effective_legacy_path_transition_at_utc"): _same_val(getattr(parsed, nm), getattr(res_obj, nm), field_name=f"{label}.{nm}")
     res_clk_o = res_clk if res_obj is parsed else authenticate_bound_clock(ctx, res_obj.clock_attestation_locator, res_obj.completed_at_utc, label=f"{label}.result")  # type: ignore[arg-type]
+    if res_obj is not parsed and (ep_ver_us > res_clk.lower_us or res_clk_o.upper_us > res_clk.lower_us): raise ClosedValidationError(f"{label}.completed_at_utc: precedes result completion or effect proof")
     eff_us, comp_us = _ts_us(parsed.effective_legacy_path_transition_at_utc, field_name="eff.ts"), res_clk.timestamp_us
     if not (pre_clk.upper_us < iss_us <= clks[0].timestamp_us <= clks[1].timestamp_us <= clks[2].timestamp_us <= eff_us <= clks[3].timestamp_us <= res_clk_o.timestamp_us <= comp_us) or clks[0].upper_us >= unt_us or ep_exec_us >= unt_us:
         raise ClosedValidationError(f"{label}: transition chronology or authorization validity violated")
-    span_low, span_up = min(pre_clk.lower_us, iss_us, *(c.lower_us for c in (*clks, res_clk, res_clk_o))), max(iss_us, *(c.upper_us for c in (*clks, res_clk, res_clk_o)), eff_us)
+    span_low, span_up = min(pre_clk.lower_us, iss_us, *(c.lower_us for c in (*clks, res_clk, res_clk_o))), max(iss_us, ep_exec_us, ep_ver_us, *(c.upper_us for c in (*clks, res_clk, res_clk_o)), eff_us)
     return span_low >= window[1] or (span_up < window[0] and canonicalize_jcs(res_obj.cutover_execution_result_locator.to_dict()) != cut_jcs)
 
 def _check_store_incident_event(ctx: S16CheckContext, ref: str, ev_loc: ArtifactLocator, is_tog: bool, jcs_pins: tuple[bytes, bytes], cut_pins: tuple[CutoverExecutionResult, ArtifactLocator, ArtifactLocator], window: tuple[int, int], ep_maps: tuple[Mapping[bytes, ArtifactLocator], Mapping[bytes, ArtifactLocator]]) -> None:
@@ -431,8 +433,7 @@ def _check_store_incident_event(ctx: S16CheckContext, ref: str, ev_loc: Artifact
 
 def _verify_incident_stream_checkpoint(ctx: S16CheckContext, cp: Mapping[str, Any] | None, cutover: CutoverExecutionResult, cut_loc: ArtifactLocator, record: StabilizationPeriodCompletionRecord, observed_locs: tuple[ArtifactLocator, ...], window: tuple[int, int], outer_up: int | None) -> None:
     if cp is None:
-        if ctx.require_signed and not ctx.allow_unpinned:
-            raise ClosedValidationError("incident_event_stream_checkpoint: required when require_signed=True and allow_unpinned=False")
+        if ctx.require_signed and not ctx.allow_unpinned: raise ClosedValidationError("incident_event_stream_checkpoint: required when require_signed=True and allow_unpinned=False")
         return
     lbl, raw = "incident_event_stream_checkpoint", require_mapping(cp, label="incident_event_stream_checkpoint")
     require_exact_keys(raw, _CP_CORE_KEYS | ({"integrity"} if ("integrity" in raw or ctx.require_signed) else set()), label=lbl)
@@ -517,19 +518,17 @@ def verify_stabilization_period_completion(
     role_key_ids: Mapping[str, str] | None = None, rollback_role_key_ids: Mapping[str, str] | None = None, shadow_operator_key_ids: Mapping[str, str] | None = None,
     shadow_effect_key_ids: Mapping[str, str] | None = None, cert_7b_role_key_ids: Mapping[str, str] | None = None, cert_7b_algorithm_digests: Mapping[str, str] | None = None,
     incident_role_key_ids: Mapping[str, str] | None = None, incident_event_stream_checkpoint: Mapping[str, Any] | None = None,
-    signature_verifier: P1SignatureVerifierPort | None = None, require_signed: bool = True, allow_unpinned: bool = False, expected_clock_key_id: str | None = None,
+    signature_verifier: P1SignatureVerifierPort | None = None, require_signed: bool = True, allow_unpinned: bool = False, expected_clock_key_id: str | None = None, routing_analyzer: ConsumerRoutingAnalyzerPort | None = None,
 ) -> VerifiedStabilizationCompletion:
     """Verify `stabilization_period_completion_record/v1` across all 336 contiguous buckets and explicit rollback check."""
-    ctx = make_s16_check_context(store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids, allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id, required_roles=S16_STABILIZATION_ROLE_KEYS, rollback_role_key_ids=rollback_role_key_ids, shadow_operator_key_ids=shadow_operator_key_ids, shadow_effect_key_ids=shadow_effect_key_ids, cert_7b_role_key_ids=cert_7b_role_key_ids, cert_7b_algorithm_digests=cert_7b_algorithm_digests, incident_role_key_ids=incident_role_key_ids, require_incident_roles=True)
+    ctx = make_s16_check_context(store=store, signature_verifier=signature_verifier, require_signed=require_signed, role_key_ids=role_key_ids, allow_unpinned=allow_unpinned, expected_clock_key_id=expected_clock_key_id, required_roles=S16_STABILIZATION_ROLE_KEYS, rollback_role_key_ids=rollback_role_key_ids, shadow_operator_key_ids=shadow_operator_key_ids, shadow_effect_key_ids=shadow_effect_key_ids, cert_7b_role_key_ids=cert_7b_role_key_ids, cert_7b_algorithm_digests=cert_7b_algorithm_digests, incident_role_key_ids=incident_role_key_ids, require_incident_roles=True, routing_analyzer=routing_analyzer)
     bounds, rec_loc = outer_clock_bounds(ctx, clock, previous_clock), _typed_locator(completion_locator, field_name="completion_locator", expected_type=StabilizationPeriodCompletionRecord.SCHEMA)  # type: ignore[arg-type]
     record = ctx.model(rec_loc, StabilizationPeriodCompletionRecord, label="stabilization_period_completion_record")
     same_locator(record.locator(), rec_loc, field_name="stabilization_period_completion_record.locator")
     ctx.require_signer(record, "stabilization_verifier", label="stabilization_period_completion_record")
-    if cutover_effect_proof_locator is not None:
-        same_locator(record.cutover_effect_proof_locator, _typed_locator(cutover_effect_proof_locator, field_name="cutover_effect_proof_locator", expected_type=EffectProof.SCHEMA), field_name="cutover_effect_proof_locator")
+    if cutover_effect_proof_locator is not None: same_locator(record.cutover_effect_proof_locator, _typed_locator(cutover_effect_proof_locator, field_name="cutover_effect_proof_locator", expected_type=EffectProof.SCHEMA), field_name="cutover_effect_proof_locator")
     rec_clk = authenticate_bound_clock(ctx, record.clock_attestation_locator, record.completed_at_utc, label="stabilization_period_completion_record")  # type: ignore[arg-type]
-    if bounds is not None and rec_clk.timestamp_us > bounds[1]:
-        raise ClosedValidationError("stabilization_period_completion_record.completed_at_utc: later than caller clock upper bound")
+    if bounds is not None and rec_clk.timestamp_us > bounds[1]: raise ClosedValidationError("stabilization_period_completion_record.completed_at_utc: later than caller clock upper bound")
     cutover, cut_loc, proof_loc, _, _, _ = verify_s16_cutover_chain(ctx, record.cutover_effect_proof_locator, record.cutover_execution_result_locator, max_proof_verified_us=rec_clk.timestamp_us, label="stabilization_period_completion_record")
     for name in _BUCKET_IDENTITY_FIELDS:
         _same_val(getattr(record, name), getattr(cutover, name), field_name=f"stabilization_period_completion_record.{name}")

@@ -9,11 +9,12 @@ from __future__ import annotations
 from typing import Final
 
 WORKER_POST_CUTOVER_OPS_SOURCE: Final[str] = r'''import base64, dataclasses, hashlib, inspect
+from smart_ads.adapters.consumer.routing_analyzer import Cpython312AstConsumerRoutingAnalyzer
 from smart_ads.application.incident_rollback_verification import verify_incident_rollback_receipt, verify_incident_rollback_result
 from smart_ads.application.stabilization_verification import verify_stabilization_hour_bucket, verify_stabilization_period_completion
 from smart_ads.ports.cell_runtime import ClockAttestation
 
-_POST_CUTOVER_INJECTED_NAMES = frozenset({"store", "signature_verifier", "require_signed"})
+_POST_CUTOVER_INJECTED_NAMES = frozenset({"store", "signature_verifier", "require_signed", "routing_analyzer"})
 _POST_CUTOVER_LOCATOR_SCHEMA = ArtifactLocator.SCHEMA
 _POST_CUTOVER_CLI_DIGEST, _POST_CUTOVER_CLI_HEAD, _POST_CUTOVER_CLI_UNPINNED, _POST_CUTOVER_CLI_PRE_HEADS = "_cli_pinned_registry_digest", "_cli_current_key_state_head_digest", "_cli_allow_unpinned", "_cli_pre_head_registry_digests"
 _KEY_STATE_SCHEMA, _KEY_STATE_HEAD_SCHEMA = "smart_ads/current_key_state/v1", "smart_ads/current_key_state_head/v1"
@@ -473,7 +474,7 @@ def _post_cutover_bind_kwargs(fn: Callable[..., Any], params: Mapping[str, Any],
     known = {n for n, _ in bindable if n not in _POST_CUTOVER_INJECTED_NAMES and n != "allow_unpinned"}
     if unknown := sorted(k for k in params if k not in known):
         raise ClosedValidationError(f"params: unknown arguments for {fn.__name__}: {unknown}")
-    special = {"allow_unpinned": bound["allow_unpinned"], "require_signed": bound["require_signed"], "store": bound["ro_store"], "signature_verifier": bound["verifier"]}
+    special = {"allow_unpinned": bound["allow_unpinned"], "require_signed": bound["require_signed"], "store": bound["ro_store"], "signature_verifier": bound["verifier"], "routing_analyzer": Cpython312AstConsumerRoutingAnalyzer()}
     kwargs: dict[str, Any] = {}
     for name, param in bindable:
         if name in special:

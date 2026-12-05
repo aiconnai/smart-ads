@@ -27,7 +27,7 @@ from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES, invo
 
 _TOOLS_GOV, _TESTS_GOV = REPO_ROOT / "tools" / "governance", REPO_ROOT / "tests" / "governance"
 _ACTIONS = {cmd: cmd.replace("-", "_") for cmd in fx.CLI_COMMANDS}
-_INJECTED = ("store", "signature_verifier", "require_signed")
+_INJECTED = ("store", "signature_verifier", "require_signed", "routing_analyzer")
 _WORKER_SRC = pr45_worker_post_cutover_ops.WORKER_POST_CUTOVER_OPS_SOURCE
 _OWNED_TOOLS = ("post_cutover_cli.py", "pr45_worker_post_cutover_ops.py")
 _OWNED_TESTS = ("test_post_cutover_cli.py", "_s16_cli_fixtures.py")
@@ -39,7 +39,7 @@ _NEW_MODULES = (
 )
 _BASE_PARAMS = ("store", "bucket_locator", "cutover_effect_proof_locator", "cutover_execution_result_locator")
 _TAIL_PARAMS = ("clock", "previous_clock", "role_key_ids", "rollback_role_key_ids", "shadow_operator_key_ids", "shadow_effect_key_ids", "cert_7b_role_key_ids", "cert_7b_algorithm_digests")
-_TAIL_VER = ("signature_verifier", "require_signed", "allow_unpinned", "expected_clock_key_id")
+_TAIL_VER = ("signature_verifier", "require_signed", "allow_unpinned", "expected_clock_key_id", "routing_analyzer")
 _SIGNATURES = {
     stv.verify_stabilization_hour_bucket: (*_BASE_PARAMS, *_TAIL_PARAMS, *_TAIL_VER, "require_healthy"),
     stv.verify_stabilization_period_completion: ("store", "completion_locator", "observed_incident_rollback_locators", "cutover_effect_proof_locator", *_TAIL_PARAMS, "incident_role_key_ids", "incident_event_stream_checkpoint", *_TAIL_VER),

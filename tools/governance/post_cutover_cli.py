@@ -39,7 +39,7 @@ POST_CUTOVER_CLI_COMMANDS: Final[frozenset[str]] = frozenset(
 )
 
 # Names the worker injects itself; `allow_unpinned` is owned by the `--allow-unpinned` flag and never by `--params`.
-_POST_CUTOVER_INJECTED_NAMES: Final[frozenset[str]] = frozenset({"store", "signature_verifier", "require_signed"})
+_POST_CUTOVER_INJECTED_NAMES: Final[frozenset[str]] = frozenset({"store", "signature_verifier", "require_signed", "routing_analyzer"})
 _CLI_PARAM_PREFIX: Final[str] = "_cli_"
 _SHA256_PREFIXED_RE: Final[re.Pattern[str]] = re.compile(r"\Asha256:[0-9a-f]{64}\Z")
 

@@ -46,12 +46,8 @@ _EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 _T_TOG_MS = int((datetime.datetime(2026, 12, 1, 15, 0, 0, tzinfo=datetime.timezone.utc) - _EPOCH).total_seconds() * 1000)
 _CUTOVER_TS, _HEX40, _SHA_C = stv._CUTOVER_TS, stv._HEX40, stv._SHA_C
 s16_keys, s15_base = stv.s16_keys, stv.s15_base
-
-
 def _ms_iso(ms: int) -> str:
     return (_EPOCH + datetime.timedelta(milliseconds=ms)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
 def _put_readback(
     w: SimpleNamespace, tag: str, ts_ms: int, *, disabled_route: str | None = None,
     commit_sha: str | None = None, clk_loc: ArtifactLocator | None = None, captured_iso: str | None = None,
@@ -64,8 +60,6 @@ def _put_readback(
         capture_replay_digest="", integrity=None,
     )
     return stv._sign_put(w.store, w.keys, w.reg_loc, rb.to_dict(), "hermes_deployment_surface_verifier")
-
-
 def _put_events(w: SimpleNamespace, auth_loc: ArtifactLocator, pre_loc: ArtifactLocator, *,
                 drain_delta_ms: int = 200, mode: str = "incident_rollback",
                 tog_center_off: int = 0, drn_center_off: int = 0, ack_delta_ms: int = 100) -> dict[str, ArtifactLocator]:
@@ -467,8 +461,6 @@ def test_incident_rollback_cutover_readback_and_cond_missing(s16_keys: dict[str,
         store=late_eff.w.store, effect_proof_locator=late_eff.proof_loc, incident_rollback_result_locator=late_eff.res_loc,
         signature_verifier=late_eff.w.verifier, **late_eff.pins,
     ))
-
-
 def _promo_base(fs: FilesystemCellObjectStore, s: Mapping[str, Any], keys: dict[str, rbt._Key], verifier: Any, promo_reg: ArtifactLocator) -> SimpleNamespace:
     mem = InMemoryCellObjectStore()
     mem._blobs.update({ref: fs.get_bytes(ref) for ref in fs.iter_object_refs()})
@@ -489,7 +481,14 @@ def test_r13_initial_promotion_op_renewal_and_7b_algo_pin(s16_keys: dict[str, rb
         bad_c = _build_incident(s15_base, s16_keys, cap_invalidation=True, col_result_ev=True, col_kw=ckw)
         stv._raises(frag, lambda b=bad_c: verify_incident_rollback_result(store=b.w.store, effect_proof_locator=b.proof_loc, incident_rollback_result_locator=b.res_loc, signature_verifier=b.w.verifier, expected_capability_registry_key_id=cap_kid, **b.pins))
     stv._raises("cert_7b_algorithm_digests: required", lambda: verify_incident_rollback_result(store=ok_promo.w.store, effect_proof_locator=ok_promo.proof_loc, incident_rollback_result_locator=ok_promo.res_loc, signature_verifier=ok_promo.w.verifier, expected_capability_registry_key_id=cap_kid, **{**ok_promo.pins, "cert_7b_algorithm_digests": None}))
-
+    ra_mod = __import__("smart_ads.adapters.consumer.routing_analyzer", fromlist=["Cpython312AstConsumerRoutingAnalyzer", "sys"])
+    analysis = ra_mod.Cpython312AstConsumerRoutingAnalyzer().analyze_consumer_routing(adapter_bytes=ok_promo.w.store.get_bytes(ok_promo.w.rb_s.live_adapter_object_ref), feature_flag_bytes=ok_promo.w.store.get_bytes(ok_promo.w.rb_s.live_feature_flag_object_ref), contract=ok_promo.w.ff_s)
+    stub = type("_StubRA", (), {"analyze_consumer_routing": lambda self, **kw: analysis})()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(ra_mod.sys, "version_info", (3, 13, 0, "final", 0))
+        _expect(verify_incident_rollback_result(store=ok_promo.w.store, effect_proof_locator=ok_promo.proof_loc, incident_rollback_result_locator=ok_promo.res_loc, signature_verifier=ok_promo.w.verifier, routing_analyzer=stub, expected_capability_registry_key_id=cap_kid, **ok_promo.pins).role_keys_pinned, "3.13 inc res")
+        _expect(verify_incident_rollback_receipt(store=ok_promo.w.store, receipt_locator=ok_promo.rcpt_loc, observed_injected_query_ids=ids, signature_verifier=ok_promo.w.verifier, routing_analyzer=stub, expected_capability_registry_key_id=cap_kid, **ok_promo.pins).role_keys_pinned, "3.13 inc rcpt")
+    stv._raises("ConsumerRoutingAnalyzerPort", lambda: verify_incident_rollback_receipt(store=ok_promo.w.store, receipt_locator=ok_promo.rcpt_loc, observed_injected_query_ids=ids, signature_verifier=ok_promo.w.verifier, routing_analyzer="bad", expected_capability_registry_key_id=cap_kid, **ok_promo.pins))  # type: ignore[arg-type]
 def test_r15_promotion_cap_digest_and_renewal_window_regressions(s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace, tmp_path: Path) -> None:
     cap_kid, ids = s16_keys["capability_registry_authority"].key_id, ("b-000", "g-000", "g-001", "l-000")
     fs0 = FilesystemCellObjectStore(tmp_path / "unpromo_store")
@@ -532,8 +531,6 @@ def test_r15_promotion_cap_digest_and_renewal_window_regressions(s16_keys: dict[
     ctx_ex = SimpleNamespace(**{k: getattr(ctx_a, k) for k in ("store", "verifier", "require_signed", "allow_unpinned")}, model=ctx_a.model, load_dict=lambda loc, sch, ks=None, *, label: {**ctx_a.load_dict(loc, sch, ks, label=label), "valid_until_utc": "2026-12-01T14:00:00Z"} if sch == LIVE_CERTIFICATION_CERTIFICATE_SCHEMA else ctx_a.load_dict(loc, sch, ks, label=label))
     stv._raises("certificate or registry snapshot expired", lambda: rav._check_op_read_prereqs(ctx_ex, cut_a, adm7b, orig_adm, c7b.candidate_execution, adm_clk, rsnap, label="r15"))
     _expect(verify_incident_rollback_receipt(store=ok_adm.w.store, receipt_locator=ok_adm.rcpt_loc, observed_injected_query_ids=ids, signature_verifier=ok_adm.w.verifier, expected_capability_registry_key_id=cap_kid, **ok_adm.pins).role_keys_pinned, "promo receipt still ok")
-
-
 def test_r13_s15_manifest_closure_preserves_none_while_s16_requires_cas_blob(s15_base: SimpleNamespace) -> None:
     w = stv._clone_world(s15_base)
     w.store._blobs.pop(w.cond_ref)

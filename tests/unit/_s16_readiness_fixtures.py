@@ -269,6 +269,7 @@ def seed_s15_cutover_world(
         _install_seed_hooks(mp, env, keys, reg, smap)
         for fn in (up.seed_run_context, up.seed_build_chain, up.seed_activation, up.seed_pre_cutover, up.seed_driver, up.seed_gate3, up.seed_7b_record, up.seed_live_certification):
             fn(env)
+        store.put_bytes(env.locs["seam_bytes"])
         if promote_live_snap:
             s7b = _strip(store.get_json_artifact(env.locs["reg_snap"]))
             s_op = {**s7b, "snapshot_id": "registry-snapshot:ibvi-live-002", "issued_at_utc": "2026-11-29T00:00:30Z", "capabilities": [{**c, "state": "live_certified"} if c["capability_ref"] == "cap:campaign-basic-v1" else c for c in s7b["capabilities"]]}
