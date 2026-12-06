@@ -650,8 +650,8 @@ class RetentionRootSetService:
         r_us, c_us, v_us = _utc_micros(reserved_at_utc), _utc_micros(committed_at_utc), _utc_micros(verified_at_utc)
         if not (r_us <= c_us <= v_us):
             raise ClosedValidationError("retention_root_set_service: require reserved_at_utc <= committed_at_utc <= verified_at_utc")
-        req_keys = frozenset({"reservation", "in_doubt_reservation", "new_head", "cas_receipt", result_key, "execution", "consumption", "effect_proof", proof_key})
-        checked_ints = _validate_integrities_map(integrities, required_keys=req_keys, allowed_keys=req_keys | {"ambiguous_in_doubt_reservation"}, require_signed=self._require_signed)
+        req_keys = frozenset({"reservation", "in_doubt_reservation", "ambiguous_in_doubt_reservation", "new_head", "cas_receipt", result_key, "execution", "consumption", "effect_proof", proof_key})
+        checked_ints = _validate_integrities_map(integrities, required_keys=req_keys, allowed_keys=req_keys, require_signed=self._require_signed)
         auth_loc = _typed_locator(authorization_locator, field_name="authorization_locator", expected_type=AuthorizationReceipt.SCHEMA)
         auth = _load_p1(self._store, auth_loc, AuthorizationReceipt, field_name="authorization_locator", require_signed=self._require_signed)
         if (auth.action, auth.dag_slot, type(auth.subject)) != (expected_action, expected_slot, expected_subject_cls) or not (_utc_micros(auth.issued_at_utc) <= r_us < _utc_micros(auth.valid_until_utc)):
@@ -671,12 +671,19 @@ class RetentionRootSetService:
         self._auth_states[auth_key] = "reserved"
         return auth_loc, auth_key, auth, resv, resv_loc, checked_ints, post_ids
 
-    def _quarantine_in_doubt(self, auth_key: bytes, auth: AuthorizationReceipt, auth_loc: ArtifactLocator, resv: AuthorizationReservationRecord, ints: Mapping[str, P1Integrity]) -> None:
+    def _record_in_doubt(
+        self, exc: Exception, auth_key: bytes, auth: AuthorizationReceipt, auth_loc: ArtifactLocator,
+        resv: AuthorizationReservationRecord, ints: Mapping[str, P1Integrity], *, ambiguous: bool,
+    ) -> None:
         self._nonce_states[auth.single_use_nonce] = "in_doubt"
         self._auth_states[auth_key] = "in_doubt"
-        in_doubt_int = ints["in_doubt_reservation"] if self._require_signed else ints.get("in_doubt_reservation")
-        in_doubt_rec = _reparse_exact(AuthorizationReservationRecord(resv.reservation_id, auth.migration_run_context_locator, auth_loc, auth_loc.content_digest, auth.single_use_nonce, auth.action, auth.dag_slot, auth.subject, "in_doubt", "pre_mutation_conflict_or_drift", resv.reserved_at_utc, in_doubt_int), AuthorizationReservationRecord, label="in_doubt_reservation", require_signed=self._require_signed)
-        self._store.put_json_artifact(AuthorizationReservationRecord.SCHEMA, in_doubt_rec.to_dict())
+        key, reason = ("ambiguous_in_doubt_reservation", "ambiguous_external_effect") if ambiguous else ("in_doubt_reservation", "pre_mutation_conflict_or_drift")
+        try:
+            in_doubt_int = ints[key] if self._require_signed else ints.get(key)
+            in_doubt_rec = _reparse_exact(AuthorizationReservationRecord(resv.reservation_id, auth.migration_run_context_locator, auth_loc, auth_loc.content_digest, auth.single_use_nonce, auth.action, auth.dag_slot, auth.subject, "in_doubt", reason, resv.reserved_at_utc, in_doubt_int), AuthorizationReservationRecord, label=key, require_signed=self._require_signed)  # type: ignore[arg-type]
+            self._store.put_json_artifact(AuthorizationReservationRecord.SCHEMA, in_doubt_rec.to_dict())
+        except Exception as inner:
+            exc.add_note(f"retention_root_set_service: durable in_doubt record ({reason}) NOT persisted: {type(inner).__name__}: {inner}")
 
     def _build_cas_and_effect_envelopes(
         self, *, op: str, req_roots: tuple[ArtifactLocator, ...], next_roots: tuple[ArtifactLocator, ...], prop_dig: str,
@@ -702,25 +709,20 @@ class RetentionRootSetService:
         ints: Mapping[str, P1Integrity], auth_key: bytes, post_ids: set[str],
     ) -> tuple[_T, ArtifactLocator]:
         self._used_ids.update(post_ids)
-        staged = {env.locator().object_ref: canonicalize_jcs(env.to_dict()) for env in (*prior_envs, proof, new_head)}
+        envs = (*prior_envs, proof, new_head)
+        staged = {env.locator().object_ref: canonicalize_jcs(env.to_dict()) for env in envs}
+        mutated = False
         try:
             staged_store = _StagedCommitStore(self._store, staged)
             staged_store.get_json_artifact(proof.locator())
             verified = verifier_fn(proof, store=staged_store, parquet_codec=self._parquet_codec, require_signed=self._require_signed)
-            for env in prior_envs:
-                self._store.put_json_artifact(env.SCHEMA, env.to_dict())
-            proof_loc = self._store.put_json_artifact(proof.SCHEMA, proof.to_dict())  # type: ignore[attr-defined]
-            self._store.put_json_artifact(new_head.SCHEMA, new_head.to_dict())
-        except ClosedValidationError:
-            self._nonce_states[auth.single_use_nonce] = "in_doubt"
-            self._auth_states[auth_key] = "in_doubt"
-            amb_int = ints.get("ambiguous_in_doubt_reservation")
-            if not self._require_signed or amb_int is not None:
-                try:
-                    amb_rec = _reparse_exact(AuthorizationReservationRecord(resv.reservation_id, auth.migration_run_context_locator, auth_loc, auth_loc.content_digest, auth.single_use_nonce, auth.action, auth.dag_slot, auth.subject, "in_doubt", "ambiguous_external_effect", resv.reserved_at_utc, amb_int), AuthorizationReservationRecord, label="ambiguous_in_doubt_reservation", require_signed=self._require_signed)
-                    self._store.put_json_artifact(AuthorizationReservationRecord.SCHEMA, amb_rec.to_dict())
-                except ClosedValidationError:
-                    pass
+            mutated = True
+            stored_locs = [self._store.put_json_artifact(env.SCHEMA, env.to_dict()) for env in envs]
+            if stored_locs != [env.locator() for env in envs]:
+                raise ClosedValidationError("retention_root_set_service: stored envelope locator mismatch")
+            proof_loc = stored_locs[-2]
+        except Exception as exc:
+            self._record_in_doubt(exc, auth_key, auth, auth_loc, resv, ints, ambiguous=mutated)
             raise
         self._head_locator, self._head = new_head.locator(), new_head
         self._nonce_states[auth.single_use_nonce] = "consumed"
@@ -755,8 +757,8 @@ class RetentionRootSetService:
             nh, cas_rec, adm_res, ex, cn, ef = self._build_cas_and_effect_envelopes(op="admit_roots", req_roots=target.admitted_root_locators, next_roots=proposed, prop_dig=prop_dig, new_head_id=new_head_id, cas_receipt_id=cas_receipt_id, cas_linearization_id=cas_linearization_id, committed_at_utc=committed_at_utc, verified_at_utc=verified_at_utc, action_result_fn=mk_res, auth=auth, auth_loc=auth_loc, resv=resv, resv_loc=resv_loc, execution_id=execution_id, consumption_id=consumption_id, effect_proof_id=effect_proof_id, ints=ints)
             proof = _reparse_exact(RetentionRootAdmissionProof(auth.migration_run_context_locator, self._head.cell_ref, ef.locator(), adm_res.locator(), cas_rec.locator(), self._head_locator, nh.locator(), target.admitted_root_locators, target.admitted_object_refs, b_dig, after_cl.reachability_graph_digest, verified_at_utc, ints.get("admission_proof")), RetentionRootAdmissionProof, label="admission_proof", require_signed=self._require_signed)
             _check_key_registry_consistency(auth, resv, nh, cas_rec, adm_res, ex, cn, ef, proof)
-        except ClosedValidationError:
-            self._quarantine_in_doubt(auth_key, auth, auth_loc, resv, ints)
+        except Exception as exc:
+            self._record_in_doubt(exc, auth_key, auth, auth_loc, resv, ints, ambiguous=False)
             raise
         return self._commit_envelopes(new_head=nh, prior_envs=(cas_rec, adm_res, ex, cn, ef), proof=proof, verifier_fn=verify_retention_root_admission_proof, auth=auth, auth_loc=auth_loc, resv=resv, ints=ints, auth_key=auth_key, post_ids=post_ids)
 
@@ -784,8 +786,8 @@ class RetentionRootSetService:
             nh, cas_rec, rel_res, ex, cn, ef = self._build_cas_and_effect_envelopes(op="release_roots", req_roots=target.released_root_locators, next_roots=retained_roots, prop_dig=prop_dig, new_head_id=new_head_id, cas_receipt_id=cas_receipt_id, cas_linearization_id=cas_linearization_id, committed_at_utc=committed_at_utc, verified_at_utc=verified_at_utc, action_result_fn=mk_res, auth=auth, auth_loc=auth_loc, resv=resv, resv_loc=resv_loc, execution_id=execution_id, consumption_id=consumption_id, effect_proof_id=effect_proof_id, ints=ints)
             proof = _reparse_exact(RetentionReleaseProof(auth.migration_run_context_locator, self._head.cell_ref, ef.locator(), rel_res.locator(), cas_rec.locator(), self._head_locator, nh.locator(), target.released_root_locators, retained_roots, target.released_object_refs, after_cl.reachable_object_refs, b_dig, after_cl.reachability_graph_digest, True, verified_at_utc, ints.get("release_proof")), RetentionReleaseProof, label="release_proof", require_signed=self._require_signed)
             _check_key_registry_consistency(auth, resv, nh, cas_rec, rel_res, ex, cn, ef, proof)
-        except ClosedValidationError:
-            self._quarantine_in_doubt(auth_key, auth, auth_loc, resv, ints)
+        except Exception as exc:
+            self._record_in_doubt(exc, auth_key, auth, auth_loc, resv, ints, ambiguous=False)
             raise
         return self._commit_envelopes(new_head=nh, prior_envs=(cas_rec, rel_res, ex, cn, ef), proof=proof, verifier_fn=verify_retention_release_proof, auth=auth, auth_loc=auth_loc, resv=resv, ints=ints, auth_key=auth_key, post_ids=post_ids)
 
