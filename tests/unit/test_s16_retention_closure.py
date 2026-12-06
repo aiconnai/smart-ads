@@ -519,3 +519,15 @@ def test_r21_checkpoint_retention_parser_and_clock_closure(world: _S16World) -> 
     _, pair_cp_loc = _put_signed_envelope(st, "smart_ads/incident_event_stream_checkpoint/v1", _mk_cp("cp:r22-pair", obs2), world.key_reg)
     r_pair, _ = build_retention_root(root_id="root:r22-pair", cell_ref=world.w15.rw.cell_ref, migration_run_context_locator=world.run, target_artifact_locator=pair_cp_loc, created_at_utc="2026-12-16T00:00:00Z", store=st, parquet_codec=world.s13.codec)
     _expect(world.inc_proof.object_ref in r_pair.pinned_object_refs and world.res_loc.object_ref in r_pair.pinned_object_refs, "paired incident cp root pins proof + result")
+
+def test_r28_incident_effect_proof_rejects_mismatched_result_run_or_subject(world: _S16World) -> None:
+    st = type(world.store)(); st._blobs.update(world.store._blobs)
+    prf = {k: v for k, v in st.get_json_artifact(world.inc_proof).items() if k != "integrity"}
+    ed = {k: v for k, v in st.get_json_artifact(ArtifactLocator.from_dict(prf["execution_locator"])).items() if k != "integrity"}
+    cd = {k: v for k, v in st.get_json_artifact(ArtifactLocator.from_dict(prf["consumption_locator"])).items() if k != "integrity"}
+    res_d = {k: v for k, v in st.get_json_artifact(world.res_loc).items() if k != "integrity"}
+    _, bad_res = _put_signed_envelope(st, IncidentRollbackResult.SCHEMA, {**res_d, "flag_key": res_d["flag_key"] + "-r28"}, world.key_reg)
+    _, bad_ed = _put_signed_envelope(st, ExecutionReceipt.SCHEMA, {**ed, "action_result_locator": bad_res.to_dict()}, world.key_reg)
+    _, bad_cd = _put_signed_envelope(st, AuthorizationConsumptionRecord.SCHEMA, {**cd, "execution_locator": bad_ed.to_dict()}, world.key_reg)
+    _, bad_prf = _put_signed_envelope(st, EffectProof.SCHEMA, {**prf, "execution_locator": bad_ed.to_dict(), "consumption_locator": bad_cd.to_dict(), "action_result_locator": bad_res.to_dict()}, world.key_reg)
+    with pytest.raises(ClosedValidationError, match="does not match incident_rollback_result"): compute_retention_reachability_graph((bad_prf,), store=st, parquet_codec=world.s13.codec)

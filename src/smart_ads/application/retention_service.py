@@ -203,6 +203,11 @@ def _verify_visited_effect_proof(loc: ArtifactLocator, parsed: Any, *, store: Ce
         or not all(times[i] <= times[i + 1] for i in range(4)) or times[2] >= _utc_micros(ad["valid_until_utc"])
     ):
         raise ClosedValidationError(f"effect_proof[{loc.object_ref!r}]: non-PR4 four-record chain or chronology mismatch")
+    if m["action"] == "incident_rollback":
+        from smart_ads.contracts.incident_rollback import IncidentRollbackResult, validate_incident_rollback_target_subject
+        inc_res = _load_p1(store, res_loc, IncidentRollbackResult, field_name="effect_proof.action_result_locator", require_signed=require_signed)
+        if validate_incident_rollback_target_subject(ad["subject"], inc_res).migration_run_context_locator != ArtifactLocator.from_dict(m["migration_run_context_locator"]):
+            raise ClosedValidationError(f"effect_proof[{loc.object_ref!r}]: incident_rollback subject migration_run_context_locator mismatch")
 
 
 def _s12_to_s16_p1_classes() -> tuple[type[Any], ...]:
