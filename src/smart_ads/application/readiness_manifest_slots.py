@@ -156,8 +156,8 @@ class S15CheckContext:
                                       require_signed=self.require_signed, label=label)
 
     def _pinned(self, integrity: P1Integrity | None, role: str, *, label: str, pins: str = "role_key_ids") -> None:
-        keys = getattr(self, pins)
-        if keys is not None and (integrity is None or integrity.key_id != keys[role]):
+        keys, hist = getattr(self, pins), getattr(self.verifier, "is_authenticated_historical_role_key", None)
+        if keys is not None and (integrity is None or (integrity.key_id != keys[role] and not (callable(hist) and hist(integrity, role)))):
             raise ClosedValidationError(f"{label}.integrity.key_id: does not match {pins}[{role!r}]")
 
     def require_signer(self, record: Any, role: str, *, label: str, pins: str = "role_key_ids") -> None:

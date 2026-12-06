@@ -38,7 +38,7 @@ _EFFECT_SLOT_PIN_ROLES: Final[Mapping[tuple[str, str], str]] = MappingProxyType(
     ("cutover_execution", "execution"): "cutover_executor", ("incident_rollback", "execution"): "rollback_executor",
     ("readiness_attestation_sign", "execution"): "readiness_attestation_executor", ("deployment_config_apply", "execution"): "deployment_verifier",
     ("workload_identity_provision", "execution"): "workload_identity_verifier",
-    **{(a, s): r for a in (*_PRE_A, "incident_rollback") for s, r in (("reservation", "reservation_service"), ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"))},
+    **{(a, s): r for a in (*_PRE_A, "incident_rollback", "shadow_mode_enable", "rollback_toggle") for s, r in (("reservation", "reservation_service"), ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"))},
 })
 _ROLE_CLASSES: Final[Mapping[str, type[Any]]] = MappingProxyType({
     "authorization": AuthorizationReceipt,

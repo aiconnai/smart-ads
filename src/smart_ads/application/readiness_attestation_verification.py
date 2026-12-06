@@ -366,7 +366,7 @@ def _verify_g4_release_and_closure(
     proof_set = ctx.model(manifest.slot_locator("operational_read_proof_set"), OperationalReadProofSet, label=f"{label}.operational_read_proof_set")
     same_locator(proof_set.locator(), manifest.slot_locator("operational_read_proof_set"), field_name=f"{label}.operational_read_proof_set.locator")
     derived = compute_manifest_derived_digests(ctx, manifest, g4.manifest_locator, operational_read_effect_proof_locators=proof_set.operational_read_effect_proof_locators, conductor_blob_mode="require")
-    check_validator_identity(mvr, None)
+    check_validator_identity(mvr, getattr(ctx, "expected_validator_identity", None))
     if [canonicalize_jcs(loc.to_dict()) for loc in mvr.resolved_locator_set] != [canonicalize_jcs(loc.to_dict()) for loc in derived.resolved_locator_set]:
         raise ClosedValidationError(f"{label}.mvr.resolved_locator_set: differs from recomputed manifest closure")
     for attr in ("resolved_graph_digest", "tripartite_equality_digest", "effect_proof_set_digest", "rollback_receipt_digest"):

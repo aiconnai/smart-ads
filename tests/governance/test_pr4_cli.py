@@ -540,3 +540,10 @@ def test_r27_retention_epoch_cutoff_root_registry_pin_and_incident_grants(built_
     r_wa = s16._put_registry(st, keys, epoch=1, issued_at_utc="2026-09-01T00:00:00Z", action_overrides={**act1, "incident_rollback_authorizer": (("smart_ads/authorization_receipt/v1", "cutover_execution"),)})
     chk("bad_role", {"mode": "closure", "target_locators": [s16._sign_put(st, keys, r1, inc_a, "cutover_authorizer").to_dict()]}, reg=r1.content_digest, head=head_12.content_digest, err="!= 'incident_rollback_authorizer'")
     chk("bad_act", {"mode": "closure", "target_locators": [s16._sign_put(st, keys, r_wa, inc_a, "incident_rollback_authorizer").to_dict()]}, reg=r_wa.content_digest, err="lacks grant")
+    exec_raw = st.get_json_artifact(ArtifactLocator.from_dict(st.get_json_artifact(w.locs["cut_proof"])["execution_locator"]))
+    for act, ex_r in (("readiness_attestation_sign", "readiness_attestation_executor"), ("deployment_config_apply", "deployment_verifier"), ("workload_identity_provision", "workload_identity_verifier")):
+        ea = {**auth_raw, "action": act, "dag_slot": act, "issued_at_utc": "2026-12-06T00:00:00Z", "valid_until_utc": "2026-12-07T00:00:00Z"}
+        ee = {**exec_raw, "action": act, "dag_slot": act, "executed_at_utc": "2026-12-06T00:00:00Z"}
+        r_na = s16._put_registry(st, keys, epoch=1, issued_at_utc="2026-09-01T00:00:00Z", action_overrides={**act1, ex_r: (("smart_ads/execution_receipt/v1", "cutover_execution"),)})
+        chk(f"wr_{act}", {"mode": "closure", "target_locators": [s16._sign_put(st, keys, r1, ea, "cutover_authorizer").to_dict()]}, reg=r1.content_digest, head=head_12.content_digest, err="!= 'readiness_authorizer'")
+        chk(f"wg_{act}", {"mode": "closure", "target_locators": [s16._sign_put(st, keys, r_na, ee, ex_r).to_dict()]}, reg=r_na.content_digest, err="lacks grant")

@@ -10,19 +10,19 @@ from typing import Any
 
 import pytest
 
+from smart_ads.application.gate4_cutover_verification import ExpectedGate4VerifierIdentity
 from smart_ads.application.incident_rollback_verification import S16_INCIDENT_ROLLBACK_ROLE_KEYS
-from smart_ads.application.readiness_manifest_verification import compute_manifest_derived_digests
-from smart_ads.application.stabilization_verification import (
-    INCIDENT_EVENT_STREAM_CHECKPOINT_PREFIX, INCIDENT_EVENT_STREAM_CHECKPOINT_SCHEMA, S16_INCIDENT_EXEMPTION_ROLE_KEYS,
-    S16_STABILIZATION_ROLE_KEYS,
-)
+from smart_ads.application.readiness_manifest_verification import ExpectedValidatorIdentity, compute_manifest_derived_digests, compute_profile_inventory_digest
+from smart_ads.application.retention_service import build_retention_root
+from smart_ads.application.stabilization_verification import S16_COMPLETION_RETENTION_ROLE_KEYS, S16_INCIDENT_EXEMPTION_ROLE_KEYS, S16_STABILIZATION_ROLE_KEYS
 from smart_ads.contracts import ArtifactLocator, ConsumerDeploymentReadback, IncidentRollbackTarget
 from smart_ads.contracts.consumer import ConsumerFeatureFlagContract, TripartiteConsumerSide, TripartiteGitArtifactRef, TripartiteTarget, compute_consumer_contract_digest
 from smart_ads.contracts.effects import AuthorizationReceipt, sort_artifact_locators
 from smart_ads.contracts.gate4_cutover import CutoverExecutionResult
 from smart_ads.contracts.git_provenance import compute_git_blob_oid
-from smart_ads.contracts.jcs import canonicalize_jcs, jcs_sha256, p1_content_digest
+from smart_ads.contracts.jcs import P1Integrity, canonicalize_jcs, jcs_sha256, p1_content_digest
 from smart_ads.contracts.readiness_manifest import MigrationManifest
+from smart_ads.contracts.retention import RetentionRootSetHead
 from smart_ads.contracts.rollback_events import FeatureFlagAckRecord, FeatureFlagReadbackRecord, RollbackDrainRecord, RollbackToggleEvent
 from smart_ads.contracts.rollback_protocol import RollbackPrestateRecord
 from smart_ads.contracts.schemas import AdmittedCollection, CollectionResult, PURPOSE_REQUIRED_EFFECT_ROLES, PurposePrerequisiteLocators, TransportOutcome
@@ -40,7 +40,7 @@ S16_ALL_SIGNER_NAMES: tuple[str, ...] = tuple(dict.fromkeys((
     "trust_anchor", "decomposition_owner", "decomposition_head_service",
     "security_owner", "build_provenance_verifier", "build_boundary_verifier", "security_verifier",
     "7a_verifier", "independent_7a_verifier", "gov1_convergence_verifier", "provider_port_policy_owner",
-    "private_registry_publisher", "git_provenance_verifier",
+    "private_registry_publisher", "git_provenance_verifier", "retention_root_set_service", "retention_authority",
     "clock", "capability_registry_authority", "consumer_routing_verifier", *up.ROLE_NAMES,
 )))
 
@@ -55,7 +55,8 @@ _SHARED_ACTIONS = (
 )
 S16_ROLE_ACTIONS: dict[str, tuple[tuple[str, str], ...]] = {
     "cutover_authorizer": ((_E_AUTH, "cutover_execution"),), "incident_rollback_authorizer": ((_E_AUTH, "incident_rollback"),),
-    "reservation_service": tuple((_E_RESV, a) for a in _SHARED_ACTIONS), "consumption_ledger": (*((_E_CONS, a) for a in _SHARED_ACTIONS), (_SA + "incident_event_stream_checkpoint/v1", "sign")),
+    "reservation_service": tuple((_E_RESV, a) for a in _SHARED_ACTIONS), "consumption_ledger": tuple((_E_CONS, a) for a in _SHARED_ACTIONS),
+    "retention_root_set_service": ((_SA + "retention_root_set_head/v1", "sign"),), "retention_authority": ((_SA + "retention_root/v1", "sign"),),
     "readiness_builder": (*((_E_PRF, a) for a in _SHARED_ACTIONS), (_SA + "migration_manifest/v1", "sign")),
     "cutover_executor": ((_E_EXE, "cutover_execution"), (_SA + "cutover_execution_result/v1", "sign")),
     "rollback_executor": ((_E_EXE, "incident_rollback"), (_SA + "incident_rollback_result/v1", "sign")),
@@ -127,7 +128,7 @@ _SCHEMA_SIGNER_ROLE = {f"{_SA}{k}": v for k, v in {
     "mcp_rejection_matrix_report/v1": "security_verifier", "negative_security_test_report/v1": "7a_verifier",
     "certification_7a_record/v1": "independent_7a_verifier", "gov1_convergence_record/v1": "gov1_convergence_verifier",
     "pipeboard_phase1_contract/v1": "provider_port_policy_owner", "expected_resource_inventory/v1": "private_registry_publisher",
-    "git_artifact_provenance/v1": "git_provenance_verifier",
+    "git_artifact_provenance/v1": "git_provenance_verifier", "retention_root/v1": "retention_authority", "retention_root_set_head/v1": "retention_root_set_service",
 }.items()}
 
 
@@ -146,35 +147,32 @@ def s16_nested_pins(keys: Mapping[str, Any]) -> dict[str, dict[str, str]]:
 def s16_inc_pins(keys: Mapping[str, Any]) -> dict[str, dict[str, str]]:
     """Return pinned incident-exemption role keys required by completion verification."""
     return {"incident_role_key_ids": {r: keys[r].key_id for r in S16_INCIDENT_EXEMPTION_ROLE_KEYS}}
-
-
-def make_incident_stream_checkpoint(
-    sign_fn: Any, keys: Mapping[str, Any], reg_loc: ArtifactLocator, *, cut_loc: ArtifactLocator, run_loc: ArtifactLocator,
-    start_utc: str, end_utc: str, head_us: int, observed: tuple[ArtifactLocator, ...] = (), signer: str = "consumption_ledger",
-    tag: str = "cp", unc_ms: int = 10, digest_override: str | None = None,
-) -> dict[str, Any]:
-    """Build a signed off-CAS `incident_event_stream_checkpoint/v1` binding the full 336h window and observed exemptions."""
-    dt = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(microseconds=head_us)
-    head_iso = dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    iss, exp = (dt - datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ"), (dt + datetime.timedelta(seconds=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    clk = sign_fn(ClockAttestation(f"clock:{tag}", head_iso, unc_ms, iss, exp, 600).to_dict(), "clock")
-    obs_s = sort_artifact_locators(observed, allow_empty=True, field_name="observed")
-    dig = digest_override or jcs_sha256({"migration_run_context_locator": run_loc.to_dict(), "cutover_execution_result_locator": cut_loc.to_dict(), "coverage_start_at_utc": start_utc, "coverage_end_at_utc": end_utc, "observed_incident_rollback_locators": [x.to_dict() for x in obs_s]})
-    body = {
-        "$schema": INCIDENT_EVENT_STREAM_CHECKPOINT_SCHEMA, "checkpoint_id": f"cp:{tag}",
-        "migration_run_context_locator": run_loc.to_dict(), "cutover_execution_result_locator": cut_loc.to_dict(),
-        "cutover_execution_result_digest": cut_loc.content_digest, "coverage_start_at_utc": start_utc, "coverage_end_at_utc": end_utc,
-        "observed_incident_rollback_locators": [x.to_dict() for x in obs_s], "event_stream_digest": dig,
-        "stream_head_at_utc": head_iso, "clock_attestation_locator": clk.to_dict(),
-        "integrity": {"key_id": keys[signer].key_id, "key_registry_snapshot_locator": reg_loc.to_dict()},
-    }
-    return gov_p1.sign_envelope(body, INCIDENT_EVENT_STREAM_CHECKPOINT_PREFIX, keys[signer].pem)
-
-
+def s16_ret_pins(keys: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    """Return pinned completion-retention role keys required by completion verification."""
+    return {"retention_role_key_ids": {r: keys[r].key_id for r in S16_COMPLETION_RETENTION_ROLE_KEYS}}
+def s16_identity_pins(*, as_dict: bool = False) -> dict[str, Any]:
+    g4 = dict(s15w.G4_ID) if as_dict else ExpectedGate4VerifierIdentity(**s15w.G4_ID)
+    va = (*s15w.IDENTITY, compute_profile_inventory_digest())
+    val = dict(zip(("binary_digest", "build_digest", "source_digest", "profile_inventory_digest"), va)) if as_dict else ExpectedValidatorIdentity(*va)
+    return {"expected_gate4_verifier_identity": g4, "expected_validator_identity": val}
+def make_completion_retention_head(
+    store: Any, sign_fn: Any, keys: Mapping[str, Any], reg_loc: ArtifactLocator, *, cell_ref: str = "cell:cell-01",
+    run_loc: ArtifactLocator, comp_loc: ArtifactLocator, issued_at_utc: str, observed: tuple[ArtifactLocator, ...] = (),
+    tag: str = "s16", pred_loc: ArtifactLocator | None = None, epoch: int = 1, gen_issued_at_utc: str = "2026-09-01T00:00:00Z",
+    head_signer: str = "retention_root_set_service", root_signer: str = "retention_authority", extra_roots: tuple[ArtifactLocator, ...] = (),
+    comp_root_loc: ArtifactLocator | None = None,
+) -> tuple[ArtifactLocator, ArtifactLocator]:
+    """Build signed `RetentionRoot`(s) and epoch-linked `RetentionRootSetHead` covering completion + observed rollbacks."""
+    gen_loc = pred_loc or sign_fn(RetentionRootSetHead(f"head:{tag}:g", cell_ref, 0, (), None, gen_issued_at_utc).to_dict(), head_signer)
+    integ = P1Integrity(keys[root_signer].key_id, reg_loc)
+    tgts = (*(() if comp_root_loc is not None else (("comp", comp_loc),)), *((f"obs{i}", x) for i, x in enumerate(observed)))
+    built = [sign_fn(build_retention_root(root_id=f"root:{tag}:{k}", cell_ref=cell_ref, migration_run_context_locator=run_loc, target_artifact_locator=t, created_at_utc=issued_at_utc, store=store, integrity=integ)[0].to_dict(), root_signer) for k, t in tgts]
+    roots = tuple(sorted((*(() if comp_root_loc is None else (comp_root_loc,)), *built, *extra_roots), key=lambda x: canonicalize_jcs(x.to_dict())))
+    return sign_fn(RetentionRootSetHead(f"head:{tag}:e{epoch}", cell_ref, epoch, roots, gen_loc, issued_at_utc).to_dict(), head_signer), gen_loc
 def s16_pins(keys: Mapping[str, Any], *, stab: bool = True) -> dict[str, Any]:
-    """Return full pinned keyword args (`role_key_ids`, `expected_clock_key_id`, nested S13/S14/7B maps)."""
+    """Return full pinned keyword args (`role_key_ids`, `expected_clock_key_id`, nested S13/S14/7B, and identity maps)."""
     role_names = S16_STABILIZATION_ROLE_KEYS if stab else S16_INCIDENT_ROLLBACK_ROLE_KEYS
-    return {"role_key_ids": {r: keys[r].key_id for r in role_names}, "expected_clock_key_id": keys["clock"].key_id, **s16_nested_pins(keys)}
+    return {"role_key_ids": {r: keys[r].key_id for r in role_names}, "expected_clock_key_id": keys["clock"].key_id, **s16_nested_pins(keys), **s16_identity_pins()}
 
 
 def _pick_reg(smap: Mapping[str, Any], doc: Any, default: ArtifactLocator) -> ArtifactLocator:

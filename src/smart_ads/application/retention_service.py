@@ -38,7 +38,6 @@ from smart_ads.contracts.retention import (
     RetentionRootSetHead, compute_object_ref_set_digest, compute_root_locator_set_digest,
 )
 from smart_ads.contracts.seam import LegacySeamContract, LegacySeamRelease, SeamParityRecord, WheelObjectLocator
-from smart_ads.contracts.stabilization import _parse_incident_event_stream_checkpoint
 from smart_ads.domain import (
     CapabilityInvalidationTransition, CapabilityRevalidationTransition, CurationExecution, DatasetCatalog,
     DatasetCatalogCutReceipt, DatasetCatalogGenesisConsumptionRecord, DatasetCatalogGenesisRecord, DatasetSnapshot,
@@ -51,8 +50,7 @@ _T = TypeVar("_T")
 _RUN_CONTEXT_SCHEMA: Final[str] = "smart_ads/migration_run_context/v1"
 _GRAPH_PROJECTION_SCHEMA: Final[str] = "smart_ads/retention_reachability_graph_projection/v1"
 _MAX_SCAN_DEPTH: Final[int] = 128
-_INC_CP_SCHEMA: Final[str] = "smart_ads/incident_event_stream_checkpoint/v1"
-_S16_SCHEMAS: Final[frozenset[str]] = frozenset(f"smart_ads/{n}/v1" for n in ("stabilization_hour_bucket", "stabilization_period_completion_record", "incident_rollback_result", "incident_rollback_receipt", "incident_event_stream_checkpoint"))
+_S16_SCHEMAS: Final[frozenset[str]] = frozenset(f"smart_ads/{n}/v1" for n in ("stabilization_hour_bucket", "stabilization_period_completion_record", "incident_rollback_result", "incident_rollback_receipt"))
 _OTHER_ADR_EFFECT_SPECS: Final[Mapping[str, tuple[str, str, str]]] = MappingProxyType({
     "workload_identity_provision": ("workload_identity_target", "smart_ads/workload_identity_execution_result/v1", "workload_identity_effect_proof"),
     "deployment_config_apply": ("deployment_target", "smart_ads/deployment_config_execution_result/v1", "deployment_config_effect_proof"),
@@ -208,6 +206,9 @@ def _verify_visited_effect_proof(loc: ArtifactLocator, parsed: Any, *, store: Ce
         inc_res = _load_p1(store, res_loc, IncidentRollbackResult, field_name="effect_proof.action_result_locator", require_signed=require_signed)
         if validate_incident_rollback_target_subject(ad["subject"], inc_res).migration_run_context_locator != ArtifactLocator.from_dict(m["migration_run_context_locator"]):
             raise ClosedValidationError(f"effect_proof[{loc.object_ref!r}]: incident_rollback subject migration_run_context_locator mismatch")
+        res_clk = _load_p1(store, inc_res.clock_attestation_locator, ClockAttestation, field_name="effect_proof.result.clock_attestation_locator", require_signed=require_signed)
+        if _utc_micros(inc_res.completed_at_utc) + res_clk.uncertainty_ms * 1000 >= times[2]:
+            raise ClosedValidationError(f"effect_proof[{loc.object_ref!r}]: incident_rollback_result completed_at_utc must precede executed_at_utc")
 
 
 def _s12_to_s16_p1_classes() -> tuple[type[Any], ...]:
@@ -254,9 +255,6 @@ def _verify_incident_checkpoint_retained_proofs(store: CellObjectStorePort, cp_o
         if loc.artifact_type == "smart_ads/incident_rollback_result/v1" and canonicalize_jcs(loc.to_dict()) not in covered:
             raise ClosedValidationError(f"{label}: IncidentRollbackResult requires its retained EffectProof or IncidentRollbackReceipt locator")
 
-def _parse_incident_stream_checkpoint(d: Mapping[str, Any], req: bool) -> dict[str, Any]:
-    return _parse_incident_event_stream_checkpoint(d, require_signed=req)[0]
-
 @cache
 def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
     from smart_ads.reconciliation import Certification7ARecord, Certification7BRecord, NativeRequestProjection, ToleranceProfile
@@ -279,7 +277,6 @@ def _schema_parsers() -> Mapping[str, Callable[[Mapping[str, Any], bool], Any]]:
     out[RegressionFixtureV1.SCHEMA] = lambda d, _req: RegressionFixtureV1.from_dict(d)
     out.update({sch: (lambda d, _req: canonicalize_jcs(d)) for sch in _OTHER_ADR_STANDALONE_SCHEMAS})
     out.update({c.SCHEMA: (lambda d, req, _c=c: _validate_non_pr4_effect_envelope(d, _c, require_signed=req)) for c in effects})
-    out[_INC_CP_SCHEMA] = _parse_incident_stream_checkpoint
     return MappingProxyType(out)
 
 def _validate_resolved_integrity(loc: ArtifactLocator, mapping: Mapping[str, Any], *, require_signed: bool) -> None:
@@ -450,8 +447,6 @@ def _visit_locator(
     elif isinstance(parsed, RetentionRootSetHead) and parsed.predecessor_head_locator is not None:
         pred = _load_p1(store, parsed.predecessor_head_locator, RetentionRootSetHead, field_name="head.predecessor_head_locator", require_signed=require_signed)
         if (pred.cell_ref, pred.head_epoch) != (parsed.cell_ref, parsed.head_epoch - 1): raise ClosedValidationError("retention_root_set_head: predecessor_head_locator cell_ref or head_epoch mismatch")
-    elif loc.artifact_type == _INC_CP_SCHEMA:
-        _verify_incident_checkpoint_retained_proofs(store, _parse_incident_event_stream_checkpoint(parsed, require_signed=require_signed)[4], label="incident_event_stream_checkpoint")
     visited[loc_key], adjacency[loc_key], cond_adj[loc_key] = loc, (sorted_children, sorted_bins), sorted_conds
     active_conds = sorted_conds if conductor_blob_mode == "require" else (tuple(c for c in sorted_conds if pinned_cond_filter is not None and c in pinned_cond_filter) if conductor_blob_mode == "matching" else ())
     all_object_refs.update((loc.object_ref, *sorted_bins, *active_conds))
@@ -510,7 +505,8 @@ def build_retention_root(
     root = RetentionRoot(root_id, cell_ref, run_loc, target_loc, closure.reachable_object_refs, created_at_utc, integrity=checked_int)
     if root.locator().object_ref in root.pinned_object_refs or target_loc.object_ref not in root.pinned_object_refs: raise ClosedValidationError("retention_root: self-referential cycle or missing 0-hop target ref")
     stored_loc = checked_store.put_json_artifact(RetentionRoot.SCHEMA, root.to_dict())
-    verify_retention_root(root, store=checked_store, parquet_codec=parquet_codec, require_signed=req_signed)
+    if stored_loc != root.locator(): raise ClosedValidationError("retention_root: stored locator mismatch")
+    _reparse_exact(root, RetentionRoot, label="root", require_signed=req_signed)
     return root, stored_loc
 
 def verify_retention_root(root: RetentionRoot, *, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort | None = None, require_signed: bool = False) -> ReachabilityClosure:
@@ -519,9 +515,10 @@ def verify_retention_root(root: RetentionRoot, *, store: CellObjectStorePort, pa
     fresh = _reparse_exact(root, RetentionRoot, label="root", require_signed=require_signed)
     seeds, pinned_set = _root_seed_locators(fresh.target_artifact_locator, fresh.migration_run_context_locator, fresh.integrity), set(fresh.pinned_object_refs)
     if fresh.locator().object_ref in pinned_set or not {s.object_ref for s in seeds}.issubset(pinned_set): raise ClosedValidationError("retention_root: 0-hop target/seed missing or outer object_ref cycle detected")
-    base_cl = _compute_reachability(seeds, store=checked_store, parquet_codec=parquet_codec, require_signed=require_signed, conductor_blob_mode="none")
-    if not any(a.artifact_type in _S16_SCHEMAS for a in base_cl.reachable_artifact_locators) and fresh.pinned_object_refs == base_cl.reachable_object_refs and fresh.pinned_object_set_digest == compute_object_ref_set_digest(base_cl.reachable_object_refs, allow_empty=False):
-        return base_cl
+    if fresh.target_artifact_locator.artifact_type not in _S16_SCHEMAS:
+        base_cl = _compute_reachability(seeds, store=checked_store, parquet_codec=parquet_codec, require_signed=require_signed, conductor_blob_mode="none")
+        if not any(a.artifact_type in _S16_SCHEMAS for a in base_cl.reachable_artifact_locators) and fresh.pinned_object_refs == base_cl.reachable_object_refs and fresh.pinned_object_set_digest == compute_object_ref_set_digest(base_cl.reachable_object_refs, allow_empty=False):
+            return base_cl
     closure = _compute_reachability(seeds, store=checked_store, parquet_codec=parquet_codec, require_signed=require_signed, conductor_blob_mode="require")
     if fresh.pinned_object_refs != closure.reachable_object_refs or fresh.pinned_object_set_digest != compute_object_ref_set_digest(closure.reachable_object_refs, allow_empty=False):
         raise ClosedValidationError("retention_root: pinned_object_refs or digest mismatch against recomputed closure")

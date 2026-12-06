@@ -28,8 +28,8 @@ from smart_ads.ports.cell_runtime import ClockAttestation
 from tests.governance import _s14_cli_fixtures as s14
 from tests.governance._pr45_fixtures import build_key_registry_entry, make_ed25519_keypair, sign_and_store_envelope
 from tests.unit._s16_readiness_fixtures import (
-    S16_ALL_SIGNER_NAMES, build_s16_registry_entries, make_incident_stream_checkpoint, s16_inc_pins, s16_nested_pins,
-    seed_s15_cutover_world,
+    S16_ALL_SIGNER_NAMES, build_s16_registry_entries, make_completion_retention_head, s16_identity_pins, s16_inc_pins, s16_nested_pins,
+    s16_ret_pins, seed_s15_cutover_world,
 )
 from tools.governance import p1
 from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES
@@ -313,7 +313,7 @@ class S16World:
     registry_loc: ArtifactLocator
     locs: Mapping[str, ArtifactLocator]
     head_loc: ArtifactLocator | None = None
-    checkpoint: Mapping[str, Any] | None = None
+    ret_head_loc: ArtifactLocator | None = None
 
     @property
     def registry_digest(self) -> str:
@@ -328,13 +328,14 @@ class S16World:
 
     def params_for(self, cmd: str) -> dict[str, Any]:
         outer_us = T_CUT_US + 400 * 3_600_000_000
-        common = {"expected_clock_key_id": self.keys["clock"].key_id, **s16_nested_pins(self.keys),
+        common = {"expected_clock_key_id": self.keys["clock"].key_id, **s16_nested_pins(self.keys), **s16_identity_pins(as_dict=True),
                   "previous_clock": self.sign_clock("outer-prev", outer_us - 60_000_000), "clock": self.sign_clock("outer-cur", outer_us)}
         if cmd in ("verify-stabilization-hour-bucket", "verify-stabilization-period-completion"):
             roles = {r: self.keys[r].key_id for r in S16_STABILIZATION_ROLE_KEYS}
             if cmd == "verify-stabilization-hour-bucket":
                 return {**common, "role_key_ids": roles, "bucket_locator": self.locs["bucket_0"].to_dict(), "cutover_effect_proof_locator": self.locs["cut_proof"].to_dict()}
-            return {**common, "role_key_ids": roles, **s16_inc_pins(self.keys), "completion_locator": self.locs["comp"].to_dict(), "observed_incident_rollback_locators": [], "incident_event_stream_checkpoint": self.checkpoint}
+            rh = None if self.ret_head_loc is None else self.ret_head_loc.to_dict()
+            return {**common, "role_key_ids": roles, **s16_inc_pins(self.keys), **s16_ret_pins(self.keys), "completion_locator": self.locs["comp"].to_dict(), "observed_incident_rollback_locators": [], "retention_root_set_head_locator": rh}
         roles = {r: self.keys[r].key_id for r in S16_INCIDENT_ROLLBACK_ROLE_KEYS}
         if cmd == "verify-incident-rollback-result":
             return {**common, "role_key_ids": roles, "effect_proof_locator": self.locs["inc_proof"].to_dict(), "incident_rollback_result_locator": self.locs["inc_res"].to_dict()}
@@ -356,7 +357,7 @@ def seed_s16_world(
     b_role = swaps.get("verify-stabilization-hour-bucket", "monitoring_verifier")
     buckets = [_put_bucket(store, keys, reg, s15, (bclks[i], bclks[i + 1]), i, signer=b_role if i == 0 else "monitoring_verifier") for i in range(336 if include_completion else 1)]
     locs: dict[str, ArtifactLocator] = {"bucket_0": buckets[0], "cut_loc": s15["cut"], "cut_proof": s15["cut_proof"]}
-    cp: dict[str, Any] | None = None
+    ret_head: ArtifactLocator | None = None
     if include_completion:
         end = compute_stabilization_coverage_end_utc(CUTOVER_TS)
         locs["comp"] = _sign_put(store, keys, reg, {
@@ -370,11 +371,11 @@ def seed_s16_world(
             "bucket_locators": [b.to_dict() for b in buckets], "bucket_count": 336, "gap_count": 0,
             "completed_at_utc": end, "clock_attestation_locator": bclks[336].to_dict(),
         }, swaps.get("verify-stabilization-period-completion", "stabilization_verifier"))
-        cp = make_incident_stream_checkpoint(lambda d, r: _sign_put(store, keys, reg, d, r), keys, reg, cut_loc=s15["cut"], run_loc=s15["run"], start_utc=CUTOVER_TS, end_utc=end, head_us=T_CUT_US + 336 * 3_600_000_000 + 60_000_000)
+        ret_head, locs["ret_gen"] = make_completion_retention_head(store, lambda d, r: _sign_put(store, keys, reg, d, r), keys, reg, run_loc=s15["run"], comp_loc=locs["comp"], issued_at_utc=end, head_signer=swaps.get("retention_root_set_service", "retention_root_set_service"), root_signer=swaps.get("retention_authority", "retention_authority"))
     if include_incident:
         bad_bucket = _put_bucket(store, keys, reg, s15, (bclks[0], bclks[1]), 0, err=1, gw=100_000, suffix="disq")
         locs.update(_put_incident_branch(store, keys, reg, s15, bad_bucket, swaps))
-    return S16World(root, keys, reg, locs, head_loc=head_loc, checkpoint=cp)
+    return S16World(root, keys, reg, locs, head_loc=head_loc, ret_head_loc=ret_head)
 
 
 def signed_envelope(w: S16World, body: Mapping[str, Any], signer: str) -> dict[str, Any]:

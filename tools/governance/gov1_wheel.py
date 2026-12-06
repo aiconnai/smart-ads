@@ -286,6 +286,20 @@ EXPECTED_PACKAGED_MODULES: Final[frozenset[str]] = frozenset(
         "smart_ads.transports.mcp.schemas",
     }
 )
+_S16_ONLY_MODULES: Final[frozenset[str]] = frozenset(
+    {
+        "smart_ads.application.incident_rollback_verification",
+        "smart_ads.application.stabilization_verification",
+        "smart_ads.contracts.incident_rollback",
+        "smart_ads.contracts.stabilization",
+    }
+)
+HISTORICAL_S15_PACKAGED_MODULES: Final[frozenset[str]] = EXPECTED_PACKAGED_MODULES - _S16_ONLY_MODULES
+HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST: Final[str] = "sha256:a0f5b65d9a1ca05a3f82b0fb256dca027d3cc68e0afa3befa544127ae3006e83"
+
+
+def expected_packaged_modules_for_schema_bundle(schema_bundle_digest: str | None) -> frozenset[str]:
+    return HISTORICAL_S15_PACKAGED_MODULES if schema_bundle_digest == HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST else EXPECTED_PACKAGED_MODULES
 
 _WHEEL_ALLOWLIST_RE: Final[re.Pattern[str]] = re.compile(
     r"\A(smart_ads(/[a-z0-9_]+)+\.py|smart_ads-0\.1\.0\.dist-info/(METADATA|WHEEL|RECORD))\Z"
@@ -2367,7 +2381,11 @@ def _validate_wheel_record(
     return sorted_entries, json_digest(sorted_entries)
 
 
-def _derive_and_scan_wheel_modules(members: dict[str, bytes]) -> list[str]:
+def _derive_and_scan_wheel_modules(
+    members: dict[str, bytes],
+    *,
+    expected_modules: frozenset[str] = EXPECTED_PACKAGED_MODULES,
+) -> list[str]:
     derived_modules: set[str] = set()
     for member_path in sorted(members.keys(), key=lambda s: s.encode("utf-8")):
         if not member_path.endswith(".py"):
@@ -2397,20 +2415,22 @@ def _derive_and_scan_wheel_modules(members: dict[str, bytes]) -> list[str]:
             mod_name = stem.replace("/", ".")
         derived_modules.add(mod_name)
 
-    if derived_modules != EXPECTED_PACKAGED_MODULES:
+    if derived_modules != expected_modules:
         raise ValueError(
             "wheel archive: packaged module set does not match expected "
-            f"{len(EXPECTED_PACKAGED_MODULES)} modules: {sorted(derived_modules)!r}"
+            f"{len(expected_modules)} modules: {sorted(derived_modules)!r}"
         )
     return sorted(derived_modules, key=lambda s: s.encode("utf-8"))
 
 
 def _read_and_validate_wheel_archive(
     wheel_bytes: bytes,
+    *,
+    expected_modules: frozenset[str] = EXPECTED_PACKAGED_MODULES,
 ) -> tuple[dict[str, bytes], list[dict[str, Any]], str, list[str]]:
     members = _extract_wheel_zip_members(wheel_bytes)
     sorted_record_entries, sorted_record_digest = _validate_wheel_record(members)
-    sorted_modules = _derive_and_scan_wheel_modules(members)
+    sorted_modules = _derive_and_scan_wheel_modules(members, expected_modules=expected_modules)
     return members, sorted_record_entries, sorted_record_digest, sorted_modules
 
 
@@ -2477,6 +2497,7 @@ def inspect_wheel_boundary(
     wheel_path: Path,
     *,
     probe_runner: IsolatedWheelProbeRunner | None = None,
+    expected_schema_bundle_digest: str | None = None,
 ) -> dict[str, Any]:
     """Verify wheel allowlist, PEP 427 RECORD, AST boundary, and clean-venv `python -I` import."""
     _verify_cpython_312_runtime()
@@ -2487,7 +2508,10 @@ def inspect_wheel_boundary(
     wheel_bytes = whl_file.read_bytes()
     wheel_digest = digest(wheel_bytes)
     members, sorted_record_entries, sorted_record_digest, expected_modules = (
-        _read_and_validate_wheel_archive(wheel_bytes)
+        _read_and_validate_wheel_archive(
+            wheel_bytes,
+            expected_modules=expected_packaged_modules_for_schema_bundle(expected_schema_bundle_digest),
+        )
     )
     if runner is not None:
         probe_out = runner.run_wheel_import_probe(
@@ -2507,6 +2531,8 @@ def inspect_wheel_boundary(
     schema_bundle_digest = _require_sha256_digest(
         probe_out.get("schema_bundle_digest"), "clean_venv.schema_bundle_digest"
     )
+    if expected_schema_bundle_digest is not None and schema_bundle_digest != expected_schema_bundle_digest:
+        raise ValueError("clean_venv: schema_bundle_digest mismatch against expected_schema_bundle_digest")
     return {
         "wheel_digest": wheel_digest,
         "schema_bundle_digest": schema_bundle_digest,
@@ -2749,12 +2775,19 @@ def verify_wheel_build_provenance(
     verify_wheel_object_locator(payload["wheel"], expected_wheel_bytes=wheel_bytes)
     if payload["wheel"]["wheel_digest"] != declared_wheel_digest:
         raise ValueError("provenance: wheel.wheel_digest != wheel_digest")
-    inspection = inspect_wheel_boundary(whl_file, probe_runner=runner)
+    inspection = inspect_wheel_boundary(
+        whl_file,
+        probe_runner=runner,
+        expected_schema_bundle_digest=payload["schema_bundle_digest"],
+    )
     if inspection["wheel_digest"] != declared_wheel_digest:
         raise ValueError("provenance: wheel_digest mismatch against wheel_path")
     if inspection["schema_bundle_digest"] != payload["schema_bundle_digest"]:
         raise ValueError("provenance: schema_bundle_digest mismatch against isolated wheel import")
-    members, _, _, _ = _read_and_validate_wheel_archive(wheel_bytes)
+    members, _, _, _ = _read_and_validate_wheel_archive(
+        wheel_bytes,
+        expected_modules=expected_packaged_modules_for_schema_bundle(payload["schema_bundle_digest"]),
+    )
     _reconcile_wheel_against_git_snapshot(
         payload=payload, members=members, repo_root=repo_root,
         site_packages_dir=site_packages_dir, backend_wheel_dir=backend_wheel_dir,
@@ -2838,9 +2871,13 @@ def _validate_sorted_record_entries(entries: object, label: str) -> list[dict[st
     return copy.deepcopy(entries)
 
 
-def _validate_packaged_modules_list(mods: object) -> list[str]:
+def _validate_packaged_modules_list(
+    mods: object,
+    *,
+    expected_modules: frozenset[str] = EXPECTED_PACKAGED_MODULES,
+) -> list[str]:
     expected_mods = sorted(
-        EXPECTED_PACKAGED_MODULES, key=lambda s: s.encode("utf-8")
+        expected_modules, key=lambda s: s.encode("utf-8")
     )
     if (
         type(mods) is not list
@@ -2849,7 +2886,7 @@ def _validate_packaged_modules_list(mods: object) -> list[str]:
     ):
         raise ValueError(
             "inspection.packaged_modules: expected exact sorted "
-            f"{len(EXPECTED_PACKAGED_MODULES)} packaged modules"
+            f"{len(expected_modules)} packaged modules"
         )
     return list(mods)
 
@@ -2887,7 +2924,10 @@ def _validate_inspection_dict(inspection: dict[str, Any]) -> dict[str, Any]:
         True,
         "inspection.isolated_venv_import_passed",
     )
-    checked_mods = _validate_packaged_modules_list(inspection["packaged_modules"])
+    checked_mods = _validate_packaged_modules_list(
+        inspection["packaged_modules"],
+        expected_modules=expected_packaged_modules_for_schema_bundle(schema_digest),
+    )
     return {
         "wheel_digest": whl_digest,
         "schema_bundle_digest": schema_digest,
@@ -3052,7 +3092,11 @@ def verify_wheel_boundary_report(
     runner = _require_optional_probe_runner(probe_runner)
     mode, payload = _unwrap_and_validate_boundary_payload(artifact)
     declared_inspection = _validate_inspection_dict({k: payload[k] for k in _INSPECTION_FIELDS})
-    live_inspection = inspect_wheel_boundary(wheel_path, probe_runner=runner)
+    live_inspection = inspect_wheel_boundary(
+        wheel_path,
+        probe_runner=runner,
+        expected_schema_bundle_digest=declared_inspection["schema_bundle_digest"],
+    )
     if canonicalize(declared_inspection) != canonicalize(live_inspection):
         raise ValueError("verify_wheel_boundary_report: declared report diverges from live wheel boundary inspection")
     return {

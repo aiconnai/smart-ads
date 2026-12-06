@@ -40,7 +40,7 @@ from tools.governance.gov1_sandbox import (
 from tools.governance.gov1_wheel import (
     DEFAULT_REPOSITORY, WHEEL_BOUNDARY_REPORT_SCHEMA, WHEEL_BUILD_PROVENANCE_SCHEMA,
     _BOUNDARY_CANDIDATE_PAYLOAD_FIELDS, _BOUNDARY_ENVELOPE_FIELDS, _INSPECTION_FIELDS,
-    _read_and_validate_wheel_archive, _validate_inspection_dict,
+    _read_and_validate_wheel_archive, _validate_inspection_dict, expected_packaged_modules_for_schema_bundle,
 )
 from tools.governance.jcs import canonicalize, loads_strict
 from tools.governance.locator import Store, digest, exact_fields, json_digest, make_locator, validate_locator
@@ -460,7 +460,10 @@ def _verify_stage7_and_wheel_archive_passively(
     ctx_b = canonicalize(raw_payload["migration_run_context_locator"])
     if not (all(type(d) is str and d == whl_digest for d in (raw_payload["wheel_digest"], prov_p["wheel_digest"], bound_payload.get("wheel_digest"), neg_meta.get("wheel_digest"))) and all(isinstance(x, Mapping) and canonicalize(dict(x)) == ctx_b for x in (prov_p["migration_run_context_locator"], bound_payload.get("migration_run_context_locator"), neg_meta.get("migration_run_context_locator")))):
         raise ValueError("certification_7a_record: wheel_digest or migration_run_context_locator mismatch before archive extraction")
-    members, rec_entries, rec_digest, mods = _read_and_validate_wheel_archive(wheel_bytes)
+    members, rec_entries, rec_digest, mods = _read_and_validate_wheel_archive(
+        wheel_bytes,
+        expected_modules=expected_packaged_modules_for_schema_bundle(raw_payload.get("schema_bundle_digest")),
+    )
     neg_p = _check_passive_boundary_and_negative(raw_payload, bound_payload, sbx_obj, prov_obj, prov_p, neg_obj, wheel_bytes, whl_digest, rec_entries, rec_digest, mods)
     sbx_p = unwrap_local_candidate(dict(sbx_obj), expected_schema=SANDBOX_PROFILE_SCHEMA) if sbx_obj.get("artifact_kind") == LOCAL_CANDIDATE_KIND else {k: sbx_obj[k] for k in sbx_obj if k not in {"$schema", "integrity"}}
     return members, sbx_p, prov_p, neg_p, json_digest({k: sbx_p[k] for k in _SPEC_17_FIELDS}), sbx_loc

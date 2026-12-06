@@ -736,8 +736,25 @@ def test_r12_historical_s15_101_module_wheel_replay_and_s16_105_enforcement() ->
             zi.external_attr = 0o100644 << 16
             zf.writestr(zi, raw)
     hist_whl = buf.getvalue()
+    from tools.governance import gov1_wheel
     _, _, _, mods = _extract_verified_wheel_members(hist_whl, expected_modules=_expected_packaged_modules_for_schema_bundle(_HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST))
     if len(mods) != 101:
         raise AssertionError(f"expected 101 S15 modules, got {len(mods)}")
     with pytest.raises(ClosedValidationError, match="105 modules"):
         _extract_verified_wheel_members(hist_whl, expected_modules=_expected_packaged_modules_for_schema_bundle(compute_schema_bundle_digest()))
+    if gov1_wheel.HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST != _HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST or gov1_wheel.HISTORICAL_S15_PACKAGED_MODULES != (frozenset(_EXPECTED_PACKAGED_MODULES) - frozenset(_S16_ONLY_MODULES)):
+        raise AssertionError("gov1_wheel S15 allowlist mismatch")
+    _, rec_e, rec_d, gw_mods = gov1_wheel._read_and_validate_wheel_archive(
+        hist_whl, expected_modules=gov1_wheel.expected_packaged_modules_for_schema_bundle(_HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST),
+    )
+    insp_s15 = {
+        "wheel_digest": "sha256:" + hashlib.sha256(hist_whl).hexdigest(), "schema_bundle_digest": _HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST,
+        "sorted_record_entries": rec_e, "sorted_record_digest": rec_d, "archive_allowlist_passed": True,
+        "ast_boundary_scan_passed": True, "isolated_venv_import_passed": True, "packaged_modules": gw_mods,
+    }
+    if gov1_wheel._validate_inspection_dict(insp_s15)["packaged_modules"] != gw_mods:
+        raise AssertionError("gov1_wheel inspection mismatch for S15 wheel")
+    with pytest.raises(ValueError, match="105 modules"):
+        gov1_wheel._read_and_validate_wheel_archive(hist_whl, expected_modules=gov1_wheel.expected_packaged_modules_for_schema_bundle(compute_schema_bundle_digest()))
+    with pytest.raises(ValueError, match="105 packaged modules"):
+        gov1_wheel._validate_inspection_dict({**insp_s15, "schema_bundle_digest": compute_schema_bundle_digest()})

@@ -176,6 +176,8 @@ def _put_disq(
     prior_snap = PrivateRegistrySnapshot.from_dict(w.store.get_json_artifact(prior_loc), require_signed=True)
     if bad_ev_kind == "run_ctx":
         ev_loc = w.run_loc
+    elif bad_ev_kind in ("cert_covering", "cert_other"):
+        ev_loc = w.cert_loc if bad_ev_kind == "cert_covering" else sf({**stv._strip(w.store.get_json_artifact(w.cert_loc)), "certified_fingerprint_digest": _SHA_C}, "certification_transition_authority")
     elif col_result_ev:
         ev_loc = make_failing_collection_result(w.store, sf, w.cut_core, retrieved_at_utc=stv._iso_us((_T_TOG_MS - 70_000) * 1000), registry_snapshot_locator=prior_loc, **(col_kw or {}))
     else:
@@ -252,40 +254,23 @@ def _maybe_rewire_cut_rb(
 
 
 def _build_incident(
-    base: SimpleNamespace, keys: dict[str, rbt._Key], *, healthy_bucket: bool = False, cap_invalidation: bool = False,
-    fixture_cap: bool = False, alt_head: bool = False, auth_role: str = "incident_rollback_authorizer",
-    nonce: str = "nonce-inc-0001", drain_delta_ms: int = 200, mode: str = "incident_rollback",
-    duplicate_log: bool = False, extra_pred: bool = False, cut_digest: str | None = None, cut_ts: str | None = None,
-    flag_probe_ms: int | None = None, fb_probe_ms: int | None = None, tog_center_off: int = 0, drn_center_off: int = 0,
-    ack_delta_ms: int = 100, b_comp_off_ms: int = 150, g_comp_off_ms: int = 50, final_legacy_route: str | None = None,
-    cut_rb_commit: str | None = None, cut_rb_stale_own: bool = False, dep_release_id: str | None = None,
-    cap_new_state: str = "invalidated", cap_ev_healthy: bool = False, eff_off_ms: int | None = None,
-    snap_role: str = "registry_publisher", cap_scope_override: str | None = None, bad_ev_kind: str | None = None,
-    col_result_ev: bool = False, alt_prior_snap: bool = False, early_new_snap: bool = False,
-    mut_other_binding: bool = False, col_kw: Mapping[str, Any] | None = None,
+    base: SimpleNamespace, keys: dict[str, rbt._Key], *, healthy_bucket: bool = False, cap_invalidation: bool = False, fixture_cap: bool = False, alt_head: bool = False,
+    auth_role: str = "incident_rollback_authorizer", nonce: str = "nonce-inc-0001", drain_delta_ms: int = 200, mode: str = "incident_rollback",
+    duplicate_log: bool = False, extra_pred: bool = False, cut_digest: str | None = None, cut_ts: str | None = None, flag_probe_ms: int | None = None, fb_probe_ms: int | None = None,
+    tog_center_off: int = 0, drn_center_off: int = 0, ack_delta_ms: int = 100, b_comp_off_ms: int = 150, g_comp_off_ms: int = 50, final_legacy_route: str | None = None,
+    cut_rb_commit: str | None = None, cut_rb_stale_own: bool = False, dep_release_id: str | None = None, cap_new_state: str = "invalidated", cap_ev_healthy: bool = False,
+    eff_off_ms: int | None = None, snap_role: str = "registry_publisher", cap_scope_override: str | None = None, bad_ev_kind: str | None = None, col_result_ev: bool = False,
+    alt_prior_snap: bool = False, early_new_snap: bool = False, mut_other_binding: bool = False, col_kw: Mapping[str, Any] | None = None,
 ) -> SimpleNamespace:
     w = stv._clone_world(base)
     sign_fn = lambda d, r: stv._sign_put(w.store, keys, w.reg_loc, d, r)
     _maybe_rewire_cut_rb(w, keys, sign_fn, cut_rb_commit, cut_rb_stale_own, dep_release_id)
-    disq_loc = _put_disq(
-        w, cap_invalidation=cap_invalidation, healthy_bucket=healthy_bucket, fixture_cap=fixture_cap, alt_head=alt_head,
-        cap_new_state=cap_new_state, cap_ev_healthy=cap_ev_healthy, snap_role=snap_role, cap_scope_override=cap_scope_override,
-        bad_ev_kind=bad_ev_kind, col_result_ev=col_result_ev, alt_prior_snap=alt_prior_snap, early_new_snap=early_new_snap,
-        mut_other_binding=mut_other_binding, col_kw=col_kw,
-    )
+    disq_loc = _put_disq(w, cap_invalidation=cap_invalidation, healthy_bucket=healthy_bucket, fixture_cap=fixture_cap, alt_head=alt_head, cap_new_state=cap_new_state, cap_ev_healthy=cap_ev_healthy, snap_role=snap_role, cap_scope_override=cap_scope_override, bad_ev_kind=bad_ev_kind, col_result_ev=col_result_ev, alt_prior_snap=alt_prior_snap, early_new_snap=early_new_snap, mut_other_binding=mut_other_binding, col_kw=col_kw)
     disqs = sort_artifact_locators((disq_loc,), field_name="disq")
     pre_loc = _put_prestate(w, mode, flag_probe_ms=flag_probe_ms, fb_probe_ms=fb_probe_ms)
-    subj = IncidentRollbackTarget(
-        "incident_rollback_target", w.run_loc, w.cut_proof, w.cut_loc, w.cut_loc.content_digest,
-        w.tri_digest if cut_digest is None else cut_digest, cut_ts or w.cut_ts, disqs, pre_loc, CONSUMER_REPOSITORY, w.c_sha,
-        w.rb_loc, w.rb_loc.content_digest, w.ff_loc, w.dg_loc, w.flag_key, w.routing_target, True,
-    ).to_dict()
-    res_loc, proof_loc, evs = _put_inc_chain(
-        w, subj, disqs, pre_loc, auth_role=auth_role, nonce=nonce, drain_delta_ms=drain_delta_ms, mode=mode,
-        extra_pred=extra_pred, tog_center_off=tog_center_off, drn_center_off=drn_center_off, ack_delta_ms=ack_delta_ms, eff_off_ms=eff_off_ms,
-    )
-    rcpt_loc = _put_receipt(w, disqs, pre_loc, evs, res_loc, proof_loc, drain_delta_ms=drain_delta_ms, duplicate_log=duplicate_log,
-                            b_comp_off_ms=b_comp_off_ms, g_comp_off_ms=g_comp_off_ms, final_legacy_route=final_legacy_route)
+    subj = IncidentRollbackTarget("incident_rollback_target", w.run_loc, w.cut_proof, w.cut_loc, w.cut_loc.content_digest, w.tri_digest if cut_digest is None else cut_digest, cut_ts or w.cut_ts, disqs, pre_loc, CONSUMER_REPOSITORY, w.c_sha, w.rb_loc, w.rb_loc.content_digest, w.ff_loc, w.dg_loc, w.flag_key, w.routing_target, True).to_dict()
+    res_loc, proof_loc, evs = _put_inc_chain(w, subj, disqs, pre_loc, auth_role=auth_role, nonce=nonce, drain_delta_ms=drain_delta_ms, mode=mode, extra_pred=extra_pred, tog_center_off=tog_center_off, drn_center_off=drn_center_off, ack_delta_ms=ack_delta_ms, eff_off_ms=eff_off_ms)
+    rcpt_loc = _put_receipt(w, disqs, pre_loc, evs, res_loc, proof_loc, drain_delta_ms=drain_delta_ms, duplicate_log=duplicate_log, b_comp_off_ms=b_comp_off_ms, g_comp_off_ms=g_comp_off_ms, final_legacy_route=final_legacy_route)
     roles = {role: keys[role].key_id for role in S16_INCIDENT_ROLLBACK_ROLE_KEYS}
     return SimpleNamespace(w=w, res_loc=res_loc, proof_loc=proof_loc, rcpt_loc=rcpt_loc, roles=roles, keys=keys, pins=s16_pins(keys, stab=False))
 
@@ -446,10 +431,7 @@ def test_incident_rollback_cutover_readback_and_cond_missing(s16_keys: dict[str,
         ({"cap_invalidation": True, "col_result_ev": True, "col_kw": {"driver_id": "other_driver"}}, "driver_id"),
     ):
         bad_c = _build_incident(s15_base, s16_keys, **bad_kw)
-        stv._raises(frag, lambda b=bad_c: verify_incident_rollback_result(
-            store=b.w.store, effect_proof_locator=b.proof_loc, incident_rollback_result_locator=b.res_loc,
-            signature_verifier=b.w.verifier, expected_capability_registry_key_id=cap_kid, **b.pins,
-        ))
+        stv._raises(frag, lambda b=bad_c: verify_incident_rollback_result(store=b.w.store, effect_proof_locator=b.proof_loc, incident_rollback_result_locator=b.res_loc, signature_verifier=b.w.verifier, expected_capability_registry_key_id=cap_kid, **b.pins))
     ok_col = _build_incident(s15_base, s16_keys, cap_invalidation=True, col_result_ev=True)
     _expect(verify_incident_rollback_result(store=ok_col.w.store, effect_proof_locator=ok_col.proof_loc, incident_rollback_result_locator=ok_col.res_loc, signature_verifier=ok_col.w.verifier, expected_capability_registry_key_id=cap_kid, **ok_col.pins).role_keys_pinned, "failing CollectionResult accepted as capability invalidation evidence")
     late_eff = _build_incident(s15_base, s16_keys, drain_delta_ms=480, eff_off_ms=515)
@@ -542,3 +524,17 @@ def test_r13_s15_manifest_closure_preserves_none_while_s16_requires_cas_blob(s15
     _expect(w.cond_ref not in {x.object_ref for x in drv.resolved_locator_set}, "S15 manifest closure defaults to conductor_blob_mode='none'")
     with pytest.raises(ClosedValidationError, match="missing"):
         compute_manifest_derived_digests(ctx, man, w.man_loc, operational_read_effect_proof_locators=ps.operational_read_effect_proof_locators, conductor_blob_mode="require")
+def test_r29_cert_expiry_invalidation_and_identity_pins(s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace, tmp_path: Path) -> None:
+    cap_kid, ids = s16_keys["capability_registry_authority"].key_id, ("b-000", "g-000", "g-001", "l-000")
+    for kind, frag in (("cert_covering", "not expired before transitioned_at_utc"), ("cert_other", "certificate_locator")):
+        b = _build_incident(s15_base, s16_keys, cap_invalidation=True, bad_ev_kind=kind)
+        stv._raises(frag, lambda x=b: verify_incident_rollback_result(store=x.w.store, effect_proof_locator=x.proof_loc, incident_rollback_result_locator=x.res_loc, signature_verifier=x.w.verifier, expected_capability_registry_key_id=cap_kid, **x.pins))
+    up_mod = __import__("tests.governance._s15_pass_upstream", fromlist=["CERT_UNTIL"])
+    fs_e = FilesystemCellObjectStore(tmp_path / "exp_cert_store"); r_e = stv._build_signed_registry(fs_e, s16_keys)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(up_mod, "CERT_UNTIL", _ms_iso(_T_TOG_MS - 70_000, ).removesuffix(".000000Z") + "Z")
+        exp_b = _promo_base(fs_e, seed_s15_cutover_world(tmp_path / "seed_e", fs_e, s16_keys, r_e), s16_keys, s15_base.verifier, r_e)
+    ok_exp = _build_incident(exp_b, s16_keys, cap_invalidation=True, bad_ev_kind="cert_covering")
+    _expect(verify_incident_rollback_result(store=ok_exp.w.store, effect_proof_locator=ok_exp.proof_loc, incident_rollback_result_locator=ok_exp.res_loc, signature_verifier=ok_exp.w.verifier, expected_capability_registry_key_id=cap_kid, **ok_exp.pins).role_keys_pinned and verify_incident_rollback_receipt(store=ok_exp.w.store, receipt_locator=ok_exp.rcpt_loc, observed_injected_query_ids=ids, signature_verifier=ok_exp.w.verifier, expected_capability_registry_key_id=cap_kid, **ok_exp.pins).role_keys_pinned, "expired covering cert passes")
+    stv._raises("verifier_build_digest", lambda: verify_incident_rollback_result(store=ok_exp.w.store, effect_proof_locator=ok_exp.proof_loc, incident_rollback_result_locator=ok_exp.res_loc, signature_verifier=ok_exp.w.verifier, expected_capability_registry_key_id=cap_kid, **{**ok_exp.pins, "expected_gate4_verifier_identity": replace(ok_exp.pins["expected_gate4_verifier_identity"], verifier_build_digest="sha256:" + "b" * 64)}))
+    stv._raises("binary_digest", lambda: verify_incident_rollback_receipt(store=ok_exp.w.store, receipt_locator=ok_exp.rcpt_loc, observed_injected_query_ids=ids, signature_verifier=ok_exp.w.verifier, expected_capability_registry_key_id=cap_kid, **{**ok_exp.pins, "expected_validator_identity": replace(ok_exp.pins["expected_validator_identity"], binary_digest="sha256:" + "b" * 64)}))

@@ -40,6 +40,7 @@ _SHORT_ESCAPES: Final[Mapping[str, str]] = MappingProxyType(
 _ARTIFACT_TYPE_RE: Final[re.Pattern[str]] = re.compile(
     r"\Asmart_ads/[a-z0-9_]+/v[1-9][0-9]*\Z"
 )
+_JCS_ESCAPE_NEEDED_RE: Final[re.Pattern[str]] = re.compile('[\x00-\x1f"\\\\\ud800-\udfff]')
 _LOCATOR_KEYS: Final[frozenset[str]] = frozenset(
     {
         "$schema",
@@ -78,6 +79,8 @@ def _utf16be_sort_key(key: str) -> bytes:
 
 
 def _escape_jcs_string(value: str) -> str:
+    if _JCS_ESCAPE_NEEDED_RE.search(value) is None:
+        return f'"{value}"'
     out: list[str] = ['"']
     for ch in value:
         code = ord(ch)
