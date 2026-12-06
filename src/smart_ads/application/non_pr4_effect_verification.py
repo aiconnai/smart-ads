@@ -454,6 +454,7 @@ def _load_live_cert_step(
     ctx: Any, head_loc: ArtifactLocator, cutover: Any, *, expected_head_id: tuple[str, str, bytes] | None = None, label: str,
 ) -> tuple[ArtifactLocator, dict[str, Any], dict[str, Any], tuple[int, int, int, int], tuple[str, str, bytes]]:
     from smart_ads.application.readiness_manifest_slots import _CERTIFICATE_CORE_KEYS, _HEAD_CORE_KEYS, _TRANSITION_CORE_KEYS, verify_slot_gate3_selection, verify_slots_7b_pair
+    from smart_ads.application.readiness_manifest_verification import ManifestReplayInputs, _verify_7b_recomputation
     h = ctx.load_dict(head_loc, "smart_ads/live_certification_head/v1", _HEAD_CORE_KEYS, label=f"{label}.obs_head")
     ctx.require_dict_signer(h, "certification_head_service", label=f"{label}.obs_head")
     trn_loc = ArtifactLocator.from_dict(h["transition_locator"], expected_type="smart_ads/live_certification_transition/v1")
@@ -469,7 +470,9 @@ def _load_live_cert_step(
     same_locator(ArtifactLocator.from_dict(cert["transition_locator"], expected_type="smart_ads/live_certification_transition/v1"), trn_loc, field_name=f"{label}.obs_cert.transition_locator")
     g3_loc = ArtifactLocator.from_dict(trn["gate3_selection_locator"], expected_type="smart_ads/gate3_selection_receipt/v1")
     pair = verify_slots_7b_pair(ctx, expected_run=cutover.migration_run_context_locator, cand_proof_loc=ArtifactLocator.from_dict(trn["candidate_effect_proof_locator"], expected_type=EffectProof.SCHEMA), ref_proof_loc=ArtifactLocator.from_dict(trn["reference_effect_proof_locator"], expected_type=EffectProof.SCHEMA), cert_7b_loc=ArtifactLocator.from_dict(trn["certification_7b_locator"], expected_type="smart_ads/certification_7b_record/v1"), expected_gate3_loc=g3_loc, expected_fingerprint=fp)
-    sel_rec = verify_slot_gate3_selection(ctx, g3_loc, expected_run=cutover.migration_run_context_locator, expected_cert_7b=pair.fingerprint_digest, expected_fingerprint=fp, cand_executed_us=pair.cand_executed_us, ref_executed_us=pair.ref_executed_us).selection_receipt
+    g3_chain = verify_slot_gate3_selection(ctx, g3_loc, expected_run=cutover.migration_run_context_locator, expected_cert_7b=pair.fingerprint_digest, expected_fingerprint=fp, cand_executed_us=pair.cand_executed_us, ref_executed_us=pair.ref_executed_us)
+    _verify_7b_recomputation(ctx, pair, pair.cand_result_locator, pair.ref_result_locator, g3_chain.resolved_state, ManifestReplayInputs(None, None, b"", b"", None, cert_7b_algorithm_digests=getattr(ctx, "cert_7b_algorithm_digests", None)))  # type: ignore[arg-type]
+    sel_rec = g3_chain.selection_receipt
     head_id = (sel_rec.authorized_certification_scope, sel_rec.canonical_query_digest, canonicalize_jcs(sel_rec.candidate_driver_contract_locator.to_dict()))
     if expected_head_id is not None and head_id != expected_head_id: raise ClosedValidationError(f"{label}.head_identity: mismatch")
     times = (_ts_us(trn["finalized_at_utc"], field_name=f"{label}.obs_trn.fin"), _ts_us(cert["issued_at_utc"], field_name=f"{label}.obs_cert.iss"), _ts_us(h["published_at_utc"], field_name=f"{label}.obs_head.pub"), _ts_us(cert["valid_until_utc"], field_name=f"{label}.obs_cert.unt"))

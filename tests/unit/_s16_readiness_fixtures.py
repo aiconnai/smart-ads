@@ -21,9 +21,9 @@ from smart_ads.contracts.consumer import ConsumerFeatureFlagContract, Tripartite
 from smart_ads.contracts.effects import AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, RetentionRootAdmissionTarget, sort_artifact_locators
 from smart_ads.contracts.gate4_cutover import CutoverExecutionResult
 from smart_ads.contracts.git_provenance import compute_git_blob_oid
-from smart_ads.contracts.jcs import P1Integrity, canonicalize_jcs, jcs_sha256, p1_content_digest
+from smart_ads.contracts.jcs import ADR_DATA_DOMAIN_PREFIXES, P1Integrity, canonicalize_jcs, domain_jcs_sha256, jcs_sha256, p1_content_digest
 from smart_ads.contracts.readiness_manifest import MigrationManifest
-from smart_ads.contracts.retention import RetentionRoot, RetentionRootAdmissionProof, RetentionRootAdmissionResult, RetentionRootSetCasReceipt, RetentionRootSetCasRequestProjection, RetentionRootSetHead
+from smart_ads.contracts.retention import (RetentionRoot, RetentionRootAdmissionProof, RetentionRootAdmissionResult, RetentionRootSetCasReceipt, RetentionRootSetCasRequestProjection, RetentionRootSetHead)
 from smart_ads.contracts.rollback_events import FeatureFlagAckRecord, FeatureFlagReadbackRecord, RollbackDrainRecord, RollbackToggleEvent
 from smart_ads.contracts.rollback_protocol import RollbackPrestateRecord
 from smart_ads.contracts.schemas import AdmittedCollection, CollectionResult, PURPOSE_REQUIRED_EFFECT_ROLES, PurposePrerequisiteLocators, TransportOutcome
@@ -31,8 +31,7 @@ from smart_ads.contracts.seam import SeamParityRecord
 from smart_ads.contracts.shadow_proof_set import OperationalReadProofSet
 from smart_ads.domain.registry import PrivateRegistrySnapshot
 from smart_ads.ports.cell_runtime import ClockAttestation
-from tests.governance import _pr45_pr4_fixtures as pr4, _pr45_pr5_fixtures as pr5w, _pr45_pr5_seam_fixtures as seam, _s14_cli_fixtures as s14
-from tests.governance import _s15_pass_upstream as up, _s15_pass_world as s15w
+from tests.governance import _pr45_pr4_fixtures as pr4, _pr45_pr5_fixtures as pr5w, _pr45_pr5_seam_fixtures as seam, _s14_cli_fixtures as s14, _s15_pass_upstream as up, _s15_pass_world as s15w
 from tests.governance._pr45_fixtures import all_pr45_actions, build_key_registry_entry
 from tools.governance import p1 as gov_p1
 
@@ -246,19 +245,12 @@ def _install_seed_hooks(mp: pytest.MonkeyPatch, env: up.Env, keys: Mapping[str, 
 
     def _swap_reg_call(fn: Any, doc: Any, role: str) -> Any:
         sch = str(doc.get("$schema") if isinstance(doc, Mapping) else getattr(doc, "SCHEMA", ""))
-        orig_reg = env.reg
-        picked = _pick_reg(smap, doc if isinstance(doc, Mapping) else (doc.to_dict() if hasattr(doc, "to_dict") else {"$schema": sch}), orig_reg)
-        env.reg = picked
-        try:
-            return fn(doc, _s16_role_for(doc, role))
-        finally:
-            env.reg = orig_reg
-
+        orig_reg = env.reg; env.reg = _pick_reg(smap, doc if isinstance(doc, Mapping) else (doc.to_dict() if hasattr(doc, "to_dict") else {"$schema": sch}), orig_reg)
+        try: return fn(doc, _s16_role_for(doc, role))
+        finally: env.reg = orig_reg
     orig_store_model, orig_s12_dig = pr4.store_model, up.s12._digest
     def _op_store_model(st: Any, sg_: Any, obj: Any, *, signed: bool = False) -> Any:
-        if type(obj).__name__ == "AdmittedCollection" and getattr(obj, "collection_purpose", None) == "operational_read":
-            obj = replace(obj, admitted_at_utc="2026-11-29T01:00:00Z")
-        return orig_store_model(st, sg_, obj, signed=signed)
+        return orig_store_model(st, sg_, replace(obj, admitted_at_utc="2026-11-29T01:00:00Z") if type(obj).__name__ == "AdmittedCollection" and getattr(obj, "collection_purpose", None) == "operational_read" else obj, signed=signed)
     for obj, name, val in ((env, "sign", lambda d, r="upstream": _swap_reg_call(orig_env_sign, d, r)), (env, "signed_dict", lambda d, r="upstream": _swap_reg_call(orig_env_sdict, d, r)), (pr5w, "_FixtureP1Verifier", lambda _raw32: _make_multi_key_fixture_verifier(keys)(_raw32)), (pr4, "sign_and_store_envelope", _wrap_store_sign(pr4.sign_and_store_envelope, keys, smap, reg)), (seam, "sign_and_store_envelope", _wrap_store_sign(seam.sign_and_store_envelope, keys, smap, reg)), (pr4, "_store_driver_and_registry", _store_driver_reg), (pr4, "store_model", _op_store_model), (up.s12, "_digest", lambda tag: store.get_json_artifact(env.locs["reg_snap"])["resource_mapping_contract_digest"] if tag == "resource-mapping" and "reg_snap" in env.locs else orig_s12_dig(tag)), (seam, "build_consumer_artifacts", _build_consumer), (up, "consumer_readback", _consumer_readback)):
         mp.setattr(obj, name, val)
 
@@ -435,22 +427,18 @@ def cutover_driver_cap_scope(store: Any, cut_core: Mapping[str, Any]) -> tuple[s
 
 def mutate_feature_flag_bytes(store: Any, sign_fn: Any, w: Any) -> None:
     """Flip live feature-flag bytes to `default_enabled=True` while keeping contract/readback metadata self-consistent."""
-    flg_bytes = canonicalize_jcs({"flag_key": w.flag_key, "default_enabled": True, "disabled_legacy_route": w.disabled_legacy_route, "enabled_smart_ads_route": w.routing_target})
-    store.put_bytes(flg_bytes)
+    flg_bytes = canonicalize_jcs({"flag_key": w.flag_key, "default_enabled": True, "disabled_legacy_route": w.disabled_legacy_route, "enabled_smart_ads_route": w.routing_target}); store.put_bytes(flg_bytes)
     flg_sha = "sha256:" + hashlib.sha256(flg_bytes).hexdigest()
-    old_prov = _strip(store.get_json_artifact(w.ff_s.feature_flag_git_artifact.git_provenance_locator))
-    prov_loc = sign_fn({**old_prov, "file_content_sha256": flg_sha, "git_blob_oid": compute_git_blob_oid(flg_bytes)}, "upstream")
+    prov_loc = sign_fn({**_strip(store.get_json_artifact(w.ff_s.feature_flag_git_artifact.git_provenance_locator)), "file_content_sha256": flg_sha, "git_blob_oid": compute_git_blob_oid(flg_bytes)}, "upstream")
     flg_art = replace(w.ff_s.feature_flag_git_artifact, git_blob_oid=compute_git_blob_oid(flg_bytes), file_content_sha256=flg_sha, git_provenance_locator=prov_loc)
     w.ff_loc = sign_fn({**_strip(store.get_json_artifact(w.ff_loc)), "feature_flag_git_artifact": flg_art.to_dict()}, "consumer_routing_verifier")
     w.ff_s = ConsumerFeatureFlagContract.from_dict(store.get_json_artifact(w.ff_loc), require_signed=True)
     w.rb_loc = sign_fn(replace(w.rb_s, feature_flag_contract_locator=w.ff_loc, feature_flag_contract_digest=w.ff_loc.content_digest, live_feature_flag_artifact=flg_art, live_feature_flag_object_ref=f"cell-object:{flg_sha}", capture_replay_digest="", integrity=None).to_dict(), "hermes_deployment_surface_verifier")
-    man = _strip(store.get_json_artifact(w.man_loc))
-    tt = MigrationManifest.from_dict(store.get_json_artifact(w.man_loc), require_signed=True).tripartite_target
+    man, tt = _strip(store.get_json_artifact(w.man_loc)), MigrationManifest.from_dict(store.get_json_artifact(w.man_loc), require_signed=True).tripartite_target
     cs = tt.consumer_side
     cons_dig = compute_consumer_contract_digest(adapter_git_artifact=cs.adapter_git_artifact, feature_flag_git_artifact=flg_art, resolved_feature_flag_contract_envelope=store.get_json_artifact(w.ff_loc), resolved_delegation_contract_envelope=store.get_json_artifact(w.dg_loc))
     new_tt = TripartiteTarget(tt.legacy_side, tt.canonical_side, replace(cs, feature_flag_git_artifact=flg_art, feature_flag_contract_locator=w.ff_loc, consumer_contract_digest=cons_dig), "")
-    man["tripartite_target"] = new_tt.to_dict()
-    w.man_loc = sign_fn(man, "readiness_builder")
+    man["tripartite_target"] = new_tt.to_dict(); w.man_loc = sign_fn(man, "readiness_builder")
     w.cut_core.update(tripartite_cutover_digest=new_tt.tripartite_digest, consumer_feature_flag_contract_locator=w.ff_loc.to_dict(), consumer_deployment_readback_locator=w.rb_loc.to_dict(), consumer_deployment_readback_digest=w.rb_loc.content_digest)
     w.cut_loc = sign_fn(w.cut_core, "cutover_executor")
 
@@ -523,26 +511,36 @@ def mutate_consumer_adapter(store: Any, sign_fn: Any, w: Any) -> None:
     w.cut_core["tripartite_cutover_digest"] = new_tt.tripartite_digest
 
 
+def _rewire_7b_recert(store: Any, sign_fn: Any, t1: Mapping[str, Any], c7_d: Mapping[str, Any], g3_2: ArtifactLocator, new_fp: Mapping[str, Any], *, fresh_7b: bool) -> tuple[ArtifactLocator, dict[str, ArtifactLocator]]:
+    efs = {s: store.get_json_artifact(ArtifactLocator.from_dict(t1[f"{s}_effect_proof_locator"])) for s in ("candidate", "reference")}
+    adm_o = store.get_json_artifact(ArtifactLocator.from_dict(c7_d["candidate_execution"]["admitted_collection_locator"]))
+    adm_l = sign_fn({**_strip(adm_o), "purpose_prerequisite_locators": {**adm_o["purpose_prerequisite_locators"], "gate3_selection_receipt_locator": g3_2.to_dict()}}, "upstream").to_dict() if fresh_7b else c7_d["candidate_execution"]["admitted_collection_locator"]
+    res_l = {s: (sign_fn({**_strip(store.get_json_artifact(ArtifactLocator.from_dict(efs[s]["action_result_locator"]))), "admitted_collection_locator": adm_l, "admitted_collection_digest": adm_l["content_digest"]}, "upstream").to_dict() if fresh_7b else efs[s]["action_result_locator"]) for s in efs}
+    profs = {r: (sign_fn({**tp, "authorization_binding": {**tp["authorization_binding"], "gate3_selection_locator": g3_2.to_dict()}}, "upstream").to_dict() if tp["authorization_binding"] is not None else it["tolerance_profile_locator"]) for it in c7_d["fact_reconciliations"] if fresh_7b and (r := it["tolerance_profile_locator"]["object_ref"]) and (tp := _strip(store.get_json_artifact(ArtifactLocator.from_dict(it["tolerance_profile_locator"]))))}
+    recons = [{**it, "tolerance_profile_locator": profs[it["tolerance_profile_locator"]["object_ref"]], **{s: {**it[s], "fact_evidence_selector": {**it[s]["fact_evidence_selector"], "collection_result_locator": res_l[s]}} for s in efs}} for it in c7_d["fact_reconciliations"]] if fresh_7b else c7_d["fact_reconciliations"]
+    eps: dict[str, ArtifactLocator] = {}
+    for s, ef_d in efs.items():
+        au_o = store.get_json_artifact(ArtifactLocator.from_dict(ef_d["authorization_locator"]))
+        sb = {**au_o["subject"], "admitted_collection_locator": adm_l} if fresh_7b else au_o["subject"]
+        au = sign_fn({**_strip(au_o), "predecessor_locators": [g3_2.to_dict()], "subject": sb}, "readiness_authorizer")
+        rs = sign_fn({**_strip(store.get_json_artifact(ArtifactLocator.from_dict(ef_d["reservation_locator"]))), "authorization_locator": au.to_dict(), "authorization_receipt_digest": au.content_digest, "subject": sb}, "reservation_service")
+        ex = sign_fn({**_strip(store.get_json_artifact(ArtifactLocator.from_dict(ef_d["execution_locator"]))), "authorization_locator": au.to_dict(), "reservation_locator": rs.to_dict(), "subject": sb, "action_result_locator": res_l[s]}, f"{s}_execution")
+        cn = sign_fn({**_strip(store.get_json_artifact(ArtifactLocator.from_dict(ef_d["consumption_locator"]))), "authorization_locator": au.to_dict(), "authorization_receipt_digest": au.content_digest, "reservation_locator": rs.to_dict(), "execution_locator": ex.to_dict()}, "consumption_ledger")
+        eps[s] = sign_fn({**_strip(ef_d), "authorization_locator": au.to_dict(), "reservation_locator": rs.to_dict(), "execution_locator": ex.to_dict(), "consumption_locator": cn.to_dict(), "action_result_locator": res_l[s]}, "readiness_builder")
+    return sign_fn({**_strip(c7_d), "gate3_selection_locator": g3_2.to_dict(), "fact_reconciliations": recons, "logical_fact_reconciliation_digest": domain_jcs_sha256(ADR_DATA_DOMAIN_PREFIXES["7b_fact_reconciliations"], recons), **{f"{s}_execution": {**c7_d[f"{s}_execution"], "admitted_collection_locator": adm_l, "effect_proof_locator": eps[s].to_dict(), "gate3_certification_fingerprint": new_fp} for s in efs}}, "certification_7b_record"), eps
+
+
 def make_changed_fp_recert_head(
-    store: Any, sign_fn: Any, oh: ArtifactLocator, *, ts_rec: str, valid_until_utc: str, rmap_dig: str = "sha256:" + "d" * 64,
+    store: Any, sign_fn: Any, oh: ArtifactLocator, *, ts_rec: str, valid_until_utc: str, rmap_dig: str = "sha256:" + "d" * 64, fresh_7b: bool = True,
 ) -> tuple[ArtifactLocator, ArtifactLocator, ArtifactLocator]:
-    """Sign a valid changed-fingerprint recertification `(head2, cert2, trn2)` descending from `oh`."""
+    """Sign a changed-fingerprint recertification `(head2, cert2, trn2)` descending from `oh`."""
     from smart_ads.contracts.gate3 import Gate3CertificationFingerprintContract
-    h1, t1, c1 = store.get_json_artifact(oh), store.get_json_artifact(ArtifactLocator.from_dict(store.get_json_artifact(oh)["transition_locator"])), store.get_json_artifact(ArtifactLocator.from_dict(store.get_json_artifact(oh)["certificate_locator"]))
+    h1 = store.get_json_artifact(oh)
+    t1, c1 = store.get_json_artifact(ArtifactLocator.from_dict(h1["transition_locator"])), store.get_json_artifact(ArtifactLocator.from_dict(h1["certificate_locator"]))
     g3_d, c7_d = store.get_json_artifact(ArtifactLocator.from_dict(t1["gate3_selection_locator"])), store.get_json_artifact(ArtifactLocator.from_dict(t1["certification_7b_locator"]))
     new_fp = {**g3_d["certification_fingerprint"], "resource_mapping_contract_digest": rmap_dig}
-    fp2 = Gate3CertificationFingerprintContract.from_dict(new_fp).digest()
-    g3_2 = sign_fn({**_strip(g3_d), "certification_fingerprint": new_fp}, "upstream")
-    eps: dict[str, ArtifactLocator] = {}
-    for side in ("candidate", "reference"):
-        ef_d = store.get_json_artifact(ArtifactLocator.from_dict(t1[f"{side}_effect_proof_locator"]))
-        au = sign_fn({**_strip(store.get_json_artifact(ArtifactLocator.from_dict(ef_d["authorization_locator"]))), "predecessor_locators": [g3_2.to_dict()]}, "readiness_authorizer")
-        rs = sign_fn({**_strip(store.get_json_artifact(ArtifactLocator.from_dict(ef_d["reservation_locator"]))), "authorization_locator": au.to_dict(), "authorization_receipt_digest": au.content_digest}, "reservation_service")
-        ex = sign_fn({**_strip(store.get_json_artifact(ArtifactLocator.from_dict(ef_d["execution_locator"]))), "authorization_locator": au.to_dict(), "reservation_locator": rs.to_dict()}, f"{side}_execution")
-        cn = sign_fn({**_strip(store.get_json_artifact(ArtifactLocator.from_dict(ef_d["consumption_locator"]))), "authorization_locator": au.to_dict(), "authorization_receipt_digest": au.content_digest, "reservation_locator": rs.to_dict(), "execution_locator": ex.to_dict()}, "consumption_ledger")
-        eps[side] = sign_fn({**_strip(ef_d), "authorization_locator": au.to_dict(), "reservation_locator": rs.to_dict(), "execution_locator": ex.to_dict(), "consumption_locator": cn.to_dict()}, "readiness_builder")
-    c7_2 = sign_fn({**_strip(c7_d), "gate3_selection_locator": g3_2.to_dict(), **{f"{s}_execution": {**c7_d[f"{s}_execution"], "effect_proof_locator": eps[s].to_dict(), "gate3_certification_fingerprint": new_fp} for s in ("candidate", "reference")}}, "certification_7b_record")
+    fp2, g3_2 = Gate3CertificationFingerprintContract.from_dict(new_fp).digest(), sign_fn({**_strip(g3_d), "certification_fingerprint": new_fp}, "upstream")
+    c7_2, eps = _rewire_7b_recert(store, sign_fn, t1, c7_d, g3_2, new_fp, fresh_7b=fresh_7b)
     t2 = sign_fn({**_strip(t1), "transition_kind": "recertification", "previous_head_locator": oh.to_dict(), "certified_fingerprint_digest": fp2, "certification_7b_locator": c7_2.to_dict(), "gate3_selection_locator": g3_2.to_dict(), "candidate_effect_proof_locator": eps["candidate"].to_dict(), "reference_effect_proof_locator": eps["reference"].to_dict(), "finalized_at_utc": ts_rec}, "certification_transition_authority")
     c2 = sign_fn({**_strip(c1), "certified_fingerprint_digest": fp2, "transition_locator": t2.to_dict(), "issued_at_utc": ts_rec, "valid_until_utc": valid_until_utc}, "certification_transition_authority")
-    h2 = sign_fn({**_strip(h1), "head_epoch": h1["head_epoch"] + 1, "certified_fingerprint_digest": fp2, "previous_head_locator": oh.to_dict(), "transition_locator": t2.to_dict(), "certificate_locator": c2.to_dict(), "published_at_utc": ts_rec}, "certification_head_service")
-    return h2, c2, t2
+    return sign_fn({**_strip(h1), "head_epoch": h1["head_epoch"] + 1, "certified_fingerprint_digest": fp2, "previous_head_locator": oh.to_dict(), "transition_locator": t2.to_dict(), "certificate_locator": c2.to_dict(), "published_at_utc": ts_rec}, "certification_head_service"), c2, t2
