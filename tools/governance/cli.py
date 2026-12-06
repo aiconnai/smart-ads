@@ -648,30 +648,6 @@ def _exact_with_optional_fields(
     exact_fields(value, required | present_optional, label)
 
 
-def _resolve_expected_schema_bundle_digest(
-    args: argparse.Namespace,
-    params: dict[str, Any],
-    label: str,
-    *,
-    default: str | None = None,
-) -> str | None:
-    cli_val = getattr(args, "expected_schema_bundle_digest", None)
-    param_val = params.get("expected_schema_bundle_digest")
-    if cli_val is not None and param_val is not None and cli_val != param_val:
-        raise ValueError(
-            f"{label}: conflicting --expected-schema-bundle-digest and params.expected_schema_bundle_digest"
-        )
-    resolved = cli_val if cli_val is not None else param_val
-    if resolved is not None:
-        resolved = gov1_wheel._require_sha256_digest(resolved, f"{label}.expected_schema_bundle_digest")
-        if default is not None and resolved != default:
-            raise ValueError(
-                f"{label}: expected_schema_bundle_digest conflicts with derived profile"
-            )
-        return resolved
-    return default
-
-
 def _resolve_gov1_envelope_signing_meta(
     args: argparse.Namespace, params: dict[str, Any], label: str
 ) -> tuple[str, dict[str, Any]]:
@@ -962,20 +938,7 @@ def _run_gov1(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 commit_ref=commit_ref,
                 source_date_epoch=source_date_epoch,
             )
-            snap_mods = frozenset(
-                k.removeprefix("src/").removesuffix(".py").replace("/", ".").removesuffix(".__init__")
-                for k in snapshot.files
-                if k.startswith("src/smart_ads/") and k.endswith(".py")
-            )
-            snap_sbd = (
-                gov1_wheel.HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST
-                if snap_mods == gov1_wheel.HISTORICAL_S15_PACKAGED_MODULES
-                else None
-            )
-            exp_sbd = _resolve_expected_schema_bundle_digest(args, params, cmd, default=snap_sbd)
-            inspection = gov1_wheel.inspect_wheel_boundary(
-                staged_whl, expected_schema_bundle_digest=exp_sbd
-            )
+            inspection = gov1_wheel.inspect_wheel_boundary(staged_whl, expected_schema_bundle_digest=post_cutover_cli.resolve_expected_schema_bundle_digest(args, params, cmd, snapshot=snapshot))
             wheel_bytes = staged_whl.read_bytes()
 
         if mode == "candidate":
@@ -1101,14 +1064,7 @@ def _run_gov1(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 raise ValueError(
                     "build-wheel-boundary-report: require --provenance (or params.wheel_build_provenance_candidate_ref)"
                 )
-            prov_payload = prov_doc.get("payload") if prov_doc is not None else None
-            prov_sbd = prov_payload.get("schema_bundle_digest") if isinstance(prov_payload, dict) else (prov_doc.get("schema_bundle_digest") if prov_doc is not None else None)
-            exp_sbd = _resolve_expected_schema_bundle_digest(
-                args, params, cmd, default=prov_sbd if isinstance(prov_sbd, str) else None
-            )
-            inspection = gov1_wheel.inspect_wheel_boundary(
-                Path(args.wheel), expected_schema_bundle_digest=exp_sbd
-            )
+            inspection = gov1_wheel.inspect_wheel_boundary(Path(args.wheel), expected_schema_bundle_digest=post_cutover_cli.resolve_expected_schema_bundle_digest(args, params, cmd, prov_doc=prov_doc))
             artifact = gov1_wheel.build_wheel_boundary_report_candidate(
                 migration_run_context_locator=params["migration_run_context_locator"],
                 build_run_id=params["build_run_id"],
@@ -1154,10 +1110,7 @@ def _run_gov1(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             raise ValueError(
                 "build-wheel-boundary-report: --mode envelope requires --provenance-locator (or params.wheel_build_provenance_locator)"
             )
-        exp_sbd = _resolve_expected_schema_bundle_digest(args, params, cmd)
-        inspection = gov1_wheel.inspect_wheel_boundary(
-            Path(args.wheel), expected_schema_bundle_digest=exp_sbd
-        )
+        inspection = gov1_wheel.inspect_wheel_boundary(Path(args.wheel), expected_schema_bundle_digest=post_cutover_cli.resolve_expected_schema_bundle_digest(args, params, cmd))
         artifact = gov1_wheel.build_wheel_boundary_report_envelope(
             migration_run_context_locator=params["migration_run_context_locator"],
             build_run_id=params["build_run_id"],
@@ -1352,10 +1305,7 @@ def _run_gov1(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 raise ValueError(
                     "build-mcp-rejection-report: require --sandbox-profile (or params.sealed_sandbox_profile_candidate_ref)"
                 )
-            exp_sbd = _resolve_expected_schema_bundle_digest(args, params, cmd)
-            execution = gov1_mcp.execute_mcp_rejection_matrix_on_wheel(
-                Path(args.wheel), expected_schema_bundle_digest=exp_sbd
-            )
+            execution = gov1_mcp.execute_mcp_rejection_matrix_on_wheel(Path(args.wheel), expected_schema_bundle_digest=post_cutover_cli.resolve_expected_schema_bundle_digest(args, params, cmd))
             artifact = gov1_mcp.build_mcp_rejection_matrix_report_candidate(
                 migration_run_context_locator=params["migration_run_context_locator"],
                 build_run_id=params["build_run_id"],
@@ -1399,10 +1349,7 @@ def _run_gov1(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             raise ValueError(
                 "build-mcp-rejection-report: --mode envelope requires --sandbox-profile-locator (or params.sealed_sandbox_profile_locator)"
             )
-        exp_sbd = _resolve_expected_schema_bundle_digest(args, params, cmd)
-        execution = gov1_mcp.execute_mcp_rejection_matrix_on_wheel(
-            Path(args.wheel), expected_schema_bundle_digest=exp_sbd
-        )
+        execution = gov1_mcp.execute_mcp_rejection_matrix_on_wheel(Path(args.wheel), expected_schema_bundle_digest=post_cutover_cli.resolve_expected_schema_bundle_digest(args, params, cmd))
         artifact = gov1_mcp.build_mcp_rejection_matrix_report_envelope(
             migration_run_context_locator=params["migration_run_context_locator"],
             build_run_id=params["build_run_id"],

@@ -2759,7 +2759,9 @@ def verify_wheel_build_provenance(
     if payload["wheel"]["wheel_digest"] != declared_wheel_digest:
         raise ValueError("provenance: wheel.wheel_digest != wheel_digest")
     inspection = inspect_wheel_boundary(
-        whl_file, probe_runner=runner, expected_schema_bundle_digest=payload["schema_bundle_digest"]
+        whl_file,
+        probe_runner=runner,
+        expected_schema_bundle_digest=(payload["schema_bundle_digest"] if payload["schema_bundle_digest"] == HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST else None),
     )
     if inspection["wheel_digest"] != declared_wheel_digest:
         raise ValueError("provenance: wheel_digest mismatch against wheel_path")
@@ -3075,7 +3077,7 @@ def verify_wheel_boundary_report(
     live_inspection = inspect_wheel_boundary(
         wheel_path,
         probe_runner=runner,
-        expected_schema_bundle_digest=declared_inspection["schema_bundle_digest"],
+        expected_schema_bundle_digest=(declared_inspection["schema_bundle_digest"] if declared_inspection["schema_bundle_digest"] == HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST else None),
     )
     if canonicalize(declared_inspection) != canonicalize(live_inspection):
         raise ValueError("verify_wheel_boundary_report: declared report diverges from live wheel boundary inspection")

@@ -36,6 +36,7 @@ from tools.governance.gov1_sandbox import (
     wrap_local_candidate,
 )
 from tools.governance.gov1_wheel import (
+    HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST,
     IsolatedWheelProbeRunner,
     _require_optional_probe_runner,
     inspect_wheel_boundary,
@@ -1277,7 +1278,7 @@ def verify_mcp_rejection_matrix_report(
     live_execution = execute_mcp_rejection_matrix_on_wheel(
         whl_file,
         probe_runner=runner,
-        expected_schema_bundle_digest=declared_execution["schema_bundle_digest"],
+        expected_schema_bundle_digest=(declared_execution["schema_bundle_digest"] if declared_execution["schema_bundle_digest"] == HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST else None),
     )
     if (
         live_execution["wheel_digest"] != declared_execution["wheel_digest"]

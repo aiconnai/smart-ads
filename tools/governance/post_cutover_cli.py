@@ -182,6 +182,36 @@ def run_post_cutover_command(args: argparse.Namespace) -> int:
     return emit_cli_json_result(result, out_path=out_raw, allow_overwrite=allow_overwrite)
 
 
+def resolve_expected_schema_bundle_digest(
+    args: argparse.Namespace,
+    params: dict[str, Any],
+    label: str,
+    *,
+    snapshot: Any = None,
+    prov_doc: dict[str, Any] | None = None,
+) -> str | None:
+    """Resolve optional historical schema bundle digest from CLI flags, params, snapshot, or provenance doc."""
+    from tools.governance import gov1_wheel
+
+    default: str | None = None
+    if snapshot is not None:
+        mods = frozenset(k.removeprefix("src/").removesuffix(".py").replace("/", ".").removesuffix(".__init__") for k in snapshot.files if k.startswith("src/smart_ads/") and k.endswith(".py"))
+        default = gov1_wheel.HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST if mods == gov1_wheel.HISTORICAL_S15_PACKAGED_MODULES else None
+    elif prov_doc is not None:
+        raw = prov_doc["payload"].get("schema_bundle_digest") if isinstance(prov_doc.get("payload"), dict) else prov_doc.get("schema_bundle_digest")
+        default = raw if isinstance(raw, str) else None
+    cli_val, param_val = getattr(args, "expected_schema_bundle_digest", None), params.get("expected_schema_bundle_digest")
+    if cli_val is not None and param_val is not None and cli_val != param_val:
+        raise ValueError(f"{label}: conflicting --expected-schema-bundle-digest and params.expected_schema_bundle_digest")
+    resolved = cli_val if cli_val is not None else param_val
+    if resolved is not None:
+        resolved = gov1_wheel._require_sha256_digest(resolved, f"{label}.expected_schema_bundle_digest")
+        if default is not None and resolved != default:
+            raise ValueError(f"{label}: expected_schema_bundle_digest conflicts with derived profile")
+        return resolved
+    return default
+
+
 def _handle_post_cutover_command(args: argparse.Namespace) -> int:
     try:
         return run_post_cutover_command(args)
