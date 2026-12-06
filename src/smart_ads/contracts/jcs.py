@@ -757,6 +757,14 @@ ADR_P1_DOMAIN_PREFIXES: Mapping[str, str] = MappingProxyType(
         "smart_ads/stabilization_period_completion_record/v1": "SMART-ADS:STABILIZATION-COMPLETION:V1\n",
         "smart_ads/incident_rollback_result/v1": "SMART-ADS:INCIDENT-ROLLBACK-RESULT:V1\n",
         "smart_ads/incident_rollback_receipt/v1": "SMART-ADS:INCIDENT-ROLLBACK-RECEIPT:V1\n",
+        "smart_ads/legacy_deployment_state_snapshot/v1": "SMART-ADS:LEGACY-DEPLOYMENT-STATE:V1\n",
+        "smart_ads/legacy_surface_enumeration_contract/v1": "SMART-ADS:LEGACY-SURFACE-ENUMERATION:V1\n",
+        "smart_ads/legacy_deployment_readback/v1": "SMART-ADS:LEGACY-DEPLOYMENT-READBACK:V1\n",
+        "smart_ads/legacy_read_endpoint_inventory/v1": "SMART-ADS:LEGACY-READ-ENDPOINT-INVENTORY:V1\n",
+        "smart_ads/retirement_execution_result/v1": "SMART-ADS:RETIREMENT-RESULT:V1\n",
+        "smart_ads/retirement_hour_bucket/v1": "SMART-ADS:RETIREMENT-HOUR:V1\n",
+        "smart_ads/retirement_verification_record/v1": "SMART-ADS:RETIREMENT-VERIFICATION:V1\n",
+        "smart_ads/migration_completion_record/v1": "SMART-ADS:MIGRATION-COMPLETION:V1\n",
     }
 )
 
@@ -771,6 +779,11 @@ ADR_DATA_DOMAIN_PREFIXES: Mapping[str, str] = MappingProxyType(
         "row": "SMART-ADS:ROW:V1\n",
         "logical_rows": "SMART-ADS:LOGICAL-ROWS:V1\n",
         "parquet_object_set": "SMART-ADS:PARQUET-OBJECT-SET:V1\n",
+        "deployment_source_set": "SMART-ADS:DEPLOYMENT-SOURCE-SET:V1\n",
+        "legacy_static_source_set": "SMART-ADS:LEGACY-STATIC-SOURCE-SET:V1\n",
+        "retired_read_id_set": "SMART-ADS:RETIRED-READ-ID-SET:V1\n",
+        "preserved_write_id_set": "SMART-ADS:PRESERVED-WRITE-ID-SET:V1\n",
+        "legacy_read_write_disjointness": "SMART-ADS:LEGACY-READ-WRITE-DISJOINTNESS:V1\n",
     }
 )
 

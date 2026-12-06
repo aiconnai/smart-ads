@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Final
 
-WORKER_POST_CUTOVER_OPS_SOURCE: Final[str] = r'''import base64, dataclasses, hashlib, inspect
+WORKER_POST_CUTOVER_LIB_SOURCE: Final[str] = r'''import base64, dataclasses, hashlib, inspect
 from smart_ads.adapters.consumer.routing_analyzer import Cpython312AstConsumerRoutingAnalyzer
 from smart_ads.application.gate4_cutover_verification import ExpectedGate4VerifierIdentity
 from smart_ads.application.incident_rollback_verification import verify_incident_rollback_receipt, verify_incident_rollback_result
@@ -527,7 +527,9 @@ def _run_post_cutover_worker_main(action_handlers: Mapping[str, Callable[[dict[s
         print(canonicalize_jcs({"status": "FAIL", "error": str(exc)}).decode("utf-8"))
         return 1
 
-def _op_verify_stabilization_hour_bucket(ctx: Mapping[str, Any]) -> dict[str, Any]:
+'''
+
+_POST_CUTOVER_MAIN_SOURCE: Final[str] = r'''def _op_verify_stabilization_hour_bucket(ctx: Mapping[str, Any]) -> dict[str, Any]:
     if ctx["params"].get("require_healthy") is False:
         raise ClosedValidationError("verify_stabilization_hour_bucket: CLI requires require_healthy=True")
     return _post_cutover_run_verifier(verify_stabilization_hour_bucket, "stabilization_hour_bucket", ctx)
@@ -536,3 +538,5 @@ _ACTION_GRANTS = {"verify_stabilization_hour_bucket": _op_verify_stabilization_h
 POST_CUTOVER_ACTION_HANDLERS: Mapping[str, Callable[[dict[str, Any]], dict[str, Any]]] = MappingProxyType(_ACTION_GRANTS)
 if __name__ == "__main__": raise SystemExit(_run_post_cutover_worker_main(POST_CUTOVER_ACTION_HANDLERS))
 '''
+
+WORKER_POST_CUTOVER_OPS_SOURCE: Final[str] = WORKER_POST_CUTOVER_LIB_SOURCE + _POST_CUTOVER_MAIN_SOURCE

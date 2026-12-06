@@ -945,6 +945,7 @@ def test_zero_ast_assert_across_all_gov1_modules() -> None:
         "gov1_oci_supervisor.py",
         "gov1_sandbox.py",
         "gov1_wheel.py",
+        "gov1_wheel_profiles.py",
     ]
     for mod_path in gov1_files:
         src = mod_path.read_text(encoding="utf-8")

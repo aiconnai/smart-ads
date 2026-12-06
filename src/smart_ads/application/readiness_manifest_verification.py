@@ -9,6 +9,7 @@ from smart_ads.application.consumer_verification import verify_tripartite_target
 from smart_ads.application.gate3_verification import authenticate_clock_attestation
 from smart_ads.application.predecessor_validators import PREDECESSOR_P1_DOMAIN_PREFIXES, _load_verified_p1_dict, _load_verified_p1_model, _ts_us, verify_stored_decomposition_tip, verify_stored_migration_run_context
 from smart_ads.application.readiness_manifest_slots import S15CheckContext, Verified7BPair, VerifiedLiveCertBundle, VerifiedPreCutoverEffect, make_s15_check_context, verify_delivery_mode_decision, verify_live_certification_head_chain, verify_slot_deployment_config, verify_slot_gate3_selection, verify_slot_workload_identity, verify_slots_7b_pair
+from smart_ads.application.retention_schema_registry import _S16_SCHEMAS, _S17_SCHEMAS
 from smart_ads.application.retention_service import _compute_reachability
 from smart_ads.application.reconciliation_and_fork_verification import verify_live_read_activation_receipt
 from smart_ads.application.rollback_drill_checks import authenticate_bound_clock, require_equal, same_locator
@@ -121,17 +122,20 @@ class ExpectedValidatorIdentity:
             validate_sha256_prefixed(getattr(self, name), field_name=f"expected_validator_identity.{name}")
 
 
-_S16_ONLY_SCHEMAS: Final[frozenset[str]] = frozenset((
-    "smart_ads/stabilization_hour_bucket/v1", "smart_ads/stabilization_period_completion_record/v1",
-    "smart_ads/incident_rollback_result/v1", "smart_ads/incident_rollback_receipt/v1",
-))
+def _pair_excluding(excluded: frozenset[str]) -> tuple[str, str]:
+    return (
+        domain_jcs_sha256(SUPPLEMENTAL_DOMAIN_PREFIXES["schema_bundle"], [d for d in CORE_SCHEMA_DESCRIPTORS if d["schema_id"] not in excluded]),
+        jcs_sha256([[s, ADR_P1_DOMAIN_PREFIXES[s]] for s in sorted(ADR_P1_DOMAIN_PREFIXES) if s not in excluded]),
+    )
 
 
 def allowed_inventory_digest_pairs() -> frozenset[tuple[str, str]]:
-    """Return allowed `(schema_bundle_digest, profile_inventory_digest)` pairs (current S16 and historical S15)."""
-    s15_schema = domain_jcs_sha256(SUPPLEMENTAL_DOMAIN_PREFIXES["schema_bundle"], [d for d in CORE_SCHEMA_DESCRIPTORS if d["schema_id"] not in _S16_ONLY_SCHEMAS])
-    s15_prof = jcs_sha256([[s, ADR_P1_DOMAIN_PREFIXES[s]] for s in sorted(ADR_P1_DOMAIN_PREFIXES) if s not in _S16_ONLY_SCHEMAS])
-    return frozenset({(compute_schema_bundle_digest(), compute_profile_inventory_digest()), (s15_schema, s15_prof)})
+    """Return allowed `(schema_bundle_digest, profile_inventory_digest)` pairs (current S17, historical S16, and S15)."""
+    return frozenset({
+        (compute_schema_bundle_digest(), compute_profile_inventory_digest()),
+        _pair_excluding(_S17_SCHEMAS),
+        _pair_excluding(_S16_SCHEMAS | _S17_SCHEMAS),
+    })
 
 
 def check_validator_identity(record: Any, expected: ExpectedValidatorIdentity | None) -> None:

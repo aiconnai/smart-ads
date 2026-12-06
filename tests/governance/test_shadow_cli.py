@@ -113,8 +113,8 @@ def test_no_ai_attribution_in_owned_files() -> None:
         assert not any(n in path.read_text(encoding="utf-8").lower() for n in needles), path.name
 
 
-def test_packaged_module_lockstep_is_105() -> None:
-    assert len(gov1_wheel.EXPECTED_PACKAGED_MODULES) == 105 == len(_EXPECTED_PACKAGED_MODULES)
+def test_packaged_module_lockstep_is_114() -> None:
+    assert len(gov1_wheel.EXPECTED_PACKAGED_MODULES) == 114 == len(_EXPECTED_PACKAGED_MODULES)
     assert set(_EXPECTED_PACKAGED_MODULES) == gov1_wheel.EXPECTED_PACKAGED_MODULES
     assert set(_NEW_MODULES) <= gov1_wheel.EXPECTED_PACKAGED_MODULES
     assert list(_EXPECTED_PACKAGED_MODULES) == sorted(_EXPECTED_PACKAGED_MODULES, key=lambda s: s.encode("utf-8"))

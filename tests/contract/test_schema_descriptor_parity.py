@@ -24,7 +24,7 @@ import pytest
 
 import smart_ads
 from smart_ads.analytics import cells, certification, formulas, intelligence, lattice, policy, replay_bundle, reporting, results
-from smart_ads.contracts import consumer, effects, git_provenance, negative_security, operational_evidence, retention, seam
+from smart_ads.contracts import consumer, effects, git_provenance, legacy_deployment, legacy_inventory, migration_completion, negative_security, operational_evidence, retention, retirement, seam, stabilization
 from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity, p1_content_digest
 from smart_ads.contracts.numerics import PHASE1_BASE_METRICS
 from smart_ads.contracts.scalars import ClosedValidationError
@@ -38,6 +38,17 @@ from tests.contract._s13_instances import S13_P1_TYPES, s13_instances
 from tests.contract._s14_instances import S14_P1_TYPES, s14_instances
 from tests.contract._s15_instances import S15_P1_TYPES, s15_instances
 from tests.contract._s16_instances import S16_P1_TYPES, s16_instances
+
+S17_P1_TYPES: tuple[type[Any], ...] = (
+    legacy_deployment.LegacyDeploymentStateSnapshot,
+    legacy_deployment.LegacySurfaceEnumerationContract,
+    legacy_deployment.LegacyDeploymentReadback,
+    legacy_inventory.LegacyReadEndpointInventory,
+    retirement.RetirementExecutionResult,
+    retirement.RetirementHourBucket,
+    retirement.RetirementVerificationRecord,
+    migration_completion.MigrationCompletionRecord,
+)
 from tests.unit._bundle_7b_builders import CLICKS, native_dict, profile_dict
 from tests.unit._bundle_7b_world import build_world
 from tests.unit.test_certification_7a_record import build_valid_7a_world
@@ -106,6 +117,7 @@ P1_SCHEMA_TYPES.update({cls.SCHEMA: cls for cls in S13_P1_TYPES})
 P1_SCHEMA_TYPES.update({cls.SCHEMA: cls for cls in S14_P1_TYPES})
 P1_SCHEMA_TYPES.update({cls.SCHEMA: cls for cls in S15_P1_TYPES})
 P1_SCHEMA_TYPES.update({cls.SCHEMA: cls for cls in S16_P1_TYPES})
+P1_SCHEMA_TYPES.update({cls.SCHEMA: cls for cls in S17_P1_TYPES})
 PR2_SCHEMA_TYPES: dict[str, type] = {**P1_SCHEMA_TYPES, **EMBEDDED_SCHEMA_TYPES}
 # Embedded value objects of ADR section 5.4 L1133-1146 and section 6.3 L1788-1799 carry no `$schema` member on the wire.
 SCHEMALESS_EMBEDDED = frozenset(
@@ -483,6 +495,94 @@ def _pr5_instances() -> dict[str, Any]:
     return {seam_con.SCHEMA: seam_con, seam_rel.SCHEMA: seam_rel, seam_par.SCHEMA: seam_par, del_ctx.SCHEMA: del_ctx, del_con.SCHEMA: del_con, ff_con.SCHEMA: ff_con, rb.SCHEMA: rb, whl.SCHEMA: whl}
 
 
+def _s17_deploy_instances() -> tuple[dict[str, Any], legacy_deployment.LegacyDeploymentReadback, legacy_inventory.LegacyReadEndpointInventory]:
+    run_loc, clk_loc = _loc("smart_ads/migration_run_context/v1", "1"), _loc("smart_ads/clock_attestation/v1", "c")
+    git_loc = _loc(legacy_deployment.GIT_ARTIFACT_PROVENANCE_SCHEMA, "4")
+    rel_id = seam.GitReleaseIdentity("mbras-tech/mbras-campaigns", "e" * 40, "f" * 40)
+    enum_con = legacy_deployment.LegacySurfaceEnumerationContract(
+        "enum:s17", ("root:api", "root:mcp"), "alg:trav", "sha256:" + ("1" * 64), "alg:norm", "sha256:" + ("2" * 64),
+        "alg:opid", "sha256:" + ("3" * 64), ("chk:routes",), legacy_deployment.PERMITTED_SOURCE_ARTIFACT_TYPES,
+        "2026-12-01T00:00:00.000000Z", "2026-12-31T00:00:00.000000Z", UNSIGNED,
+    )
+    snap = legacy_deployment.LegacyDeploymentStateSnapshot(
+        "snap:s17", run_loc, "env:prod", "cell:ibvi-primary", "2026-12-01T10:00:00.000000Z", clk_loc, rel_id,
+        "sha256:" + ("1" * 64), "sha256:" + ("2" * 64), "sha256:" + ("3" * 64), "sha256:" + ("4" * 64), (git_loc,), "lin:s17", UNSIGNED,
+    )
+    raw_locs = (
+        git_loc if t == legacy_deployment.GIT_ARTIFACT_PROVENANCE_SCHEMA
+        else (snap.locator() if t == legacy_deployment.LEGACY_DEPLOYMENT_STATE_SNAPSHOT_SCHEMA else _loc(t, "5"))
+        for t in legacy_deployment.PERMITTED_SOURCE_ARTIFACT_TYPES
+    )
+    src_locs = effects.sort_artifact_locators(raw_locs, field_name="deployment_source_locators")
+    op_ids = ("op:read_0", *(f"op:write_{i}" for i in range(len(legacy_inventory.PRESERVED_WRITE_CLASSES))))
+    eff_ops = tuple(legacy_deployment.EffectiveOperation(oid, "http_endpoint", "https", "GET" if i == 0 else "POST", f"/v1/{oid}", (git_loc,), "active") for i, oid in enumerate(op_ids))
+    cls_ops = (
+        legacy_inventory.ClassifiedOperation("op:read_0", "http_endpoint", "https", "GET", "/v1/op:read_0", (git_loc,), legacy_inventory.PLANE_RETIRE_READ, None, None),
+        *(legacy_inventory.ClassifiedOperation(f"op:write_{i}", "http_endpoint", "https", "POST", f"/v1/op:write_{i}", (git_loc,), legacy_inventory.PLANE_PRESERVE_WRITE, wc, None) for i, wc in enumerate(legacy_inventory.PRESERVED_WRITE_CLASSES)),
+    )
+    seam_rel = _loc("smart_ads/legacy_seam_release/v1", "a")
+    rb = legacy_deployment.LegacyDeploymentReadback(
+        run_loc, seam_rel, seam_rel.content_digest, "2026-12-01T10:05:00.000000Z", clk_loc, "env:prod", "cell:ibvi-primary",
+        rel_id, "sha256:" + ("1" * 64), snap.locator(), enum_con.locator(), git_loc, _loc("smart_ads/wheel_build_provenance/v1", "d"),
+        "cap-v1", "sha256:" + ("6" * 64), src_locs, legacy_deployment.compute_deployment_source_set_digest(src_locs), eff_ops, UNSIGNED,
+    )
+    a_ids, b_ids = ["op:read_0"], list(op_ids[1:])
+    inv = legacy_inventory.LegacyReadEndpointInventory(
+        "inv:s17", run_loc, rb.locator(), rb.locator().content_digest, seam_rel, seam_rel.content_digest, "e" * 40,
+        (git_loc,), legacy_inventory.compute_legacy_static_source_set_digest((git_loc,)), cls_ops,
+        legacy_inventory.compute_retired_read_id_set_digest(a_ids), legacy_inventory.compute_preserved_write_id_set_digest(b_ids),
+        legacy_inventory.compute_legacy_read_write_disjointness_digest(a_ids, b_ids), "2026-12-01T10:10:00.000000Z", clk_loc, UNSIGNED,
+    )
+    return {enum_con.SCHEMA: enum_con, snap.SCHEMA: snap, rb.SCHEMA: rb, inv.SCHEMA: inv}, rb, inv
+
+
+def _s17_retire_instances(rb: legacy_deployment.LegacyDeploymentReadback, inv: legacy_inventory.LegacyReadEndpointInventory) -> dict[str, Any]:
+    run_loc, clk_loc = _loc("smart_ads/migration_run_context/v1", "1"), _loc("smart_ads/clock_attestation/v1", "c")
+    t_eff = "2026-12-15T12:00:00.000000Z"
+    start, end = retirement.compute_retirement_bucket_window(t_eff, 0)
+    rb_loc, inv_loc = rb.locator(), inv.locator()
+    ret_res = retirement.RetirementExecutionResult(
+        "ret-res:s17", run_loc, inv_loc, inv_loc.content_digest, "sha256:" + ("5" * 64),
+        "tenant:ibvi", "binding:meta-primary", "scope:campaigns-active", inv.retired_read_operation_ids_digest,
+        ("op:read_0",), (), rb_loc, rb_loc.content_digest, rb_loc, rb_loc.content_digest,
+        t_eff, "2026-12-15T12:00:05.000000Z", clk_loc, True, UNSIGNED,
+    )
+    res_loc = ret_res.locator()
+    hbs = (stabilization.MonitorHeartbeat("mon:a", True, "healthy", start, clk_loc), stabilization.MonitorHeartbeat("mon:b", True, "healthy", start, clk_loc))
+    ret_bkt = retirement.RetirementHourBucket(
+        "ret-bkt:000", run_loc, res_loc, res_loc.content_digest, inv_loc, inv_loc.content_digest,
+        inv.retired_read_operation_ids_digest, t_eff, 0, start, end, 10, 0,
+        (retirement.RetiredReadCallObservation("op:read_0", 0),), True, "telemetry:gw", hbs, True, end, clk_loc, UNSIGNED,
+    )
+    bkt_locs = tuple(ArtifactLocator.from_digest(retirement.RETIREMENT_HOUR_BUCKET_SCHEMA, f"sha256:{i:064x}") for i in range(168))
+    cov_end = retirement.compute_retirement_coverage_end_utc(t_eff)
+    ret_ver = retirement.RetirementVerificationRecord(
+        "ret-ver:s17", run_loc, _loc(effects.EffectProof.SCHEMA, "e"), res_loc, res_loc.content_digest,
+        inv_loc, inv_loc.content_digest, t_eff, t_eff, cov_end, bkt_locs, 168, 0, cov_end, clk_loc, UNSIGNED,
+    )
+    seam_rel, att_loc = _loc("smart_ads/legacy_seam_release/v1", "a"), _loc("smart_ads/readiness_attestation/v1", "2")
+    cut_loc, stab_loc = _loc("smart_ads/cutover_execution_result/v1", "3"), _loc("smart_ads/stabilization_period_completion_record/v1", "4")
+    head_loc, ver_loc = _loc("smart_ads/retention_root_set_head/v1", "5"), ret_ver.locator()
+    comp = migration_completion.MigrationCompletionRecord(
+        "comp:s17", run_loc, seam_rel, seam_rel.content_digest, _loc("smart_ads/migration_manifest/v1", "6"),
+        "sha256:" + ("7" * 64), _loc("smart_ads/manifest_validation_record/v1", "8"), att_loc, att_loc.content_digest,
+        _loc(effects.EffectProof.SCHEMA, "9"), _loc(effects.AuthorizationReceipt.SCHEMA, "a"),
+        _loc(effects.AuthorizationReservationRecord.SCHEMA, "b"), _loc(effects.ExecutionReceipt.SCHEMA, "c"),
+        _loc(effects.AuthorizationConsumptionRecord.SCHEMA, "d"), _loc(effects.EffectProof.SCHEMA, "e"),
+        cut_loc, cut_loc.content_digest, stab_loc, stab_loc.content_digest, head_loc, head_loc.content_digest,
+        _loc(effects.AuthorizationReceipt.SCHEMA, "a"), _loc(effects.AuthorizationReservationRecord.SCHEMA, "b"),
+        _loc(effects.ExecutionReceipt.SCHEMA, "c"), _loc(effects.AuthorizationConsumptionRecord.SCHEMA, "d"),
+        _loc(effects.EffectProof.SCHEMA, "e"), res_loc, res_loc.content_digest, inv_loc, inv_loc.content_digest,
+        ver_loc, ver_loc.content_digest, cov_end, clk_loc, UNSIGNED,
+    )
+    return {ret_res.SCHEMA: ret_res, ret_bkt.SCHEMA: ret_bkt, ver_loc.artifact_type: ret_ver, comp.SCHEMA: comp}
+
+
+def _s17_instances() -> dict[str, Any]:
+    dep, rb, inv = _s17_deploy_instances()
+    return {**dep, **_s17_retire_instances(rb, inv)}
+
+
 @pytest.fixture(scope="module")
 def instances() -> dict[str, Any]:
     built = {
@@ -497,6 +597,7 @@ def instances() -> dict[str, Any]:
         **s14_instances(),
         **s15_instances(),
         **s16_instances(),
+        **_s17_instances(),
     }
     assert set(built) == set(PR2_SCHEMA_TYPES)
     for schema_id, obj in built.items():
@@ -507,13 +608,13 @@ def instances() -> dict[str, Any]:
 # ---------------------------------------------------------------- descriptor registry shape
 
 
-def test_registry_has_101_unique_descriptors_sorted_by_utf8_schema_id() -> None:
+def test_registry_has_109_unique_descriptors_sorted_by_utf8_schema_id() -> None:
     schema_ids = [d["schema_id"] for d in CORE_SCHEMA_DESCRIPTORS]
-    assert len(CORE_SCHEMA_DESCRIPTORS) == 101
+    assert len(CORE_SCHEMA_DESCRIPTORS) == 109
     assert len(set(schema_ids)) == len(schema_ids)
     assert schema_ids == _utf8_sorted(schema_ids)
     assert set(schema_ids) == PRE_PR2_SCHEMA_IDS | set(PR2_SCHEMA_TYPES)
-    assert len(PRE_PR2_SCHEMA_IDS | set(PR2_SCHEMA_TYPES)) == 13 + 88
+    assert len(PRE_PR2_SCHEMA_IDS | set(PR2_SCHEMA_TYPES)) == 13 + 96
 
 
 def test_every_descriptor_is_immutable_with_sorted_unique_fields() -> None:
@@ -610,6 +711,7 @@ def _declared_key_constants() -> list[tuple[str, frozenset[str], frozenset[str] 
         *S13_P1_TYPES,
         *S14_P1_TYPES,
         *S15_P1_TYPES,
+        *S17_P1_TYPES,
     )
     embedded_with_keys: tuple[type[Any], ...] = (
         catalog.ParquetObjectLocator, catalog.ActivePartitionHead,

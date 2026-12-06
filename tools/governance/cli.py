@@ -42,6 +42,7 @@ from tools.governance import (
     post_cutover_cli,
     pr4_cli,
     pr5_cli,
+    retirement_cli,
     rollback_cli,
     shadow_cli,
 )
@@ -1768,6 +1769,7 @@ def build_parser() -> argparse.ArgumentParser:
     _register_stage_subparsers(sub)
     gate4_cli.register_gate4_subparsers(sub)
     post_cutover_cli.register_post_cutover_subparsers(sub)
+    retirement_cli.register_retirement_subparsers(sub)
     return parser
 
 

@@ -500,7 +500,7 @@ def _stage_verified_wheel_extra_files(
 ) -> dict[str, bytes]:
     if type(wheel_bytes) is not bytes or not wheel_bytes or not isinstance(expected_member_paths, frozenset):
         raise ValueError(f"{label}: invalid wheel_bytes or expected_member_paths")
-    if expected_modules not in (gov1_wheel.EXPECTED_PACKAGED_MODULES, gov1_wheel.HISTORICAL_S15_PACKAGED_MODULES):
+    if expected_modules not in gov1_wheel.ALLOWED_PACKAGED_MODULE_SETS:
         raise ValueError(f"{label}: unsupported expected_modules profile")
     members = gov1_wheel._read_and_validate_wheel_archive(wheel_bytes, expected_modules=expected_modules)[0]
     if frozenset(members.keys()) != expected_member_paths:
