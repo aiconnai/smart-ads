@@ -186,6 +186,7 @@ def _seam_release(
         "surface:a_campaign", "smart_ads/collection_result/v1", "smart_ads/analytics_landing_row/v1", "mapping:campaign-v1",
     )
     seam_sha = _digest("seam-file")
+    put_bytes(b"seam-file")
     contract_loc = put_model(LegacySeamContract(
         run_loc, base_id, rel_id, dm_loc, dm_loc.content_digest, prov_loc, seam_sha, "seam-v1", (surf,),
     ))
@@ -257,6 +258,7 @@ def build_activation(
 ) -> ArtifactLocator:
     """Store the referenced seam/delegation/flag/wheel artifacts and the real activation receipt."""
     prov_loc = _prov(put_model, "aiconnai/smart-ads", "src/smart_ads/contracts/seam.py")
+    put_bytes(b"aiconnai/smart-ads:src/smart_ads/contracts/seam.py")
     prov = _wheel_provenance(run_loc, put_bytes)
     wheel_loc = put_env(_WHEEL_SCHEMA, {"$schema": _WHEEL_SCHEMA, **prov})
     seam_loc = _seam_release(run_loc, prov_loc, put_model, put_env, put_bytes)

@@ -588,7 +588,7 @@ def _verify_stored_wheel_build_provenance(
     store: CellObjectStorePort, locator: ArtifactLocator, *, expected_run_locator: ArtifactLocator,
     expected_wheel_digest: str, signature_verifier: P1SignatureVerifierPort | None, require_signed: bool,
 ) -> tuple[dict[str, Any], WheelObjectLocator, bytes, list[dict[str, Any]], str, list[str]]:
-    from smart_ads.reconciliation.certification_7a import _extract_verified_wheel_members
+    from smart_ads.reconciliation.certification_7a import _expected_packaged_modules_for_schema_bundle, _extract_verified_wheel_members
 
     prov = _load_verified_p1_dict(
         store, locator, expected_schema=_WHEEL_PROVENANCE_SCHEMA, core_keys=_WHEEL_PROVENANCE_CORE_KEYS,
@@ -613,7 +613,7 @@ def _verify_stored_wheel_build_provenance(
     raw_whl = store.get_bytes(whl_loc.object_ref, expected_size_bytes=whl_loc.size_bytes)
     if len(raw_whl) != whl_loc.size_bytes or "sha256:" + hashlib.sha256(raw_whl).hexdigest() != expected_wheel_digest:
         raise ClosedValidationError("wheel_build_provenance: stored wheel bytes SHA-256 or size mismatch")
-    _, rec_entries, rec_digest, mods = _extract_verified_wheel_members(raw_whl)
+    _, rec_entries, rec_digest, mods = _extract_verified_wheel_members(raw_whl, expected_modules=_expected_packaged_modules_for_schema_bundle(prov["schema_bundle_digest"]))
     return prov, whl_loc, raw_whl, rec_entries, rec_digest, mods
 
 

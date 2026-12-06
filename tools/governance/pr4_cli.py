@@ -75,6 +75,9 @@ def register_pr4_subparsers(
     p_ret = sub.add_parser("verify-retention-closure")
     _add_common_pr4_args(p_ret, with_verifier=True, out_required=False)
     p_ret.add_argument("--params", required=True)
+    p_ret.add_argument("--key-registry-snapshot-digest", default=None)
+    p_ret.add_argument("--current-key-state-head-digest", default=None)
+    p_ret.add_argument("--pre-head-registry-digest", action="append", default=None)
     p_ret.set_defaults(func=fn)
 
 
@@ -120,8 +123,26 @@ def _build_worker_dispatch(args: argparse.Namespace) -> tuple[str, dict[str, Any
     else:
         params = _read_strict_json_object(args.params, label="params")
         _reject_private_key_fields(params, label="params")
+        if any(isinstance(k, str) and k.startswith("_cli_") for k in params):
+            raise ValueError("params must not contain reserved _cli_* keys")
         if cmd == "execute-analysis-replay":
             duckdb_timeout = normalize_duckdb_timeout(getattr(args, "duckdb_timeout", 30))
+        elif cmd == "verify-retention-closure":
+            reg_d = getattr(args, "key_registry_snapshot_digest", None)
+            head_d = getattr(args, "current_key_state_head_digest", None)
+            pre_ds = getattr(args, "pre_head_registry_digest", None)
+            if reg_d is not None or head_d is not None or pre_ds:
+                if not bool(getattr(args, "require_signed", False)):
+                    raise ValueError("--key-registry-snapshot-digest / lineage flags require --require-signed")
+                if reg_d is None:
+                    raise ValueError("--current-key-state-head-digest / --pre-head-registry-digest require --key-registry-snapshot-digest")
+                if pre_ds and head_d is None:
+                    raise ValueError("--pre-head-registry-digest requires --current-key-state-head-digest")
+                params["_cli_trusted_registry_digest"] = str(reg_d)
+                if head_d is not None:
+                    params["_cli_current_key_state_head_digest"] = str(head_d)
+                if pre_ds:
+                    params["_cli_pre_head_registry_digests"] = [str(d) for d in pre_ds]
         action = cmd.replace("-", "_")
     return action, params, duckdb_timeout
 

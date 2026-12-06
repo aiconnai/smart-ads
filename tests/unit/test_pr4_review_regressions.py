@@ -526,6 +526,7 @@ def test_deep_1_003_signed_upfront_integrities_and_commit_failure_quarantine(
         )
     assert fail_svc.reservation_status_for(auth_amb) == "in_doubt"
     assert fail_svc.current_head() == (rw.head0_loc, rw.head0)
+    assert not any(b'"head:amb"' in raw for raw in rw.store._blobs.values())
     amb_reasons = [
         doc.get("in_doubt_reason")
         for doc in (

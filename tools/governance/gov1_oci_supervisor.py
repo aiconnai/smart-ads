@@ -491,10 +491,18 @@ class LinuxRuncSealedOciSupervisor(SealedOciSupervisorPort):
         cases_out = [self._execute_single_7a_case(idx=idx, cc=cc, corpus_doc=corpus_doc, rctx_parts=rctx_parts, priv_map=priv_map, cmap=cmap, sbx_loc=self._sbx_locator, sandbox_profile_payload=sandbox_profile_payload, sbx_spec_digest=sbx_spec_digest, whl_digest=whl_digest, corpus_digest=corpus_digest, reducer=reducer) for idx, cc in enumerate(corpus_doc["cases"])]
         return {"cases": cases_out, "statuses": [c["observed_completeness_status"] for c in cases_out]}
 
-def _stage_verified_wheel_extra_files(wheel_bytes: bytes, expected_member_paths: frozenset[str], label: str) -> dict[str, bytes]:
+def _stage_verified_wheel_extra_files(
+    wheel_bytes: bytes,
+    expected_member_paths: frozenset[str],
+    label: str,
+    *,
+    expected_modules: frozenset[str] = gov1_wheel.EXPECTED_PACKAGED_MODULES,
+) -> dict[str, bytes]:
     if type(wheel_bytes) is not bytes or not wheel_bytes or not isinstance(expected_member_paths, frozenset):
         raise ValueError(f"{label}: invalid wheel_bytes or expected_member_paths")
-    members = gov1_wheel._read_and_validate_wheel_archive(wheel_bytes)[0]
+    if expected_modules not in (gov1_wheel.EXPECTED_PACKAGED_MODULES, gov1_wheel.HISTORICAL_S15_PACKAGED_MODULES):
+        raise ValueError(f"{label}: unsupported expected_modules profile")
+    members = gov1_wheel._read_and_validate_wheel_archive(wheel_bytes, expected_modules=expected_modules)[0]
     if frozenset(members.keys()) != expected_member_paths:
         raise ValueError(f"{label}: archive members diverge from expected_member_paths")
     return {f"venv/lib/python3.12/site-packages/{rel}": raw for rel, raw in members.items()}
@@ -544,7 +552,7 @@ class OciIsolatedWheelProbeRunner(IsolatedWheelProbeRunner):
     def run_wheel_import_probe(self, *, wheel_bytes: bytes, expected_member_paths: frozenset[str], expected_modules: Sequence[str]) -> dict[str, Any]:
         if isinstance(expected_modules, (str, bytes, bytearray)) or not isinstance(expected_modules, Sequence) or any(type(m) is not str for m in expected_modules):
             raise ValueError("run_wheel_import_probe: expected_modules must be Sequence[str]")
-        extra = _stage_verified_wheel_extra_files(wheel_bytes, expected_member_paths, "run_wheel_import_probe")
+        extra = _stage_verified_wheel_extra_files(wheel_bytes, expected_member_paths, "run_wheel_import_probe", expected_modules=frozenset(expected_modules))
         task = {"kind": "venv_probe", "probe_script": gov1_wheel._CLEAN_VENV_PROBE_SCRIPT, "probe_argv": ["/app/venv/bin/python", "/app/venv/lib/python3.12/site-packages", canonicalize(list(expected_modules)).decode("utf-8")]}
         out = self._run_probe(prefix="imp", process_args=_VENV_PROBE_ARGV, seccomp_mode_byte=crun.SECCOMP_MODE_7A, task_spec=task, extra_app_files=extra)
         exact_fields(out, {"packaged_modules", "schema_bundle_digest"}, "wheel_import_probe")
@@ -552,7 +560,7 @@ class OciIsolatedWheelProbeRunner(IsolatedWheelProbeRunner):
 
     def run_mcp_matrix_probe(self, *, wheel_bytes: bytes, expected_member_paths: frozenset[str], expected_schema_bundle_digest: str) -> dict[str, Any]:
         neg7a._sha256_str(expected_schema_bundle_digest, "expected_schema_bundle_digest")
-        extra = _stage_verified_wheel_extra_files(wheel_bytes, expected_member_paths, "run_mcp_matrix_probe")
+        extra = _stage_verified_wheel_extra_files(wheel_bytes, expected_member_paths, "run_mcp_matrix_probe", expected_modules=gov1_wheel.expected_packaged_modules_for_schema_bundle(expected_schema_bundle_digest))
         task = {"kind": "venv_probe", "probe_script": gov1_mcp._MCP_MATRIX_PROBE_SCRIPT, "probe_argv": ["/app/venv/bin/python", "/app/venv/lib/python3.12/site-packages", "/nonexistent_repo", "/nonexistent_repo/src", expected_schema_bundle_digest]}
         out = self._run_probe(prefix="mcp", process_args=_VENV_PROBE_ARGV, seccomp_mode_byte=crun.SECCOMP_MODE_7A, task_spec=task, extra_app_files=extra)
         exact_fields(out, {"schema_bundle_digest", "allowed_methods", "body_64k_boundary_verified", "cases"}, "mcp_matrix_probe")

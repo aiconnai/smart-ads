@@ -36,6 +36,7 @@ from tools.governance.gov1_sandbox import (
     wrap_local_candidate,
 )
 from tools.governance.gov1_wheel import (
+    HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST,
     IsolatedWheelProbeRunner,
     _require_optional_probe_runner,
     inspect_wheel_boundary,
@@ -1084,13 +1085,20 @@ def _run_local_clean_venv_mcp_probe(
 
 
 def execute_mcp_rejection_matrix_on_wheel(
-    wheel_path: Path, *, probe_runner: IsolatedWheelProbeRunner | None = None
+    wheel_path: Path,
+    *,
+    probe_runner: IsolatedWheelProbeRunner | None = None,
+    expected_schema_bundle_digest: str | None = None,
 ) -> dict[str, Any]:
     """Execute the 11-case ADR-0001 §3.3 MCP rejection matrix and 64 KiB boundary against an isolated wheel."""
     _verify_cpython_312_runtime()
     runner = _require_optional_probe_runner(probe_runner)
     whl_file = _resolve_regular_wheel_file(wheel_path)
-    boundary = inspect_wheel_boundary(whl_file, probe_runner=runner)
+    boundary = inspect_wheel_boundary(
+        whl_file,
+        probe_runner=runner,
+        expected_schema_bundle_digest=expected_schema_bundle_digest,
+    )
     wheel_bytes = whl_file.read_bytes()
     if digest(wheel_bytes) != boundary["wheel_digest"]:
         raise ValueError("wheel_path: concurrent modification detected against inspect_wheel_boundary digest")
@@ -1267,7 +1275,11 @@ def verify_mcp_rejection_matrix_report(
     whl_file = _resolve_regular_wheel_file(wheel_path)
     if digest(whl_file.read_bytes()) != declared_execution["wheel_digest"]:
         raise ValueError("verify_mcp_rejection_matrix_report: wheel_digest mismatch against wheel_path")
-    live_execution = execute_mcp_rejection_matrix_on_wheel(whl_file, probe_runner=runner)
+    live_execution = execute_mcp_rejection_matrix_on_wheel(
+        whl_file,
+        probe_runner=runner,
+        expected_schema_bundle_digest=(declared_execution["schema_bundle_digest"] if declared_execution["schema_bundle_digest"] == HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST else None),
+    )
     if (
         live_execution["wheel_digest"] != declared_execution["wheel_digest"]
         or live_execution["schema_bundle_digest"] != declared_execution["schema_bundle_digest"]

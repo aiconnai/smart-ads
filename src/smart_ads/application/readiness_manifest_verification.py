@@ -1,8 +1,4 @@
-"""Store-backed migration-manifest and manifest-validation verifiers (Subprojeto 15; ADR-0001 §12.5; Spec v3 §3.3).
-
-Resolves the 19 prerequisite slots via the cell store and S11–S14 verifiers; enforces M9 chronology, B3/M4 identity and M3 digests, and
-always recomputes the 7B record from signer-pinned evidence (M-3) via an injected or packaged pinned projector. Rejects: ``ClosedValidationError``.
-"""
+"""Store-backed migration-manifest and manifest-validation verifiers (Subprojeto 15; ADR-0001 §12.5; Spec v3 §3.3)."""
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -11,13 +7,8 @@ from typing import TYPE_CHECKING, Any, Final
 
 from smart_ads.application.consumer_verification import verify_tripartite_target
 from smart_ads.application.gate3_verification import authenticate_clock_attestation
-from smart_ads.application.predecessor_validators import PREDECESSOR_P1_DOMAIN_PREFIXES, _load_verified_p1_dict, _load_verified_p1_model, _ts_us
-from smart_ads.application.predecessor_validators import verify_stored_decomposition_tip, verify_stored_migration_run_context
-from smart_ads.application.readiness_manifest_slots import (
-    S15CheckContext, Verified7BPair, VerifiedLiveCertBundle, VerifiedPreCutoverEffect, make_s15_check_context, verify_delivery_mode_decision,
-    verify_live_certification_head_chain, verify_slot_deployment_config, verify_slot_gate3_selection, verify_slot_workload_identity,
-    verify_slots_7b_pair,
-)
+from smart_ads.application.predecessor_validators import PREDECESSOR_P1_DOMAIN_PREFIXES, _load_verified_p1_dict, _load_verified_p1_model, _ts_us, verify_stored_decomposition_tip, verify_stored_migration_run_context
+from smart_ads.application.readiness_manifest_slots import S15CheckContext, Verified7BPair, VerifiedLiveCertBundle, VerifiedPreCutoverEffect, make_s15_check_context, verify_delivery_mode_decision, verify_live_certification_head_chain, verify_slot_deployment_config, verify_slot_gate3_selection, verify_slot_workload_identity, verify_slots_7b_pair
 from smart_ads.application.retention_service import _compute_reachability
 from smart_ads.application.reconciliation_and_fork_verification import verify_live_read_activation_receipt
 from smart_ads.application.rollback_drill_checks import authenticate_bound_clock, require_equal, same_locator
@@ -27,10 +18,10 @@ from smart_ads.application.shadow_proof_verification import VerifiedShadowAccept
 from smart_ads.contracts.consumer import ConsumerDeploymentReadback, compute_tripartite_digest
 from smart_ads.contracts.effects import _typed_locator
 from smart_ads.contracts.gate3 import MAXIMUM_CLOCK_UNCERTAINTY_MS
-from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, canonicalize_jcs, jcs_sha256, p1_content_digest
+from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, SUPPLEMENTAL_DOMAIN_PREFIXES, ArtifactLocator, canonicalize_jcs, domain_jcs_sha256, jcs_sha256, p1_content_digest
 from smart_ads.contracts.readiness_manifest import ManifestValidationRecord, MigrationManifest, compute_effect_proof_set_digest, compute_resolved_graph_digest
 from smart_ads.contracts.scalars import ClosedValidationError, validate_sha256_prefixed
-from smart_ads.contracts.schemas import AdmittedCollection, CanonicalQueryContract, CollectionResult, compute_schema_bundle_digest
+from smart_ads.contracts.schemas import CORE_SCHEMA_DESCRIPTORS, AdmittedCollection, CanonicalQueryContract, CollectionResult, compute_schema_bundle_digest
 from smart_ads.contracts.seam import LegacySeamRelease, SeamParityRecord
 from smart_ads.contracts.shadow_proof_set import ShadowModeActivationResult
 from smart_ads.domain.pipeboard_contract import PipeboardPhase1Contract
@@ -45,13 +36,11 @@ _MANIFEST: Final[str] = "migration_manifest"
 _RECORD: Final[str] = "manifest_validation_record"
 _MANIFEST_EFFECT_SLOTS: Final[tuple[str, ...]] = (
     "workload_identity_effect_proof", "deployment_config_effect_proof", "candidate_live_call_7b_effect_proof",
-    "reference_live_call_7b_effect_proof", "shadow_mode_effect_proof", "rollback_test_effect_proof",
-)
+    "reference_live_call_7b_effect_proof", "shadow_mode_effect_proof", "rollback_test_effect_proof")
 _DERIVED_FIELDS: Final[tuple[str, ...]] = ("resolved_graph_digest", "tripartite_equality_digest", "effect_proof_set_digest", "rollback_receipt_digest")
 _7B: Final[str] = "certification_7b_record"
 _PINNED_ONLY: Final[str] = "required when require_signed=True and allow_unpinned=False"
-_CONTEXT_KEYS: Final[tuple[str, ...]] = ("store", "signature_verifier", "require_signed", "role_key_ids", "rollback_role_key_ids", "allow_unpinned",
-                                         "shadow_operator_key_ids", "shadow_effect_key_ids", "expected_clock_key_id", "parquet_codec", "cert_7b_role_key_ids")
+_CONTEXT_KEYS: Final[tuple[str, ...]] = ("store", "signature_verifier", "require_signed", "role_key_ids", "rollback_role_key_ids", "allow_unpinned", "shadow_operator_key_ids", "shadow_effect_key_ids", "expected_clock_key_id", "parquet_codec", "cert_7b_role_key_ids")
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,10 +121,23 @@ class ExpectedValidatorIdentity:
             validate_sha256_prefixed(getattr(self, name), field_name=f"expected_validator_identity.{name}")
 
 
+_S16_ONLY_SCHEMAS: Final[frozenset[str]] = frozenset((
+    "smart_ads/stabilization_hour_bucket/v1", "smart_ads/stabilization_period_completion_record/v1",
+    "smart_ads/incident_rollback_result/v1", "smart_ads/incident_rollback_receipt/v1",
+))
+
+
+def allowed_inventory_digest_pairs() -> frozenset[tuple[str, str]]:
+    """Return allowed `(schema_bundle_digest, profile_inventory_digest)` pairs (current S16 and historical S15)."""
+    s15_schema = domain_jcs_sha256(SUPPLEMENTAL_DOMAIN_PREFIXES["schema_bundle"], [d for d in CORE_SCHEMA_DESCRIPTORS if d["schema_id"] not in _S16_ONLY_SCHEMAS])
+    s15_prof = jcs_sha256([[s, ADR_P1_DOMAIN_PREFIXES[s]] for s in sorted(ADR_P1_DOMAIN_PREFIXES) if s not in _S16_ONLY_SCHEMAS])
+    return frozenset({(compute_schema_bundle_digest(), compute_profile_inventory_digest()), (s15_schema, s15_prof)})
+
+
 def check_validator_identity(record: Any, expected: ExpectedValidatorIdentity | None) -> None:
-    """Schema bundle and profile inventory recomputed from the packaged contracts, plus the optional exact build pin."""
-    require_equal(record.schema_bundle_digest, compute_schema_bundle_digest(), field_name=f"{_RECORD}.schema_bundle_digest")
-    require_equal(record.profile_inventory_digest, compute_profile_inventory_digest(), field_name=f"{_RECORD}.profile_inventory_digest")
+    """Schema bundle and profile inventory recomputed from the packaged contracts (or historical S15), plus optional build pin."""
+    if (record.schema_bundle_digest, record.profile_inventory_digest) not in allowed_inventory_digest_pairs():
+        raise ClosedValidationError(f"{_RECORD}: schema_bundle_digest/profile_inventory_digest pair mismatch")
     if expected is None:
         return
     if type(expected) is not ExpectedValidatorIdentity:
@@ -156,11 +158,11 @@ class DerivedManifestDigests:
 
 
 def compute_manifest_derived_digests(
-    ctx: S15CheckContext, manifest: MigrationManifest, manifest_loc: object, *, operational_read_effect_proof_locators: Iterable[ArtifactLocator],
+    ctx: S15CheckContext, manifest: MigrationManifest, manifest_loc: object, *, operational_read_effect_proof_locators: Iterable[ArtifactLocator], conductor_blob_mode: str = "none",
 ) -> DerivedManifestDigests:
     """Transitive closure rooted at the manifest (every reachable P1 envelope re-verified) plus the M3 digests."""
     root = _typed_locator(manifest_loc, field_name="manifest_locator", expected_type=MigrationManifest.SCHEMA)
-    closure = _compute_reachability((root,), store=ctx.store, parquet_codec=ctx.parquet_codec, require_signed=ctx.require_signed)
+    closure = _compute_reachability((root,), store=ctx.store, parquet_codec=ctx.parquet_codec, require_signed=ctx.require_signed, conductor_blob_mode=conductor_blob_mode)
     resolved = tuple(closure.reachable_artifact_locators)
     if canonicalize_jcs(root.to_dict()) not in {canonicalize_jcs(loc.to_dict()) for loc in resolved}:
         raise ClosedValidationError("resolved_locator_set: must contain the manifest root")
@@ -293,34 +295,31 @@ def require_resolved_live_certification(ctx: S15CheckContext, resolved: object) 
 def _load_7b_evidence(ctx: S15CheckContext, record: Any, result_locs: tuple[ArtifactLocator, ArtifactLocator]) -> dict[str, Any]:
     """Signed contract, admissions and results; each result is read at its proof's action result and bound to its side (M-3/B1)."""
     cand_exec = record.candidate_execution
-    evidence: dict[str, Any] = {"driver_contract": ctx.model(cand_exec.driver_contract_locator, PipeboardPhase1Contract,
-                                                             label=f"{_7B}.candidate_execution.driver_contract")}
+    evidence: dict[str, Any] = {"driver_contract": ctx.model(cand_exec.driver_contract_locator, PipeboardPhase1Contract, label=f"{_7B}.candidate_execution.driver_contract")}
     for side, execution, res_loc in (("candidate", cand_exec, result_locs[0]), ("reference", record.reference_execution, result_locs[1])):
-        lbl = f"{side}_live_call_7b_effect_proof.action_result"
+        lbl, proj = f"{side}_live_call_7b_effect_proof.action_result", execution.native_request_projection
+        if ctx.require_signed or (proj.integrity is not None and proj.integrity.is_signed):
+            if proj.integrity is None or not proj.integrity.is_signed: raise ClosedValidationError(f"{_7B}.{side}.native_request_projection.integrity: signed integrity required")
+            if ctx.verifier is not None: ctx.verifier.verify_p1_envelope_signature(envelope=proj.to_dict(), domain_prefix=ADR_P1_DOMAIN_PREFIXES[proj.SCHEMA], store=ctx.store)
+            if ctx.cert_7b_role_key_ids is not None and proj.integrity.key_id != ctx.cert_7b_role_key_ids[f"{side}_execution"] and not (callable(hist := getattr(ctx.verifier, "is_authenticated_historical_role_key", None)) and hist(proj.integrity, f"{side}_execution")): raise ClosedValidationError(f"{_7B}.{side}.native_request_projection.integrity.key_id: signer mismatch")
         evidence[f"{side}_admission"] = ctx.model(execution.admitted_collection_locator, AdmittedCollection, label=f"{_7B}.{side}_admission")
         result = ctx.model(res_loc, CollectionResult, label=lbl)
         require_equal(result.call_side, side, field_name=f"{lbl}.call_side")
-        same_locator(result.admitted_collection_locator, execution.admitted_collection_locator,
-                     field_name=f"{lbl}.admitted_collection_locator ({_7B}.{side}_execution collection result)")
+        same_locator(result.admitted_collection_locator, execution.admitted_collection_locator, field_name=f"{lbl}.admitted_collection_locator ({_7B}.{side}_execution collection result)")
         evidence[f"{side}_result"] = result
     return evidence
-
 
 def _7b_tolerance_profiles(ctx: S15CheckContext, record: Any, supplied: object) -> dict[str, Mapping[str, Any]]:
     """Exactly one profile per metric the reconciliations name: store-resolved by locator, or supplied and re-verified."""
     from smart_ads.reconciliation.tolerance import ToleranceProfile
     named: dict[str, ArtifactLocator] = {}
     for item in record.fact_reconciliations:
-        if named.setdefault(item.canonical_metric_ref, item.tolerance_profile_locator) != item.tolerance_profile_locator:
-            raise ClosedValidationError(f"{_7B}.fact_reconciliations: two tolerance profiles for {item.canonical_metric_ref}")
-    if supplied is None:
-        return {metric: ctx.load_dict(loc, ToleranceProfile.SCHEMA, None, label=f"tolerance_profile[{metric}]") for metric, loc in named.items()}
-    if not isinstance(supplied, Mapping):
-        raise ClosedValidationError("replay.cert_7b_tolerance_profiles: expected mapping of metric -> profile")
+        if named.setdefault(item.canonical_metric_ref, item.tolerance_profile_locator) != item.tolerance_profile_locator: raise ClosedValidationError(f"{_7B}.fact_reconciliations: two tolerance profiles for {item.canonical_metric_ref}")
+    if supplied is None: return {metric: ctx.load_dict(loc, ToleranceProfile.SCHEMA, None, label=f"tolerance_profile[{metric}]") for metric, loc in named.items()}
+    if not isinstance(supplied, Mapping): raise ClosedValidationError("replay.cert_7b_tolerance_profiles: expected mapping of metric -> profile")
     for metric, raw in supplied.items():
         profile = ToleranceProfile.from_dict(raw, require_signed=ctx.require_signed)
-        _load_verified_p1_model(ctx.store, profile, ToleranceProfile, signature_verifier=ctx.verifier,
-                                require_signed=ctx.require_signed, label=f"replay.cert_7b_tolerance_profiles[{metric!r}]")
+        _load_verified_p1_model(ctx.store, profile, ToleranceProfile, signature_verifier=ctx.verifier, require_signed=ctx.require_signed, label=f"replay.cert_7b_tolerance_profiles[{metric!r}]")
     return dict(supplied)
 
 
@@ -541,6 +540,5 @@ def verify_manifest_validation_record(
 
 __all__ = [
     "DerivedManifestDigests", "ExpectedValidatorIdentity", "ManifestReplayInputs", "VerifiedManifestValidation", "VerifiedMigrationManifest",
-    "check_validator_identity", "compute_manifest_derived_digests", "compute_profile_inventory_digest", "require_resolved_live_certification",
-    "verify_manifest_validation_record", "verify_migration_manifest",
-]
+    "allowed_inventory_digest_pairs", "check_validator_identity", "compute_manifest_derived_digests", "compute_profile_inventory_digest",
+    "require_resolved_live_certification", "verify_manifest_validation_record", "verify_migration_manifest"]

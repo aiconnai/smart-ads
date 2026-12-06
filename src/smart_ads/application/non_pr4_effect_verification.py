@@ -16,6 +16,7 @@ from typing import Any, Final
 
 from smart_ads.analytics.reporting import ReportExecution
 from smart_ads.application.predecessor_validators import _load_verified_p1_dict, _load_verified_p1_model, _ts_us
+from smart_ads.application.rollback_drill_checks import same_locator
 from smart_ads.contracts.activation_reconciliation import RUN_CONTEXT_SCHEMA
 from smart_ads.contracts.effects import (
     EFFECT_ACTION_MATRIX, AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord,
@@ -31,6 +32,15 @@ from smart_ads.ports.consumer import P1SignatureVerifierPort
 from smart_ads.ports.storage import CellObjectStorePort
 
 _LABEL: Final[str] = "non_pr4_effect_proof"
+_PRE_A = ("cutover_execution", "readiness_attestation_sign", "deployment_config_apply", "workload_identity_provision")
+_EFFECT_SLOT_PIN_ROLES: Final[Mapping[tuple[str, str], str]] = MappingProxyType({
+    ("cutover_execution", "authorization"): "cutover_authorizer", ("incident_rollback", "authorization"): "incident_rollback_authorizer",
+    **{(a, "authorization"): "readiness_authorizer" for a in _PRE_A[1:]},
+    ("cutover_execution", "execution"): "cutover_executor", ("incident_rollback", "execution"): "rollback_executor",
+    ("readiness_attestation_sign", "execution"): "readiness_attestation_executor", ("deployment_config_apply", "execution"): "deployment_verifier",
+    ("workload_identity_provision", "execution"): "workload_identity_verifier",
+    **{(a, s): r for a in (*_PRE_A, "incident_rollback", "shadow_mode_enable", "rollback_toggle") for s, r in (("reservation", "reservation_service"), ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"))},
+})
 _ROLE_CLASSES: Final[Mapping[str, type[Any]]] = MappingProxyType({
     "authorization": AuthorizationReceipt,
     "reservation": AuthorizationReservationRecord,
@@ -250,12 +260,18 @@ def _record_integrity(record: Mapping[str, Any]) -> P1Integrity | None:
     return P1Integrity.from_dict(record["integrity"], require_signed=False)
 
 
-def _check_key_bindings(records: Mapping[str, Mapping[str, Any]], expected_key_ids: Mapping[str, str]) -> None:
+def _check_key_bindings(
+    records: Mapping[str, Mapping[str, Any]], expected_key_ids: Mapping[str, str], *,
+    signature_verifier: P1SignatureVerifierPort | None = None, action: str = "",
+) -> None:
     integrities = {role: _record_integrity(rec) for role, rec in records.items()}
+    hist = getattr(signature_verifier, "is_authenticated_historical_role_key", None)
     for role, key_id in expected_key_ids.items():
         integ = integrities[role]
         if integ is None or integ.key_id != key_id:
-            raise ClosedValidationError(f"{_LABEL}.{role}.integrity.key_id: expected pinned key {key_id!r}")
+            pin_role = _EFFECT_SLOT_PIN_ROLES.get((action, role))
+            if not (callable(hist) and pin_role is not None and hist(integ, pin_role)):
+                raise ClosedValidationError(f"{_LABEL}.{role}.integrity.key_id: expected pinned key {key_id!r}")
     registries = {integ.key_registry_snapshot_locator for integ in integrities.values() if integ is not None}
     if len(registries) > 1:
         raise ClosedValidationError(f"{_LABEL}: key_registry_snapshot_locator mismatch across chain")
@@ -298,7 +314,7 @@ def verify_non_pr4_four_record_effect_proof(
     _check_authorization_fields(records["authorization"], required_types)
     subject = _check_subjects(records, run_loc=run_loc)
     _check_chronology(records, max_verified_at_utc_us)
-    _check_key_bindings(records, key_ids)
+    _check_key_bindings(records, key_ids, signature_verifier=signature_verifier, action=action)
     if subject_validator is not None:
         subject_validator(subject)
     return dict(records["effect_proof"]), dict(records["authorization"]), res_loc
@@ -354,6 +370,175 @@ def derive_report_lineage_read_locators(
     if report.operational_read_evidence_locators != derived:
         raise ClosedValidationError("report_execution.operational_read_evidence_locators: != snapshot lineage union")
     return derived
+
+
+def _verify_ret_transition_proof(
+    ctx: Any, schema: str, p_loc: ArtifactLocator, outer_up: int | None,
+    in_doubt_auths: set[tuple[bytes, str]], in_doubt_nonces: set[str],
+) -> Any:
+    from smart_ads.application.retention_service import verify_retention_release_proof, verify_retention_root_admission_proof
+    from smart_ads.contracts.retention import RetentionReleaseProof, RetentionReleaseResult, RetentionRootAdmissionProof, RetentionRootAdmissionResult, RetentionRootSetCasReceipt
+    is_adm = schema == RetentionRootAdmissionProof.SCHEMA
+    cls, res_cls = (RetentionRootAdmissionProof, RetentionRootAdmissionResult) if is_adm else (RetentionReleaseProof, RetentionReleaseResult)
+    proof = ctx.model(p_loc, cls, label="retention_proof")
+    same_locator(proof.locator(), p_loc, field_name="retention_proof.locator")
+    ctx.require_signer(proof, "retention_authority", label="retention_proof", pins="retention_role_key_ids")
+    (verify_retention_root_admission_proof if is_adm else verify_retention_release_proof)(proof, store=ctx.store, parquet_codec=ctx.parquet_codec, require_signed=ctx.require_signed)
+    ef = ctx.model(proof.effect_proof_locator, EffectProof, label="retention_proof.effect_proof")
+    ctx.require_signer(ef, "readiness_builder", label="retention_proof.effect_proof")
+    auth = ctx.model(ef.authorization_locator, AuthorizationReceipt, label="retention_proof.authorization")
+    ctx.require_signer(auth, "retention_authority", label="retention_proof.authorization", pins="retention_role_key_ids")
+    for loc, m_cls, role, p_attr in (
+        (proof.cas_receipt_locator, RetentionRootSetCasReceipt, "retention_root_set_service", "retention_role_key_ids"),
+        (proof.admission_result_locator if is_adm else proof.release_result_locator, res_cls, "retention_executor", "retention_role_key_ids"),
+        (ef.reservation_locator, AuthorizationReservationRecord, "reservation_service", "role_key_ids"),
+        (ef.execution_locator, ExecutionReceipt, "retention_executor", "retention_role_key_ids"),
+        (ef.consumption_locator, AuthorizationConsumptionRecord, "consumption_ledger", "role_key_ids"),
+    ):
+        ctx.require_signer(ctx.model(loc, m_cls, label=f"retention_proof.{role}"), role, label=f"retention_proof.{role}", pins=p_attr)
+    if (canonicalize_jcs(ef.authorization_locator.to_dict()), auth.single_use_nonce) in in_doubt_auths or auth.single_use_nonce in in_doubt_nonces:
+        raise ClosedValidationError("retention_proof: authorization or nonce quarantined in_doubt")
+    if outer_up is not None and _ts_us(proof.verified_at_utc, field_name="retention_proof.verified_at_utc") > outer_up:
+        raise ClosedValidationError("retention_proof.verified_at_utc: exceeds caller clock upper bound")
+    return proof
+
+
+def _scan_ret_cas_and_in_doubt(
+    store: CellObjectStorePort, store_refs: Collection[str], cell_ref: str,
+) -> tuple[set[tuple[bytes, str]], set[str], dict[tuple[bytes, bytes], list[tuple[str, ArtifactLocator]]], list[tuple[str, ArtifactLocator, ArtifactLocator, ArtifactLocator]]]:
+    from smart_ads.contracts.jcs import loads_strict_json
+    from smart_ads.contracts.retention import RetentionReleaseProof, RetentionRootAdmissionProof, RetentionRootSetHead
+    id_auths, id_nonces, by_edge, all_p = set(), set(), {}, []
+    for ref in store_refs:
+        raw = store.get_bytes(ref)
+        if not raw.startswith(b"{"): continue
+        try: doc = loads_strict_json(raw)
+        except (ClosedValidationError, UnicodeDecodeError, ValueError): continue
+        if not isinstance(doc, Mapping) or type(sch := doc.get("$schema")) is not str: continue
+        if sch == AuthorizationReservationRecord.SCHEMA and doc.get("reservation_status") == "in_doubt" and isinstance(al := doc.get("authorization_locator"), Mapping) and type(nc := doc.get("single_use_nonce")) is str:
+            try: id_auths.add((canonicalize_jcs(ArtifactLocator.from_dict(al, expected_type=AuthorizationReceipt.SCHEMA).to_dict()), nc)); id_nonces.add(nc)
+            except ClosedValidationError: continue
+        elif sch in (RetentionRootAdmissionProof.SCHEMA, RetentionReleaseProof.SCHEMA) and doc.get("cell_ref") == cell_ref:
+            try: b_loc, a_loc = ArtifactLocator.from_dict(doc.get("before_head_locator"), expected_type=RetentionRootSetHead.SCHEMA), ArtifactLocator.from_dict(doc.get("after_head_locator"), expected_type=RetentionRootSetHead.SCHEMA)
+            except ClosedValidationError: continue
+            p_loc = ArtifactLocator.for_canonical_bytes(sch, raw)
+            by_edge.setdefault((canonicalize_jcs(b_loc.to_dict()), canonicalize_jcs(a_loc.to_dict())), []).append((sch, p_loc))
+            all_p.append((sch, p_loc, b_loc, a_loc))
+    return id_auths, id_nonces, by_edge, all_p
+
+
+def verify_completion_retention_cas_proofs(
+    ctx: Any, head: Any, head_loc: ArtifactLocator, chain_edges: Collection[tuple[ArtifactLocator, ArtifactLocator, Any]],
+    store_refs: Collection[str], outer_up: int | None,
+) -> None:
+    """Verify every edge on the head lineage has a committed CAS proof and no off-lineage/newer proof exists."""
+    from smart_ads.contracts.retention import RetentionRootSetHead
+    id_auths, id_nonces, by_edge, all_p = _scan_ret_cas_and_in_doubt(ctx.store, store_refs, head.cell_ref)
+    edge_keys = {(canonicalize_jcs(p.to_dict()), canonicalize_jcs(c.to_dict())) for p, c, _ in chain_edges}
+    for p_loc, c_loc, _ in chain_edges:
+        cands = by_edge.get((canonicalize_jcs(p_loc.to_dict()), canonicalize_jcs(c_loc.to_dict())), ())
+        if not cands:
+            raise ClosedValidationError("retention_root_set_head: missing verified committed CAS admission/release proof")
+        for sch, pl in cands:
+            _verify_ret_transition_proof(ctx, sch, pl, outer_up, id_auths, id_nonces)
+    for sch, pl, b_loc, a_loc in all_p:
+        if (canonicalize_jcs(b_loc.to_dict()), canonicalize_jcs(a_loc.to_dict())) in edge_keys: continue
+        try:
+            _verify_ret_transition_proof(ctx, sch, pl, None, id_auths, id_nonces)
+            ctx.model(a_loc, RetentionRootSetHead, label="retention_tip_check.after_head")
+        except ClosedValidationError: continue
+        raise ClosedValidationError("retention_root_set_head: caller head is stale or forked vs authoritative committed head")
+
+
+def _load_live_cert_step(
+    ctx: Any, head_loc: ArtifactLocator, cutover: Any, *, expected_head_id: tuple[str, str, bytes] | None = None, label: str,
+) -> tuple[ArtifactLocator, dict[str, Any], dict[str, Any], tuple[int, int, int, int], tuple[str, str, bytes]]:
+    from smart_ads.application.readiness_manifest_slots import _CERTIFICATE_CORE_KEYS, _HEAD_CORE_KEYS, _TRANSITION_CORE_KEYS, verify_slot_gate3_selection, verify_slots_7b_pair
+    from smart_ads.application.readiness_manifest_verification import ManifestReplayInputs, _verify_7b_recomputation
+    h = ctx.load_dict(head_loc, "smart_ads/live_certification_head/v1", _HEAD_CORE_KEYS, label=f"{label}.obs_head")
+    ctx.require_dict_signer(h, "certification_head_service", label=f"{label}.obs_head")
+    trn_loc = ArtifactLocator.from_dict(h["transition_locator"], expected_type="smart_ads/live_certification_transition/v1")
+    trn = ctx.load_dict(trn_loc, "smart_ads/live_certification_transition/v1", _TRANSITION_CORE_KEYS, label=f"{label}.obs_trn")
+    ctx.require_dict_signer(trn, "certification_transition_authority", label=f"{label}.obs_trn")
+    cert_loc = ArtifactLocator.from_dict(h["certificate_locator"], expected_type="smart_ads/live_certification_certificate/v1")
+    cert = ctx.load_dict(cert_loc, "smart_ads/live_certification_certificate/v1", _CERTIFICATE_CORE_KEYS, label=f"{label}.obs_cert")
+    ctx.require_dict_signer(cert, "certification_transition_authority", label=f"{label}.obs_cert")
+    fp = validate_sha256_prefixed(h.get("certified_fingerprint_digest"), field_name=f"{label}.obs_head.certified_fingerprint_digest")
+    for name, doc in (("head", h), ("trn", trn), ("cert", cert)):
+        same_locator(ArtifactLocator.from_dict(doc["migration_run_context_locator"], expected_type=RUN_CONTEXT_SCHEMA), cutover.migration_run_context_locator, field_name=f"{label}.{name}.run")
+        if doc["certified_fingerprint_digest"] != fp: raise ClosedValidationError(f"{label}.{name}.certified_fingerprint_digest: mismatch")
+    same_locator(ArtifactLocator.from_dict(cert["transition_locator"], expected_type="smart_ads/live_certification_transition/v1"), trn_loc, field_name=f"{label}.obs_cert.transition_locator")
+    g3_loc = ArtifactLocator.from_dict(trn["gate3_selection_locator"], expected_type="smart_ads/gate3_selection_receipt/v1")
+    pair = verify_slots_7b_pair(ctx, expected_run=cutover.migration_run_context_locator, cand_proof_loc=ArtifactLocator.from_dict(trn["candidate_effect_proof_locator"], expected_type=EffectProof.SCHEMA), ref_proof_loc=ArtifactLocator.from_dict(trn["reference_effect_proof_locator"], expected_type=EffectProof.SCHEMA), cert_7b_loc=ArtifactLocator.from_dict(trn["certification_7b_locator"], expected_type="smart_ads/certification_7b_record/v1"), expected_gate3_loc=g3_loc, expected_fingerprint=fp)
+    g3_chain = verify_slot_gate3_selection(ctx, g3_loc, expected_run=cutover.migration_run_context_locator, expected_cert_7b=pair.fingerprint_digest, expected_fingerprint=fp, cand_executed_us=pair.cand_executed_us, ref_executed_us=pair.ref_executed_us)
+    _verify_7b_recomputation(ctx, pair, pair.cand_result_locator, pair.ref_result_locator, g3_chain.resolved_state, ManifestReplayInputs(None, None, b"", b"", None, cert_7b_algorithm_digests=getattr(ctx, "cert_7b_algorithm_digests", None)))  # type: ignore[arg-type]
+    sel_rec = g3_chain.selection_receipt
+    head_id = (sel_rec.authorized_certification_scope, sel_rec.canonical_query_digest, canonicalize_jcs(sel_rec.candidate_driver_contract_locator.to_dict()))
+    if expected_head_id is not None and head_id != expected_head_id: raise ClosedValidationError(f"{label}.head_identity: mismatch")
+    times = (_ts_us(trn["finalized_at_utc"], field_name=f"{label}.obs_trn.fin"), _ts_us(cert["issued_at_utc"], field_name=f"{label}.obs_cert.iss"), _ts_us(h["published_at_utc"], field_name=f"{label}.obs_head.pub"), _ts_us(cert["valid_until_utc"], field_name=f"{label}.obs_cert.unt"))
+    if not (pair.cert_7b_ts_us <= times[0] <= times[1] <= times[2] < times[3]):
+        raise ClosedValidationError(f"{label}.obs_head: certification timing order violated")
+    return head_loc, h, trn, times, head_id
+
+
+def resolve_and_verify_active_cert_head(
+    ctx: Any, cutover: Any, inv: Any, observed_head_locator: object, *, has_cert_ev: bool, label: str,
+) -> ArtifactLocator:
+    """Resolve and authenticate the active live certification head invalidated by `inv`."""
+    if observed_head_locator is None:
+        if has_cert_ev and ctx.require_signed and not ctx.allow_unpinned:
+            raise ClosedValidationError("observed_live_certification_head_locator: required when signed+pinned with certificate expiry invalidation")
+        same_locator(inv.invalidated_live_certification_head_locator, cutover.live_certification_head_locator, field_name=f"{label}.head")
+        return cutover.live_certification_head_locator
+    obs_loc = _typed_locator(observed_head_locator, field_name="observed_live_certification_head_locator", expected_type="smart_ads/live_certification_head/v1")
+    same_locator(inv.invalidated_live_certification_head_locator, obs_loc, field_name=f"{label}.head")
+    cut_jcs, seen, steps, cur = canonicalize_jcs(cutover.live_certification_head_locator.to_dict()), set(), [], obs_loc
+    for _ in range(64):
+        if (ck := canonicalize_jcs(cur.to_dict())) in seen: raise ClosedValidationError(f"{label}.obs_head: cycle")
+        seen.add(ck); step = _load_live_cert_step(ctx, cur, cutover, label=label); steps.append(step)
+        if ck == cut_jcs: break
+        if (prev := step[1].get("previous_head_locator")) is None:
+            raise ClosedValidationError(f"{label}.observed_live_certification_head_locator: does not descend from cutover.live_certification_head_locator")
+        cur = ArtifactLocator.from_dict(prev, expected_type="smart_ads/live_certification_head/v1")
+    else: raise ClosedValidationError(f"{label}.obs_head: chain exceeds max depth")
+    if steps[-1][1]["certified_fingerprint_digest"] != cutover.certified_fingerprint_digest:
+        raise ClosedValidationError(f"{label}.cutover_head.certified_fingerprint_digest: mismatch")
+    for (p_loc, p_h, _, p_tm, p_id), (_, c_h, c_trn, c_tm, c_id) in zip(reversed(steps[1:]), reversed(steps[:-1])):
+        if c_h["head_epoch"] != p_h["head_epoch"] + 1 or c_trn.get("transition_kind") != "recertification" or c_id != p_id:
+            raise ClosedValidationError(f"{label}.obs_head: invalid recertification step continuity or head identity")
+        for obj in (c_h, c_trn):
+            same_locator(ArtifactLocator.from_dict(obj.get("previous_head_locator"), expected_type="smart_ads/live_certification_head/v1"), p_loc, field_name=f"{label}.obs_head.previous")
+        if not (c_tm[2] <= p_tm[3]):
+            raise ClosedValidationError(f"{label}.obs_head: recertification published after predecessor expiry")
+    return obs_loc
+
+
+def check_no_timely_recertification(
+    ctx: Any, active_head_loc: ArtifactLocator, active_head: Mapping[str, Any], cutover: Any, cert_until_us: int, *, label: str,
+) -> None:
+    """Fail if `store` holds a valid signed recertification successor published before `cert_until_us`."""
+    from smart_ads.contracts.jcs import loads_strict_json
+    iter_fn = getattr(ctx.store, "iter_object_refs", None)
+    if not callable(iter_fn):
+        raise ClosedValidationError(f"{label}: store must support iter_object_refs() to check timely recertification")
+    _, _, _, _, active_id = _load_live_cert_step(ctx, active_head_loc, cutover, label=f"{label}.act")
+    act_jcs, run_jcs = canonicalize_jcs(active_head_loc.to_dict()), canonicalize_jcs(cutover.migration_run_context_locator.to_dict())
+    for ref in tuple(iter_fn()):
+        raw = ctx.store.get_bytes(ref)
+        if not (raw.startswith(b"{") and b'"smart_ads/live_certification_head/v1"' in raw): continue
+        try: doc = loads_strict_json(raw)
+        except (ClosedValidationError, UnicodeDecodeError, ValueError): continue
+        if not isinstance(doc, Mapping) or doc.get("$schema") != "smart_ads/live_certification_head/v1" or not isinstance((ph := doc.get("previous_head_locator")), Mapping) or canonicalize_jcs(ph) != act_jcs or not isinstance((mr := doc.get("migration_run_context_locator")), Mapping) or canonicalize_jcs(mr) != run_jcs or doc.get("head_epoch") != active_head["head_epoch"] + 1:
+            continue
+        try:
+            cand_loc = ArtifactLocator.for_canonical_bytes("smart_ads/live_certification_head/v1", raw)
+            _, _, trn, (_, _, pub_u, unt_u), _ = _load_live_cert_step(ctx, cand_loc, cutover, expected_head_id=active_id, label=f"{label}.succ")
+            if trn.get("transition_kind") != "recertification" or ArtifactLocator.from_dict(trn.get("previous_head_locator"), expected_type="smart_ads/live_certification_head/v1") != active_head_loc:
+                continue
+            timely = pub_u <= cert_until_us
+        except ClosedValidationError: continue
+        if timely:
+            raise ClosedValidationError(f"{label}: covering certificate received timely recertification before expiry")
 
 
 __all__ = ["derive_report_lineage_read_locators", "verify_non_pr4_four_record_effect_proof"]

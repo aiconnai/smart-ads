@@ -1,7 +1,7 @@
 """Pure storage, Parquet v1 codec, and rebuildable DuckDB engine ports (ADR-0001 §§6.3–6.4, 12.4)."""
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from smart_ads.analytics.cells import AnalysisResultSchema, ResultProjection
@@ -39,6 +39,15 @@ class CellObjectStorePort(Protocol):
 
     def get_json_artifact(self, locator: ArtifactLocator) -> dict[str, Any]:
         """Resolve, SHA-256-verify, and strictly parse the JSON artifact at `locator`."""
+        ...
+
+
+@runtime_checkable
+class EnumerableCellObjectStorePort(CellObjectStorePort, Protocol):
+    """Immutable content-addressed cell object store supporting full ref enumeration."""
+
+    def iter_object_refs(self) -> Iterable[str]:
+        """Return all stored canonical `'cell-object:sha256:<64_hex>'` refs."""
         ...
 
 
@@ -86,6 +95,7 @@ class DuckDbEnginePort(Protocol):
 __all__ = [
     "CellObjectStorePort",
     "DuckDbEnginePort",
+    "EnumerableCellObjectStorePort",
     "ParquetCompression",
     "ParquetLandingCodecPort",
 ]

@@ -40,6 +40,7 @@ _SHORT_ESCAPES: Final[Mapping[str, str]] = MappingProxyType(
 _ARTIFACT_TYPE_RE: Final[re.Pattern[str]] = re.compile(
     r"\Asmart_ads/[a-z0-9_]+/v[1-9][0-9]*\Z"
 )
+_JCS_ESCAPE_NEEDED_RE: Final[re.Pattern[str]] = re.compile('[\x00-\x1f"\\\\\ud800-\udfff]')
 _LOCATOR_KEYS: Final[frozenset[str]] = frozenset(
     {
         "$schema",
@@ -78,6 +79,8 @@ def _utf16be_sort_key(key: str) -> bytes:
 
 
 def _escape_jcs_string(value: str) -> str:
+    if type(value) is str and _JCS_ESCAPE_NEEDED_RE.search(value) is None:
+        return f'"{value}"'
     out: list[str] = ['"']
     for ch in value:
         code = ord(ch)
@@ -750,6 +753,10 @@ ADR_P1_DOMAIN_PREFIXES: Mapping[str, str] = MappingProxyType(
         "smart_ads/gate4_freshness_profile/v1": "SMART-ADS:GATE4-FRESHNESS:V1\n",
         "smart_ads/gate4_verification_record/v1": "SMART-ADS:GATE4-VERIFICATION:V1\n",
         "smart_ads/cutover_execution_result/v1": "SMART-ADS:CUTOVER-RESULT:V1\n",
+        "smart_ads/stabilization_hour_bucket/v1": "SMART-ADS:STABILIZATION-HOUR:V1\n",
+        "smart_ads/stabilization_period_completion_record/v1": "SMART-ADS:STABILIZATION-COMPLETION:V1\n",
+        "smart_ads/incident_rollback_result/v1": "SMART-ADS:INCIDENT-ROLLBACK-RESULT:V1\n",
+        "smart_ads/incident_rollback_receipt/v1": "SMART-ADS:INCIDENT-ROLLBACK-RECEIPT:V1\n",
     }
 )
 
