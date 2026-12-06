@@ -511,7 +511,7 @@ def test_r27_retention_epoch_cutoff_root_registry_pin_and_incident_grants(built_
     import base64, datetime; from smart_ads.adapters.storage.parquet import StdlibParquetLandingCodec; from smart_ads.application.retention_service import compute_retention_reachability_graph
     from smart_ads.contracts import ArtifactLocator, RetentionRoot, RetentionRootSetHead; from tests.governance import _s16_cli_fixtures as s16; from tests.unit import _s16_readiness_fixtures as s16_r
     keys = s16.make_keys(tmp_path / "k"); w = s16.seed_s16_world(tmp_path / "w", keys, include_completion=False, include_incident=True); st, codec = FilesystemCellObjectStore(w.root), StdlibParquetLandingCodec()
-    act1 = {**s16_r.S16_ROLE_ACTIONS, "readiness_builder": (*s16_r.S16_ROLE_ACTIONS["readiness_builder"], (RetentionRoot.SCHEMA, "sign"), (RetentionRootSetHead.SCHEMA, "sign"))}
+    act1 = {**s16_r.S16_ROLE_ACTIONS, "readiness_builder": (*s16_r.S16_ROLE_ACTIONS["readiness_builder"], (RetentionRoot.SCHEMA, "sign"), (RetentionRootSetHead.SCHEMA, "sign")), "cutover_executor": (*s16_r.S16_ROLE_ACTIONS["cutover_executor"], ("smart_ads/clock_attestation/v1", "sign")), "rollback_executor": (*s16_r.S16_ROLE_ACTIONS["rollback_executor"], ("smart_ads/cutover_execution_result/v1", "sign"))}
     r1 = s16._put_registry(st, keys, epoch=2, issued_at_utc="2026-12-05T00:00:00Z", action_overrides=act1)
     r2 = s16._put_registry(st, keys, epoch=3, issued_at_utc="2026-12-16T00:00:00Z", action_overrides=act1, lifecycle_overrides={keys["clock"].key_id: "revoked"})
     head_12, head_123 = s16.put_key_state_chain(st, keys, [w.registry_loc, r1]), s16.put_key_state_chain(st, keys, [w.registry_loc, r1, r2])
@@ -533,7 +533,7 @@ def test_r27_retention_epoch_cutoff_root_registry_pin_and_incident_grants(built_
         chk(f"{tag}_bad", pl, reg=r2.content_digest, err="not in authenticated trust-anchor lineage"); chk(f"{tag}_ok", pl, reg=r1.content_digest, head=head_12.content_digest)
     chk("reg_pub", {"mode": "closure", "target_locators": [r1.to_dict()]}, pub=b64("trust_anchor"), req=False, err="--key-registry-snapshot-digest is required")
     chk("clk_wr", {"mode": "closure", "target_locators": [s16._sign_put(st, keys, r1, st.get_json_artifact(ok_c), "cutover_executor").to_dict()]}, reg=r1.content_digest, head=head_12.content_digest, err="!= 'clock'")
-    chk("cut_wr", {"mode": "closure", "target_locators": [s16._sign_put(st, keys, w.registry_loc, cut, "rollback_executor").to_dict()]}, reg=w.registry_digest, err="!= 'cutover_executor'")
+    chk("cut_wr", {"mode": "closure", "target_locators": [s16._sign_put(st, keys, r1, {**cut, "effective_cutover_at_utc": "2026-12-06T00:00:00Z"}, "rollback_executor").to_dict()]}, reg=r1.content_digest, head=head_12.content_digest, err="!= 'cutover_executor'")
     chk("inc_ts", {"mode": "closure", "target_locators": [s16._sign_put(st, keys, r1, {**st.get_json_artifact(w.locs["inc_res"]), "completed_at_utc": "2026-12-06T00:00:00.000000Z"}, "rollback_executor").to_dict()]}, err="registry issued_at_utc is after envelope timestamp")
     auth_raw = st.get_json_artifact(ArtifactLocator.from_dict(st.get_json_artifact(w.locs["cut_proof"])["authorization_locator"]))
     inc_a = {**auth_raw, "action": "incident_rollback", "dag_slot": "incident_rollback_effect_proof", "issued_at_utc": "2026-12-06T00:00:00Z", "valid_until_utc": "2026-12-07T00:00:00Z"}
