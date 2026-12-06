@@ -490,15 +490,8 @@ def test_cli_subprocess_pr4_publish_sign_verify_roundtrip(
     tampered = loads_strict(signed_path.read_text(encoding="utf-8"))
     tampered["snapshot_id"] = "snapshot:tampered"
     tampered_path = _write_json(tmp_path / "cli_tampered.json", tampered)
-    assert _run_gov_cli(
-        "verify", "--schema", "smart_ads/dataset_snapshot/v1",
-        "--in", str(tampered_path), "--pubkey-raw-base64", signer["pubkey_b64"],
-    ).returncode == 1
-    assert _run_gov_cli(
-        "verify-dataset-snapshot", "--wheel", str(built_wheel),
-        "--store-root", str(world["store_root"]), "--in", str(tampered_path),
-        "--require-signed", "--pubkey-raw-base64", signer["pubkey_b64"],
-    ).returncode == 1
+    assert _run_gov_cli("verify", "--schema", "smart_ads/dataset_snapshot/v1", "--in", str(tampered_path), "--pubkey-raw-base64", signer["pubkey_b64"]).returncode == 1
+    assert _run_gov_cli("verify-dataset-snapshot", "--wheel", str(built_wheel), "--store-root", str(world["store_root"]), "--in", str(tampered_path), "--require-signed", "--pubkey-raw-base64", signer["pubkey_b64"]).returncode == 1
 
 
 def test_pr4_verifiers_reject_private_key_fields(built_wheel: Path, tmp_path: Path) -> None:
@@ -525,12 +518,15 @@ def test_r27_retention_epoch_cutoff_root_registry_pin_and_incident_grants(built_
     chk("clk_late", {"mode": "closure", "target_locators": [s16._make_clk(st, keys, r1, "r27lt", tb).to_dict()]}, reg=r2.content_digest, head=head_123.content_digest, err="postdates successor registry epoch issuance")
     cut = st.get_json_artifact(w.locs["cut_loc"]); run_loc = ArtifactLocator.from_dict(cut["migration_run_context_locator"])
     refs = compute_retention_reachability_graph((r1, run_loc), store=st, parquet_codec=codec).reachable_object_refs
-    rt_loc = s16._sign_put(st, keys, r1, RetentionRoot("root:r27", "cell:c1", run_loc, r1, refs, "2026-12-07T00:00:00Z").to_dict(), "readiness_builder")
-    hd_doc = st.get_json_artifact(s16._sign_put(st, keys, r1, RetentionRootSetHead("head:r27", "cell:c1", 1, (rt_loc,), s16._sign_put(st, keys, r1, RetentionRootSetHead("head:r27z", "cell:c1", 0, (), None, "2026-12-06T00:00:00Z").to_dict(), "readiness_builder"), "2026-12-07T00:00:00Z").to_dict(), "readiness_builder"))
+    rt_loc = s16._sign_put(st, keys, r1, RetentionRoot("root:r27", "cell:c1", run_loc, r1, refs, "2026-12-07T00:00:00Z").to_dict(), "retention_authority")
+    hd_z = s16._sign_put(st, keys, r1, RetentionRootSetHead("head:r27z", "cell:c1", 0, (), None, "2026-12-06T00:00:00Z").to_dict(), "retention_root_set_service")
+    hd_doc = st.get_json_artifact(s16._sign_put(st, keys, r1, RetentionRootSetHead("head:r27", "cell:c1", 1, (rt_loc,), hd_z, "2026-12-07T00:00:00Z").to_dict(), "retention_root_set_service"))
     rt_doc, b64 = st.get_json_artifact(rt_loc), lambda role: base64.b64encode(keys[role].raw32).decode("ascii")
-    for tag, pl in (("rt_e", {"mode": "verify_root", "root": rt_doc}), ("rt_l", {"mode": "verify_root", "root": rt_loc.to_dict()}), ("hd", {"mode": "verify_head", "head": hd_doc})):
-        chk(f"{tag}_no", pl, err="--key-registry-snapshot-digest is required"); chk(f"{tag}_pub", pl, pub=b64("readiness_builder"), req=False, err="--key-registry-snapshot-digest is required")
+    for tag, pl, pr_role, pub_err in (("rt_e", {"mode": "verify_root", "root": rt_doc}, "retention_authority", "--key-registry-snapshot-digest is required"), ("rt_l", {"mode": "verify_root", "root": rt_loc.to_dict()}, "retention_authority", "--key-registry-snapshot-digest is required"), ("hd", {"mode": "verify_head", "head": hd_doc}, "retention_root_set_service", "key_id mismatch")):
+        chk(f"{tag}_no", pl, err="--key-registry-snapshot-digest is required"); chk(f"{tag}_pub", pl, pub=b64(pr_role), req=False, err=pub_err)
         chk(f"{tag}_bad", pl, reg=r2.content_digest, err="not in authenticated trust-anchor lineage"); chk(f"{tag}_ok", pl, reg=r1.content_digest, head=head_12.content_digest)
+    chk("rt_rb", {"mode": "closure", "target_locators": [s16._sign_put(st, keys, r1, RetentionRoot("root:r27rb", "cell:c1", run_loc, r1, refs, "2026-12-07T00:00:00Z").to_dict(), "readiness_builder").to_dict()]}, reg=r1.content_digest, head=head_12.content_digest, err="!= 'retention_authority'")
+    chk("hd_rb", {"mode": "verify_head", "head": st.get_json_artifact(s16._sign_put(st, keys, r1, RetentionRootSetHead("head:r27rb", "cell:c1", 1, (rt_loc,), hd_z, "2026-12-07T00:00:00Z").to_dict(), "readiness_builder"))}, reg=r1.content_digest, head=head_12.content_digest, err="!= 'retention_root_set_service'")
     chk("reg_pub", {"mode": "closure", "target_locators": [r1.to_dict()]}, pub=b64("trust_anchor"), req=False, err="--key-registry-snapshot-digest is required")
     chk("clk_wr", {"mode": "closure", "target_locators": [s16._sign_put(st, keys, r1, st.get_json_artifact(ok_c), "cutover_executor").to_dict()]}, reg=r1.content_digest, head=head_12.content_digest, err="!= 'clock'")
     chk("cut_wr", {"mode": "closure", "target_locators": [s16._sign_put(st, keys, r1, {**cut, "effective_cutover_at_utc": "2026-12-06T00:00:00Z"}, "rollback_executor").to_dict()]}, reg=r1.content_digest, head=head_12.content_digest, err="!= 'cutover_executor'")

@@ -44,8 +44,8 @@ _ID_PINS = ("expected_gate4_verifier_identity", "expected_validator_identity")
 _SIGNATURES = {
     stv.verify_stabilization_hour_bucket: (*_BASE_PARAMS, *_TAIL_PARAMS, *_ID_PINS, *_TAIL_VER, "require_healthy"),
     stv.verify_stabilization_period_completion: ("store", "completion_locator", "observed_incident_rollback_locators", "cutover_effect_proof_locator", *_TAIL_PARAMS, "incident_role_key_ids", "retention_role_key_ids", "retention_root_set_head_locator", *_ID_PINS, *_TAIL_VER),
-    irv.verify_incident_rollback_result: ("store", "effect_proof_locator", "incident_rollback_result_locator", *_TAIL_PARAMS, *_TAIL_VER, "expected_capability_registry_key_id", *_ID_PINS),
-    irv.verify_incident_rollback_receipt: ("store", "receipt_locator", "observed_injected_query_ids", *_TAIL_PARAMS, *_TAIL_VER, "expected_capability_registry_key_id", *_ID_PINS),
+    irv.verify_incident_rollback_result: ("store", "effect_proof_locator", "incident_rollback_result_locator", *_TAIL_PARAMS, *_TAIL_VER, "expected_capability_registry_key_id", *_ID_PINS, "observed_live_certification_head_locator"),
+    irv.verify_incident_rollback_receipt: ("store", "receipt_locator", "observed_injected_query_ids", *_TAIL_PARAMS, *_TAIL_VER, "expected_capability_registry_key_id", *_ID_PINS, "observed_live_certification_head_locator"),
 }
 
 
@@ -409,7 +409,7 @@ def test_real_wheel_completion_ignores_post_window_effect_proof_under_new_regist
     comp_clk2 = fx._make_clk(store, keys2, reg_2, "comp2", (after_ms - 3_600_000) * 1000)
     comp_2 = sf2({**{k: v for k, v in store.get_json_artifact(w.locs["comp"]).items() if k != "integrity"}, "completed_at_utc": fx.iso_ms(after_ms - 3_600_000), "clock_attestation_locator": comp_clk2.to_dict()}, "stabilization_verifier")
     run_loc = ArtifactLocator.from_dict(store.get_json_artifact(comp_2)["migration_run_context_locator"])
-    rh2, _ = make_completion_retention_head(store, sf2, keys2, reg_2, run_loc=run_loc, comp_loc=comp_2, issued_at_utc=fx.iso_ms(after_ms + 3_000), gen_issued_at_utc=fx.iso_ms(after_ms + 3_000), observed=(inc_res, inc_proof_b), tag="cli-ep2")
+    rh2, _ = make_completion_retention_head(store, sf2, keys2, reg_2, cell_ref="cell:cli-ep2", run_loc=run_loc, comp_loc=comp_2, issued_at_utc=fx.iso_ms(after_ms + 3_000), gen_issued_at_utc=fx.iso_ms(after_ms + 3_000), observed=(inc_res, inc_proof_b), tag="cli-ep2")
     w2 = fx.S16World(w.root, keys2, reg_2, {**w.locs, "comp": comp_2}, head_loc=head_2, ret_head_loc=rh2)
     obs_doc = {**w2.params_for("verify-stabilization-period-completion"), "observed_incident_rollback_locators": [inc_proof_b.to_dict()]}
     obs_params = fx.write_json(tmp_path / "obs_b.json", obs_doc)
@@ -437,29 +437,15 @@ def test_real_wheel_completion_rejects_coexisting_failing_store_bucket(keys: dic
     fx._sign_put(bad_store, keys, w.registry_loc, {**b0, "bucket_id": "stab-000-breach", "gateway_query_count": 100_000, "error_count": 1, "slo_met": False}, "monitoring_verifier")
     rc, out = _run_cli(w, built_wheel, "verify-stabilization-period-completion", tmp_path / "run_bad", root=bad_store_root)
     _expect_fail_closed(rc, out, capsys, "disqualifying bucket detected in store")
-def test_worker_pins_protected_release_verifier_on_legacy_seam_release(
-    head_world: fx.S16World, keys: dict[str, fx.Key], built_wheel: Path,
-) -> None:
+def test_worker_pins_protected_release_verifier_on_legacy_seam_release(head_world: fx.S16World, keys: dict[str, fx.Key], built_wheel: Path) -> None:
     store = FilesystemCellObjectStore(head_world.root)
-    cut_proof = store.get_json_artifact(head_world.locs["cut_proof"])
-    auth = store.get_json_artifact(ArtifactLocator.from_dict(cut_proof["authorization_locator"]))
+    auth = store.get_json_artifact(ArtifactLocator.from_dict(store.get_json_artifact(head_world.locs["cut_proof"])["authorization_locator"]))
     seam_loc = next(ArtifactLocator.from_dict(p) for p in auth["predecessor_locators"] if p["artifact_type"] == "smart_ads/legacy_seam_release/v1")
     seam_doc = {k: v for k, v in store.get_json_artifact(seam_loc).items() if k != "integrity"}
-    bad_seam = gov_p1.sign_envelope(
-        {**seam_doc, "integrity": {"key_id": keys["upstream"].key_id, "key_registry_snapshot_locator": head_world.registry_loc.to_dict()}},
-        PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/legacy_seam_release/v1"], keys["upstream"].pem,
-    )
-    out = invoke_pr45_worker(
-        wheel_path=built_wheel, store_root=head_world.root, action="probe_registry_pinned",
-        params={"digest": head_world.registry_digest, "envelopes": [{"envelope": bad_seam, "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/legacy_seam_release/v1"]}]},
-        require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC),
-    )
+    bad_seam = gov_p1.sign_envelope({**seam_doc, "integrity": {"key_id": keys["upstream"].key_id, "key_registry_snapshot_locator": head_world.registry_loc.to_dict()}}, PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/legacy_seam_release/v1"], keys["upstream"].pem)
+    out = invoke_pr45_worker(wheel_path=built_wheel, store_root=head_world.root, action="probe_registry_pinned", params={"digest": head_world.registry_digest, "envelopes": [{"envelope": bad_seam, "domain_prefix": PR45_CLI_P1_DOMAIN_PREFIXES["smart_ads/legacy_seam_release/v1"]}]}, require_signed=True, ops_source=fx.probe_ops_source(_WORKER_SRC))
     _expect_in("registry role 'upstream' != 'protected_release_verifier'", out["results"][0])
-
-
-def test_real_wheel_completion_rejects_noncanonical_case_and_json_suffix(
-    keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_real_wheel_completion_rejects_noncanonical_case_and_json_suffix(keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     w = fx.seed_s16_world(tmp_path / "comp_case", keys, include_completion=True, include_incident=False)
     for tag, bad_name in (("json_suf", "b" * 64 + ".JSON"), ("upper_hex", "A" * 64)):
         bad_root = fx.copy_store(w.root, tmp_path / f"bad_{tag}")
@@ -548,3 +534,15 @@ def test_r20_incident_receipt_rollover_cli(keys: dict[str, fx.Key], built_wheel:
     ):
         rc_bad, out_bad = _run_cli(kw_world, built_wheel, "verify-incident-rollback-receipt", tmp_path / tag)
         _expect_fail_closed(rc_bad, out_bad, capsys, frag)
+def test_r30_cert_7b_rotation_replay(keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    w = fx.seed_s16_world(tmp_path / "r30_7b", keys, include_completion=False, include_incident=False)
+    st, c7b_new, r7b_new = FilesystemCellObjectStore(w.root), fx.Key(*fx.make_ed25519_keypair(tmp_path / "rot_7b", "c7b2")), fx.Key(*fx.make_ed25519_keypair(tmp_path / "rot_7br", "r7b2"))
+    r1_e = st.get_json_artifact(w.registry_loc)["entries"]
+    r2 = fx._put_registry(st, k2 := {**keys, "candidate_execution": c7b_new, "certification_7b_record": r7b_new}, epoch=2, issued_at_utc="2026-12-01T12:30:00Z", extra_entries=(next(e for e in r1_e if e["key_id"] == keys["candidate_execution"].key_id), {**next(e for e in r1_e if e["key_id"] == keys["certification_7b_record"].key_id), "lifecycle_state": "revoked"}))
+    b0_r2 = fx._sign_put(st, keys, r2, {**st.get_json_artifact(w.locs["bucket_0"]), "clock_attestation_locator": fx._make_clk(st, keys, r2, "r30-be", fx.T_CUT_US + 3_600_000_000).to_dict()}, "monitoring_verifier")
+    w2 = fx.S16World(w.root, k2, r2, {**w.locs, "bucket_0": b0_r2}, head_loc=fx.put_key_state_chain(st, keys, [w.registry_loc, r2]))
+    rc, out = _run_cli(w2, built_wheel, "verify-stabilization-hour-bucket", tmp_path / "ok")
+    d = loads_strict(out.read_text(encoding="utf-8"))
+    _expect(rc == 0 and d["status"] == "PASS" and d["roles_and_identities_pinned"] is True, f"rotated 7B replay failed: {d}")
+    rc_bad, out_bad = _run_cli(fx.S16World(w.root, {**k2, "candidate_execution": keys["upstream"]}, r2, w2.locs, head_loc=w2.head_loc), built_wheel, "verify-stabilization-hour-bucket", tmp_path / "bad")
+    _expect_fail_closed(rc_bad, out_bad, capsys, "!= 'candidate_execution'")

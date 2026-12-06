@@ -2428,6 +2428,8 @@ def _read_and_validate_wheel_archive(
     *,
     expected_modules: frozenset[str] = EXPECTED_PACKAGED_MODULES,
 ) -> tuple[dict[str, bytes], list[dict[str, Any]], str, list[str]]:
+    if expected_modules not in (EXPECTED_PACKAGED_MODULES, HISTORICAL_S15_PACKAGED_MODULES):
+        raise ValueError("expected_modules: unsupported packaged module profile")
     members = _extract_wheel_zip_members(wheel_bytes)
     sorted_record_entries, sorted_record_digest = _validate_wheel_record(members)
     sorted_modules = _derive_and_scan_wheel_modules(members, expected_modules=expected_modules)
@@ -2507,41 +2509,28 @@ def inspect_wheel_boundary(
         raise ValueError(f"wheel_path: expected regular non-symlink file at {whl_file}")
     wheel_bytes = whl_file.read_bytes()
     wheel_digest = digest(wheel_bytes)
-    members, sorted_record_entries, sorted_record_digest, expected_modules = (
-        _read_and_validate_wheel_archive(
-            wheel_bytes,
-            expected_modules=expected_packaged_modules_for_schema_bundle(expected_schema_bundle_digest),
-        )
+    members, sorted_record_entries, sorted_record_digest, expected_modules = _read_and_validate_wheel_archive(
+        wheel_bytes, expected_modules=expected_packaged_modules_for_schema_bundle(expected_schema_bundle_digest)
     )
     if runner is not None:
         probe_out = runner.run_wheel_import_probe(
-            wheel_bytes=wheel_bytes,
-            expected_member_paths=frozenset(members.keys()),
-            expected_modules=tuple(expected_modules),
+            wheel_bytes=wheel_bytes, expected_member_paths=frozenset(members.keys()), expected_modules=tuple(expected_modules)
         )
     else:
-        probe_out = _run_local_clean_venv_import_probe(
-            members=members, expected_modules=expected_modules
-        )
+        probe_out = _run_local_clean_venv_import_probe(members=members, expected_modules=expected_modules)
     if not isinstance(probe_out, dict):
         raise ValueError("clean_venv: probe returned non-object JSON")
     packaged_modules = probe_out.get("packaged_modules")
     if packaged_modules != expected_modules:
         raise ValueError("clean_venv: packaged_modules mismatch")
-    schema_bundle_digest = _require_sha256_digest(
-        probe_out.get("schema_bundle_digest"), "clean_venv.schema_bundle_digest"
-    )
+    schema_bundle_digest = _require_sha256_digest(probe_out.get("schema_bundle_digest"), "clean_venv.schema_bundle_digest")
     if expected_schema_bundle_digest is not None and schema_bundle_digest != expected_schema_bundle_digest:
         raise ValueError("clean_venv: schema_bundle_digest mismatch against expected_schema_bundle_digest")
     return {
-        "wheel_digest": wheel_digest,
-        "schema_bundle_digest": schema_bundle_digest,
-        "sorted_record_entries": sorted_record_entries,
-        "sorted_record_digest": sorted_record_digest,
-        "archive_allowlist_passed": True,
-        "ast_boundary_scan_passed": True,
-        "isolated_venv_import_passed": True,
-        "packaged_modules": packaged_modules,
+        "wheel_digest": wheel_digest, "schema_bundle_digest": schema_bundle_digest,
+        "sorted_record_entries": sorted_record_entries, "sorted_record_digest": sorted_record_digest,
+        "archive_allowlist_passed": True, "ast_boundary_scan_passed": True,
+        "isolated_venv_import_passed": True, "packaged_modules": packaged_modules,
     }
 
 
@@ -2755,19 +2744,13 @@ def _reconcile_wheel_against_git_snapshot(
 
 
 def verify_wheel_build_provenance(
-    artifact: dict[str, Any],
-    *,
-    repo_root: Path,
-    wheel_path: Path,
-    backend_wheel_dir: Path | None = None,
-    site_packages_dir: Path | None = None,
-    probe_runner: IsolatedWheelProbeRunner | None = None,
+    artifact: dict[str, Any], *, repo_root: Path, wheel_path: Path, backend_wheel_dir: Path | None = None,
+    site_packages_dir: Path | None = None, probe_runner: IsolatedWheelProbeRunner | None = None,
 ) -> dict[str, Any]:
     """Materially verify `wheel_build_provenance/v1` by reconciling Git blobs and rebuilding the wheel."""
     runner = _require_optional_probe_runner(probe_runner)
     mode, payload = _unwrap_and_validate_provenance_payload(artifact)
-    declared_wheel_digest = payload["wheel_digest"]
-    source_commit_sha = payload["source_commit_sha"]
+    declared_wheel_digest, source_commit_sha = payload["wheel_digest"], payload["source_commit_sha"]
     whl_file = Path(wheel_path)
     if whl_file.is_symlink() or not whl_file.is_file():
         raise ValueError(f"wheel_path: expected regular non-symlink file at {whl_file}")
@@ -2776,17 +2759,14 @@ def verify_wheel_build_provenance(
     if payload["wheel"]["wheel_digest"] != declared_wheel_digest:
         raise ValueError("provenance: wheel.wheel_digest != wheel_digest")
     inspection = inspect_wheel_boundary(
-        whl_file,
-        probe_runner=runner,
-        expected_schema_bundle_digest=payload["schema_bundle_digest"],
+        whl_file, probe_runner=runner, expected_schema_bundle_digest=payload["schema_bundle_digest"]
     )
     if inspection["wheel_digest"] != declared_wheel_digest:
         raise ValueError("provenance: wheel_digest mismatch against wheel_path")
     if inspection["schema_bundle_digest"] != payload["schema_bundle_digest"]:
         raise ValueError("provenance: schema_bundle_digest mismatch against isolated wheel import")
     members, _, _, _ = _read_and_validate_wheel_archive(
-        wheel_bytes,
-        expected_modules=expected_packaged_modules_for_schema_bundle(payload["schema_bundle_digest"]),
+        wheel_bytes, expected_modules=expected_packaged_modules_for_schema_bundle(payload["schema_bundle_digest"])
     )
     _reconcile_wheel_against_git_snapshot(
         payload=payload, members=members, repo_root=repo_root,

@@ -16,7 +16,7 @@ from smart_ads.analytics import (
 from smart_ads.application.curation_pipeline import _load_p1, _reparse_exact, _require_parquet_codec, _require_store_and_bool
 from smart_ads.contracts import (
     ADR_P1_DOMAIN_PREFIXES, AdmittedCollection, ArtifactLocator, BaseMetricDefinition, ClosedValidationError,
-    CollectionResult, GitArtifactProvenance, P1Integrity, canonicalize_jcs, jcs_sha256, p1_content_digest,
+    CollectionResult, GitArtifactProvenance, P1Integrity, canonicalize_jcs, jcs_sha256, loads_strict_json, p1_content_digest,
     parse_timestamp_utc_micros, require_exact_keys, require_mapping, validate_envelope_timestamp_utc,
     validate_opaque_ref, validate_sha256_prefixed,
 )
@@ -185,8 +185,7 @@ def _verify_visited_effect_proof(loc: ArtifactLocator, parsed: Any, *, store: Ce
     e_loc, c_loc = ArtifactLocator.from_dict(m["execution_locator"], expected_type=ExecutionReceipt.SCHEMA), ArtifactLocator.from_dict(m["consumption_locator"], expected_type=AuthorizationConsumptionRecord.SCHEMA)
     res_loc = ArtifactLocator.from_dict(m["action_result_locator"], expected_type=res_t)
     recs = [(_validate_non_pr4_effect_envelope(raw, sc, require_signed=require_signed), raw, sl, sc) for sl, sc in ((a_loc, AuthorizationReceipt), (r_loc, AuthorizationReservationRecord), (e_loc, ExecutionReceipt), (c_loc, AuthorizationConsumptionRecord)) for raw in (store.get_json_artifact(sl),)]
-    if any(not isinstance(rec, Mapping) or ArtifactLocator.for_canonical_bytes(sc.SCHEMA, canonicalize_jcs(raw)) != sl for rec, raw, sl, sc in recs):
-        raise ClosedValidationError(f"effect_proof[{loc.object_ref!r}]: cross-family or digest-mismatched linked record")
+    if any(not isinstance(rec, Mapping) or ArtifactLocator.for_canonical_bytes(sc.SCHEMA, canonicalize_jcs(raw)) != sl for rec, raw, sl, sc in recs): raise ClosedValidationError(f"effect_proof[{loc.object_ref!r}]: cross-family or digest-mismatched linked record")
     ad, rd, ed, cd = (pair[0] for pair in recs)
     subj_jcs = canonicalize_jcs(ad["subject"])
     times = (_utc_micros(ad["issued_at_utc"]), _utc_micros(rd["reserved_at_utc"]), _utc_micros(ed["executed_at_utc"]), _utc_micros(cd["consumed_at_utc"]), _utc_micros(m["verified_at_utc"]))
@@ -199,16 +198,15 @@ def _verify_visited_effect_proof(loc: ArtifactLocator, parsed: Any, *, store: Ce
         or (ArtifactLocator.from_dict(cd["authorization_locator"]), cd["authorization_receipt_digest"], ArtifactLocator.from_dict(cd["reservation_locator"]), ArtifactLocator.from_dict(cd["execution_locator"])) != (a_loc, a_loc.content_digest, r_loc, e_loc)
         or canonicalize_jcs(rd["subject"]) != subj_jcs or canonicalize_jcs(ed["subject"]) != subj_jcs
         or not all(times[i] <= times[i + 1] for i in range(4)) or times[2] >= _utc_micros(ad["valid_until_utc"])
-    ):
-        raise ClosedValidationError(f"effect_proof[{loc.object_ref!r}]: non-PR4 four-record chain or chronology mismatch")
+    ): raise ClosedValidationError(f"effect_proof[{loc.object_ref!r}]: non-PR4 four-record chain or chronology mismatch")
     if m["action"] == "incident_rollback":
+        from smart_ads.contracts.gate3 import MAXIMUM_CLOCK_UNCERTAINTY_MS
         from smart_ads.contracts.incident_rollback import IncidentRollbackResult, validate_incident_rollback_target_subject
         inc_res = _load_p1(store, res_loc, IncidentRollbackResult, field_name="effect_proof.action_result_locator", require_signed=require_signed)
-        if validate_incident_rollback_target_subject(ad["subject"], inc_res).migration_run_context_locator != ArtifactLocator.from_dict(m["migration_run_context_locator"]):
-            raise ClosedValidationError(f"effect_proof[{loc.object_ref!r}]: incident_rollback subject migration_run_context_locator mismatch")
+        if validate_incident_rollback_target_subject(ad["subject"], inc_res).migration_run_context_locator != ArtifactLocator.from_dict(m["migration_run_context_locator"]): raise ClosedValidationError(f"effect_proof[{loc.object_ref!r}]: incident_rollback subject migration_run_context_locator mismatch")
         res_clk = _load_p1(store, inc_res.clock_attestation_locator, ClockAttestation, field_name="effect_proof.result.clock_attestation_locator", require_signed=require_signed)
-        if _utc_micros(inc_res.completed_at_utc) + res_clk.uncertainty_ms * 1000 >= times[2]:
-            raise ClosedValidationError(f"effect_proof[{loc.object_ref!r}]: incident_rollback_result completed_at_utc must precede executed_at_utc")
+        c_lo, c_up = res_clk.verify_freshness(configured_max_uncertainty_ms=MAXIMUM_CLOCK_UNCERTAINTY_MS)
+        if not (c_lo <= _utc_micros(inc_res.completed_at_utc) <= c_up) or c_up >= times[2]: raise ClosedValidationError(f"effect_proof[{loc.object_ref!r}]: incident_rollback_result completed_at_utc outside clock interval or >= executed_at_utc")
 
 
 def _s12_to_s16_p1_classes() -> tuple[type[Any], ...]:
@@ -527,12 +525,10 @@ def verify_retention_root(root: RetentionRoot, *, store: CellObjectStorePort, pa
 def _head_pinned_object_refs(head: RetentionRootSetHead, *, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort | None, require_signed: bool) -> tuple[frozenset[str], str]:
     fresh_head = _reparse_exact(head, RetentionRootSetHead, label="head", require_signed=require_signed)
     resolved = [_load_p1(store, loc, RetentionRoot, field_name="head.live_root_locators[]", require_signed=require_signed) for loc in fresh_head.live_root_locators]
-    if any(r.cell_ref != fresh_head.cell_ref for r in resolved):
-        raise ClosedValidationError("retention_root_set_head: cross-cell RetentionRoot is forbidden")
+    if any(r.cell_ref != fresh_head.cell_ref for r in resolved): raise ClosedValidationError("retention_root_set_head: cross-cell RetentionRoot is forbidden")
     expected_union = {loc.object_ref for loc in fresh_head.live_root_locators} | {ref for r in resolved for ref in r.pinned_object_refs}
     closure = _compute_reachability(fresh_head.live_root_locators, store=store, parquet_codec=parquet_codec, require_signed=require_signed, conductor_blob_mode="matching", pinned_cond_filter=frozenset(expected_union))
-    if frozenset(closure.reachable_object_refs) != expected_union:
-        raise ClosedValidationError("retention_root_set_head: union of live root pinned_object_refs diverged from graph")
+    if frozenset(closure.reachable_object_refs) != expected_union: raise ClosedValidationError("retention_root_set_head: union of live root pinned_object_refs diverged from graph")
     return frozenset(closure.reachable_object_refs), closure.reachability_graph_digest
 
 def head_pinned_object_refs(head: RetentionRootSetHead, *, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort | None = None) -> tuple[frozenset[str], str]:
@@ -555,8 +551,7 @@ def _validate_integrities_map(
     return clean
 
 def _check_key_registry_consistency(*envelopes: Any) -> None:
-    if len({e.integrity.key_registry_snapshot_locator for e in envelopes if getattr(e, "integrity", None) is not None}) > 1:
-        raise ClosedValidationError("retention_service: key_registry_snapshot_locator mismatch across envelopes")
+    if len({e.integrity.key_registry_snapshot_locator for e in envelopes if getattr(e, "integrity", None) is not None}) > 1: raise ClosedValidationError("retention_service: key_registry_snapshot_locator mismatch across envelopes")
 
 def _utc_micros(ts: str) -> int:
     return parse_timestamp_utc_micros(ts, allow_whole_seconds=True)
@@ -580,14 +575,14 @@ def _verify_admission_roots_and_closures(
     b_objs, b_dig = _head_pinned_object_refs(b_head, store=store, parquet_codec=parquet_codec, require_signed=require_signed)
     if require_current_closure:
         if not all(_root_matches_conductor_mode(r, store=store, parquet_codec=parquet_codec, require_signed=require_signed, mode="require") for r in adm_resolved): raise ClosedValidationError("retention_root_admission: admitted roots must pin current reachability closure including conductor blobs")
-    elif not all(_root_matches_conductor_mode(r, store=store, parquet_codec=parquet_codec, require_signed=require_signed, mode="none") or _root_matches_conductor_mode(r, store=store, parquet_codec=parquet_codec, require_signed=require_signed, mode="require") for r in adm_resolved):
+    elif not all((r.target_artifact_locator.artifact_type not in _S16_SCHEMAS and _root_matches_conductor_mode(r, store=store, parquet_codec=parquet_codec, require_signed=require_signed, mode="none")) or _root_matches_conductor_mode(r, store=store, parquet_codec=parquet_codec, require_signed=require_signed, mode="require") for r in adm_resolved):
         raise ClosedValidationError("retention_root_admission: admitted roots must match current or eligible historical closure policy")
     adm_filter = frozenset({r_loc.object_ref for r_loc in admitted_locs} | {ref for r in adm_resolved for ref in r.pinned_object_refs})
     adm_closure = _compute_reachability(admitted_locs, store=store, parquet_codec=parquet_codec, require_signed=require_signed, conductor_blob_mode="require" if require_current_closure else "matching", pinned_cond_filter=None if require_current_closure else adm_filter)
     if frozenset(adm_closure.reachable_object_refs) != adm_filter: raise ClosedValidationError("retention_root_admission: admitted roots diverged from expected reachability closure")
     proposed = sort_artifact_locators((*b_head.live_root_locators, *admitted_locs), expected_type=RetentionRoot.SCHEMA, allow_empty=False)
     prop_dig, after_filter = compute_root_locator_set_digest(proposed, allow_empty=False), frozenset(b_objs | set(adm_closure.reachable_object_refs))
-    after_closure = _compute_reachability(proposed, store=store, parquet_codec=parquet_codec, require_signed=require_signed, conductor_blob_mode="matching", pinned_cond_filter=after_filter)
+    after_closure = adm_closure if not b_head.live_root_locators else _compute_reachability(proposed, store=store, parquet_codec=parquet_codec, require_signed=require_signed, conductor_blob_mode="matching", pinned_cond_filter=after_filter)
     if set(after_closure.reachable_object_refs) != (b_objs | set(adm_closure.reachable_object_refs)): raise ClosedValidationError("retention_root_admission: after reachability objects diverged from union")
     return proposed, prop_dig, b_objs, b_dig, adm_closure, after_closure
 
@@ -603,11 +598,24 @@ def _verify_release_roots_and_closures(
     ret_filter = frozenset({r_loc.object_ref for r_loc in exp_retained} | {ref for r in ret_resolved for ref in r.pinned_object_refs})
     after_closure = _compute_reachability(exp_retained, store=store, parquet_codec=parquet_codec, require_signed=require_signed, conductor_blob_mode="matching", pinned_cond_filter=ret_filter)
     ret_objs = frozenset(after_closure.reachable_object_refs)
-    if not set(claimed_rel_refs).isdisjoint(ret_objs):
-        raise ClosedValidationError("retention_release: released_object_refs overlaps objects reachable from retained roots")
-    if set(claimed_rel_refs) != (b_objs - ret_objs):
-        raise ClosedValidationError("retention_release: released_object_refs != (before_objects - retained_objects)")
+    if not set(claimed_rel_refs).isdisjoint(ret_objs): raise ClosedValidationError("retention_release: released_object_refs overlaps objects reachable from retained roots")
+    if set(claimed_rel_refs) != (b_objs - ret_objs): raise ClosedValidationError("retention_release: released_object_refs != (before_objects - retained_objects)")
     return exp_retained, compute_root_locator_set_digest(exp_retained, allow_empty=True), b_objs, b_dig, after_closure
+
+
+class _StagedCommitStore:
+    def __init__(self, base: CellObjectStorePort, staged: Mapping[str, bytes]) -> None: self._base, self._staged = base, staged
+    def put_bytes(self, raw: bytes) -> str: raise ClosedValidationError("staged_store: read-only during verification")
+    def put_json_artifact(self, schema_id: str, payload: Mapping[str, Any]) -> ArtifactLocator: raise ClosedValidationError("staged_store: read-only")
+    def has_object(self, object_ref: str) -> bool: return object_ref in self._staged or self._base.has_object(object_ref)
+    def get_bytes(self, object_ref: str, *, expected_size_bytes: int | None = None) -> bytes:
+        if (raw := self._staged.get(object_ref)) is None: return self._base.get_bytes(object_ref, expected_size_bytes=expected_size_bytes)
+        if expected_size_bytes is not None and len(raw) != expected_size_bytes: raise ClosedValidationError(f"{object_ref}: size mismatch")
+        return raw
+    def get_json_artifact(self, locator: ArtifactLocator) -> dict[str, Any]:
+        if (raw := self._staged.get(locator.object_ref)) is None: return self._base.get_json_artifact(locator)
+        if ArtifactLocator.for_canonical_bytes(locator.artifact_type, raw) != locator: raise ClosedValidationError("staged_store: locator digest mismatch")
+        return loads_strict_json(raw)
 
 
 class RetentionRootSetService:
@@ -703,11 +711,13 @@ class RetentionRootSetService:
         ints: Mapping[str, P1Integrity], auth_key: bytes, post_ids: set[str],
     ) -> tuple[_T, ArtifactLocator]:
         self._used_ids.update(post_ids)
+        staged = {env.locator().object_ref: canonicalize_jcs(env.to_dict()) for env in (*prior_envs, proof, new_head)}
         try:
-            for env in (new_head, *prior_envs):
+            verified = verifier_fn(proof, store=_StagedCommitStore(self._store, staged), parquet_codec=self._parquet_codec, require_signed=self._require_signed)
+            for env in prior_envs:
                 self._store.put_json_artifact(env.SCHEMA, env.to_dict())
             proof_loc = self._store.put_json_artifact(proof.SCHEMA, proof.to_dict())  # type: ignore[attr-defined]
-            verified = verifier_fn(proof, store=self._store, parquet_codec=self._parquet_codec, require_signed=self._require_signed)
+            self._store.put_json_artifact(new_head.SCHEMA, new_head.to_dict())
         except ClosedValidationError:
             self._nonce_states[auth.single_use_nonce] = "in_doubt"
             self._auth_states[auth_key] = "in_doubt"
@@ -824,8 +834,8 @@ def verify_retention_root_admission_proof(
     checked_store = _check_store_and_codec(store, parquet_codec, require_signed)
     fresh = _reparse_exact(proof, RetentionRootAdmissionProof, label="proof", require_signed=require_signed)
     auth, res, cas, b_head, a_head = _load_and_verify_proof_backbone(fresh, result_loc=fresh.admission_result_locator, result_cls=RetentionRootAdmissionResult, expected_action="retention_root_admission", expected_slot="retention_root_admission_effect_proof", expected_cas_op="admit_roots", store=checked_store, parquet_codec=parquet_codec, require_signed=require_signed)
-    proposed, prop_dig, b_objs, b_dig, adm_cl, _ = _verify_admission_roots_and_closures(b_head=b_head, admitted_locs=fresh.admitted_root_locators, run_loc=fresh.migration_run_context_locator, store=checked_store, parquet_codec=parquet_codec, require_signed=require_signed, require_current_closure=False)
-    a_objs, a_dig = _head_pinned_object_refs(a_head, store=checked_store, parquet_codec=parquet_codec, require_signed=require_signed)
+    proposed, prop_dig, b_objs, b_dig, adm_cl, after_cl = _verify_admission_roots_and_closures(b_head=b_head, admitted_locs=fresh.admitted_root_locators, run_loc=fresh.migration_run_context_locator, store=checked_store, parquet_codec=parquet_codec, require_signed=require_signed, require_current_closure=False)
+    a_objs, a_dig = (frozenset(after_cl.reachable_object_refs), after_cl.reachability_graph_digest) if a_head.live_root_locators == proposed else _head_pinned_object_refs(a_head, store=checked_store, parquet_codec=parquet_codec, require_signed=require_signed)
     exp_target = RetentionRootAdmissionTarget(fresh.migration_run_context_locator, fresh.cell_ref, fresh.before_head_locator, b_head.head_epoch, fresh.before_head_locator.content_digest, fresh.admitted_root_locators, adm_cl.reachable_object_refs, b_dig, a_dig, prop_dig)
     exp_proj = RetentionRootSetCasRequestProjection("admit_roots", b_head.head_epoch, fresh.before_head_locator.content_digest, fresh.admitted_root_locators, prop_dig)
     if (a_head.live_root_locators, a_head.root_set_digest, cas.cas_request_projection, auth.subject) != (proposed, prop_dig, exp_proj, exp_target) or (res.admitted_root_locators, res.admitted_object_refs, fresh.admitted_object_refs) != (fresh.admitted_root_locators, adm_cl.reachable_object_refs, adm_cl.reachable_object_refs) or a_objs != (b_objs | set(adm_cl.reachable_object_refs)) or (fresh.before_reachability_graph_digest, fresh.after_reachability_graph_digest) != (b_dig, a_dig):

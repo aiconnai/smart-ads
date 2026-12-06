@@ -10,19 +10,20 @@ from typing import Any
 
 import pytest
 
+from smart_ads.adapters.storage.parquet import StdlibParquetLandingCodec
 from smart_ads.application.gate4_cutover_verification import ExpectedGate4VerifierIdentity
 from smart_ads.application.incident_rollback_verification import S16_INCIDENT_ROLLBACK_ROLE_KEYS
 from smart_ads.application.readiness_manifest_verification import ExpectedValidatorIdentity, compute_manifest_derived_digests, compute_profile_inventory_digest
-from smart_ads.application.retention_service import build_retention_root
+from smart_ads.application.retention_service import _head_pinned_object_refs, build_retention_root, compute_retention_reachability_graph
 from smart_ads.application.stabilization_verification import S16_COMPLETION_RETENTION_ROLE_KEYS, S16_INCIDENT_EXEMPTION_ROLE_KEYS, S16_STABILIZATION_ROLE_KEYS
 from smart_ads.contracts import ArtifactLocator, ConsumerDeploymentReadback, IncidentRollbackTarget
 from smart_ads.contracts.consumer import ConsumerFeatureFlagContract, TripartiteConsumerSide, TripartiteGitArtifactRef, TripartiteTarget, compute_consumer_contract_digest
-from smart_ads.contracts.effects import AuthorizationReceipt, sort_artifact_locators
+from smart_ads.contracts.effects import AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, RetentionRootAdmissionTarget, sort_artifact_locators
 from smart_ads.contracts.gate4_cutover import CutoverExecutionResult
 from smart_ads.contracts.git_provenance import compute_git_blob_oid
 from smart_ads.contracts.jcs import P1Integrity, canonicalize_jcs, jcs_sha256, p1_content_digest
 from smart_ads.contracts.readiness_manifest import MigrationManifest
-from smart_ads.contracts.retention import RetentionRootSetHead
+from smart_ads.contracts.retention import RetentionRoot, RetentionRootAdmissionProof, RetentionRootAdmissionResult, RetentionRootSetCasReceipt, RetentionRootSetCasRequestProjection, RetentionRootSetHead
 from smart_ads.contracts.rollback_events import FeatureFlagAckRecord, FeatureFlagReadbackRecord, RollbackDrainRecord, RollbackToggleEvent
 from smart_ads.contracts.rollback_protocol import RollbackPrestateRecord
 from smart_ads.contracts.schemas import AdmittedCollection, CollectionResult, PURPOSE_REQUIRED_EFFECT_ROLES, PurposePrerequisiteLocators, TransportOutcome
@@ -40,7 +41,7 @@ S16_ALL_SIGNER_NAMES: tuple[str, ...] = tuple(dict.fromkeys((
     "trust_anchor", "decomposition_owner", "decomposition_head_service",
     "security_owner", "build_provenance_verifier", "build_boundary_verifier", "security_verifier",
     "7a_verifier", "independent_7a_verifier", "gov1_convergence_verifier", "provider_port_policy_owner",
-    "private_registry_publisher", "git_provenance_verifier", "retention_root_set_service", "retention_authority",
+    "private_registry_publisher", "git_provenance_verifier", "retention_root_set_service", "retention_authority", "retention_executor",
     "clock", "capability_registry_authority", "consumer_routing_verifier", *up.ROLE_NAMES,
 )))
 
@@ -51,12 +52,14 @@ _E_AUTH, _E_RESV, _E_EXE, _E_CONS, _E_PRF = (
 _SA = "smart_ads/"
 _SHARED_ACTIONS = (
     "workload_identity_provision", "deployment_config_apply", "provider_call_7b_candidate", "provider_call_7b_reference",
-    "provider_operational_read", "shadow_mode_enable", "rollback_toggle", "readiness_attestation_sign", "cutover_execution", "incident_rollback",
+    "provider_operational_read", "shadow_mode_enable", "rollback_toggle", "readiness_attestation_sign", "cutover_execution", "incident_rollback", "retention_root_admission", "retention_release",
 )
 S16_ROLE_ACTIONS: dict[str, tuple[tuple[str, str], ...]] = {
     "cutover_authorizer": ((_E_AUTH, "cutover_execution"),), "incident_rollback_authorizer": ((_E_AUTH, "incident_rollback"),),
     "reservation_service": tuple((_E_RESV, a) for a in _SHARED_ACTIONS), "consumption_ledger": tuple((_E_CONS, a) for a in _SHARED_ACTIONS),
-    "retention_root_set_service": ((_SA + "retention_root_set_head/v1", "sign"),), "retention_authority": ((_SA + "retention_root/v1", "sign"),),
+    "retention_root_set_service": ((_SA + "retention_root_set_head/v1", "sign"), (_SA + "retention_root_set_cas_receipt/v1", "sign")),
+    "retention_authority": ((_SA + "retention_root/v1", "sign"), (_E_AUTH, "retention_root_admission"), (_E_AUTH, "retention_release"), (_SA + "retention_root_admission_proof/v1", "sign"), (_SA + "retention_release_proof/v1", "sign")),
+    "retention_executor": ((_E_EXE, "retention_root_admission"), (_E_EXE, "retention_release"), (_SA + "retention_root_admission_result/v1", "sign"), (_SA + "retention_release_result/v1", "sign")),
     "readiness_builder": (*((_E_PRF, a) for a in _SHARED_ACTIONS), (_SA + "migration_manifest/v1", "sign")),
     "cutover_executor": ((_E_EXE, "cutover_execution"), (_SA + "cutover_execution_result/v1", "sign")),
     "rollback_executor": ((_E_EXE, "incident_rollback"), (_SA + "incident_rollback_result/v1", "sign")),
@@ -67,18 +70,12 @@ S16_ROLE_ACTIONS: dict[str, tuple[tuple[str, str], ...]] = {
     "workload_identity_verifier": ((_E_EXE, "workload_identity_provision"), (_SA + "workload_identity_execution_result/v1", "sign")),
     "delivery_decision_owner": ((_SA + "gate2_approval_receipt/v1", "gate2_approve"), (_SA + "delivery_mode_decision_receipt/v1", "delivery_mode_decide")),
     "trust_anchor": ((_SA + "key_authorization_registry/v1", "registry_issue"), (_SA + "gate2_authority_policy/v1", "policy_issue"), (_SA + "protected_merge_evidence/v1", "merge_evidence_issue"), (_SA + "migration_run_context/v1", "run_context_initialize"), (_SA + "legacy_step2_implementation_evidence/v1", "legacy_step2_evidence_resolve"), (_SA + "artifact_contract_inventory/v1", "contract_inventory_issue"), (_SA + "current_key_state/v1", "current_key_state_issue"), (_SA + "current_key_state_head/v1", "current_key_state_head_issue")),
-    "decomposition_owner": ((_SA + "decomposition_manifest/v1", "decomposition_manifest_issue"),),
-    "decomposition_head_service": ((_SA + "decomposition_manifest_head/v1", "decomposition_head_publish"),),
-    "security_owner": ((_SA + "sealed_sandbox_profile/v1", "sealed_sandbox_profile_issue"),),
-    "build_provenance_verifier": ((_SA + "wheel_build_provenance/v1", "wheel_build_provenance_issue"),),
-    "build_boundary_verifier": ((_SA + "wheel_boundary_report/v1", "wheel_boundary_report_issue"),),
-    "security_verifier": ((_SA + "mcp_rejection_matrix_report/v1", "mcp_rejection_matrix_report_issue"),),
-    "7a_verifier": ((_SA + "negative_security_test_report/v1", "negative_security_test_report_issue"),),
-    "independent_7a_verifier": ((_SA + "certification_7a_record/v1", "certification_7a_record_issue"),),
-    "gov1_convergence_verifier": ((_SA + "gov1_convergence_record/v1", "gov1_convergence_record_issue"),),
-    "provider_port_policy_owner": ((_SA + "pipeboard_phase1_contract/v1", "pipeboard_phase1_contract_issue"),),
-    "private_registry_publisher": ((_SA + "expected_resource_inventory/v1", "expected_resource_inventory_issue"),),
-    "git_provenance_verifier": ((_SA + "git_artifact_provenance/v1", "git_artifact_provenance_issue"),),
+    "decomposition_owner": ((_SA + "decomposition_manifest/v1", "decomposition_manifest_issue"),), "decomposition_head_service": ((_SA + "decomposition_manifest_head/v1", "decomposition_head_publish"),),
+    "security_owner": ((_SA + "sealed_sandbox_profile/v1", "sealed_sandbox_profile_issue"),), "build_provenance_verifier": ((_SA + "wheel_build_provenance/v1", "wheel_build_provenance_issue"),),
+    "build_boundary_verifier": ((_SA + "wheel_boundary_report/v1", "wheel_boundary_report_issue"),), "security_verifier": ((_SA + "mcp_rejection_matrix_report/v1", "mcp_rejection_matrix_report_issue"),),
+    "7a_verifier": ((_SA + "negative_security_test_report/v1", "negative_security_test_report_issue"),), "independent_7a_verifier": ((_SA + "certification_7a_record/v1", "certification_7a_record_issue"),),
+    "gov1_convergence_verifier": ((_SA + "gov1_convergence_record/v1", "gov1_convergence_record_issue"),), "provider_port_policy_owner": ((_SA + "pipeboard_phase1_contract/v1", "pipeboard_phase1_contract_issue"),),
+    "private_registry_publisher": ((_SA + "expected_resource_inventory/v1", "expected_resource_inventory_issue"),), "git_provenance_verifier": ((_SA + "git_artifact_provenance/v1", "git_artifact_provenance_issue"),),
     "gate4_policy_owner": ((_SA + "gate4_freshness_profile/v1", "sign"),), "gate4_verifier": ((_SA + "gate4_verification_record/v1", "sign"),),
     "certification_head_service": ((_SA + "live_certification_head/v1", "sign"),),
     "certification_transition_authority": ((_SA + "live_certification_certificate/v1", "sign"), (_SA + "live_certification_transition/v1", "sign")),
@@ -129,6 +126,7 @@ _SCHEMA_SIGNER_ROLE = {f"{_SA}{k}": v for k, v in {
     "certification_7a_record/v1": "independent_7a_verifier", "gov1_convergence_record/v1": "gov1_convergence_verifier",
     "pipeboard_phase1_contract/v1": "provider_port_policy_owner", "expected_resource_inventory/v1": "private_registry_publisher",
     "git_artifact_provenance/v1": "git_provenance_verifier", "retention_root/v1": "retention_authority", "retention_root_set_head/v1": "retention_root_set_service",
+    "retention_root_set_cas_receipt/v1": "retention_root_set_service", "retention_root_admission_result/v1": "retention_executor", "retention_root_admission_proof/v1": "retention_authority",
 }.items()}
 
 
@@ -155,20 +153,46 @@ def s16_identity_pins(*, as_dict: bool = False) -> dict[str, Any]:
     va = (*s15w.IDENTITY, compute_profile_inventory_digest())
     val = dict(zip(("binary_digest", "build_digest", "source_digest", "profile_inventory_digest"), va)) if as_dict else ExpectedValidatorIdentity(*va)
     return {"expected_gate4_verifier_identity": g4, "expected_validator_identity": val}
+def _emit_ret_adm_proof(
+    store: Any, sign_fn: Any, cell_ref: str, run_loc: ArtifactLocator, b_head_loc: ArtifactLocator,
+    a_head_loc: ArtifactLocator, admitted: tuple[ArtifactLocator, ...], ts: str, tag: str, ep: int,
+    head_signer: str, root_signer: str,
+) -> ArtifactLocator:
+    codec = StdlibParquetLandingCodec()
+    b_hd = RetentionRootSetHead.from_dict(store.get_json_artifact(b_head_loc), require_signed=False)
+    a_hd = RetentionRootSetHead.from_dict(store.get_json_artifact(a_head_loc), require_signed=False)
+    _, b_dig = _head_pinned_object_refs(b_hd, store=store, parquet_codec=codec, require_signed=False)
+    _, a_dig = _head_pinned_object_refs(a_hd, store=store, parquet_codec=codec, require_signed=False)
+    adm_refs = compute_retention_reachability_graph(admitted, store=store, parquet_codec=codec).reachable_object_refs
+    exp_utc = (datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")) + datetime.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    subj = RetentionRootAdmissionTarget(run_loc, cell_ref, b_head_loc, b_hd.head_epoch, b_head_loc.content_digest, admitted, adm_refs, b_dig, a_dig, a_hd.root_set_digest).to_dict()
+    nonce, lin = f"nonce:ret:{tag}:{ep}", f"lin:ret:{tag}:{ep}"
+    auth = sign_fn({"$schema": AuthorizationReceipt.SCHEMA, "migration_run_context_locator": run_loc.to_dict(), "action": "retention_root_admission", "dag_slot": "retention_root_admission_effect_proof", "authorization_id": f"auth:ret:{tag}:{ep}", "subject": subj, "parameters_digest": "sha256:" + "d" * 64, "predecessor_locators": [p.to_dict() for p in sort_artifact_locators((b_head_loc, run_loc, *admitted), field_name="ap")], "approving_principal_ref": "principal:ret-01", "single_use_nonce": nonce, "issued_at_utc": ts, "valid_until_utc": exp_utc}, root_signer)
+    resv = sign_fn({"$schema": AuthorizationReservationRecord.SCHEMA, "reservation_id": f"resv:ret:{tag}:{ep}", "migration_run_context_locator": run_loc.to_dict(), "authorization_locator": auth.to_dict(), "authorization_receipt_digest": auth.content_digest, "single_use_nonce": nonce, "action": "retention_root_admission", "dag_slot": "retention_root_admission_effect_proof", "subject": subj, "reservation_status": "reserved", "in_doubt_reason": None, "reserved_at_utc": ts}, "reservation_service")
+    proj = RetentionRootSetCasRequestProjection("admit_roots", b_hd.head_epoch, b_head_loc.content_digest, admitted, a_hd.root_set_digest).to_dict()
+    cas_l = sign_fn({"$schema": RetentionRootSetCasReceipt.SCHEMA, "cas_receipt_id": f"cas:ret:{tag}:{ep}", "cell_ref": cell_ref, "operation": "admit_roots", "cas_request_projection": proj, "expected_old_head_locator": b_head_loc.to_dict(), "expected_old_head_digest": b_head_loc.content_digest, "expected_old_epoch": b_hd.head_epoch, "committed_new_head_locator": a_head_loc.to_dict(), "committed_new_head_digest": a_head_loc.content_digest, "committed_new_epoch": a_hd.head_epoch, "cas_status": "committed", "cas_linearization_id": lin, "committed_at_utc": ts}, head_signer)
+    res_l = sign_fn({"$schema": RetentionRootAdmissionResult.SCHEMA, "migration_run_context_locator": run_loc.to_dict(), "cell_ref": cell_ref, "cas_receipt_locator": cas_l.to_dict(), "cas_receipt_digest": cas_l.content_digest, "cas_linearization_id": lin, "before_head_locator": b_head_loc.to_dict(), "before_head_digest": b_head_loc.content_digest, "after_head_locator": a_head_loc.to_dict(), "after_head_digest": a_head_loc.content_digest, "admitted_root_locators": [x.to_dict() for x in admitted], "admitted_object_refs": list(adm_refs), "observed_status": "admitted", "completed_at_utc": ts}, "retention_executor")
+    ex = sign_fn({"$schema": ExecutionReceipt.SCHEMA, "execution_id": f"exec:ret:{tag}:{ep}", "migration_run_context_locator": run_loc.to_dict(), "authorization_locator": auth.to_dict(), "reservation_locator": resv.to_dict(), "single_use_nonce": nonce, "action": "retention_root_admission", "dag_slot": "retention_root_admission_effect_proof", "subject": subj, "execution_status": "succeeded", "action_result_locator": res_l.to_dict(), "executed_at_utc": ts}, "retention_executor")
+    cn = sign_fn({"$schema": AuthorizationConsumptionRecord.SCHEMA, "consumption_id": f"cons:ret:{tag}:{ep}", "migration_run_context_locator": run_loc.to_dict(), "authorization_locator": auth.to_dict(), "authorization_receipt_digest": auth.content_digest, "reservation_locator": resv.to_dict(), "execution_locator": ex.to_dict(), "single_use_nonce": nonce, "action": "retention_root_admission", "dag_slot": "retention_root_admission_effect_proof", "consumption_status": "consumed", "consumed_at_utc": ts}, "consumption_ledger")
+    ef = sign_fn({"$schema": EffectProof.SCHEMA, "effect_proof_id": f"efp:ret:{tag}:{ep}", "migration_run_context_locator": run_loc.to_dict(), "action": "retention_root_admission", "dag_slot": "retention_root_admission_effect_proof", "authorization_locator": auth.to_dict(), "reservation_locator": resv.to_dict(), "execution_locator": ex.to_dict(), "consumption_locator": cn.to_dict(), "action_result_locator": res_l.to_dict(), "verified_at_utc": ts}, "readiness_builder")
+    return sign_fn({"$schema": RetentionRootAdmissionProof.SCHEMA, "migration_run_context_locator": run_loc.to_dict(), "cell_ref": cell_ref, "effect_proof_locator": ef.to_dict(), "admission_result_locator": res_l.to_dict(), "cas_receipt_locator": cas_l.to_dict(), "before_head_locator": b_head_loc.to_dict(), "after_head_locator": a_head_loc.to_dict(), "admitted_root_locators": [x.to_dict() for x in admitted], "admitted_object_refs": list(adm_refs), "before_reachability_graph_digest": b_dig, "after_reachability_graph_digest": a_dig, "verified_at_utc": ts}, root_signer)
 def make_completion_retention_head(
     store: Any, sign_fn: Any, keys: Mapping[str, Any], reg_loc: ArtifactLocator, *, cell_ref: str = "cell:cell-01",
     run_loc: ArtifactLocator, comp_loc: ArtifactLocator, issued_at_utc: str, observed: tuple[ArtifactLocator, ...] = (),
     tag: str = "s16", pred_loc: ArtifactLocator | None = None, epoch: int = 1, gen_issued_at_utc: str = "2026-09-01T00:00:00Z",
     head_signer: str = "retention_root_set_service", root_signer: str = "retention_authority", extra_roots: tuple[ArtifactLocator, ...] = (),
-    comp_root_loc: ArtifactLocator | None = None,
+    comp_root_loc: ArtifactLocator | None = None, emit_proof: bool = True,
 ) -> tuple[ArtifactLocator, ArtifactLocator]:
-    """Build signed `RetentionRoot`(s) and epoch-linked `RetentionRootSetHead` covering completion + observed rollbacks."""
+    """Build signed `RetentionRoot`(s), epoch-linked `RetentionRootSetHead`, and committed `RetentionRootAdmissionProof`."""
     gen_loc = pred_loc or sign_fn(RetentionRootSetHead(f"head:{tag}:g", cell_ref, 0, (), None, gen_issued_at_utc).to_dict(), head_signer)
     integ = P1Integrity(keys[root_signer].key_id, reg_loc)
     tgts = (*(() if comp_root_loc is not None else (("comp", comp_loc),)), *((f"obs{i}", x) for i, x in enumerate(observed)))
-    built = [sign_fn(build_retention_root(root_id=f"root:{tag}:{k}", cell_ref=cell_ref, migration_run_context_locator=run_loc, target_artifact_locator=t, created_at_utc=issued_at_utc, store=store, integrity=integ)[0].to_dict(), root_signer) for k, t in tgts]
+    built = tuple(sign_fn(build_retention_root(root_id=f"root:{tag}:{k}", cell_ref=cell_ref, migration_run_context_locator=run_loc, target_artifact_locator=t, created_at_utc=issued_at_utc, store=store, integrity=integ)[0].to_dict(), root_signer) for k, t in tgts)
     roots = tuple(sorted((*(() if comp_root_loc is None else (comp_root_loc,)), *built, *extra_roots), key=lambda x: canonicalize_jcs(x.to_dict())))
-    return sign_fn(RetentionRootSetHead(f"head:{tag}:e{epoch}", cell_ref, epoch, roots, gen_loc, issued_at_utc).to_dict(), head_signer), gen_loc
+    head_loc = sign_fn(RetentionRootSetHead(f"head:{tag}:e{epoch}", cell_ref, epoch, roots, gen_loc, issued_at_utc).to_dict(), head_signer)
+    if emit_proof and built:
+        _emit_ret_adm_proof(store, sign_fn, cell_ref, run_loc, gen_loc, head_loc, sort_artifact_locators(built, field_name="admitted"), issued_at_utc, tag, epoch, head_signer, root_signer)
+    return head_loc, gen_loc
 def s16_pins(keys: Mapping[str, Any], *, stab: bool = True) -> dict[str, Any]:
     """Return full pinned keyword args (`role_key_ids`, `expected_clock_key_id`, nested S13/S14/7B, and identity maps)."""
     role_names = S16_STABILIZATION_ROLE_KEYS if stab else S16_INCIDENT_ROLLBACK_ROLE_KEYS
@@ -176,39 +200,21 @@ def s16_pins(keys: Mapping[str, Any], *, stab: bool = True) -> dict[str, Any]:
 
 
 def _pick_reg(smap: Mapping[str, Any], doc: Any, default: ArtifactLocator) -> ArtifactLocator:
-    if callable(picker := smap.get("_picker")):
-        return picker(doc, default)
-    return smap.get(str(doc.get("$schema", "") if isinstance(doc, Mapping) else getattr(doc, "SCHEMA", "")), default)
-
-
+    return smap["_picker"](doc, default) if callable(smap.get("_picker")) else smap.get(str(doc.get("$schema", "") if isinstance(doc, Mapping) else getattr(doc, "SCHEMA", "")), default)
 def _wrap_store_sign(orig_fn: Any, keys: Mapping[str, Any], smap: Mapping[str, Any] | None = None, default_reg: ArtifactLocator | None = None) -> Any:
     def _inner(st: Any, envelope: Mapping[str, Any], priv_pem: Path, *, registry_locator: Any = None, key_id: str | None = None) -> Any:
         role = _SCHEMA_SIGNER_ROLE.get(str(envelope.get("$schema")))
         reg_l = _pick_reg(smap or {}, envelope, registry_locator if registry_locator is not None else default_reg)
-        if role is not None and role in keys:
-            k = keys[role]
-            return orig_fn(st, envelope, k.pem, registry_locator=reg_l, key_id=k.key_id)
-        return orig_fn(st, envelope, priv_pem, registry_locator=reg_l, key_id=key_id)
+        k = keys[role] if role is not None and role in keys else None
+        return orig_fn(st, envelope, k.pem, registry_locator=reg_l, key_id=k.key_id) if k else orig_fn(st, envelope, priv_pem, registry_locator=reg_l, key_id=key_id)
     return _inner
-
-
 def _s16_role_for(doc: Any, role: str) -> str:
-    if type(doc) is SeamParityRecord:
-        return "upstream"
-    sch = doc.get("$schema") if isinstance(doc, Mapping) else getattr(doc, "SCHEMA", None)
-    return _SCHEMA_SIGNER_ROLE.get(str(sch), role)
-
-
+    return "upstream" if type(doc) is SeamParityRecord else _SCHEMA_SIGNER_ROLE.get(str(doc.get("$schema") if isinstance(doc, Mapping) else getattr(doc, "SCHEMA", None)), role)
 def _make_multi_key_fixture_verifier(keys: Mapping[str, Any]) -> type[Any]:
     by_kid = {k.key_id: k.raw32 for k in keys.values()}
-
     class _MultiKeyFixtureVerifier:
-        def __init__(self, _raw32: bytes) -> None:
-            pass
-
-        def verify_p1_envelope_signature(self, *, envelope: Mapping[str, Any], domain_prefix: str, store: Any) -> None:
-            gov_p1.verify_envelope(dict(envelope), domain_prefix, by_kid[str(envelope["integrity"]["key_id"])])
-
+        def __init__(self, _raw32: bytes) -> None: pass
+        def verify_p1_envelope_signature(self, *, envelope: Mapping[str, Any], domain_prefix: str, store: Any) -> None: gov_p1.verify_envelope(dict(envelope), domain_prefix, by_kid[str(envelope["integrity"]["key_id"])])
     return _MultiKeyFixtureVerifier
 
 
@@ -328,8 +334,6 @@ def rewire_cut_effect(
     exe = sign_fn({**old_e, "authorization_locator": auth.to_dict(), "reservation_locator": resv.to_dict(), "subject": subj, "single_use_nonce": n, "action_result_locator": w.cut_loc.to_dict(), "executed_at_utc": t_e}, "cutover_executor")
     cons = sign_fn({**old_c, "authorization_locator": auth.to_dict(), "authorization_receipt_digest": auth.content_digest, "reservation_locator": resv.to_dict(), "execution_locator": exe.to_dict(), "single_use_nonce": n, "consumed_at_utc": t_c}, "consumption_ledger")
     return sign_fn({**old_p, "authorization_locator": auth.to_dict(), "reservation_locator": resv.to_dict(), "execution_locator": exe.to_dict(), "consumption_locator": cons.to_dict(), "action_result_locator": w.cut_loc.to_dict(), "verified_at_utc": t_p}, "readiness_builder")
-
-
 def rewire_dep_slot(store: Any, sign_fn: Any, w: Any, dep_res_patch: Mapping[str, Any]) -> tuple[ArtifactLocator, ArtifactLocator]:
     """Mutate slot-8 `DeploymentConfigExecutionResult`, re-sign its effect chain, and update `w.man_loc`."""
     old_p, old_e, old_c, old_res = (_strip(store.get_json_artifact(w.dep_proof if l is None else ArtifactLocator.from_dict(l))) for l in (None, *(store.get_json_artifact(w.dep_proof)[k] for k in ("execution_locator", "consumption_locator", "action_result_locator"))))
@@ -341,21 +345,10 @@ def rewire_dep_slot(store: Any, sign_fn: Any, w: Any, dep_res_patch: Mapping[str
     man["prerequisite_locators"] = [{"slot": s["slot"], "locator": w.dep_proof.to_dict()} if s["slot"] == "deployment_config_effect_proof" else s for s in man["prerequisite_locators"]]
     w.man_loc, w.dep_loc = sign_fn(man, "readiness_builder"), dep_res_loc
     return dep_res_loc, w.man_loc
-
 def _rewire_att_chain(store: Any, sign_fn: Any, w: Any, man_dig: str, mvr_doc: Mapping[str, Any]) -> None:
-    old_p = _strip(store.get_json_artifact(w.rep_loc))
-    old_a = _strip(store.get_json_artifact(ArtifactLocator.from_dict(old_p["authorization_locator"])))
-    old_r = _strip(store.get_json_artifact(ArtifactLocator.from_dict(old_p["reservation_locator"])))
-    old_e = _strip(store.get_json_artifact(ArtifactLocator.from_dict(old_p["execution_locator"])))
-    old_c = _strip(store.get_json_artifact(ArtifactLocator.from_dict(old_p["consumption_locator"])))
-    old_att = _strip(store.get_json_artifact(w.att_loc))
+    old_p, old_a, old_r, old_e, old_c, old_att = (_strip(store.get_json_artifact(x)) for x in (w.rep_loc, *(ArtifactLocator.from_dict(store.get_json_artifact(w.rep_loc)[k]) for k in ("authorization_locator", "reservation_locator", "execution_locator", "consumption_locator")), w.att_loc))
     dkeys = ("resolved_graph_digest", "tripartite_equality_digest", "effect_proof_set_digest")
-    subj = {
-        **old_a["subject"], "manifest_locator": w.man_loc.to_dict(), "manifest_digest": man_dig,
-        "manifest_validation_record_locator": w.mvr_loc.to_dict(), "manifest_validation_record_digest": w.mvr_loc.content_digest,
-        "readiness_attestation_payload_locator": w.pay_loc.to_dict(), "readiness_attestation_payload_digest": w.pay_loc.content_digest,
-        **{k: mvr_doc[k] for k in dkeys},
-    }
+    subj = {**old_a["subject"], "manifest_locator": w.man_loc.to_dict(), "manifest_digest": man_dig, "manifest_validation_record_locator": w.mvr_loc.to_dict(), "manifest_validation_record_digest": w.mvr_loc.content_digest, "readiness_attestation_payload_locator": w.pay_loc.to_dict(), "readiness_attestation_payload_digest": w.pay_loc.content_digest, **{k: mvr_doc[k] for k in dkeys}}
     preds = [p.to_dict() for p in sort_artifact_locators((w.pay_loc, w.man_loc, w.mvr_loc), field_name="ap")]
     auth = sign_fn({**old_a, "subject": subj, "predecessor_locators": preds}, "readiness_authorizer")
     resv = sign_fn({**old_r, "authorization_locator": auth.to_dict(), "authorization_receipt_digest": auth.content_digest, "subject": subj}, "reservation_service")
@@ -363,33 +356,21 @@ def _rewire_att_chain(store: Any, sign_fn: Any, w: Any, man_dig: str, mvr_doc: M
     exe = sign_fn({**old_e, "authorization_locator": auth.to_dict(), "reservation_locator": resv.to_dict(), "subject": subj, "action_result_locator": w.att_loc.to_dict()}, "readiness_attestation_executor")
     cons = sign_fn({**old_c, "authorization_locator": auth.to_dict(), "authorization_receipt_digest": auth.content_digest, "reservation_locator": resv.to_dict(), "execution_locator": exe.to_dict()}, "consumption_ledger")
     w.rep_loc = sign_fn({**old_p, "authorization_locator": auth.to_dict(), "reservation_locator": resv.to_dict(), "execution_locator": exe.to_dict(), "consumption_locator": cons.to_dict(), "action_result_locator": w.att_loc.to_dict()}, "readiness_builder")
-
-
 def _rewire_g4_and_cut(
     store: Any, sign_fn: Any, w: Any, man_dig: str, mvr_doc: Mapping[str, Any], g4_patch: Mapping[str, Any] | None,
 ) -> None:
     dkeys = ("resolved_graph_digest", "tripartite_equality_digest", "effect_proof_set_digest")
     inputs = sort_artifact_locators((w.run_loc, w.man_loc, w.mvr_loc, w.pay_loc, w.att_loc, w.rep_loc, w.head_loc, w.cert_loc, w.seam_loc, w.prof_loc), field_name="in")
     g4_doc = {
-        **_strip(store.get_json_artifact(w.g4_loc)), "manifest_locator": w.man_loc.to_dict(), "manifest_digest": man_dig,
-        "manifest_validation_record_locator": w.mvr_loc.to_dict(), "manifest_validation_record_digest": w.mvr_loc.content_digest,
-        "readiness_attestation_payload_locator": w.pay_loc.to_dict(), "readiness_attestation_locator": w.att_loc.to_dict(),
-        "readiness_attestation_effect_proof_locator": w.rep_loc.to_dict(), "live_certification_head_locator": w.head_loc.to_dict(),
-        "live_certification_head_digest": w.head_loc.content_digest, "live_certification_certificate_locator": w.cert_loc.to_dict(),
-        "gate4_freshness_profile_locator": w.prof_loc.to_dict(), "gate4_freshness_profile_digest": w.prof_loc.content_digest,
-        "legacy_seam_release_locator": w.seam_loc.to_dict(),
-        "resolved_input_locator_set": [x.to_dict() for x in inputs], **{k: mvr_doc[k] for k in dkeys},
-        **(dict(g4_patch) if g4_patch else {}),
+        **_strip(store.get_json_artifact(w.g4_loc)), "manifest_locator": w.man_loc.to_dict(), "manifest_digest": man_dig, "manifest_validation_record_locator": w.mvr_loc.to_dict(), "manifest_validation_record_digest": w.mvr_loc.content_digest,
+        "readiness_attestation_payload_locator": w.pay_loc.to_dict(), "readiness_attestation_locator": w.att_loc.to_dict(), "readiness_attestation_effect_proof_locator": w.rep_loc.to_dict(), "live_certification_head_locator": w.head_loc.to_dict(),
+        "live_certification_head_digest": w.head_loc.content_digest, "live_certification_certificate_locator": w.cert_loc.to_dict(), "gate4_freshness_profile_locator": w.prof_loc.to_dict(), "gate4_freshness_profile_digest": w.prof_loc.content_digest,
+        "legacy_seam_release_locator": w.seam_loc.to_dict(), "resolved_input_locator_set": [x.to_dict() for x in inputs], **{k: mvr_doc[k] for k in dkeys}, **(dict(g4_patch) if g4_patch else {}),
     }
     w.g4_loc = sign_fn(g4_doc, "gate4_verifier")
-    w.cut_core.update(
-        gate4_verification_record_locator=w.g4_loc.to_dict(), gate4_verification_record_digest=w.g4_loc.content_digest,
-        live_certification_head_locator=w.head_loc.to_dict(), live_certification_head_digest=w.head_loc.content_digest,
-    )
+    w.cut_core.update(gate4_verification_record_locator=w.g4_loc.to_dict(), gate4_verification_record_digest=w.g4_loc.content_digest, live_certification_head_locator=w.head_loc.to_dict(), live_certification_head_digest=w.head_loc.content_digest)
     w.cut_loc = sign_fn(w.cut_core, "cutover_executor")
     w.cut_proof = rewire_cut_effect(store, sign_fn, w)
-
-
 def rewire_from_manifest(
     store: Any, sign_fn: Any, ctx: Any, w: Any, *, recompute_mvr: bool = True,
     mvr_patch: Mapping[str, Any] | None = None, g4_patch: Mapping[str, Any] | None = None,
@@ -397,21 +378,16 @@ def rewire_from_manifest(
     """Re-sign `mvr -> pay -> att -> rep -> g4 -> cut -> cut_proof` on cloned world `w`."""
     man = MigrationManifest.from_dict(store.get_json_artifact(w.man_loc), require_signed=True)
     man_dig = p1_content_digest(man.to_dict())
-    mvr_doc = {
-        **_strip(store.get_json_artifact(w.mvr_loc)), "manifest_locator": w.man_loc.to_dict(), "manifest_digest": man_dig,
-        "observed_live_certification_head_locator": w.head_loc.to_dict(), "observed_live_certification_head_digest": w.head_loc.content_digest,
-    }
+    mvr_doc = {**_strip(store.get_json_artifact(w.mvr_loc)), "manifest_locator": w.man_loc.to_dict(), "manifest_digest": man_dig, "observed_live_certification_head_locator": w.head_loc.to_dict(), "observed_live_certification_head_digest": w.head_loc.content_digest}
     if recompute_mvr:
         ps = OperationalReadProofSet.from_dict(store.get_json_artifact(man.slot_locator("operational_read_proof_set")), require_signed=True)
         drv = compute_manifest_derived_digests(ctx, man, w.man_loc, operational_read_effect_proof_locators=ps.operational_read_effect_proof_locators)
         mvr_doc.update(resolved_locator_set=[x.to_dict() for x in drv.resolved_locator_set], resolved_graph_digest=drv.resolved_graph_digest, tripartite_equality_digest=drv.tripartite_equality_digest, effect_proof_set_digest=drv.effect_proof_set_digest, rollback_receipt_digest=drv.rollback_receipt_digest)
-    if mvr_patch:
-        mvr_doc.update(mvr_patch)
+    if mvr_patch: mvr_doc.update(mvr_patch)
     w.mvr_loc = sign_fn(mvr_doc, "readiness_validator")
     dkeys = ("resolved_graph_digest", "tripartite_equality_digest", "effect_proof_set_digest")
     w.pay_loc = sign_fn({**_strip(store.get_json_artifact(w.pay_loc)), "manifest_locator": w.man_loc.to_dict(), "manifest_digest": man_dig, "manifest_validation_record_locator": w.mvr_loc.to_dict(), "manifest_validation_record_digest": w.mvr_loc.content_digest, **{k: mvr_doc[k] for k in dkeys}}, "readiness_validator")
-    _rewire_att_chain(store, sign_fn, w, man_dig, mvr_doc)
-    _rewire_g4_and_cut(store, sign_fn, w, man_dig, mvr_doc, g4_patch)
+    _rewire_att_chain(store, sign_fn, w, man_dig, mvr_doc); _rewire_g4_and_cut(store, sign_fn, w, man_dig, mvr_doc, g4_patch)
 
 
 def make_inc_events_stub(

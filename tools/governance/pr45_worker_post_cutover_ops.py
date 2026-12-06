@@ -32,16 +32,17 @@ _EFFECT_SCHEMAS = frozenset({"smart_ads/authorization_receipt/v1", "smart_ads/au
 _UPSTREAM_EFFECT_ACTIONS = frozenset({"provider_call_7b_candidate", "provider_call_7b_reference", "provider_operational_read", "retention_release", "retention_root_admission", "shadow_mode_enable", "rollback_toggle"})
 _POST_CUTOVER_TIMELESS_SCHEMAS = frozenset(f"smart_ads/{k}/v1" for k in "business_calendar consumer_feature_flag_contract ibvi_ads_delegation_contract legacy_seam_contract legacy_seam_release decomposition_manifest native_request_projection pipeboard_phase1_contract expected_resource_inventory tolerance_profile operational_read_evidence sanitized_candidate_fact_set certification_record finding formula_bundle base_metric_definition gate2_authority_policy protected_merge_evidence analysis_execution analysis_policy analysis_replay_input_bundle analysis_result analysis_result_schema".split())
 _ACTIONS_ALL = ("cutover_execution", "incident_rollback", "readiness_attestation_sign", "deployment_config_apply", "workload_identity_provision")
-_AUTH_ROLES = {"cutover_execution": "cutover_authorizer", "incident_rollback": "incident_rollback_authorizer", "readiness_attestation_sign": "readiness_authorizer", "deployment_config_apply": "readiness_authorizer", "workload_identity_provision": "readiness_authorizer", "provider_call_7b_candidate": "readiness_authorizer", "provider_call_7b_reference": "readiness_authorizer"}
-_EXEC_ROLES = {"cutover_execution": "cutover_executor", "incident_rollback": "rollback_executor", "readiness_attestation_sign": "readiness_attestation_executor", "deployment_config_apply": "deployment_verifier", "workload_identity_provision": "workload_identity_verifier"}
-_POST_CUTOVER_EFFECT_ROLES = {**{(f"smart_ads/authorization_receipt/v1", a): r for a, r in _AUTH_ROLES.items()}, **{(f"smart_ads/execution_receipt/v1", a): r for a, r in _EXEC_ROLES.items()}, **{(f"smart_ads/{s}/v1", a): r for s, r in (("authorization_reservation_record", "reservation_service"), ("authorization_consumption_record", "consumption_ledger"), ("effect_proof", "readiness_builder")) for a in (*_ACTIONS_ALL, "shadow_mode_enable", "rollback_toggle", "provider_call_7b_candidate", "provider_call_7b_reference")}}
+_AUTH_ROLES = {"cutover_execution": "cutover_authorizer", "incident_rollback": "incident_rollback_authorizer", "readiness_attestation_sign": "readiness_authorizer", "deployment_config_apply": "readiness_authorizer", "workload_identity_provision": "readiness_authorizer", "provider_call_7b_candidate": "readiness_authorizer", "provider_call_7b_reference": "readiness_authorizer", "retention_root_admission": "retention_authority", "retention_release": "retention_authority"}
+_EXEC_ROLES = {"cutover_execution": "cutover_executor", "incident_rollback": "rollback_executor", "readiness_attestation_sign": "readiness_attestation_executor", "deployment_config_apply": "deployment_verifier", "workload_identity_provision": "workload_identity_verifier", "provider_call_7b_candidate": "candidate_execution", "provider_call_7b_reference": "reference_execution", "retention_root_admission": "retention_executor", "retention_release": "retention_executor"}
+_POST_CUTOVER_EFFECT_ROLES = {**{(f"smart_ads/authorization_receipt/v1", a): r for a, r in _AUTH_ROLES.items()}, **{(f"smart_ads/execution_receipt/v1", a): r for a, r in _EXEC_ROLES.items()}, **{(f"smart_ads/{s}/v1", a): r for s, r in (("authorization_reservation_record", "reservation_service"), ("authorization_consumption_record", "consumption_ledger"), ("effect_proof", "readiness_builder")) for a in (*_ACTIONS_ALL, "shadow_mode_enable", "rollback_toggle", "provider_call_7b_candidate", "provider_call_7b_reference", "retention_root_admission", "retention_release")}}
 _POST_CUTOVER_MODE_ROLES = {f"smart_ads/{k}": v for k, v in {"rollback_prestate_record/v1": "rollback_verifier", "rollback_toggle_event/v1": "toggle_executor", "feature_flag_ack_record/v1": "hermes_runtime", "rollback_drain_record/v1": "routing_runtime", "feature_flag_readback_record/v1": "hermes_runtime", "rollback_query_log/v1": "rollback_verifier"}.items()}
 _POST_CUTOVER_SIGN_ROLES = {f"smart_ads/{k}": v for k, v in {
     "stabilization_hour_bucket/v1": "monitoring_verifier", "stabilization_period_completion_record/v1": "stabilization_verifier", "cutover_execution_result/v1": "cutover_executor", "gate4_verification_record/v1": "gate4_verifier", "gate4_freshness_profile/v1": "gate4_policy_owner", "live_certification_head/v1": "certification_head_service",
     "live_certification_transition/v1": "certification_transition_authority", "live_certification_certificate/v1": "certification_transition_authority", "incident_rollback_result/v1": "rollback_executor", "incident_rollback_receipt/v1": "rollback_verifier", "consumer_deployment_readback/v1": "hermes_deployment_surface_verifier",
     "clock_attestation/v1": "clock", "capability_invalidation_transition/v1": "capability_registry_authority", "consumer_feature_flag_contract/v1": "consumer_routing_verifier", "migration_manifest/v1": "readiness_builder", "manifest_validation_record/v1": "readiness_validator",
     "readiness_attestation_payload/v1": "readiness_validator", "readiness_attestation/v1": "readiness_attestor", "deployment_config_execution_result/v1": "deployment_verifier", "workload_identity_execution_result/v1": "workload_identity_verifier",
-    "legacy_seam_release/v1": "protected_release_verifier", "ibvi_ads_delegation_contract/v1": "consumer_routing_verifier", "retention_root/v1": "retention_authority", "retention_root_set_head/v1": "retention_root_set_service",
+    "legacy_seam_release/v1": "protected_release_verifier", "ibvi_ads_delegation_contract/v1": "consumer_routing_verifier", "certification_7b_record/v1": "certification_7b_record",
+    "retention_root/v1": "retention_authority", "retention_root_set_head/v1": "retention_root_set_service", "retention_root_set_cas_receipt/v1": "retention_root_set_service", "retention_root_admission_result/v1": "retention_executor", "retention_root_admission_proof/v1": "retention_authority", "retention_release_result/v1": "retention_executor", "retention_release_proof/v1": "retention_authority",
 }.items()}
 _HISTORICAL_ROLE_ACTIONS = {f"smart_ads/{k}": v for k, v in {
     "key_authorization_registry/v1": ("trust_anchor", "registry_issue"), "gate2_authority_policy/v1": ("trust_anchor", "policy_issue"), "protected_merge_evidence/v1": ("trust_anchor", "merge_evidence_issue"), "gate2_approval_receipt/v1": ("gate2_approver", "gate2_approve"),
@@ -65,6 +66,7 @@ _POST_CUTOVER_SCHEMA_TS_FIELDS = {f"smart_ads/{k}": v for k, v in {
     "feature_flag_ack_record/v1": ("acked_at_utc",), "rollback_drain_record/v1": ("drained_at_utc",), "feature_flag_readback_record/v1": ("readback_at_utc",), "rollback_query_log/v1": ("log_captured_at_utc",), "consumer_deployment_readback/v1": ("captured_at_utc",),
     "clock_attestation/v1": ("now_utc", "issued_at_utc"), "capability_invalidation_transition/v1": ("transitioned_at_utc",), "migration_manifest/v1": ("generated_at_utc",), "manifest_validation_record/v1": ("validated_at_utc",),
     "readiness_attestation_payload/v1": ("finalized_at_utc",), "readiness_attestation/v1": ("attested_at_utc",), "deployment_config_execution_result/v1": ("verified_at_utc",), "retention_root/v1": ("created_at_utc",), "retention_root_set_head/v1": ("issued_at_utc",),
+    "retention_root_set_cas_receipt/v1": ("committed_at_utc",), "retention_root_admission_result/v1": ("completed_at_utc",), "retention_release_result/v1": ("completed_at_utc",), "retention_root_admission_proof/v1": ("verified_at_utc",), "retention_release_proof/v1": ("verified_at_utc",),
 }.items()}
 _PRE_ACTIONS = ("cutover_execution", "readiness_attestation_sign", "deployment_config_apply", "workload_identity_provision")
 _SA = "smart_ads/"
@@ -80,6 +82,7 @@ _COMMON_PIN_GRANTS = {
     "delivery_decision_owner": ((_SA + "delivery_mode_decision_receipt/v1", "delivery_mode_decide"),), "registry_publisher": ((_SA + "private_registry_snapshot/v1", "private_registry_snapshot_issue"),),
     "hermes_deployment_surface_verifier": ((_SA + "consumer_deployment_readback/v1", "sign"),), "consumer_routing_verifier": ((_SA + "consumer_feature_flag_contract/v1", "sign"), (_SA + "ibvi_ads_delegation_contract/v1", "sign")),
     "clock": ((_SA + "clock_attestation/v1", "sign"),),
+    "candidate_execution": ((_SA + "execution_receipt/v1", "provider_call_7b_candidate"),), "reference_execution": ((_SA + "execution_receipt/v1", "provider_call_7b_reference"),), "certification_7b_record": ((_SA + "certification_7b_record/v1", "sign"),),
 }
 _INC_EXTRA = {
     "incident_rollback_authorizer": ((_SA + "authorization_receipt/v1", "incident_rollback"),), "reservation_service": (*_COMMON_PIN_GRANTS["reservation_service"], (_SA + "authorization_reservation_record/v1", "incident_rollback")),
@@ -89,11 +92,11 @@ _INC_EXTRA = {
     "rollback_verifier": ((_SA + "rollback_prestate_record/v1", "incident_rollback"), (_SA + "rollback_query_log/v1", "incident_rollback"), (_SA + "incident_rollback_receipt/v1", "sign")),
 }
 _STAB_PIN_GRANTS = {**_COMMON_PIN_GRANTS, "stabilization_verifier": ((_SA + "stabilization_period_completion_record/v1", "sign"),)}
-_COMP_PIN_GRANTS = {**_STAB_PIN_GRANTS, **_INC_EXTRA, "retention_root_set_service": ((_SA + "retention_root_set_head/v1", "sign"),), "retention_authority": ((_SA + "retention_root/v1", "sign"),)}
+_COMP_PIN_GRANTS = {**_STAB_PIN_GRANTS, **_INC_EXTRA, "retention_root_set_service": ((_SA + "retention_root_set_head/v1", "sign"), (_SA + "retention_root_set_cas_receipt/v1", "sign")), "retention_authority": ((_SA + "retention_root/v1", "sign"), (_SA + "authorization_receipt/v1", "retention_root_admission"), (_SA + "retention_root_admission_proof/v1", "sign")), "retention_executor": ((_SA + "execution_receipt/v1", "retention_root_admission"), (_SA + "retention_root_admission_result/v1", "sign")), "reservation_service": (*_INC_EXTRA["reservation_service"], (_SA + "authorization_reservation_record/v1", "retention_root_admission")), "consumption_ledger": (*_INC_EXTRA["consumption_ledger"], (_SA + "authorization_consumption_record/v1", "retention_root_admission")), "readiness_builder": (*_INC_EXTRA["readiness_builder"], (_SA + "effect_proof/v1", "retention_root_admission"))}
 _INC_PIN_GRANTS = {**_COMMON_PIN_GRANTS, **_INC_EXTRA, "capability_registry_authority": ((_SA + "capability_invalidation_transition/v1", "sign"),)}
 _PIN_GRANTS_BY_VERIFIED = {"stabilization_hour_bucket": _STAB_PIN_GRANTS, "stabilization_period_completion_record": _COMP_PIN_GRANTS, "incident_rollback_result": _INC_PIN_GRANTS, "incident_rollback_receipt": _INC_PIN_GRANTS}
 _CUR_PIN_GRANTS = {("incident_rollback_receipt", "rollback_verifier"): ((_SA + "incident_rollback_receipt/v1", "sign"),)}
-_CURRENT_AUTH_ROLES = {"stabilization_hour_bucket": frozenset({"monitoring_verifier", "clock"}), "stabilization_period_completion_record": frozenset({"stabilization_verifier", "retention_root_set_service", "retention_authority", "clock"}), "incident_rollback_result": frozenset({*_INC_EXTRA, "capability_registry_authority", "clock"}), "incident_rollback_receipt": frozenset({"rollback_verifier", "clock"})}
+_CURRENT_AUTH_ROLES = {"stabilization_hour_bucket": frozenset({"monitoring_verifier", "clock"}), "stabilization_period_completion_record": frozenset({"stabilization_verifier", "retention_root_set_service", "retention_authority", "retention_executor", "clock"}), "incident_rollback_result": frozenset({*_INC_EXTRA, "capability_registry_authority", "clock"}), "incident_rollback_receipt": frozenset({"rollback_verifier", "clock"})}
 
 
 def _post_cutover_expected_role_action(envelope: Mapping[str, Any]) -> tuple[str | None, str | None, str]:
@@ -388,6 +391,8 @@ class _RegistryPinnedVerifier(P1SignatureVerifierPort):
         self._inner.verify_p1_envelope_signature(envelope=envelope, domain_prefix=domain_prefix, store=store)
         if pin_role is not None and ts_list and self._pinned is not None and reg_loc.content_digest != self._pinned:
             self._auth_hist_keys.add((pin_role, integ.key_id, integ.content_digest, reg_loc.content_digest))
+        elif sch == "smart_ads/native_request_projection/v1" and not ts_list and self._pinned_reg is not None and reg_loc.content_digest != self._pinned and (np_r := entry.get("role")) in ("candidate_execution", "reference_execution") and _select_registry_entry(self._pinned_reg, key_id=integ.key_id).get("role") == np_r and all(k != integ.key_id for r, k in self._pins.items() if r != np_r):
+            self._auth_hist_keys.add((np_r, integ.key_id, integ.content_digest, reg_loc.content_digest))
         if ro_cached:
             self._verified_cache.add(cache_key)
 
@@ -440,7 +445,7 @@ def _post_cutover_split_params(raw: Mapping[str, Any]) -> tuple[dict[str, Any], 
 
 def _post_cutover_extract_pins(params: Mapping[str, Any]) -> dict[str, str]:
     pins: dict[str, str] = {}
-    for mk in ("role_key_ids", "incident_role_key_ids", "retention_role_key_ids"):
+    for mk in ("role_key_ids", "incident_role_key_ids", "retention_role_key_ids", "cert_7b_role_key_ids"):
         if isinstance((m := params.get(mk)), Mapping):
             pins.update({rk: kv for rk, kv in m.items() if type(rk) is str and type(kv) is str})
     for pname, rname in (("expected_clock_key_id", "clock"), ("expected_capability_registry_key_id", "capability_registry_authority")):

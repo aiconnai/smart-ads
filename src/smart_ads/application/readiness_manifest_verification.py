@@ -301,7 +301,7 @@ def _load_7b_evidence(ctx: S15CheckContext, record: Any, result_locs: tuple[Arti
         if ctx.require_signed or (proj.integrity is not None and proj.integrity.is_signed):
             if proj.integrity is None or not proj.integrity.is_signed: raise ClosedValidationError(f"{_7B}.{side}.native_request_projection.integrity: signed integrity required")
             if ctx.verifier is not None: ctx.verifier.verify_p1_envelope_signature(envelope=proj.to_dict(), domain_prefix=ADR_P1_DOMAIN_PREFIXES[proj.SCHEMA], store=ctx.store)
-            if ctx.cert_7b_role_key_ids is not None and proj.integrity.key_id != ctx.cert_7b_role_key_ids[f"{side}_execution"]: raise ClosedValidationError(f"{_7B}.{side}.native_request_projection.integrity.key_id: signer mismatch")
+            if ctx.cert_7b_role_key_ids is not None and proj.integrity.key_id != ctx.cert_7b_role_key_ids[f"{side}_execution"] and not (callable(hist := getattr(ctx.verifier, "is_authenticated_historical_role_key", None)) and hist(proj.integrity, f"{side}_execution")): raise ClosedValidationError(f"{_7B}.{side}.native_request_projection.integrity.key_id: signer mismatch")
         evidence[f"{side}_admission"] = ctx.model(execution.admitted_collection_locator, AdmittedCollection, label=f"{_7B}.{side}_admission")
         result = ctx.model(res_loc, CollectionResult, label=lbl)
         require_equal(result.call_side, side, field_name=f"{lbl}.call_side")

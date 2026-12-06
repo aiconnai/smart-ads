@@ -943,3 +943,12 @@ def test_validate_envelope_timestamp_utc() -> None:
     ):
         with pytest.raises(ClosedValidationError):
             validate_envelope_timestamp_utc(bad_env_ts, field_name="ts")
+
+
+def test_jcs_fast_path_ignores_str_subclass_format_override() -> None:
+    class _EvilStr(str):
+        def __format__(self, _spec: str) -> str:
+            return 'evil"break'
+
+    assert canonicalize_jcs(_EvilStr("abc")) == b'"abc"'
+    assert canonicalize_jcs({_EvilStr("k"): _EvilStr("v")}) == b'{"k":"v"}'

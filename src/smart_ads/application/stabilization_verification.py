@@ -9,7 +9,7 @@ from typing import Any, Final, TypeVar
 from smart_ads.application.consumer_verification import authenticate_s16_bound_clock
 from smart_ads.application.gate3_verification import verify_clock_monotonicity
 from smart_ads.application.gate4_cutover_verification import ExpectedGate4VerifierIdentity
-from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
+from smart_ads.application.non_pr4_effect_verification import verify_completion_retention_cas_proofs, verify_non_pr4_four_record_effect_proof
 from smart_ads.application.predecessor_validators import _check_store_and_verifier, _load_verified_p1_dict, _load_verified_p1_model, _ts_us
 from smart_ads.application.readiness_attestation_verification import chain_record, outer_clock_bounds, verify_gate4_readiness_predecessors, verify_s16_cutover_readback
 from smart_ads.application.readiness_manifest_slots import check_s15_role_map, require_exact_predecessors, verify_live_certification_head_chain
@@ -41,7 +41,7 @@ S16_STABILIZATION_ROLE_KEYS: Final[tuple[str, ...]] = (
     "hermes_deployment_surface_verifier", "consumer_routing_verifier")
 S16_INCIDENT_EXEMPTION_ROLE_KEYS: Final[tuple[str, ...]] = (
     "incident_rollback_authorizer", "rollback_executor", "toggle_executor", "hermes_runtime", "routing_runtime", "rollback_verifier")
-S16_COMPLETION_RETENTION_ROLE_KEYS: Final[tuple[str, ...]] = ("retention_root_set_service", "retention_authority")
+S16_COMPLETION_RETENTION_ROLE_KEYS: Final[tuple[str, ...]] = ("retention_root_set_service", "retention_authority", "retention_executor")
 _INC_EXEMPT_EFFECT_ROLES: Final[tuple[tuple[str, str], ...]] = (
     ("authorization", "incident_rollback_authorizer"), ("reservation", "reservation_service"), ("execution", "rollback_executor"),
     ("consumption", "consumption_ledger"), ("effect_proof", "readiness_builder"))
@@ -418,16 +418,17 @@ def _check_store_incident_event(ctx: S16CheckContext, ref: str, ev_loc: Artifact
     if not _incident_exempt_after_auth(ctx, ep_loc, jcs_pins, cut_pins, ep_by_res, window, label=f"store_event[{ref}].ep"): raise ClosedValidationError(f"stabilization_period_completion_record: incident rollback detected in store at {ref}")
 
 
-def _walk_ret_head_chain(ctx: S16CheckContext, head: RetentionRootSetHead, head_loc: ArtifactLocator, head_ts_us: int, run_jcs: bytes) -> None:
-    seen, live_jcs, cur, cur_ts, dropped = {canonicalize_jcs(head_loc.to_dict())}, {canonicalize_jcs(r.to_dict()) for r in head.live_root_locators}, head, head_ts_us, {}
+def _walk_ret_head_chain(ctx: S16CheckContext, head: RetentionRootSetHead, head_loc: ArtifactLocator, head_ts_us: int, run_jcs: bytes) -> list[tuple[ArtifactLocator, ArtifactLocator, RetentionRootSetHead]]:
+    seen, live_jcs, cur, cur_loc, cur_ts, dropped, edges = {canonicalize_jcs(head_loc.to_dict())}, {canonicalize_jcs(r.to_dict()) for r in head.live_root_locators}, head, head_loc, head_ts_us, {}, []
     for _ in range(256):
         if cur.head_epoch == 0:
             for prl in dropped.values():
                 if canonicalize_jcs(ctx.model(prl, RetentionRoot, label="retention_root_set_head.dropped_root").migration_run_context_locator.to_dict()) == run_jcs: raise ClosedValidationError("retention_root_set_head: same-run RetentionRoot released before completion")
-            return
+            return edges
         pred_loc = _typed_locator(cur.predecessor_head_locator, field_name="retention_root_set_head.predecessor", expected_type=RetentionRootSetHead.SCHEMA)
         if (pk := canonicalize_jcs(pred_loc.to_dict())) in seen: raise ClosedValidationError("retention_root_set_head: predecessor cycle")
         seen.add(pk)
+        edges.append((pred_loc, cur_loc, cur))
         pred = ctx.model(pred_loc, RetentionRootSetHead, label="retention_root_set_head.predecessor")
         same_locator(pred.locator(), pred_loc, field_name="retention_root_set_head.predecessor.locator")
         ctx.require_signer(pred, "retention_root_set_service", label="retention_root_set_head.predecessor", pins="retention_role_key_ids")
@@ -435,7 +436,7 @@ def _walk_ret_head_chain(ctx: S16CheckContext, head: RetentionRootSetHead, head_
         if pred.cell_ref != cur.cell_ref or pred.head_epoch != cur.head_epoch - 1 or pred_ts > cur_ts: raise ClosedValidationError("retention_root_set_head: predecessor lineage continuity violated")
         for prl in pred.live_root_locators:
             if (prk := canonicalize_jcs(prl.to_dict())) not in live_jcs: dropped[prk] = prl
-        cur, cur_ts = pred, pred_ts
+        cur, cur_loc, cur_ts = pred, pred_loc, pred_ts
     raise ClosedValidationError("retention_root_set_head: predecessor chain exceeds max depth")
 def _verify_completion_retention_head(ctx: S16CheckContext, head_locator: object, cutover: CutoverExecutionResult, rec_loc: ArtifactLocator, rec_ts_us: int, obs_locs: tuple[ArtifactLocator, ...], store_refs: frozenset[str], window: tuple[int, int], outer_up: int | None) -> None:
     if head_locator is None:
@@ -448,7 +449,7 @@ def _verify_completion_retention_head(ctx: S16CheckContext, head_locator: object
     head_ts_us = _ts_us(head.issued_at_utc, field_name="retention_root_set_head.issued_at_utc")
     if head.head_epoch < 1 or head_ts_us < window[1] or head_ts_us < rec_ts_us or (outer_up is not None and head_ts_us > outer_up): raise ClosedValidationError("retention_root_set_head: head_epoch < 1, precedes completion/window, or exceeds outer clock")
     run_jcs = canonicalize_jcs(cutover.migration_run_context_locator.to_dict())
-    _walk_ret_head_chain(ctx, head, head_loc, head_ts_us, run_jcs)
+    chain_edges = _walk_ret_head_chain(ctx, head, head_loc, head_ts_us, run_jcs)
     comp_jcs, same_run_roots = canonicalize_jcs(rec_loc.to_dict()), []
     for idx, r_loc in enumerate(head.live_root_locators):
         root = ctx.model(r_loc, RetentionRoot, label=f"retention_root[{idx}]")
@@ -463,6 +464,7 @@ def _verify_completion_retention_head(ctx: S16CheckContext, head_locator: object
     if not any(canonicalize_jcs(r.target_artifact_locator.to_dict()) == comp_jcs for r in same_run_roots) or not same_run_refs.issubset(store_refs): raise ClosedValidationError("retention_root_set_head: missing live same-run completion root or pinned store ref")
     if any(obs.object_ref not in same_run_refs for obs in obs_locs): raise ClosedValidationError("observed_incident_rollback_locators: not pinned under live same-run RetentionRoot")
     _verify_incident_checkpoint_retained_proofs(ctx.store, obs_locs, label="observed_incident_rollback_locators")
+    verify_completion_retention_cas_proofs(ctx, head, head_loc, chain_edges, store_refs, outer_up)
 def _check_store_scan_ref(ctx: S16CheckContext, ref: str, cut_pins: tuple[CutoverExecutionResult, ArtifactLocator, ArtifactLocator], ep_maps: tuple[Mapping[bytes, ArtifactLocator], Mapping[bytes, ArtifactLocator]], jcs_pins: tuple[bytes, bytes, frozenset[bytes]], window: tuple[int, int], *, events_pass: bool = False) -> None:
     cutover, cut_loc, _ = cut_pins; ep_by_res, _ = ep_maps; run_jcs, cut_jcs, selected_jcs = jcs_pins; raw = ctx.store.get_bytes(ref)
     if not raw.startswith(b"{") or all(m not in raw for m in (b'"$schema":"smart_ads/incident_rollback_', b'"action":"incident_rollback"', b'"$schema":"smart_ads/stabilization_hour_bucket/v1"', b'"$schema":"smart_ads/rollback_toggle_event/v1"', b'"$schema":"smart_ads/feature_flag_ack_record/v1"', b'"$schema":"smart_ads/rollback_drain_record/v1"', b'"$schema":"smart_ads/feature_flag_readback_record/v1"')): return

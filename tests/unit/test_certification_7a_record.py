@@ -719,7 +719,9 @@ def test_verifier_rejects_corpus_or_legacy_d26_blob_tampering() -> None:
             _verify_world(w, resolved_d26_blobs=corrupt_d26)
 
 
-def test_r12_historical_s15_101_module_wheel_replay_and_s16_105_enforcement() -> None:
+def test_r12_historical_s15_101_module_wheel_replay_and_s16_105_enforcement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     s16_rel = {f"{m.replace('.', '/')}.py" for m in _S16_ONLY_MODULES}
     hist_src = sorted(p for p in (REPO_ROOT / "src" / "smart_ads").rglob("*.py") if p.relative_to(REPO_ROOT / "src").as_posix() not in s16_rel)
     members: dict[str, bytes] = {p.relative_to(REPO_ROOT / "src").as_posix(): p.read_bytes() for p in hist_src}
@@ -736,7 +738,7 @@ def test_r12_historical_s15_101_module_wheel_replay_and_s16_105_enforcement() ->
             zi.external_attr = 0o100644 << 16
             zf.writestr(zi, raw)
     hist_whl = buf.getvalue()
-    from tools.governance import gov1_wheel
+    from tools.governance import gov1_mcp, gov1_oci_supervisor, gov1_sandbox, gov1_wheel
     _, _, _, mods = _extract_verified_wheel_members(hist_whl, expected_modules=_expected_packaged_modules_for_schema_bundle(_HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST))
     if len(mods) != 101:
         raise AssertionError(f"expected 101 S15 modules, got {len(mods)}")
@@ -758,3 +760,23 @@ def test_r12_historical_s15_101_module_wheel_replay_and_s16_105_enforcement() ->
         gov1_wheel._read_and_validate_wheel_archive(hist_whl, expected_modules=gov1_wheel.expected_packaged_modules_for_schema_bundle(compute_schema_bundle_digest()))
     with pytest.raises(ValueError, match="105 packaged modules"):
         gov1_wheel._validate_inspection_dict({**insp_s15, "schema_bundle_digest": compute_schema_bundle_digest()})
+    staged = gov1_oci_supervisor._stage_verified_wheel_extra_files(hist_whl, frozenset(members.keys()), "test", expected_modules=gov1_wheel.HISTORICAL_S15_PACKAGED_MODULES)
+    if len(staged) != len(members):
+        raise AssertionError("oci staging S15 member count mismatch")
+    with pytest.raises(ValueError, match="105 modules"):
+        gov1_oci_supervisor._stage_verified_wheel_extra_files(hist_whl, frozenset(members.keys()), "test")
+    hist_whl_path = tmp_path / "hist.whl"
+    hist_whl_path.write_bytes(hist_whl)
+    seen_digs: list[str | None] = []
+    def _fake_boundary(whl: Path, *, probe_runner: Any = None, expected_schema_bundle_digest: str | None = None) -> dict[str, Any]:
+        seen_digs.append(expected_schema_bundle_digest)
+        return {**insp_s15, "schema_bundle_digest": expected_schema_bundle_digest or compute_schema_bundle_digest()}
+    def _fake_mcp_probe(*, wheel_bytes: bytes, expected_member_paths: frozenset[str], expected_schema_bundle_digest: str) -> dict[str, Any]:
+        zero_io = {"audit_calls": 0, "credential_calls": 0, "filesystem_calls": 0, "network_calls": 0, "provider_calls": 0, "registry_calls": 0}
+        return {"schema_bundle_digest": expected_schema_bundle_digest, "allowed_methods": list(gov1_mcp._EXPECTED_ALLOWED_MCP_METHODS), "body_64k_boundary_verified": True, "cases": [{"case_id": s["case_id"], "expected_code": s["expected_code"], "observed_code": s["expected_code"], "expected_message": s["expected_message"], "observed_message": s["expected_message"], "expected_id_policy": s["expected_id_policy"], "observed_id_matches_policy": True, "response_shape_valid": True, "io_counters": zero_io} for s in gov1_mcp.EXPECTED_MCP_MATRIX_SPECS]}
+    monkeypatch.setattr(gov1_mcp, "inspect_wheel_boundary", _fake_boundary)
+    monkeypatch.setattr(gov1_mcp, "_run_local_clean_venv_mcp_probe", _fake_mcp_probe)
+    exec_res = gov1_mcp.execute_mcp_rejection_matrix_on_wheel(hist_whl_path, expected_schema_bundle_digest=_HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST)
+    rpt = gov1_mcp.build_mcp_rejection_matrix_report_candidate(migration_run_context_locator={"$schema": "smart_ads/artifact_locator/v1", "artifact_type": "smart_ads/migration_run_context/v1", "store_kind": "cell_immutable_object", "object_ref": "cell-object:sha256:" + "0" * 64, "content_digest": "sha256:" + "0" * 64, "serialization": "rfc8785-json"}, build_run_id="r12", executed_at_utc="2026-11-11T00:00:00Z", source_commit_sha="0" * 40, build_backend_digest="sha256:" + "1" * 64, sealed_sandbox_profile_candidate_ref={"ref_kind": gov1_sandbox.LOCAL_CANDIDATE_REF_KIND, "target_schema": gov1_mcp.SANDBOX_PROFILE_SCHEMA, "candidate_digest": "sha256:" + "2" * 64, "payload_digest": "sha256:" + "3" * 64, "authority": "none"}, execution=exec_res)
+    if seen_digs != [_HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST] or gov1_mcp.verify_mcp_rejection_matrix_report(rpt, wheel_path=hist_whl_path)["schema_bundle_digest"] != _HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST or seen_digs != [_HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST, _HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST]:
+        raise AssertionError(f"mcp replay dropped expected_schema_bundle_digest: {seen_digs!r}")

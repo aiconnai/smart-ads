@@ -7,7 +7,7 @@ from types import MappingProxyType
 from typing import Any, Final
 from smart_ads.application.consumer_verification import authenticate_s16_bound_clock
 from smart_ads.application.gate4_cutover_verification import ExpectedGate4VerifierIdentity
-from smart_ads.application.non_pr4_effect_verification import verify_non_pr4_four_record_effect_proof
+from smart_ads.application.non_pr4_effect_verification import check_no_timely_recertification, resolve_and_verify_active_cert_head, verify_non_pr4_four_record_effect_proof
 from smart_ads.application.predecessor_validators import _ts_us
 from smart_ads.application.readiness_attestation_verification import (chain_record, check_s16_readback_parity, outer_clock_bounds, resolve_cutover_certified_driver, verify_disqualifying_collection_result, verify_manifest_deployment_config_slot, verify_s16_readback_evidence)
 from smart_ads.application.readiness_manifest_slots import require_exact_predecessors
@@ -103,27 +103,30 @@ def _check_successor_snapshot_cas(
         raise ClosedValidationError(f"{label}: target capability {(inv.capability_ref, scope_ref)!r} missing from prior_snapshot")
 
 
-def _verify_disqualifying_cert_expiry(ctx: S16CheckContext, ev_loc: ArtifactLocator, cutover: CutoverExecutionResult, cutover_upper_us: int, inv_ts_us: int, *, label: str) -> int:
-    head = ctx.load_dict(cutover.live_certification_head_locator, "smart_ads/live_certification_head/v1", None, label=f"{label}.head")
+def _verify_disqualifying_cert_expiry(ctx: S16CheckContext, ev_loc: ArtifactLocator, cutover: CutoverExecutionResult, cutover_upper_us: int, inv_ts_us: int, active_head_loc: ArtifactLocator, *, label: str) -> int:
+    head = ctx.load_dict(active_head_loc, "smart_ads/live_certification_head/v1", None, label=f"{label}.head")
+    ctx.require_dict_signer(head, "certification_head_service", label=f"{label}.head")
     same_locator(ev_loc, ArtifactLocator.from_dict(head["certificate_locator"], expected_type=LIVE_CERTIFICATION_CERTIFICATE_SCHEMA), field_name=f"{label}.certificate_locator")
     cert_doc = ctx.load_dict(ev_loc, LIVE_CERTIFICATION_CERTIFICATE_SCHEMA, _CERT_CORE_KEYS, label=label)
     ctx.require_dict_signer(cert_doc, "certification_transition_authority", label=label)
     same_locator(ArtifactLocator.from_dict(cert_doc["migration_run_context_locator"], expected_type=RUN_CONTEXT_SCHEMA), cutover.migration_run_context_locator, field_name=f"{label}.run")
     require_equal(cert_doc["certified_fingerprint_digest"], cutover.certified_fingerprint_digest, field_name=f"{label}.fingerprint")
     if not (cutover_upper_us < (cert_until_us := _ts_us(cert_doc["valid_until_utc"], field_name=f"{label}.valid_until_utc")) <= inv_ts_us): raise ClosedValidationError(f"{label}: covering certificate has not expired before transitioned_at_utc")
+    check_no_timely_recertification(ctx, active_head_loc, head, cutover, cert_until_us, label=label)
     return cert_until_us
 
 
 def _verify_capability_invalidation(
     ctx: S16CheckContext, d_loc: ArtifactLocator, cutover: CutoverExecutionResult, cut_loc: ArtifactLocator, cap_key: str | None,
-    *, cutover_upper_us: int, label: str,
-) -> int:
+    observed_live_head_locator: object = None, *, cutover_upper_us: int, label: str,
+) -> tuple[int, bool]:
     inv = ctx.model(d_loc, CapabilityInvalidationTransition, label=label)
     if cap_key is not None and (inv.integrity is None or inv.integrity.key_id != cap_key):
         raise ClosedValidationError(f"{label}.integrity.key_id: does not match expected_capability_registry_key_id")
     if inv.prior_state != "live_certified" or inv.transition_kind != "invalidate_live_certified" or inv.invalidated_live_certification_head_locator is None:
         raise ClosedValidationError(f"{label}: capability invalidation must retire live_certified state for cutover head")
-    same_locator(inv.invalidated_live_certification_head_locator, cutover.live_certification_head_locator, field_name=f"{label}.head")
+    has_cert_ev = any(loc.artifact_type == LIVE_CERTIFICATION_CERTIFICATE_SCHEMA for loc in inv.disqualifying_evidence_locators)
+    active_head_loc = resolve_and_verify_active_cert_head(ctx, cutover, inv, observed_live_head_locator, has_cert_ev=has_cert_ev, label=label)
     cert7b, adm, auth_snap_loc, _ = resolve_cutover_certified_driver(ctx, cutover, label=label)
     if inv.capability_ref not in adm.requested_capabilities:
         raise ClosedValidationError(f"{label}.capability_ref: not requested by cutover admitted collection")
@@ -147,25 +150,25 @@ def _verify_capability_invalidation(
         elif ev_loc.artifact_type == CollectionResult.SCHEMA:
             max_ev_up_us = max(max_ev_up_us, verify_disqualifying_collection_result(ctx, ev_loc, cutover, cert7b, adm, auth_snap_loc, prior_snap, inv.capability_ref, cutover_upper_us=cutover_upper_us, inv_ts_us=inv_ts_us, label=ev_lbl))
         elif ev_loc.artifact_type == LIVE_CERTIFICATION_CERTIFICATE_SCHEMA:
-            max_ev_up_us = max(max_ev_up_us, _verify_disqualifying_cert_expiry(ctx, ev_loc, cutover, cutover_upper_us, inv_ts_us, label=ev_lbl))
+            max_ev_up_us = max(max_ev_up_us, _verify_disqualifying_cert_expiry(ctx, ev_loc, cutover, cutover_upper_us, inv_ts_us, active_head_loc, label=ev_lbl))
         else:
             raise ClosedValidationError(f"{ev_lbl}: unsupported disqualifying evidence schema {ev_loc.artifact_type!r}")
     p_iss, p_unt = _ts_us(prior_snap.issued_at_utc, field_name=f"{label}.prior_snapshot.issued_at_utc"), _ts_us(prior_snap.valid_until_utc, field_name=f"{label}.prior_snapshot.valid_until_utc")
     n_iss = _ts_us(new_snap.issued_at_utc, field_name=f"{label}.new_snapshot.issued_at_utc")
     if not (p_iss <= cutover_upper_us < p_unt and max_ev_up_us <= n_iss <= inv_ts_us):
         raise ClosedValidationError(f"{label}: snapshot or evidence chronology violated")
-    return inv_ts_us
+    return inv_ts_us, (not has_cert_ev or observed_live_head_locator is not None)
 
 
 def _check_disqualifying(
     ctx: S16CheckContext, locs: tuple[ArtifactLocator, ...], cutover: CutoverExecutionResult, cut_loc: ArtifactLocator,
-    *, cutover_upper_us: int, auth_issued_us: int, cap_key: str | None,
-) -> int:
+    observed_live_head_locator: object = None, *, cutover_upper_us: int, auth_issued_us: int, cap_key: str | None,
+) -> tuple[int, bool]:
     if ctx.require_signed and not ctx.allow_unpinned and cap_key is None and any(
         loc.artifact_type == CapabilityInvalidationTransition.SCHEMA for loc in locs
     ):
         raise ClosedValidationError("expected_capability_registry_key_id: required when signed+pinned with capability invalidation")
-    latest_upper_us = cutover_upper_us
+    latest_upper_us, cert_head_pinned = cutover_upper_us, True
     for idx, d_loc in enumerate(locs):
         lbl = f"incident_rollback.disqualifying_evidence[{idx}]"
         if d_loc.artifact_type == StabilizationHourBucket.SCHEMA:
@@ -179,13 +182,14 @@ def _check_disqualifying(
             require_equal(bucket.migration_run_context_locator, cutover.migration_run_context_locator, field_name=f"{lbl}.run")
             same_locator(bucket.cutover_execution_result_locator, cut_loc, field_name=f"{lbl}.cutover_execution_result_locator")
         else:
-            ev_low_us = ev_up_us = _verify_capability_invalidation(ctx, d_loc, cutover, cut_loc, cap_key, cutover_upper_us=cutover_upper_us, label=lbl)
+            ev_low_us, ok_p = _verify_capability_invalidation(ctx, d_loc, cutover, cut_loc, cap_key, observed_live_head_locator, cutover_upper_us=cutover_upper_us, label=lbl)
+            ev_up_us, cert_head_pinned = ev_low_us, cert_head_pinned and ok_p
         if ev_up_us > auth_issued_us:
             raise ClosedValidationError(f"{lbl}: later than authorization.issued_at_utc")
         if ev_low_us < cutover_upper_us:
             raise ClosedValidationError(f"{lbl}: precedes effective_cutover_at_utc interval")
         latest_upper_us = max(latest_upper_us, ev_up_us)
-    return latest_upper_us
+    return latest_upper_us, cert_head_pinned
 
 
 def _check_prestate(
@@ -291,6 +295,7 @@ def _check_auth_independence(
 def _verify_result_in_context(
     ctx: S16CheckContext, *, effect_proof_locator: object, result_locator: object,
     outer_upper_us: int | None, cap_key: str | None, allow_hist_res_clk: bool = False,
+    observed_live_certification_head_locator: object = None,
 ) -> VerifiedIncidentRollbackResult:
     res_loc = _typed_locator(result_locator, field_name="incident_rollback_result_locator", expected_type=IncidentRollbackResult.SCHEMA)
     result = ctx.model(res_loc, IncidentRollbackResult, label="incident_rollback_result")
@@ -316,8 +321,7 @@ def _verify_result_in_context(
     for name in _PREDECESSOR_PARITY:
         require_equal(getattr(result, name), getattr(cutover, name), field_name=f"incident_rollback_result.{name}")
     inc_auth_loc = _check_auth_independence(proof, inc_auth, cut_auth, result, cut_loc)
-    max_disq_us = _check_disqualifying(ctx, result.disqualifying_evidence_locators, cutover, cut_loc,
-                                       cutover_upper_us=cut_pre_clk.upper_us, auth_issued_us=auth_issued_us, cap_key=cap_key)
+    max_disq_us, cert_head_pinned = _check_disqualifying(ctx, result.disqualifying_evidence_locators, cutover, cut_loc, observed_live_certification_head_locator, cutover_upper_us=cut_pre_clk.upper_us, auth_issued_us=auth_issued_us, cap_key=cap_key)
     pre_clk = _check_prestate(ctx, result, cutover, max_disq_us, auth_issued_us)
     _, clks = _check_events(ctx, result, inc_auth_loc)
     resv = chain_record(ctx, proof, "reservation_locator", AuthorizationReservationRecord, label="incident_rollback")  # type: ignore[arg-type]
@@ -327,7 +331,7 @@ def _verify_result_in_context(
     return VerifiedIncidentRollbackResult(
         result, res_loc, proof_loc, cutover, cut_loc, pre_clk, clks[0], clks[1], clks[2], clks[3],
         _ts_us(proof["verified_at_utc"], field_name="verified_at_utc"), res_clk.lower_us, res_clk.upper_us,
-        ctx.all_pinned() and (cap_key is not None or not any(loc.artifact_type == CapabilityInvalidationTransition.SCHEMA for loc in result.disqualifying_evidence_locators)),
+        ctx.all_pinned() and cert_head_pinned and (cap_key is not None or not any(loc.artifact_type == CapabilityInvalidationTransition.SCHEMA for loc in result.disqualifying_evidence_locators)),
     )
 
 
@@ -340,6 +344,7 @@ def verify_incident_rollback_result(
     signature_verifier: P1SignatureVerifierPort | None = None, require_signed: bool = True, allow_unpinned: bool = False,
     expected_clock_key_id: str | None = None, routing_analyzer: ConsumerRoutingAnalyzerPort | None = None, expected_capability_registry_key_id: str | None = None,
     expected_gate4_verifier_identity: ExpectedGate4VerifierIdentity | None = None, expected_validator_identity: ExpectedValidatorIdentity | None = None,
+    observed_live_certification_head_locator: ArtifactLocator | None = None,
 ) -> VerifiedIncidentRollbackResult:
     """Verify `incident_rollback_result/v1`, its post-cutover effect proof, disqualifying evidence, prestate & events."""
     ctx, cap_key = _make_incident_context(
@@ -353,6 +358,7 @@ def verify_incident_rollback_result(
     return _verify_result_in_context(
         ctx, effect_proof_locator=effect_proof_locator, result_locator=incident_rollback_result_locator,
         outer_upper_us=None if bounds is None else bounds[1], cap_key=cap_key,
+        observed_live_certification_head_locator=observed_live_certification_head_locator,
     )
 
 
@@ -503,6 +509,7 @@ def verify_incident_rollback_receipt(
     signature_verifier: P1SignatureVerifierPort | None = None, require_signed: bool = True, allow_unpinned: bool = False,
     expected_clock_key_id: str | None = None, routing_analyzer: ConsumerRoutingAnalyzerPort | None = None, expected_capability_registry_key_id: str | None = None,
     expected_gate4_verifier_identity: ExpectedGate4VerifierIdentity | None = None, expected_validator_identity: ExpectedValidatorIdentity | None = None,
+    observed_live_certification_head_locator: ArtifactLocator | None = None,
 ) -> VerifiedIncidentRollbackReceipt:
     """Verify `incident_rollback_receipt/v1`, linked result/effect chain, independent query IDs & final readback."""
     injected_ids = _validate_injected_ids(observed_injected_query_ids)
@@ -520,7 +527,7 @@ def verify_incident_rollback_receipt(
     ctx.require_signer(receipt, "rollback_verifier", label="incident_rollback_receipt")
     rcpt_clk = authenticate_bound_clock(ctx, receipt.clock_attestation_locator, receipt.completed_at_utc, label="incident_rollback_receipt")  # type: ignore[arg-type]
     if bounds is not None and rcpt_clk.timestamp_us > bounds[1]: raise ClosedValidationError("incident_rollback_receipt.completed_at_utc: later than caller clock upper bound")
-    verified = _verify_result_in_context(ctx, effect_proof_locator=receipt.incident_rollback_effect_proof_locator, result_locator=receipt.incident_rollback_result_locator, outer_upper_us=None if bounds is None else bounds[1], cap_key=cap_key, allow_hist_res_clk=True)
+    verified = _verify_result_in_context(ctx, effect_proof_locator=receipt.incident_rollback_effect_proof_locator, result_locator=receipt.incident_rollback_result_locator, outer_upper_us=None if bounds is None else bounds[1], cap_key=cap_key, allow_hist_res_clk=True, observed_live_certification_head_locator=observed_live_certification_head_locator)
     res = verified.result
     for name in _RECEIPT_RESULT_PARITY:
         require_equal(getattr(receipt, name), getattr(res, name), field_name=f"incident_rollback_receipt.{name}")

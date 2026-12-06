@@ -79,7 +79,7 @@ def _utf16be_sort_key(key: str) -> bytes:
 
 
 def _escape_jcs_string(value: str) -> str:
-    if _JCS_ESCAPE_NEEDED_RE.search(value) is None:
+    if type(value) is str and _JCS_ESCAPE_NEEDED_RE.search(value) is None:
         return f'"{value}"'
     out: list[str] = ['"']
     for ch in value:
