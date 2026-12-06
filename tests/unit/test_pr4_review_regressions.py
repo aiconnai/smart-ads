@@ -1,7 +1,7 @@
 """Targeted PR 4 final-review fix-wave regressions covering all 12 validated findings."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 import os
 from pathlib import Path
@@ -111,6 +111,7 @@ from tests.unit.test_retention_graph_and_cas import (
     _KEY_ID,
     _OverlayStore,
     _compute_signed_admission_integrities,
+    _compute_signed_release_integrities,
     _put_prereq_effect_chain,
     _put_signed_envelope,
     _put_signed_model,
@@ -501,8 +502,8 @@ def test_deep_1_003_signed_upfront_integrities_and_commit_failure_quarantine(
     signed_svc = RetentionRootSetService(rw.store, rw.head0_loc, parquet_codec=rw.codec, require_signed=True)
     auth_loc = rw.authorize_admission(signed_svc, (rw.root1_loc,), nonce="nonce-d1003-1")
     full_ints = _compute_signed_admission_integrities(rw, auth_loc, tag="d1003")
-    # Missing in_doubt_reservation or admission_proof fails BEFORE burning single_use_nonce
-    for drop_key in ("in_doubt_reservation", "admission_proof"):
+    # Missing in_doubt_reservation, ambiguous_in_doubt_reservation or admission_proof fails BEFORE burning single_use_nonce
+    for drop_key in ("in_doubt_reservation", "ambiguous_in_doubt_reservation", "admission_proof"):
         with pytest.raises(ClosedValidationError, match="integrities"):
             signed_svc.admit_roots(
                 authorization_locator=auth_loc, reservation_id="resv:d1003", reserved_at_utc="2026-11-11T03:31:00Z",
@@ -536,6 +537,315 @@ def test_deep_1_003_signed_upfront_integrities_and_commit_failure_quarantine(
         )
     ]
     assert "ambiguous_external_effect" in amb_reasons
+
+
+_CAS_RECEIPT_SCHEMA = "smart_ads/retention_root_set_cas_receipt/v1"
+_ADMIT_STAMPS = ("03:31", "03:32", "03:33")
+_RELEASE_STAMPS = ("03:41", "03:42", "03:43")
+_AMBIGUOUS_KEY = "ambiguous_in_doubt_reservation"
+
+
+def _r23_commit_kwargs(tag: str, stamps: tuple[str, str, str]) -> dict[str, str]:
+    """Service kwargs whose ids/timestamps match the records signed by `_compute_signed_*_integrities`."""
+    reserved, committed, verified = (f"2026-11-11T{stamp}:00Z" for stamp in stamps)
+    return {
+        "reservation_id": f"resv:{tag}", "reserved_at_utc": reserved, "cas_receipt_id": f"cas:{tag}",
+        "cas_linearization_id": f"lin:{tag}", "committed_at_utc": committed, "new_head_id": f"head:{tag}",
+        "execution_id": f"exec:{tag}", "consumption_id": f"cons:{tag}", "effect_proof_id": f"efp:{tag}",
+        "verified_at_utc": verified,
+    }
+
+
+def _r23_admit_signed_root1(rw: RetentionWorld, svc: RetentionRootSetService, *, tag: str) -> None:
+    auth_loc = rw.authorize_admission(svc, (rw.root1_loc,), nonce=f"nonce-{tag}")
+    svc.admit_roots(
+        authorization_locator=auth_loc, integrities=_compute_signed_admission_integrities(rw, auth_loc, tag=tag),
+        **_r23_commit_kwargs(tag, _ADMIT_STAMPS),
+    )
+
+
+def _r23_check_signed_ambiguous_record(rw: RetentionWorld, reservation_id: str) -> None:
+    """Exactly one persisted `ambiguous_external_effect` reservation record, and it must carry a signed integrity."""
+    marker = f'"{reservation_id}"'.encode()
+    recs = [
+        AuthorizationReservationRecord.from_dict(
+            rw.store.get_json_artifact(ArtifactLocator.for_canonical_bytes(AuthorizationReservationRecord.SCHEMA, raw))
+        )
+        for raw in rw.store._blobs.values()
+        if marker in raw and b'"ambiguous_external_effect"' in raw
+    ]
+    if len(recs) != 1:
+        raise AssertionError(f"expected exactly one ambiguous in_doubt record for {reservation_id}, found {len(recs)}")
+    rec = recs[0]
+    if (rec.reservation_status, rec.in_doubt_reason) != ("in_doubt", "ambiguous_external_effect"):
+        raise AssertionError(f"unexpected persisted reservation state: {rec.reservation_status}/{rec.in_doubt_reason}")
+    if rec.integrity is None or not rec.integrity.is_signed:
+        raise AssertionError("signed service must persist a signed ambiguous in_doubt reservation (no unsigned fallback)")
+
+
+def test_r2_3_signed_admit_missing_ambiguous_integrity_fails_before_nonce_burn(
+    retention_world: RetentionWorld,
+) -> None:
+    rw = retention_world
+    svc = RetentionRootSetService(rw.store, rw.head0_loc, parquet_codec=rw.codec, require_signed=True)
+    auth_loc = rw.authorize_admission(svc, (rw.root1_loc,), nonce="nonce-r23-adm-miss")
+    full_ints = _compute_signed_admission_integrities(rw, auth_loc, tag="r23am")
+    if _AMBIGUOUS_KEY not in full_ints:
+        raise AssertionError("signed admission integrities must include ambiguous_in_doubt_reservation")
+    kwargs = _r23_commit_kwargs("r23am", _ADMIT_STAMPS)
+    for drop_key in ("in_doubt_reservation", _AMBIGUOUS_KEY, "admission_proof"):
+        with pytest.raises(ClosedValidationError, match="integrities"):
+            svc.admit_roots(
+                authorization_locator=auth_loc, integrities={k: v for k, v in full_ints.items() if k != drop_key}, **kwargs,
+            )
+        if svc.reservation_status_for(auth_loc) is not None:
+            raise AssertionError(f"nonce burned despite missing {drop_key!r} integrity")
+    if svc.current_head() != (rw.head0_loc, rw.head0):
+        raise AssertionError("head must be unchanged after fail-closed integrity validation")
+
+
+def test_r2_3_signed_release_missing_ambiguous_integrity_fails_before_nonce_burn(
+    retention_world: RetentionWorld,
+) -> None:
+    rw = retention_world
+    svc = RetentionRootSetService(rw.store, rw.head0_loc, parquet_codec=rw.codec, require_signed=True)
+    _r23_admit_signed_root1(rw, svc, tag="r23rm0")
+    head_before = svc.current_head()
+    rel_auth = rw.authorize_release(svc, (rw.root1_loc,), nonce="nonce-r23-rel-miss")
+    full_ints = _compute_signed_release_integrities(rw, rel_auth, tag="r23rm")
+    if _AMBIGUOUS_KEY not in full_ints:
+        raise AssertionError("signed release integrities must include ambiguous_in_doubt_reservation")
+    kwargs = _r23_commit_kwargs("r23rm", _RELEASE_STAMPS)
+    for drop_key in ("in_doubt_reservation", _AMBIGUOUS_KEY, "release_proof"):
+        with pytest.raises(ClosedValidationError, match="integrities"):
+            svc.release_roots(
+                authorization_locator=rel_auth, integrities={k: v for k, v in full_ints.items() if k != drop_key}, **kwargs,
+            )
+        if svc.reservation_status_for(rel_auth) is not None:
+            raise AssertionError(f"nonce burned despite missing {drop_key!r} integrity")
+    if svc.current_head() != head_before:
+        raise AssertionError("head must be unchanged after fail-closed integrity validation")
+
+
+def test_r2_3_signed_admit_mid_commit_failure_persists_signed_ambiguous_in_doubt(
+    retention_world: RetentionWorld,
+) -> None:
+    rw = retention_world
+    fail_svc = RetentionRootSetService(
+        _FailOnCasPutStore(rw.store, _CAS_RECEIPT_SCHEMA), rw.head0_loc, parquet_codec=rw.codec, require_signed=True,
+    )
+    auth_loc = rw.authorize_admission(fail_svc, (rw.root1_loc,), nonce="nonce-r23-adm-fail")
+    ints = _compute_signed_admission_integrities(rw, auth_loc, tag="r23af")
+    with pytest.raises(ClosedValidationError, match="injected write failure"):
+        fail_svc.admit_roots(authorization_locator=auth_loc, integrities=ints, **_r23_commit_kwargs("r23af", _ADMIT_STAMPS))
+    if fail_svc.reservation_status_for(auth_loc) != "in_doubt":
+        raise AssertionError("mid-commit failure must quarantine the signed admission nonce as in_doubt")
+    if fail_svc.current_head() != (rw.head0_loc, rw.head0):
+        raise AssertionError("head must be unchanged after mid-commit write failure")
+    if any(b'"head:r23af"' in raw for raw in rw.store._blobs.values()):
+        raise AssertionError("new head must not be persisted after mid-commit write failure")
+    _r23_check_signed_ambiguous_record(rw, "resv:r23af")
+
+
+def test_r2_3_signed_release_mid_commit_failure_persists_signed_ambiguous_in_doubt(
+    retention_world: RetentionWorld,
+) -> None:
+    rw = retention_world
+    plain_svc = RetentionRootSetService(rw.store, rw.head0_loc, parquet_codec=rw.codec, require_signed=True)
+    _r23_admit_signed_root1(rw, plain_svc, tag="r23rf0")
+    admitted_head_loc, admitted_head = plain_svc.current_head()
+    fail_svc = RetentionRootSetService(
+        _FailOnCasPutStore(rw.store, _CAS_RECEIPT_SCHEMA), admitted_head_loc, parquet_codec=rw.codec, require_signed=True,
+    )
+    rel_auth = rw.authorize_release(fail_svc, (rw.root1_loc,), nonce="nonce-r23-rel-fail")
+    ints = _compute_signed_release_integrities(rw, rel_auth, tag="r23rf")
+    with pytest.raises(ClosedValidationError, match="injected write failure"):
+        fail_svc.release_roots(authorization_locator=rel_auth, integrities=ints, **_r23_commit_kwargs("r23rf", _RELEASE_STAMPS))
+    if fail_svc.reservation_status_for(rel_auth) != "in_doubt":
+        raise AssertionError("mid-commit failure must quarantine the signed release nonce as in_doubt")
+    if fail_svc.current_head() != (admitted_head_loc, admitted_head):
+        raise AssertionError("head must be unchanged after mid-commit write failure")
+    if any(b'"head:r23rf"' in raw for raw in rw.store._blobs.values()):
+        raise AssertionError("new head must not be persisted after mid-commit write failure")
+    _r23_check_signed_ambiguous_record(rw, "resv:r23rf")
+
+
+_R23_MODULE = "smart_ads.application.retention_service"
+_R23_OPS = ("admit", "release")
+
+
+class _FaultyPutStore(CellObjectStorePort):
+    """Proxy store: fails `put_json_artifact` from the n-th call per schema on and records every successful put."""
+
+    def __init__(
+        self, base: InMemoryCellObjectStore, faults: Mapping[str, tuple[int, type[Exception], str]] | None = None,
+    ) -> None:
+        self._base = base
+        self._faults = dict(faults or {})
+        self._calls: dict[str, int] = {}
+        self.puts: list[tuple[str, ArtifactLocator]] = []
+
+    def put_bytes(self, raw: bytes) -> str:
+        return self._base.put_bytes(raw)
+
+    def get_bytes(self, object_ref: str, *, expected_size_bytes: int | None = None) -> bytes:
+        return self._base.get_bytes(object_ref, expected_size_bytes=expected_size_bytes)
+
+    def has_object(self, object_ref: str) -> bool:
+        return self._base.has_object(object_ref)
+
+    def put_json_artifact(self, schema_id: str, payload: Mapping[str, Any]) -> ArtifactLocator:
+        calls = self._calls[schema_id] = self._calls.get(schema_id, 0) + 1
+        if (fault := self._faults.get(schema_id)) is not None and calls >= fault[0]:
+            raise fault[1](fault[2])
+        locator = self._base.put_json_artifact(schema_id, payload)
+        self.puts.append((schema_id, locator))
+        return locator
+
+    def get_json_artifact(self, locator: ArtifactLocator) -> dict[str, Any]:
+        return self._base.get_json_artifact(locator)
+
+
+def _r23_signed_op(
+    rw: RetentionWorld, store: CellObjectStorePort, *, op: str, tag: str,
+) -> tuple[RetentionRootSetService, ArtifactLocator, Callable[[], Any]]:
+    """Signed service over `store`, its authorization locator and a zero-arg `admit_roots` / `release_roots` call."""
+    head_loc = rw.head0_loc
+    if op == "release":
+        plain_svc = RetentionRootSetService(rw.store, rw.head0_loc, parquet_codec=rw.codec, require_signed=True)
+        _r23_admit_signed_root1(rw, plain_svc, tag=f"{tag}0")
+        head_loc = plain_svc.current_head()[0]
+    svc = RetentionRootSetService(store, head_loc, parquet_codec=rw.codec, require_signed=True)
+    if op == "admit":
+        auth_loc = rw.authorize_admission(svc, (rw.root1_loc,), nonce=f"nonce-{tag}")
+        ints, stamps, method = _compute_signed_admission_integrities(rw, auth_loc, tag=tag), _ADMIT_STAMPS, svc.admit_roots
+    else:
+        auth_loc = rw.authorize_release(svc, (rw.root1_loc,), nonce=f"nonce-{tag}")
+        ints, stamps, method = _compute_signed_release_integrities(rw, auth_loc, tag=tag), _RELEASE_STAMPS, svc.release_roots
+    return svc, auth_loc, lambda: method(authorization_locator=auth_loc, integrities=ints, **_r23_commit_kwargs(tag, stamps))
+
+
+def _r23_in_doubt_records(store: _FaultyPutStore, reservation_id: str) -> list[AuthorizationReservationRecord]:
+    """`in_doubt` reservation records durably written through `store` for `reservation_id` (read via the public API)."""
+    recs = (
+        AuthorizationReservationRecord.from_dict(store.get_json_artifact(loc))
+        for schema, loc in store.puts if schema == AuthorizationReservationRecord.SCHEMA
+    )
+    return [rec for rec in recs if rec.reservation_id == reservation_id and rec.reservation_status == "in_doubt"]
+
+
+def _r23_check_only_signed_reason(store: _FaultyPutStore, reservation_id: str, reason: str) -> None:
+    """Exactly one durable `in_doubt` record: signed, carrying `reason` (so no other in_doubt reason leaked)."""
+    recs = _r23_in_doubt_records(store, reservation_id)
+    if [rec.in_doubt_reason for rec in recs] != [reason]:
+        raise AssertionError(f"expected only a {reason!r} in_doubt record for {reservation_id}, found {[r.in_doubt_reason for r in recs]}")
+    if recs[0].integrity is None or not recs[0].integrity.is_signed:
+        raise AssertionError("signed service must persist a signed in_doubt reservation (no unsigned fallback)")
+
+
+def _r23_check_not_persisted_note(exc: BaseException, reason: str) -> None:
+    notes = getattr(exc, "__notes__", ())
+    if not any("NOT persisted" in note and reason in note for note in notes):
+        raise AssertionError(f"missing 'NOT persisted' note for {reason!r}: {notes!r}")
+
+
+@pytest.mark.parametrize("op", _R23_OPS)
+def test_r2_3_os_error_during_cas_put_persists_signed_ambiguous_in_doubt(retention_world: RetentionWorld, op: str) -> None:
+    rw = retention_world
+    store = _FaultyPutStore(rw.store, {_CAS_RECEIPT_SCHEMA: (1, OSError, "disk full")})
+    svc, auth_loc, call = _r23_signed_op(rw, store, op=op, tag="r23os")
+    head_before = svc.current_head()
+    with pytest.raises(OSError, match="disk full"):
+        call()
+    if svc.reservation_status_for(auth_loc) != "in_doubt":
+        raise AssertionError("OSError during CAS put must quarantine the nonce as in_doubt")
+    if svc.current_head() != head_before:
+        raise AssertionError("head must be unchanged after OSError during CAS put")
+    _r23_check_only_signed_reason(store, "resv:r23os", "ambiguous_external_effect")
+
+
+@pytest.mark.parametrize("op", _R23_OPS)
+def test_r2_3_failed_ambiguous_write_preserves_primary_error_and_notes_it(retention_world: RetentionWorld, op: str) -> None:
+    rw = retention_world
+    faults = {_CAS_RECEIPT_SCHEMA: (1, OSError, "cas io err"), AuthorizationReservationRecord.SCHEMA: (2, OSError, "disk dead")}
+    store = _FaultyPutStore(rw.store, faults)
+    svc, auth_loc, call = _r23_signed_op(rw, store, op=op, tag="r23nw")
+    with pytest.raises(OSError) as exc_info:
+        call()
+    if type(exc_info.value) is not OSError or str(exc_info.value) != "cas io err":
+        raise AssertionError(f"primary error must propagate unchanged, got {exc_info.value!r}")
+    _r23_check_not_persisted_note(exc_info.value, "ambiguous_external_effect")
+    if svc.reservation_status_for(auth_loc) != "in_doubt":
+        raise AssertionError("nonce must stay quarantined in memory even when the durable in_doubt write fails")
+    if _r23_in_doubt_records(store, "resv:r23nw"):
+        raise AssertionError("no in_doubt record may be durable when its write failed")
+
+
+def test_r2_3_failed_pre_mutation_write_preserves_primary_error_and_notes_it(retention_world: RetentionWorld) -> None:
+    rw = retention_world
+    plain_svc = RetentionRootSetService(rw.store, rw.head0_loc, parquet_codec=rw.codec, require_signed=True)
+    _r23_admit_signed_root1(rw, plain_svc, tag="r23pm0")
+    store = _FaultyPutStore(rw.store, {AuthorizationReservationRecord.SCHEMA: (2, OSError, "disk dead")})
+    svc = RetentionRootSetService(store, plain_svc.current_head()[0], parquet_codec=rw.codec, require_signed=True)
+    stale = rw.authorize_admission(svc, (rw.root2_loc,), nonce="nonce-r23pm", override_head_loc=rw.head0_loc, override_epoch=0)
+    ints = _compute_signed_admission_integrities(rw, stale, tag="r23pm")
+    with pytest.raises(ClosedValidationError, match="stale expected_root_set_head") as exc_info:
+        svc.admit_roots(authorization_locator=stale, integrities=ints, **_r23_commit_kwargs("r23pm", _ADMIT_STAMPS))
+    _r23_check_not_persisted_note(exc_info.value, "pre_mutation_conflict_or_drift")
+    if svc.reservation_status_for(stale) != "in_doubt":
+        raise AssertionError("stale-head failure must quarantine the nonce in memory even if the durable write fails")
+    if _r23_in_doubt_records(store, "resv:r23pm"):
+        raise AssertionError("no in_doubt record may be durable when its write failed")
+
+
+def _r23_check_pre_mutation_quarantine(
+    rw: RetentionWorld, monkeypatch: pytest.MonkeyPatch, *, op: str, target: str,
+    exc_type: type[Exception], message: str, tag: str,
+) -> None:
+    """Make `target` raise inside the service: only a signed `pre_mutation_conflict_or_drift` record may result."""
+    store = _FaultyPutStore(rw.store)
+    svc, auth_loc, call = _r23_signed_op(rw, store, op=op, tag=tag)
+    head_before = svc.current_head()
+
+    def boom(*_args: Any, **_kwargs: Any) -> None:
+        raise exc_type(message)
+
+    monkeypatch.setattr(f"{_R23_MODULE}.{target}", boom)
+    with pytest.raises(exc_type, match=message):
+        call()
+    if svc.reservation_status_for(auth_loc) != "in_doubt":
+        raise AssertionError(f"{exc_type.__name__} before the first mutation must quarantine the nonce as in_doubt")
+    if svc.current_head() != head_before:
+        raise AssertionError("head must be unchanged when the failure precedes any store mutation")
+    if any(schema != AuthorizationReservationRecord.SCHEMA for schema, _ in store.puts):
+        raise AssertionError("only reservation records may be written before the first mutation")
+    _r23_check_only_signed_reason(store, f"resv:{tag}", "pre_mutation_conflict_or_drift")
+
+
+@pytest.mark.parametrize(
+    ("op", "target"),
+    [("admit", "verify_retention_root_admission_proof"), ("release", "verify_retention_release_proof")],
+)
+def test_r2_3_staged_verification_failure_persists_pre_mutation_not_ambiguous(
+    retention_world: RetentionWorld, monkeypatch: pytest.MonkeyPatch, op: str, target: str,
+) -> None:
+    _r23_check_pre_mutation_quarantine(
+        retention_world, monkeypatch, op=op, target=target, exc_type=ClosedValidationError,
+        message="staged verify boom", tag="r23sv",
+    )
+
+
+@pytest.mark.parametrize(
+    ("op", "target"),
+    [("admit", "_verify_admission_roots_and_closures"), ("release", "_verify_release_roots_and_closures")],
+)
+def test_r2_3_non_validation_error_after_reserve_quarantines_as_pre_mutation(
+    retention_world: RetentionWorld, monkeypatch: pytest.MonkeyPatch, op: str, target: str,
+) -> None:
+    _r23_check_pre_mutation_quarantine(
+        retention_world, monkeypatch, op=op, target=target, exc_type=RuntimeError,
+        message="transient pre-commit err", tag="r23rt",
+    )
 
 
 def test_contracts_006_and_deep_1_003_dangling_predecessor_and_signed_in_doubt(

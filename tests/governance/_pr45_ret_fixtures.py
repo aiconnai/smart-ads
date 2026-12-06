@@ -83,6 +83,7 @@ def _admit_integrities(
     run_loc = auth.migration_run_context_locator
     resv, resv_i = _sign_integrity(store, signer, AuthorizationReservationRecord(f"resv:{tag}", run_loc, auth_loc, auth_loc.content_digest, auth.single_use_nonce, auth.action, auth.dag_slot, target, "reserved", None, "2026-11-11T03:31:00Z"))
     _, ind_i = _sign_integrity(store, signer, AuthorizationReservationRecord(f"resv:{tag}", run_loc, auth_loc, auth_loc.content_digest, auth.single_use_nonce, auth.action, auth.dag_slot, target, "in_doubt", "pre_mutation_conflict_or_drift", "2026-11-11T03:31:00Z"))
+    _, amb_i = _sign_integrity(store, signer, AuthorizationReservationRecord(f"resv:{tag}", run_loc, auth_loc, auth_loc.content_digest, auth.single_use_nonce, auth.action, auth.dag_slot, target, "in_doubt", "ambiguous_external_effect", "2026-11-11T03:31:00Z"))
     nh, nh_i = _sign_integrity(store, signer, RetentionRootSetHead(f"head:{tag}", "cell:ibvi-primary", target.expected_root_set_head_epoch + 1, next_roots, target.expected_root_set_head_locator, "2026-11-11T03:32:00Z"))
     proj = RetentionRootSetCasRequestProjection("admit_roots", target.expected_root_set_head_epoch, target.expected_root_set_head_digest, target.admitted_root_locators, target.proposed_root_set_digest)
     cas, cas_i = _sign_integrity(store, signer, RetentionRootSetCasReceipt(f"cas:{tag}", "cell:ibvi-primary", "admit_roots", proj, target.expected_root_set_head_locator, target.expected_root_set_head_digest, target.expected_root_set_head_epoch, nh.locator(), nh.locator().content_digest, nh.head_epoch, "committed", f"lin:{tag}", "2026-11-11T03:32:00Z"))
@@ -92,7 +93,7 @@ def _admit_integrities(
     ef, ef_i = _sign_integrity(store, signer, EffectProof(f"efp:{tag}", run_loc, auth.action, auth.dag_slot, auth_loc, resv.locator(), ex.locator(), cn.locator(), ares.locator(), "2026-11-11T03:33:00Z"))
     _, pf_i = _sign_integrity(store, signer, RetentionRootAdmissionProof(run_loc, "cell:ibvi-primary", ef.locator(), ares.locator(), cas.locator(), target.expected_root_set_head_locator, nh.locator(), target.admitted_root_locators, target.admitted_object_refs, target.before_reachability_graph_digest, target.after_reachability_graph_digest, "2026-11-11T03:33:00Z"))
     return {
-        "reservation": resv_i, "in_doubt_reservation": ind_i, "new_head": nh_i, "cas_receipt": cas_i,
+        "reservation": resv_i, "in_doubt_reservation": ind_i, "ambiguous_in_doubt_reservation": amb_i, "new_head": nh_i, "cas_receipt": cas_i,
         "admission_result": ares_i, "execution": ex_i, "consumption": cn_i, "effect_proof": ef_i, "admission_proof": pf_i,
     }
 
@@ -104,6 +105,7 @@ def _release_integrities(
     run_loc = auth.migration_run_context_locator
     resv, resv_i = _sign_integrity(store, signer, AuthorizationReservationRecord(f"resv:{tag}", run_loc, auth_loc, auth_loc.content_digest, auth.single_use_nonce, auth.action, auth.dag_slot, target, "reserved", None, "2026-11-11T03:41:00Z"))
     _, ind_i = _sign_integrity(store, signer, AuthorizationReservationRecord(f"resv:{tag}", run_loc, auth_loc, auth_loc.content_digest, auth.single_use_nonce, auth.action, auth.dag_slot, target, "in_doubt", "pre_mutation_conflict_or_drift", "2026-11-11T03:41:00Z"))
+    _, amb_i = _sign_integrity(store, signer, AuthorizationReservationRecord(f"resv:{tag}", run_loc, auth_loc, auth_loc.content_digest, auth.single_use_nonce, auth.action, auth.dag_slot, target, "in_doubt", "ambiguous_external_effect", "2026-11-11T03:41:00Z"))
     nh, nh_i = _sign_integrity(store, signer, RetentionRootSetHead(f"head:{tag}", "cell:ibvi-primary", target.expected_root_set_head_epoch + 1, target.retained_root_locators, target.expected_root_set_head_locator, "2026-11-11T03:42:00Z"))
     proj = RetentionRootSetCasRequestProjection("release_roots", target.expected_root_set_head_epoch, target.expected_root_set_head_digest, target.released_root_locators, target.proposed_root_set_digest)
     cas, cas_i = _sign_integrity(store, signer, RetentionRootSetCasReceipt(f"cas:{tag}", "cell:ibvi-primary", "release_roots", proj, target.expected_root_set_head_locator, target.expected_root_set_head_digest, target.expected_root_set_head_epoch, nh.locator(), nh.locator().content_digest, nh.head_epoch, "committed", f"lin:{tag}", "2026-11-11T03:42:00Z"))
@@ -113,7 +115,7 @@ def _release_integrities(
     ef, ef_i = _sign_integrity(store, signer, EffectProof(f"efp:{tag}", run_loc, auth.action, auth.dag_slot, auth_loc, resv.locator(), ex.locator(), cn.locator(), rres.locator(), "2026-11-11T03:43:00Z"))
     _, pf_i = _sign_integrity(store, signer, RetentionReleaseProof(run_loc, "cell:ibvi-primary", ef.locator(), rres.locator(), cas.locator(), target.expected_root_set_head_locator, nh.locator(), target.released_root_locators, target.retained_root_locators, target.released_object_refs, retained_objs, target.before_reachability_graph_digest, target.after_reachability_graph_digest, True, "2026-11-11T03:43:00Z"))
     return {
-        "reservation": resv_i, "in_doubt_reservation": ind_i, "new_head": nh_i, "cas_receipt": cas_i,
+        "reservation": resv_i, "in_doubt_reservation": ind_i, "ambiguous_in_doubt_reservation": amb_i, "new_head": nh_i, "cas_receipt": cas_i,
         "release_result": rres_i, "execution": ex_i, "consumption": cn_i, "effect_proof": ef_i, "release_proof": pf_i,
     }
 

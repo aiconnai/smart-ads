@@ -622,6 +622,7 @@ def _compute_signed_admission_integrities(
     resv_d = _sign_payload(AuthorizationReservationRecord(f"resv:{tag}", rw.run_loc, auth_loc, auth_loc.content_digest, auth.single_use_nonce, auth.action, auth.dag_slot, target, "reserved", None, "2026-11-11T03:31:00Z").to_dict(), rw.key_reg_loc)
     resv = AuthorizationReservationRecord.from_dict(resv_d, require_signed=True)
     ind = AuthorizationReservationRecord.from_dict(_sign_payload(AuthorizationReservationRecord(f"resv:{tag}", rw.run_loc, auth_loc, auth_loc.content_digest, auth.single_use_nonce, auth.action, auth.dag_slot, target, "in_doubt", "pre_mutation_conflict_or_drift", "2026-11-11T03:31:00Z").to_dict(), rw.key_reg_loc), require_signed=True)
+    amb = AuthorizationReservationRecord.from_dict(_sign_payload(replace(resv, reservation_status="in_doubt", in_doubt_reason="ambiguous_external_effect", integrity=None).to_dict(), rw.key_reg_loc), require_signed=True)
     nh_d = _sign_payload(RetentionRootSetHead(f"head:{tag}", rw.cell_ref, target.expected_root_set_head_epoch + 1, target.admitted_root_locators, target.expected_root_set_head_locator, "2026-11-11T03:32:00Z").to_dict(), rw.key_reg_loc)
     nh = RetentionRootSetHead.from_dict(nh_d, require_signed=True)
     proj = RetentionRootSetCasRequestProjection("admit_roots", target.expected_root_set_head_epoch, target.expected_root_set_head_digest, target.admitted_root_locators, target.proposed_root_set_digest)
@@ -637,7 +638,7 @@ def _compute_signed_admission_integrities(
     ef = EffectProof.from_dict(ef_d, require_signed=True)
     pf_d = _sign_payload(RetentionRootAdmissionProof(rw.run_loc, rw.cell_ref, ef.locator(), adm_res.locator(), cas.locator(), target.expected_root_set_head_locator, nh.locator(), target.admitted_root_locators, target.admitted_object_refs, target.before_reachability_graph_digest, target.after_reachability_graph_digest, "2026-11-11T03:33:00Z").to_dict(), rw.key_reg_loc)
     pf = RetentionRootAdmissionProof.from_dict(pf_d, require_signed=True)
-    return {k: v.integrity for k, v in (("reservation", resv), ("in_doubt_reservation", ind), ("new_head", nh), ("cas_receipt", cas), ("admission_result", adm_res), ("execution", ex), ("consumption", cn), ("effect_proof", ef), ("admission_proof", pf)) if v.integrity is not None}
+    return {k: v.integrity for k, v in (("reservation", resv), ("in_doubt_reservation", ind), ("ambiguous_in_doubt_reservation", amb), ("new_head", nh), ("cas_receipt", cas), ("admission_result", adm_res), ("execution", ex), ("consumption", cn), ("effect_proof", ef), ("admission_proof", pf)) if v.integrity is not None}
 
 
 def _compute_signed_release_integrities(
@@ -648,6 +649,7 @@ def _compute_signed_release_integrities(
     ret_refs = compute_retention_reachability_graph(target.retained_root_locators, store=rw.store, parquet_codec=rw.codec).reachable_object_refs
     resv = AuthorizationReservationRecord.from_dict(_sign_payload(AuthorizationReservationRecord(f"resv:{tag}", rw.run_loc, auth_loc, auth_loc.content_digest, auth.single_use_nonce, auth.action, auth.dag_slot, target, "reserved", None, "2026-11-11T03:41:00Z").to_dict(), rw.key_reg_loc), require_signed=True)
     ind = AuthorizationReservationRecord.from_dict(_sign_payload(AuthorizationReservationRecord(f"resv:{tag}", rw.run_loc, auth_loc, auth_loc.content_digest, auth.single_use_nonce, auth.action, auth.dag_slot, target, "in_doubt", "pre_mutation_conflict_or_drift", "2026-11-11T03:41:00Z").to_dict(), rw.key_reg_loc), require_signed=True)
+    amb = AuthorizationReservationRecord.from_dict(_sign_payload(replace(resv, reservation_status="in_doubt", in_doubt_reason="ambiguous_external_effect", integrity=None).to_dict(), rw.key_reg_loc), require_signed=True)
     nh = RetentionRootSetHead.from_dict(_sign_payload(RetentionRootSetHead(f"head:{tag}", rw.cell_ref, target.expected_root_set_head_epoch + 1, target.retained_root_locators, target.expected_root_set_head_locator, "2026-11-11T03:42:00Z").to_dict(), rw.key_reg_loc), require_signed=True)
     proj = RetentionRootSetCasRequestProjection("release_roots", target.expected_root_set_head_epoch, target.expected_root_set_head_digest, target.released_root_locators, target.proposed_root_set_digest)
     cas = RetentionRootSetCasReceipt.from_dict(_sign_payload(RetentionRootSetCasReceipt(f"cas:{tag}", rw.cell_ref, "release_roots", proj, target.expected_root_set_head_locator, target.expected_root_set_head_digest, target.expected_root_set_head_epoch, nh.locator(), nh.locator().content_digest, nh.head_epoch, "committed", f"lin:{tag}", "2026-11-11T03:42:00Z").to_dict(), rw.key_reg_loc), require_signed=True)
@@ -656,7 +658,7 @@ def _compute_signed_release_integrities(
     cn = AuthorizationConsumptionRecord.from_dict(_sign_payload(AuthorizationConsumptionRecord(f"cons:{tag}", rw.run_loc, auth_loc, auth_loc.content_digest, resv.locator(), ex.locator(), auth.single_use_nonce, auth.action, auth.dag_slot, "consumed", "2026-11-11T03:42:00Z").to_dict(), rw.key_reg_loc), require_signed=True)
     ef = EffectProof.from_dict(_sign_payload(EffectProof(f"efp:{tag}", rw.run_loc, auth.action, auth.dag_slot, auth_loc, resv.locator(), ex.locator(), cn.locator(), rel_res.locator(), "2026-11-11T03:43:00Z").to_dict(), rw.key_reg_loc), require_signed=True)
     pf = RetentionReleaseProof.from_dict(_sign_payload(RetentionReleaseProof(rw.run_loc, rw.cell_ref, ef.locator(), rel_res.locator(), cas.locator(), target.expected_root_set_head_locator, nh.locator(), target.released_root_locators, target.retained_root_locators, target.released_object_refs, ret_refs, target.before_reachability_graph_digest, target.after_reachability_graph_digest, True, "2026-11-11T03:43:00Z").to_dict(), rw.key_reg_loc), require_signed=True)
-    return {k: v.integrity for k, v in (("reservation", resv), ("in_doubt_reservation", ind), ("new_head", nh), ("cas_receipt", cas), ("release_result", rel_res), ("execution", ex), ("consumption", cn), ("effect_proof", ef), ("release_proof", pf)) if v.integrity is not None}
+    return {k: v.integrity for k, v in (("reservation", resv), ("in_doubt_reservation", ind), ("ambiguous_in_doubt_reservation", amb), ("new_head", nh), ("cas_receipt", cas), ("release_result", rel_res), ("execution", ex), ("consumption", cn), ("effect_proof", ef), ("release_proof", pf)) if v.integrity is not None}
 
 
 def test_signed_mode_enforces_p1_signatures_across_service_and_verifiers(retention_world: RetentionWorld) -> None:
