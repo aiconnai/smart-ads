@@ -12,14 +12,7 @@ from smart_ads.application.readiness_manifest_slots import S15CheckContext
 from smart_ads.application.readiness_manifest_verification import compute_manifest_derived_digests
 from smart_ads.application.retention_service import RetentionRootSetService, build_retention_root, compute_retention_reachability_graph, head_pinned_object_refs, verify_retention_root
 from smart_ads.contracts import (
-    ArtifactLocator, AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord,
-    ClosedValidationError, ConsumerDeploymentReadback, ConsumerFeatureFlagContract, CutoverExecutionResult,
-    EffectProof, ExecutionReceipt, IbviAdsDelegationContract, IncidentRollbackReceipt, IncidentRollbackResult,
-    IncidentRollbackTarget, MigrationManifest, OperationalReadProofSet, P1Integrity, RetentionRoot, RetentionRootAdmissionProof, RetentionRootAdmissionResult,
-    RetentionRootAdmissionTarget, RetentionRootSetCasReceipt, RetentionRootSetCasRequestProjection, RetentionRootSetHead,
-    RollbackDrainRecord, RollbackPrestateRecord, RollbackQueryLog, RollbackToggleEvent, StabilizationHourBucket,
-    StabilizationPeriodCompletionRecord, canonicalize_jcs, compute_object_ref_set_digest, compute_root_locator_set_digest,
-    compute_stabilization_bucket_window, compute_stabilization_coverage_end_utc, validate_incident_rollback_target_subject,
+    ArtifactLocator, AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord, ClosedValidationError, ConsumerDeploymentReadback, ConsumerFeatureFlagContract, CutoverExecutionResult, EffectProof, ExecutionReceipt, IbviAdsDelegationContract, IncidentRollbackReceipt, IncidentRollbackResult, IncidentRollbackTarget, MigrationManifest, OperationalReadProofSet, P1Integrity, RetentionRoot, RetentionRootAdmissionProof, RetentionRootAdmissionResult, RetentionRootAdmissionTarget, RetentionRootSetCasReceipt, RetentionRootSetCasRequestProjection, RetentionRootSetHead, RollbackDrainRecord, RollbackPrestateRecord, RollbackQueryLog, RollbackToggleEvent, StabilizationHourBucket, StabilizationPeriodCompletionRecord, canonicalize_jcs, compute_object_ref_set_digest, compute_root_locator_set_digest, compute_stabilization_bucket_window, compute_stabilization_coverage_end_utc, validate_incident_rollback_target_subject,
 )
 from smart_ads.contracts.rollback_events import FeatureFlagAckRecord, FeatureFlagReadbackRecord
 from smart_ads.contracts.rollback_protocol import jcs_id_set_digest
@@ -87,42 +80,20 @@ class _S16World:
         mid = start.replace(".123456Z", ".623456Z")
         clk = self.clk_loc.to_dict()
         obs = [
-            {
-                **o,
-                "observed_flag_key": self.cut_doc["flag_key"],
-                "observed_flag_enabled": True,
-                "observed_routing_target": self.cut_doc["routing_target"],
-                "observed_at_utc": ts,
-                "clock_attestation_locator": clk,
-            }
+            {**o, "observed_flag_key": self.cut_doc["flag_key"], "observed_flag_enabled": True, "observed_routing_target": self.cut_doc["routing_target"], "observed_at_utc": ts, "clock_attestation_locator": clk}
             for o, ts in zip(base["flag_routing_evidence"], (start, mid), strict=True)
         ]
         core = {
-            **base,
-            "bucket_id": f"stab-b-{idx:03d}-{suffix}",
-            "migration_run_context_locator": self.run.to_dict(),
-            "cutover_execution_result_locator": self.cut_loc.to_dict(),
-            "cutover_execution_result_digest": self.cut_loc.content_digest,
+            **base, "bucket_id": f"stab-b-{idx:03d}-{suffix}", "migration_run_context_locator": self.run.to_dict(),
+            "cutover_execution_result_locator": self.cut_loc.to_dict(), "cutover_execution_result_digest": self.cut_loc.content_digest,
             "tripartite_cutover_digest": self.cut_doc["tripartite_cutover_digest"],
             "consumer_feature_flag_contract_locator": self.w14.refs[ConsumerFeatureFlagContract.SCHEMA].to_dict(),
             "ibvi_ads_delegation_contract_locator": self.w14.refs[IbviAdsDelegationContract.SCHEMA].to_dict(),
-            "flag_key": self.cut_doc["flag_key"],
-            "routing_target": self.cut_doc["routing_target"],
-            "effective_cutover_at_utc": _CUTOVER_TS,
-            "bucket_index": idx,
-            "bucket_start_at_utc": start,
-            "bucket_end_at_utc": end,
+            "flag_key": self.cut_doc["flag_key"], "routing_target": self.cut_doc["routing_target"],
+            "effective_cutover_at_utc": _CUTOVER_TS, "bucket_index": idx, "bucket_start_at_utc": start, "bucket_end_at_utc": end,
             "flag_routing_evidence": obs,
-            "monitor_heartbeat": {
-                **base["monitor_heartbeat"],
-                "healthy": healthy,
-                "status_code": "healthy" if healthy else "unhealthy",
-                "heartbeat_at_utc": mid,
-                "clock_attestation_locator": clk,
-            },
-            "slo_met": healthy,
-            "evaluated_at_utc": end,
-            "clock_attestation_locator": clk,
+            "monitor_heartbeat": {**base["monitor_heartbeat"], "healthy": healthy, "status_code": "healthy" if healthy else "unhealthy", "heartbeat_at_utc": mid, "clock_attestation_locator": clk},
+            "slo_met": healthy, "evaluated_at_utc": end, "clock_attestation_locator": clk,
         }
         _, loc = self._put(StabilizationHourBucket.SCHEMA, core)
         return loc
@@ -544,3 +515,27 @@ def test_r30_staged_cas_commit_does_not_persist_uncommitted_head(world: _S16Worl
     with pytest.raises(ClosedValidationError, match="injected cas fail"):
         svc.admit_roots(authorization_locator=a_l, reservation_id="resv:r30", reserved_at_utc=_DONE_TS, cas_receipt_id="cas:r30", cas_linearization_id="lin:r30", committed_at_utc=_DONE_TS, new_head_id="head:r30-fail", execution_id="exec:r30", consumption_id="cons:r30", effect_proof_id="efp:r30", verified_at_utc=_DONE_TS)
     _expect(not any(b'"head:r30-fail"' in v for v in st._blobs.values()), "failed CAS commit must not leak new_head into store")
+def test_r31_staged_sig_policy_and_cas_time_binding(world: _S16World) -> None:
+    st = type(world.store)(); st._blobs.update(world.store._blobs)
+    _, g0 = _put_signed_model(st, RetentionRootSetHead("head:r31-g", world.w15.rw.cell_ref, 0, (), None, _TRANSITION_TS, compute_root_locator_set_digest((), allow_empty=True)), world.key_reg)
+    _, r_loc = build_retention_root(root_id="root:r31-c", cell_ref=world.w15.rw.cell_ref, migration_run_context_locator=world.run, target_artifact_locator=world.completion_loc, created_at_utc=_TRANSITION_TS, store=st, parquet_codec=world.s13.codec)
+    b_dig, a_cl = head_pinned_object_refs(RetentionRootSetHead.from_dict(st.get_json_artifact(g0)), store=st, parquet_codec=world.s13.codec)[1], compute_retention_reachability_graph((r_loc,), store=st, parquet_codec=world.s13.codec)
+    subj = RetentionRootAdmissionTarget(world.run, world.w15.rw.cell_ref, g0, 0, g0.content_digest, (r_loc,), a_cl.reachable_object_refs, b_dig, a_cl.reachability_graph_digest, compute_root_locator_set_digest((r_loc,), allow_empty=False)).to_dict()
+    mk_a = lambda n: _put_signed_envelope(st, AuthorizationReceipt.SCHEMA, {"migration_run_context_locator": world.run.to_dict(), "action": "retention_root_admission", "dag_slot": "retention_root_admission_effect_proof", "authorization_id": f"auth:{n}", "subject": subj, "parameters_digest": "sha256:" + "d" * 64, "predecessor_locators": [p.to_dict() for p in sorted((g0, r_loc, world.run), key=lambda x: canonicalize_jcs(x.to_dict()))], "approving_principal_ref": "principal:r31", "single_use_nonce": n, "issued_at_utc": _TRANSITION_TS, "valid_until_utc": "2026-12-16T01:00:00Z"}, world.key_reg)[1]
+    sig_st = type("_BadStgSig", (type(st),), {"_verify_if_needed": lambda s, loc, doc: (_ for _ in ()).throw(ClosedValidationError("bad staged sig")) if loc.artifact_type == RetentionRootAdmissionProof.SCHEMA else None})(); sig_st._blobs = st._blobs
+    with pytest.raises(ClosedValidationError, match="bad staged sig"):
+        RetentionRootSetService(sig_st, g0, parquet_codec=world.s13.codec).admit_roots(authorization_locator=mk_a("nonce-r31-s"), reservation_id="resv:r31s", reserved_at_utc=_TRANSITION_TS, cas_receipt_id="cas:r31s", cas_linearization_id="lin:r31s", committed_at_utc=_DONE_TS, new_head_id="head:r31-bad", execution_id="exec:r31s", consumption_id="cons:r31s", effect_proof_id="efp:r31s", verified_at_utc=_DONE_TS)
+    _expect(not any(b'"head:r31-bad"' in v for v in st._blobs.values()), "rejected staged signature must not persist")
+    pf, _ = RetentionRootSetService(st, g0, parquet_codec=world.s13.codec).admit_roots(authorization_locator=mk_a("nonce-r31-t"), reservation_id="resv:r31t", reserved_at_utc=_TRANSITION_TS, cas_receipt_id="cas:r31t", cas_linearization_id="lin:r31t", committed_at_utc=_DONE_TS, new_head_id="head:r31-ok", execution_id="exec:r31t", consumption_id="cons:r31t", effect_proof_id="efp:r31t", verified_at_utc=_DONE_TS)
+    cas_d = {k: v for k, v in st.get_json_artifact(pf.cas_receipt_locator).items() if k != "integrity"}
+    _, bad_cas = _put_signed_envelope(st, RetentionRootSetCasReceipt.SCHEMA, {**cas_d, "committed_at_utc": "2026-12-01T12:00:00.500000Z"}, world.key_reg)
+    res_d, lin = {k: v for k, v in st.get_json_artifact(pf.admission_result_locator).items() if k != "integrity"}, cas_d["cas_linearization_id"]
+    _, bad_res = _put_signed_envelope(st, RetentionRootAdmissionResult.SCHEMA, {**res_d, "cas_receipt_locator": bad_cas.to_dict(), "cas_receipt_digest": bad_cas.content_digest, "cas_linearization_id": lin}, world.key_reg)
+    ef_d = {k: v for k, v in st.get_json_artifact(pf.effect_proof_locator).items() if k != "integrity"}
+    ex_d = {k: v for k, v in st.get_json_artifact(ArtifactLocator.from_dict(ef_d["execution_locator"])).items() if k != "integrity"}
+    cn_d = {k: v for k, v in st.get_json_artifact(ArtifactLocator.from_dict(ef_d["consumption_locator"])).items() if k != "integrity"}
+    _, bad_ex = _put_signed_envelope(st, ExecutionReceipt.SCHEMA, {**ex_d, "action_result_locator": bad_res.to_dict()}, world.key_reg)
+    _, bad_cn = _put_signed_envelope(st, AuthorizationConsumptionRecord.SCHEMA, {**cn_d, "execution_locator": bad_ex.to_dict()}, world.key_reg)
+    _, bad_ef = _put_signed_envelope(st, EffectProof.SCHEMA, {**ef_d, "execution_locator": bad_ex.to_dict(), "consumption_locator": bad_cn.to_dict(), "action_result_locator": bad_res.to_dict()}, world.key_reg)
+    bad_pf, _ = _put_signed_model(st, dataclasses.replace(pf, effect_proof_locator=bad_ef, admission_result_locator=bad_res, cas_receipt_locator=bad_cas, integrity=None), world.key_reg)
+    with pytest.raises(ClosedValidationError, match="chronology"): retention_service.verify_retention_root_admission_proof(bad_pf, store=st, parquet_codec=world.s13.codec)

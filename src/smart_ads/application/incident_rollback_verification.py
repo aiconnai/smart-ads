@@ -110,7 +110,7 @@ def _verify_disqualifying_cert_expiry(ctx: S16CheckContext, ev_loc: ArtifactLoca
     cert_doc = ctx.load_dict(ev_loc, LIVE_CERTIFICATION_CERTIFICATE_SCHEMA, _CERT_CORE_KEYS, label=label)
     ctx.require_dict_signer(cert_doc, "certification_transition_authority", label=label)
     same_locator(ArtifactLocator.from_dict(cert_doc["migration_run_context_locator"], expected_type=RUN_CONTEXT_SCHEMA), cutover.migration_run_context_locator, field_name=f"{label}.run")
-    require_equal(cert_doc["certified_fingerprint_digest"], cutover.certified_fingerprint_digest, field_name=f"{label}.fingerprint")
+    require_equal(cert_doc["certified_fingerprint_digest"], head["certified_fingerprint_digest"], field_name=f"{label}.fingerprint")
     if not (cutover_upper_us < (cert_until_us := _ts_us(cert_doc["valid_until_utc"], field_name=f"{label}.valid_until_utc")) <= inv_ts_us): raise ClosedValidationError(f"{label}: covering certificate has not expired before transitioned_at_utc")
     check_no_timely_recertification(ctx, active_head_loc, head, cutover, cert_until_us, label=label)
     return cert_until_us

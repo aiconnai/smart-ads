@@ -398,7 +398,6 @@ def _build_post_window_inc_proof(store: FilesystemCellObjectStore, keys: dict[st
     inc_proof_b = fx._put_effect_tail(store, keys, reg, base, subj, ("nonce-cli-b", auth_b, inc_res), ("reservation_service", "rollback_executor", "consumption_ledger", "readiness_builder"), (fx.iso_ms(after_ms - 60), fx.iso_ms(after_ms + 1_200), fx.iso_ms(after_ms + 1_400), fx.iso_ms(after_ms + 1_600)))
     return inc_res, inc_proof_b
 
-
 def test_real_wheel_completion_ignores_post_window_effect_proof_under_new_registry(keys: dict[str, fx.Key], built_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     w = fx.seed_s16_world(tmp_path / "comp", keys, include_completion=True, include_incident=False)
     store, keys2 = FilesystemCellObjectStore(w.root), {**keys, "consumption_ledger": fx.Key(*fx.make_ed25519_keypair(tmp_path / "rot_cl", "cl2"))}
@@ -409,7 +408,9 @@ def test_real_wheel_completion_ignores_post_window_effect_proof_under_new_regist
     comp_clk2 = fx._make_clk(store, keys2, reg_2, "comp2", (after_ms - 3_600_000) * 1000)
     comp_2 = sf2({**{k: v for k, v in store.get_json_artifact(w.locs["comp"]).items() if k != "integrity"}, "completed_at_utc": fx.iso_ms(after_ms - 3_600_000), "clock_attestation_locator": comp_clk2.to_dict()}, "stabilization_verifier")
     run_loc = ArtifactLocator.from_dict(store.get_json_artifact(comp_2)["migration_run_context_locator"])
-    rh2, _ = make_completion_retention_head(store, sf2, keys2, reg_2, cell_ref="cell:cli-ep2", run_loc=run_loc, comp_loc=comp_2, issued_at_utc=fx.iso_ms(after_ms + 3_000), gen_issued_at_utc=fx.iso_ms(after_ms + 3_000), observed=(inc_res, inc_proof_b), tag="cli-ep2")
+    rh1, _ = make_completion_retention_head(store, lambda d, r: fx._sign_put(store, keys, w.registry_loc, d, r), keys, w.registry_loc, cell_ref="cell:cli-ep2", run_loc=run_loc, comp_loc=w.locs["bucket_0"], issued_at_utc="2026-12-15T23:00:00Z", tag="cli-ep1")
+    prev_roots = tuple(ArtifactLocator.from_dict(x) for x in store.get_json_artifact(rh1)["live_root_locators"])
+    rh2, _ = make_completion_retention_head(store, sf2, keys2, reg_2, cell_ref="cell:cli-ep2", run_loc=run_loc, comp_loc=comp_2, issued_at_utc=fx.iso_ms(after_ms + 3_000), pred_loc=rh1, epoch=2, extra_roots=prev_roots, observed=(inc_res, inc_proof_b), tag="cli-ep2")
     w2 = fx.S16World(w.root, keys2, reg_2, {**w.locs, "comp": comp_2}, head_loc=head_2, ret_head_loc=rh2)
     obs_doc = {**w2.params_for("verify-stabilization-period-completion"), "observed_incident_rollback_locators": [inc_proof_b.to_dict()]}
     obs_params = fx.write_json(tmp_path / "obs_b.json", obs_doc)

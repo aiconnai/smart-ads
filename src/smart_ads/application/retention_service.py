@@ -9,39 +9,26 @@ from types import MappingProxyType
 from typing import Any, ClassVar, Final, TypeVar
 
 from smart_ads.analytics import (
-    AnalysisExecution, AnalysisPolicy, AnalysisReplayInputBundle, AnalysisResult, AnalysisResultSchema,
-    AnalyticalCertificationRecord, DuckDbBinaryObjectLocator, DuckDbExtensionBinaryLocator, Finding, FormulaBundle,
-    RegressionFixtureV1, ReportExecution,
+    AnalysisExecution, AnalysisPolicy, AnalysisReplayInputBundle, AnalysisResult, AnalysisResultSchema, AnalyticalCertificationRecord, DuckDbBinaryObjectLocator, DuckDbExtensionBinaryLocator, Finding, FormulaBundle, RegressionFixtureV1, ReportExecution,
 )
 from smart_ads.application.curation_pipeline import _load_p1, _reparse_exact, _require_parquet_codec, _require_store_and_bool
 from smart_ads.contracts import (
-    ADR_P1_DOMAIN_PREFIXES, AdmittedCollection, ArtifactLocator, BaseMetricDefinition, ClosedValidationError,
-    CollectionResult, GitArtifactProvenance, P1Integrity, canonicalize_jcs, jcs_sha256, loads_strict_json, p1_content_digest,
-    parse_timestamp_utc_micros, require_exact_keys, require_mapping, validate_envelope_timestamp_utc,
-    validate_opaque_ref, validate_sha256_prefixed,
+    ADR_P1_DOMAIN_PREFIXES, AdmittedCollection, ArtifactLocator, BaseMetricDefinition, ClosedValidationError, CollectionResult, GitArtifactProvenance, P1Integrity, canonicalize_jcs, jcs_sha256, loads_strict_json, p1_content_digest, parse_timestamp_utc_micros, require_exact_keys, require_mapping, validate_envelope_timestamp_utc, validate_opaque_ref, validate_sha256_prefixed,
 )
 from smart_ads.contracts.jcs import _KEY_REGISTRY_SCHEMA, decode_strict_base64
 from smart_ads.contracts.scalars import validate_ed25519_key_id
 from smart_ads.contracts.consumer import ConsumerDeploymentReadback, ConsumerFeatureFlagContract, IbviAdsDelegationContext, IbviAdsDelegationContract
 from smart_ads.contracts.effects import (
-    EFFECT_ACTION_MATRIX, AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord,
-    EffectProof, ExecutionReceipt, ReservationStatus, RetentionReleaseTarget, RetentionRootAdmissionTarget,
-    _require_json_list, _require_locator_digest_pair, _sorted_locator_tuple, _sorted_object_ref_tuple,
-    _split_p1_envelope, _strict_id, _strict_str, _typed_locator, _validate_nonce, sort_artifact_locators,
-    sort_cell_object_refs, verify_four_record_effect_proof,
+    EFFECT_ACTION_MATRIX, AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, ReservationStatus, RetentionReleaseTarget, RetentionRootAdmissionTarget, _require_json_list, _require_locator_digest_pair, _sorted_locator_tuple, _sorted_object_ref_tuple, _split_p1_envelope, _strict_id, _strict_str, _typed_locator, _validate_nonce, sort_artifact_locators, sort_cell_object_refs, verify_four_record_effect_proof,
 )
 from smart_ads.contracts.negative_security import NegativeSecurityTestReport
 from smart_ads.contracts.operational_evidence import OperationalReadEvidence, SanitizedCandidateFactSet
 from smart_ads.contracts.retention import (
-    RetentionReleaseProof, RetentionReleaseResult, RetentionRoot, RetentionRootAdmissionProof,
-    RetentionRootAdmissionResult, RetentionRootSetCasReceipt, RetentionRootSetCasRequestProjection,
-    RetentionRootSetHead, compute_object_ref_set_digest, compute_root_locator_set_digest,
+    RetentionReleaseProof, RetentionReleaseResult, RetentionRoot, RetentionRootAdmissionProof, RetentionRootAdmissionResult, RetentionRootSetCasReceipt, RetentionRootSetCasRequestProjection, RetentionRootSetHead, compute_object_ref_set_digest, compute_root_locator_set_digest,
 )
 from smart_ads.contracts.seam import LegacySeamContract, LegacySeamRelease, SeamParityRecord, WheelObjectLocator
 from smart_ads.domain import (
-    CapabilityInvalidationTransition, CapabilityRevalidationTransition, CurationExecution, DatasetCatalog,
-    DatasetCatalogCutReceipt, DatasetCatalogGenesisConsumptionRecord, DatasetCatalogGenesisRecord, DatasetSnapshot,
-    ExpectedResourceInventory, GenerationManifest, ParquetObjectLocator, PipeboardPhase1Contract, PrivateRegistrySnapshot,
+    CapabilityInvalidationTransition, CapabilityRevalidationTransition, CurationExecution, DatasetCatalog, DatasetCatalogCutReceipt, DatasetCatalogGenesisConsumptionRecord, DatasetCatalogGenesisRecord, DatasetSnapshot, ExpectedResourceInventory, GenerationManifest, ParquetObjectLocator, PipeboardPhase1Contract, PrivateRegistrySnapshot,
 )
 from smart_ads.ports.cell_runtime import ClockAttestation
 from smart_ads.ports.storage import CellObjectStorePort, ParquetLandingCodecPort
@@ -615,7 +602,11 @@ class _StagedCommitStore:
     def get_json_artifact(self, locator: ArtifactLocator) -> dict[str, Any]:
         if (raw := self._staged.get(locator.object_ref)) is None: return self._base.get_json_artifact(locator)
         if ArtifactLocator.for_canonical_bytes(locator.artifact_type, raw) != locator: raise ClosedValidationError("staged_store: locator digest mismatch")
-        return loads_strict_json(raw)
+        doc = loads_strict_json(raw)
+        if doc.get("$schema") != locator.artifact_type: raise ClosedValidationError("staged_store: $schema mismatch")
+        if callable(verify := getattr(self._base, "_verify_if_needed", None)) and locator.artifact_type != _KEY_REGISTRY_SCHEMA:
+            verify(locator, doc)
+        return doc
 
 
 class RetentionRootSetService:
@@ -713,7 +704,9 @@ class RetentionRootSetService:
         self._used_ids.update(post_ids)
         staged = {env.locator().object_ref: canonicalize_jcs(env.to_dict()) for env in (*prior_envs, proof, new_head)}
         try:
-            verified = verifier_fn(proof, store=_StagedCommitStore(self._store, staged), parquet_codec=self._parquet_codec, require_signed=self._require_signed)
+            staged_store = _StagedCommitStore(self._store, staged)
+            staged_store.get_json_artifact(proof.locator())
+            verified = verifier_fn(proof, store=staged_store, parquet_codec=self._parquet_codec, require_signed=self._require_signed)
             for env in prior_envs:
                 self._store.put_json_artifact(env.SCHEMA, env.to_dict())
             proof_loc = self._store.put_json_artifact(proof.SCHEMA, proof.to_dict())  # type: ignore[attr-defined]
@@ -761,7 +754,7 @@ class RetentionRootSetService:
             mk_res = lambda nh, cr: _reparse_exact(RetentionRootAdmissionResult(auth.migration_run_context_locator, self._head.cell_ref, cr.locator(), cr.locator().content_digest, cas_linearization_id, self._head_locator, self._head_locator.content_digest, nh.locator(), nh.locator().content_digest, target.admitted_root_locators, target.admitted_object_refs, "admitted", committed_at_utc, ints.get("admission_result")), RetentionRootAdmissionResult, label="admission_result", require_signed=self._require_signed)  # noqa: E731
             nh, cas_rec, adm_res, ex, cn, ef = self._build_cas_and_effect_envelopes(op="admit_roots", req_roots=target.admitted_root_locators, next_roots=proposed, prop_dig=prop_dig, new_head_id=new_head_id, cas_receipt_id=cas_receipt_id, cas_linearization_id=cas_linearization_id, committed_at_utc=committed_at_utc, verified_at_utc=verified_at_utc, action_result_fn=mk_res, auth=auth, auth_loc=auth_loc, resv=resv, resv_loc=resv_loc, execution_id=execution_id, consumption_id=consumption_id, effect_proof_id=effect_proof_id, ints=ints)
             proof = _reparse_exact(RetentionRootAdmissionProof(auth.migration_run_context_locator, self._head.cell_ref, ef.locator(), adm_res.locator(), cas_rec.locator(), self._head_locator, nh.locator(), target.admitted_root_locators, target.admitted_object_refs, b_dig, after_cl.reachability_graph_digest, verified_at_utc, ints.get("admission_proof")), RetentionRootAdmissionProof, label="admission_proof", require_signed=self._require_signed)
-            _check_key_registry_consistency(auth, resv, self._head, nh, cas_rec, adm_res, ex, cn, ef, proof)
+            _check_key_registry_consistency(auth, resv, nh, cas_rec, adm_res, ex, cn, ef, proof)
         except ClosedValidationError:
             self._quarantine_in_doubt(auth_key, auth, auth_loc, resv, ints)
             raise
@@ -790,7 +783,7 @@ class RetentionRootSetService:
             mk_res = lambda nh, cr: _reparse_exact(RetentionReleaseResult(auth.migration_run_context_locator, self._head.cell_ref, cr.locator(), cr.locator().content_digest, cas_linearization_id, self._head_locator, self._head_locator.content_digest, nh.locator(), nh.locator().content_digest, target.released_root_locators, target.released_object_refs, "logically_unpinned", committed_at_utc, ints.get("release_result")), RetentionReleaseResult, label="release_result", require_signed=self._require_signed)  # noqa: E731
             nh, cas_rec, rel_res, ex, cn, ef = self._build_cas_and_effect_envelopes(op="release_roots", req_roots=target.released_root_locators, next_roots=retained_roots, prop_dig=prop_dig, new_head_id=new_head_id, cas_receipt_id=cas_receipt_id, cas_linearization_id=cas_linearization_id, committed_at_utc=committed_at_utc, verified_at_utc=verified_at_utc, action_result_fn=mk_res, auth=auth, auth_loc=auth_loc, resv=resv, resv_loc=resv_loc, execution_id=execution_id, consumption_id=consumption_id, effect_proof_id=effect_proof_id, ints=ints)
             proof = _reparse_exact(RetentionReleaseProof(auth.migration_run_context_locator, self._head.cell_ref, ef.locator(), rel_res.locator(), cas_rec.locator(), self._head_locator, nh.locator(), target.released_root_locators, retained_roots, target.released_object_refs, after_cl.reachable_object_refs, b_dig, after_cl.reachability_graph_digest, True, verified_at_utc, ints.get("release_proof")), RetentionReleaseProof, label="release_proof", require_signed=self._require_signed)
-            _check_key_registry_consistency(auth, resv, self._head, nh, cas_rec, rel_res, ex, cn, ef, proof)
+            _check_key_registry_consistency(auth, resv, nh, cas_rec, rel_res, ex, cn, ef, proof)
         except ClosedValidationError:
             self._quarantine_in_doubt(auth_key, auth, auth_loc, resv, ints)
             raise
@@ -811,11 +804,11 @@ def _load_and_verify_proof_backbone(
     cas = _load_p1(store, proof.cas_receipt_locator, RetentionRootSetCasReceipt, field_name="proof.cas_receipt_locator", require_signed=require_signed)
     b_head = _load_p1(store, proof.before_head_locator, RetentionRootSetHead, field_name="proof.before_head_locator", require_signed=require_signed)
     a_head = _load_p1(store, proof.after_head_locator, RetentionRootSetHead, field_name="proof.after_head_locator", require_signed=require_signed)
-    _check_key_registry_consistency(auth, resv, ex, cn, ef, res, cas, b_head, a_head, proof)
+    _check_key_registry_consistency(auth, resv, ex, cn, ef, res, cas, a_head, proof)
     backbone_seeds = _dedup_sorted_locators([proof.effect_proof_locator, result_loc, proof.cas_receipt_locator, proof.before_head_locator, proof.after_head_locator, proof.migration_run_context_locator, *(() if proof.integrity is None else (proof.integrity.key_registry_snapshot_locator,))], field_name="proof.backbone")
     _compute_reachability(backbone_seeds, store=store, parquet_codec=parquet_codec, require_signed=require_signed, conductor_blob_mode="matching", pinned_cond_filter=frozenset())
     times = (_utc_micros(auth.issued_at_utc), _utc_micros(resv.reserved_at_utc), _utc_micros(cas.committed_at_utc), _utc_micros(ex.executed_at_utc), _utc_micros(cn.consumed_at_utc), _utc_micros(ef.verified_at_utc), _utc_micros(proof.verified_at_utc))
-    chronology_ok = all(times[i] <= times[i + 1] for i in range(len(times) - 1)) and times[3] < _utc_micros(auth.valid_until_utc)
+    chronology_ok = all(times[i] <= times[i + 1] for i in range(len(times) - 1)) and times[3] < _utc_micros(auth.valid_until_utc) and _utc_micros(b_head.issued_at_utc) <= times[2] and _utc_micros(a_head.issued_at_utc) == times[2] and _utc_micros(res.completed_at_utc) == times[2]
     if (
         not chronology_ok or ef.action_result_locator != result_loc or auth.migration_run_context_locator != proof.migration_run_context_locator
         or (b_head.cell_ref, a_head.cell_ref, cas.cell_ref, res.cell_ref) != (proof.cell_ref,) * 4  # type: ignore[attr-defined]
@@ -861,8 +854,4 @@ def verify_retention_release_proof(
     return fresh
 
 
-__all__ = [
-    "ReachabilityClosure", "RetentionRootSetService", "WheelObjectLocator", "build_retention_root",
-    "compute_retention_reachability_graph", "head_pinned_object_refs",
-    "verify_retention_release_proof", "verify_retention_root", "verify_retention_root_admission_proof",
-]
+__all__ = ["ReachabilityClosure", "RetentionRootSetService", "WheelObjectLocator", "build_retention_root", "compute_retention_reachability_graph", "head_pinned_object_refs", "verify_retention_release_proof", "verify_retention_root", "verify_retention_root_admission_proof"]

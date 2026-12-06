@@ -648,6 +648,30 @@ def _exact_with_optional_fields(
     exact_fields(value, required | present_optional, label)
 
 
+def _resolve_expected_schema_bundle_digest(
+    args: argparse.Namespace,
+    params: dict[str, Any],
+    label: str,
+    *,
+    default: str | None = None,
+) -> str | None:
+    cli_val = getattr(args, "expected_schema_bundle_digest", None)
+    param_val = params.get("expected_schema_bundle_digest")
+    if cli_val is not None and param_val is not None and cli_val != param_val:
+        raise ValueError(
+            f"{label}: conflicting --expected-schema-bundle-digest and params.expected_schema_bundle_digest"
+        )
+    resolved = cli_val if cli_val is not None else param_val
+    if resolved is not None:
+        resolved = gov1_wheel._require_sha256_digest(resolved, f"{label}.expected_schema_bundle_digest")
+        if default is not None and resolved != default:
+            raise ValueError(
+                f"{label}: expected_schema_bundle_digest conflicts with derived profile"
+            )
+        return resolved
+    return default
+
+
 def _resolve_gov1_envelope_signing_meta(
     args: argparse.Namespace, params: dict[str, Any], label: str
 ) -> tuple[str, dict[str, Any]]:
@@ -883,7 +907,7 @@ def _run_gov1(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         mode = args.mode
         params = _read_json_file(args.params)
         req = {"migration_run_context_locator", "build_run_id", "built_at_utc"}
-        opt = {"commit_ref", "source_date_epoch", "repository", "wheel_out"}
+        opt = {"commit_ref", "source_date_epoch", "repository", "wheel_out", "expected_schema_bundle_digest"}
         if mode == "envelope":
             opt = opt | {"signer_key_id", "registry_locator"}
         _exact_with_optional_fields(params, req, opt, "build-wheel-provenance params")
@@ -938,7 +962,20 @@ def _run_gov1(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 commit_ref=commit_ref,
                 source_date_epoch=source_date_epoch,
             )
-            inspection = gov1_wheel.inspect_wheel_boundary(staged_whl)
+            snap_mods = frozenset(
+                k.removeprefix("src/").removesuffix(".py").replace("/", ".").removesuffix(".__init__")
+                for k in snapshot.files
+                if k.startswith("src/smart_ads/") and k.endswith(".py")
+            )
+            snap_sbd = (
+                gov1_wheel.HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST
+                if snap_mods == gov1_wheel.HISTORICAL_S15_PACKAGED_MODULES
+                else None
+            )
+            exp_sbd = _resolve_expected_schema_bundle_digest(args, params, cmd, default=snap_sbd)
+            inspection = gov1_wheel.inspect_wheel_boundary(
+                staged_whl, expected_schema_bundle_digest=exp_sbd
+            )
             wheel_bytes = staged_whl.read_bytes()
 
         if mode == "candidate":
@@ -1042,7 +1079,7 @@ def _run_gov1(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             "build_backend_digest",
         }
         if mode == "candidate":
-            opt = {"repository", "wheel_build_provenance_candidate_ref"}
+            opt = {"repository", "wheel_build_provenance_candidate_ref", "expected_schema_bundle_digest"}
             _exact_with_optional_fields(
                 params, req, opt, "build-wheel-boundary-report params"
             )
@@ -1051,11 +1088,8 @@ def _run_gov1(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 raise ValueError(
                     "build-wheel-boundary-report: --provenance-locator requires --mode envelope"
                 )
-            cli_ref = (
-                gov1_sandbox.build_local_candidate_ref(_read_json_file(args.provenance))
-                if args.provenance is not None
-                else None
-            )
+            prov_doc = _read_json_file(args.provenance) if args.provenance is not None else None
+            cli_ref = gov1_sandbox.build_local_candidate_ref(prov_doc) if prov_doc is not None else None
             param_ref = params.get("wheel_build_provenance_candidate_ref")
             if cli_ref is not None and param_ref is not None:
                 if canonicalize(cli_ref) != canonicalize(param_ref):
@@ -1067,7 +1101,14 @@ def _run_gov1(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 raise ValueError(
                     "build-wheel-boundary-report: require --provenance (or params.wheel_build_provenance_candidate_ref)"
                 )
-            inspection = gov1_wheel.inspect_wheel_boundary(Path(args.wheel))
+            prov_payload = prov_doc.get("payload") if prov_doc is not None else None
+            prov_sbd = prov_payload.get("schema_bundle_digest") if isinstance(prov_payload, dict) else (prov_doc.get("schema_bundle_digest") if prov_doc is not None else None)
+            exp_sbd = _resolve_expected_schema_bundle_digest(
+                args, params, cmd, default=prov_sbd if isinstance(prov_sbd, str) else None
+            )
+            inspection = gov1_wheel.inspect_wheel_boundary(
+                Path(args.wheel), expected_schema_bundle_digest=exp_sbd
+            )
             artifact = gov1_wheel.build_wheel_boundary_report_candidate(
                 migration_run_context_locator=params["migration_run_context_locator"],
                 build_run_id=params["build_run_id"],
@@ -1085,6 +1126,7 @@ def _run_gov1(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             "wheel_build_provenance_locator",
             "signer_key_id",
             "registry_locator",
+            "expected_schema_bundle_digest",
         }
         _exact_with_optional_fields(
             params, req, opt, "build-wheel-boundary-report params"
@@ -1112,7 +1154,10 @@ def _run_gov1(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             raise ValueError(
                 "build-wheel-boundary-report: --mode envelope requires --provenance-locator (or params.wheel_build_provenance_locator)"
             )
-        inspection = gov1_wheel.inspect_wheel_boundary(Path(args.wheel))
+        exp_sbd = _resolve_expected_schema_bundle_digest(args, params, cmd)
+        inspection = gov1_wheel.inspect_wheel_boundary(
+            Path(args.wheel), expected_schema_bundle_digest=exp_sbd
+        )
         artifact = gov1_wheel.build_wheel_boundary_report_envelope(
             migration_run_context_locator=params["migration_run_context_locator"],
             build_run_id=params["build_run_id"],
@@ -1280,7 +1325,7 @@ def _run_gov1(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             "build_backend_digest",
         }
         if mode == "candidate":
-            opt = {"sealed_sandbox_profile_candidate_ref"}
+            opt = {"sealed_sandbox_profile_candidate_ref", "expected_schema_bundle_digest"}
             _exact_with_optional_fields(
                 params, req, opt, "build-mcp-rejection-report params"
             )
@@ -1307,7 +1352,10 @@ def _run_gov1(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 raise ValueError(
                     "build-mcp-rejection-report: require --sandbox-profile (or params.sealed_sandbox_profile_candidate_ref)"
                 )
-            execution = gov1_mcp.execute_mcp_rejection_matrix_on_wheel(Path(args.wheel))
+            exp_sbd = _resolve_expected_schema_bundle_digest(args, params, cmd)
+            execution = gov1_mcp.execute_mcp_rejection_matrix_on_wheel(
+                Path(args.wheel), expected_schema_bundle_digest=exp_sbd
+            )
             artifact = gov1_mcp.build_mcp_rejection_matrix_report_candidate(
                 migration_run_context_locator=params["migration_run_context_locator"],
                 build_run_id=params["build_run_id"],
@@ -1323,6 +1371,7 @@ def _run_gov1(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             "sealed_sandbox_profile_locator",
             "signer_key_id",
             "registry_locator",
+            "expected_schema_bundle_digest",
         }
         _exact_with_optional_fields(
             params, req, opt, "build-mcp-rejection-report params"
@@ -1350,7 +1399,10 @@ def _run_gov1(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             raise ValueError(
                 "build-mcp-rejection-report: --mode envelope requires --sandbox-profile-locator (or params.sealed_sandbox_profile_locator)"
             )
-        execution = gov1_mcp.execute_mcp_rejection_matrix_on_wheel(Path(args.wheel))
+        exp_sbd = _resolve_expected_schema_bundle_digest(args, params, cmd)
+        execution = gov1_mcp.execute_mcp_rejection_matrix_on_wheel(
+            Path(args.wheel), expected_schema_bundle_digest=exp_sbd
+        )
         artifact = gov1_mcp.build_mcp_rejection_matrix_report_envelope(
             migration_run_context_locator=params["migration_run_context_locator"],
             build_run_id=params["build_run_id"],
@@ -1677,6 +1729,7 @@ def _register_etapa7_part1_subparsers(sub: argparse._SubParsersAction[Any]) -> N
     p_build_prov.add_argument("--mode", choices=("candidate", "envelope"), default="candidate")
     p_build_prov.add_argument("--signer-key-id", default=None)
     p_build_prov.add_argument("--registry-locator", default=None)
+    p_build_prov.add_argument("--expected-schema-bundle-digest", default=None)
     p_build_prov.add_argument("--out", required=True)
     p_build_prov.set_defaults(func=cmd_gov1)
 
@@ -1697,6 +1750,7 @@ def _register_etapa7_part2_subparsers(sub: argparse._SubParsersAction[Any]) -> N
     p_build_bound.add_argument("--mode", choices=("candidate", "envelope"), default="candidate")
     p_build_bound.add_argument("--signer-key-id", default=None)
     p_build_bound.add_argument("--registry-locator", default=None)
+    p_build_bound.add_argument("--expected-schema-bundle-digest", default=None)
     p_build_bound.add_argument("--out", required=True)
     p_build_bound.set_defaults(func=cmd_gov1)
 
@@ -1717,6 +1771,7 @@ def _register_etapa7_part2_subparsers(sub: argparse._SubParsersAction[Any]) -> N
     p_build_mcp.add_argument("--mode", choices=("candidate", "envelope"), default="candidate")
     p_build_mcp.add_argument("--signer-key-id", default=None)
     p_build_mcp.add_argument("--registry-locator", default=None)
+    p_build_mcp.add_argument("--expected-schema-bundle-digest", default=None)
     p_build_mcp.add_argument("--out", required=True)
     p_build_mcp.set_defaults(func=cmd_gov1)
 

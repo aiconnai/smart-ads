@@ -14,15 +14,12 @@ from smart_ads.adapters.storage.object_store import FilesystemCellObjectStore, I
 from smart_ads.adapters.storage.parquet import StdlibParquetLandingCodec
 from smart_ads.application import incident_rollback_verification as irv
 from smart_ads.application.admission import admit_collection
-from smart_ads.application.incident_rollback_verification import (
-    S16_INCIDENT_ROLLBACK_ROLE_KEYS, verify_incident_rollback_receipt, verify_incident_rollback_result,
-)
+from smart_ads.application.incident_rollback_verification import S16_INCIDENT_ROLLBACK_ROLE_KEYS, verify_incident_rollback_receipt, verify_incident_rollback_result
 from smart_ads.application.readiness_attestation_verification import verify_manifest_deployment_config_slot
 from smart_ads.application.readiness_manifest_slots import S15CheckContext
 from smart_ads.application.readiness_manifest_verification import compute_manifest_derived_digests
 from smart_ads.contracts import (
-    ArtifactLocator, ClosedValidationError, IbviAdsDelegationContract, IncidentRollbackReceipt, IncidentRollbackResult,
-    IncidentRollbackTarget, MigrationManifest, OperationalReadProofSet, RollbackQueryLog,
+    ArtifactLocator, ClosedValidationError, IbviAdsDelegationContract, IncidentRollbackReceipt, IncidentRollbackResult, IncidentRollbackTarget, MigrationManifest, OperationalReadProofSet, RollbackQueryLog,
 )
 from smart_ads.contracts.activation_reconciliation import CONSUMER_REPOSITORY
 from smart_ads.contracts.effects import AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord, EffectProof, ExecutionReceipt, sort_artifact_locators
@@ -38,9 +35,7 @@ from tests.contract._s16_instances import _expect, expect_line_budgets, expect_n
 from tests.contract.test_packaging_boundary import scan_pure_layer_ast_violations
 from tests.unit import test_rollback_verification as rbt
 from tests.unit import test_stabilization_verification as stv
-from tests.unit._s16_readiness_fixtures import (
-    cutover_driver_cap_scope, make_failing_collection_result, rewire_cut_effect, rewire_dep_slot, rewire_from_manifest, s16_pins, seed_s15_cutover_world,
-)
+from tests.unit._s16_readiness_fixtures import cutover_driver_cap_scope, make_changed_fp_recert_head, make_failing_collection_result, rewire_cut_effect, rewire_dep_slot, rewire_from_manifest, s16_pins, seed_s15_cutover_world
 
 _EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 _T_TOG_MS = int((datetime.datetime(2026, 12, 1, 15, 0, 0, tzinfo=datetime.timezone.utc) - _EPOCH).total_seconds() * 1000)
@@ -540,5 +535,14 @@ def test_r29_cert_expiry_invalidation_and_identity_pins(s16_keys: dict[str, rbt.
     c2 = stv._sign_put(s_rec, s16_keys, r_e, {**stv._strip(c1), "transition_locator": t2.to_dict(), "issued_at_utc": ts_rec, "valid_until_utc": _ms_iso(_T_TOG_MS + 600_000).removesuffix(".000000Z") + "Z"}, "certification_transition_authority")
     stv._sign_put(s_rec, s16_keys, r_e, {**stv._strip(h1), "head_epoch": h1["head_epoch"] + 1, "previous_head_locator": oh.to_dict(), "transition_locator": t2.to_dict(), "certificate_locator": c2.to_dict(), "published_at_utc": ts_rec}, "certification_head_service")
     stv._raises("timely recertification", lambda: verify_incident_rollback_result(store=s_rec, effect_proof_locator=ok_exp.proof_loc, incident_rollback_result_locator=ok_exp.res_loc, signature_verifier=ok_exp.w.verifier, expected_capability_registry_key_id=cap_kid, observed_live_certification_head_locator=oh, **ok_exp.pins))
+    s_inv = stv._clone_store(ok_exp.w.store); sf_i = lambda d, r: stv._sign_put(s_inv, s16_keys, r_e, d, r)
+    t2e = sf_i({**stv._strip(t1), "transition_kind": "recertification", "previous_head_locator": oh.to_dict(), "finalized_at_utc": "2026-09-01T00:00:00Z"}, "certification_transition_authority"); c2e = sf_i({**stv._strip(c1), "transition_locator": t2e.to_dict(), "issued_at_utc": ts_rec, "valid_until_utc": ts_rec}, "certification_transition_authority")
+    sf_i({**stv._strip(h1), "head_epoch": h1["head_epoch"] + 1, "previous_head_locator": oh.to_dict(), "transition_locator": t2e.to_dict(), "certificate_locator": c2e.to_dict(), "published_at_utc": ts_rec}, "certification_head_service")
+    _expect(verify_incident_rollback_result(store=s_inv, effect_proof_locator=ok_exp.proof_loc, incident_rollback_result_locator=ok_exp.res_loc, signature_verifier=ok_exp.w.verifier, expected_capability_registry_key_id=cap_kid, observed_live_certification_head_locator=oh, **ok_exp.pins).role_keys_pinned, "invalid successor must not block expiry")
+    s_fp = stv._clone_store(ok_exp.w.store); h2_fp, _, _ = make_changed_fp_recert_head(s_fp, lambda d, r: stv._sign_put(s_fp, s16_keys, r_e, d, r), oh, ts_rec=ts_rec, valid_until_utc=_ms_iso(_T_TOG_MS + 600_000).removesuffix(".000000Z") + "Z")
+    stv._raises("timely recertification", lambda: verify_incident_rollback_result(store=s_fp, effect_proof_locator=ok_exp.proof_loc, incident_rollback_result_locator=ok_exp.res_loc, signature_verifier=ok_exp.w.verifier, expected_capability_registry_key_id=cap_kid, observed_live_certification_head_locator=oh, **ok_exp.pins))
+    s_fp2 = stv._clone_store(ok_exp.w.store); h2_ex, c2_ex, _ = make_changed_fp_recert_head(s_fp2, lambda d, r: stv._sign_put(s_fp2, s16_keys, r_e, d, r), oh, ts_rec=ts_rec, valid_until_utc=_ms_iso(_T_TOG_MS - 60_000).removesuffix(".000000Z") + "Z")
+    ctx_fp, _ = irv._make_incident_context(store=s_fp2, signature_verifier=ok_exp.w.verifier, require_signed=True, allow_unpinned=False, expected_capability_registry_key_id=cap_kid, **{k: v for k, v in ok_exp.pins.items() if k != "expected_capability_registry_key_id"})
+    cut_fp = ctx_fp.model(ok_exp.w.cut_loc, irv.CutoverExecutionResult, label="r31.cut"); _expect(irv._verify_disqualifying_cert_expiry(ctx_fp, c2_ex, cut_fp, 0, _T_TOG_MS * 1000, h2_ex, label="r31.exp") > 0, "expired changed-fp recert head accepted")
     stv._raises("verifier_build_digest", lambda: verify_incident_rollback_result(store=ok_exp.w.store, effect_proof_locator=ok_exp.proof_loc, incident_rollback_result_locator=ok_exp.res_loc, signature_verifier=ok_exp.w.verifier, expected_capability_registry_key_id=cap_kid, observed_live_certification_head_locator=oh, **{**ok_exp.pins, "expected_gate4_verifier_identity": replace(ok_exp.pins["expected_gate4_verifier_identity"], verifier_build_digest="sha256:" + "b" * 64)}))
     stv._raises("binary_digest", lambda: verify_incident_rollback_receipt(store=ok_exp.w.store, receipt_locator=ok_exp.rcpt_loc, observed_injected_query_ids=ids, signature_verifier=ok_exp.w.verifier, expected_capability_registry_key_id=cap_kid, observed_live_certification_head_locator=oh, **{**ok_exp.pins, "expected_validator_identity": replace(ok_exp.pins["expected_validator_identity"], binary_digest="sha256:" + "b" * 64)}))

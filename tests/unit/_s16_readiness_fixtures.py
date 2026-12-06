@@ -521,3 +521,28 @@ def mutate_consumer_adapter(store: Any, sign_fn: Any, w: Any) -> None:
     man["tripartite_target"] = new_tt.to_dict()
     w.man_loc = sign_fn(man, "readiness_builder")
     w.cut_core["tripartite_cutover_digest"] = new_tt.tripartite_digest
+
+
+def make_changed_fp_recert_head(
+    store: Any, sign_fn: Any, oh: ArtifactLocator, *, ts_rec: str, valid_until_utc: str, rmap_dig: str = "sha256:" + "d" * 64,
+) -> tuple[ArtifactLocator, ArtifactLocator, ArtifactLocator]:
+    """Sign a valid changed-fingerprint recertification `(head2, cert2, trn2)` descending from `oh`."""
+    from smart_ads.contracts.gate3 import Gate3CertificationFingerprintContract
+    h1, t1, c1 = store.get_json_artifact(oh), store.get_json_artifact(ArtifactLocator.from_dict(store.get_json_artifact(oh)["transition_locator"])), store.get_json_artifact(ArtifactLocator.from_dict(store.get_json_artifact(oh)["certificate_locator"]))
+    g3_d, c7_d = store.get_json_artifact(ArtifactLocator.from_dict(t1["gate3_selection_locator"])), store.get_json_artifact(ArtifactLocator.from_dict(t1["certification_7b_locator"]))
+    new_fp = {**g3_d["certification_fingerprint"], "resource_mapping_contract_digest": rmap_dig}
+    fp2 = Gate3CertificationFingerprintContract.from_dict(new_fp).digest()
+    g3_2 = sign_fn({**_strip(g3_d), "certification_fingerprint": new_fp}, "upstream")
+    eps: dict[str, ArtifactLocator] = {}
+    for side in ("candidate", "reference"):
+        ef_d = store.get_json_artifact(ArtifactLocator.from_dict(t1[f"{side}_effect_proof_locator"]))
+        au = sign_fn({**_strip(store.get_json_artifact(ArtifactLocator.from_dict(ef_d["authorization_locator"]))), "predecessor_locators": [g3_2.to_dict()]}, "readiness_authorizer")
+        rs = sign_fn({**_strip(store.get_json_artifact(ArtifactLocator.from_dict(ef_d["reservation_locator"]))), "authorization_locator": au.to_dict(), "authorization_receipt_digest": au.content_digest}, "reservation_service")
+        ex = sign_fn({**_strip(store.get_json_artifact(ArtifactLocator.from_dict(ef_d["execution_locator"]))), "authorization_locator": au.to_dict(), "reservation_locator": rs.to_dict()}, f"{side}_execution")
+        cn = sign_fn({**_strip(store.get_json_artifact(ArtifactLocator.from_dict(ef_d["consumption_locator"]))), "authorization_locator": au.to_dict(), "authorization_receipt_digest": au.content_digest, "reservation_locator": rs.to_dict(), "execution_locator": ex.to_dict()}, "consumption_ledger")
+        eps[side] = sign_fn({**_strip(ef_d), "authorization_locator": au.to_dict(), "reservation_locator": rs.to_dict(), "execution_locator": ex.to_dict(), "consumption_locator": cn.to_dict()}, "readiness_builder")
+    c7_2 = sign_fn({**_strip(c7_d), "gate3_selection_locator": g3_2.to_dict(), **{f"{s}_execution": {**c7_d[f"{s}_execution"], "effect_proof_locator": eps[s].to_dict(), "gate3_certification_fingerprint": new_fp} for s in ("candidate", "reference")}}, "certification_7b_record")
+    t2 = sign_fn({**_strip(t1), "transition_kind": "recertification", "previous_head_locator": oh.to_dict(), "certified_fingerprint_digest": fp2, "certification_7b_locator": c7_2.to_dict(), "gate3_selection_locator": g3_2.to_dict(), "candidate_effect_proof_locator": eps["candidate"].to_dict(), "reference_effect_proof_locator": eps["reference"].to_dict(), "finalized_at_utc": ts_rec}, "certification_transition_authority")
+    c2 = sign_fn({**_strip(c1), "certified_fingerprint_digest": fp2, "transition_locator": t2.to_dict(), "issued_at_utc": ts_rec, "valid_until_utc": valid_until_utc}, "certification_transition_authority")
+    h2 = sign_fn({**_strip(h1), "head_epoch": h1["head_epoch"] + 1, "certified_fingerprint_digest": fp2, "previous_head_locator": oh.to_dict(), "transition_locator": t2.to_dict(), "certificate_locator": c2.to_dict(), "published_at_utc": ts_rec}, "certification_head_service")
+    return h2, c2, t2
