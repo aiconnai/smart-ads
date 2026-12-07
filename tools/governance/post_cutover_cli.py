@@ -196,7 +196,7 @@ def resolve_expected_schema_bundle_digest(
     default: str | None = None
     if snapshot is not None:
         mods = frozenset(k.removeprefix("src/").removesuffix(".py").replace("/", ".").removesuffix(".__init__") for k in snapshot.files if k.startswith("src/smart_ads/") and k.endswith(".py"))
-        default = gov1_wheel.HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST if mods == gov1_wheel.HISTORICAL_S15_PACKAGED_MODULES else None
+        default = gov1_wheel.historical_schema_bundle_digest_for_modules(mods)
     elif prov_doc is not None:
         raw = prov_doc["payload"].get("schema_bundle_digest") if isinstance(prov_doc.get("payload"), dict) else prov_doc.get("schema_bundle_digest")
         default = raw if isinstance(raw, str) else None

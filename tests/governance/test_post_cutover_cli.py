@@ -130,11 +130,11 @@ def test_ast_budgets_zero_asserts_and_cli_wiring() -> None:
     _expect("    post_cutover_cli,\n" in cli_src and "post_cutover_cli.register_post_cutover_subparsers(sub)" in cli_src, "cli.py wiring")
 
 
-def test_packaged_module_lockstep_is_105_across_every_registry() -> None:
-    _expect(len(gov1_wheel.EXPECTED_PACKAGED_MODULES) == 105 == len(_EXPECTED_PACKAGED_MODULES), "module count")
+def test_packaged_module_lockstep_is_114_across_every_registry() -> None:
+    _expect(len(gov1_wheel.EXPECTED_PACKAGED_MODULES) == 114 == len(_EXPECTED_PACKAGED_MODULES), "module count")
     _expect_eq(set(_EXPECTED_PACKAGED_MODULES), gov1_wheel.EXPECTED_PACKAGED_MODULES, "certification_7a vs gov1_wheel")
     _expect_eq(boundary.EXPECTED_PACKAGED_MODULES, gov1_wheel.EXPECTED_PACKAGED_MODULES, "boundary vs gov1_wheel")
-    _expect_eq(completeness.EXPECTED_PACKAGED_MODULE_COUNT, 105, "completeness count")
+    _expect_eq(completeness.EXPECTED_PACKAGED_MODULE_COUNT, 114, "completeness count")
     _expect(set(_NEW_MODULES) <= gov1_wheel.EXPECTED_PACKAGED_MODULES and len(set(_NEW_MODULES)) == 4, "4 S16 modules")
     _expect(list(_EXPECTED_PACKAGED_MODULES) == sorted(_EXPECTED_PACKAGED_MODULES, key=lambda s: s.encode("utf-8")), "sorted")
 

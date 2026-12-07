@@ -25,9 +25,14 @@ import smart_ads.contracts.fork_adjudication as fork_mod
 import smart_ads.contracts.gate3 as gate3_mod
 import smart_ads.contracts.gate4_cutover as gate4_cutover_mod
 import smart_ads.contracts.incident_rollback as incident_rollback_mod
+import smart_ads.contracts.legacy_deployment as legacy_deployment_mod
+import smart_ads.contracts.legacy_inventory as legacy_inventory_mod
+import smart_ads.contracts.migration_completion as migration_completion_mod
 import smart_ads.contracts.pre_cutover_effects as pre_cutover_effects_mod
 import smart_ads.contracts.readiness_attestation as readiness_attestation_mod
 import smart_ads.contracts.readiness_manifest as readiness_manifest_mod
+import smart_ads.contracts.retention as _retention_unused  # noqa: F401
+import smart_ads.contracts.retirement as retirement_mod
 import smart_ads.contracts.rollback_events as rollback_events_mod
 import smart_ads.contracts.rollback_execution as rollback_execution_mod
 import smart_ads.contracts.rollback_protocol as rollback_protocol_mod
@@ -183,14 +188,15 @@ def test_pr5_domain_prefixes_and_contracts_pure_isolation() -> None:
     for sid, pfx in expected_new.items():
         assert ADR_P1_DOMAIN_PREFIXES[sid] == pfx
     all_prefixes = [*ADR_P1_DOMAIN_PREFIXES.values(), *ADR_DATA_DOMAIN_PREFIXES.values(), *SUPPLEMENTAL_DOMAIN_PREFIXES.values()]
-    assert len(ADR_P1_DOMAIN_PREFIXES) == 96 and len(all_prefixes) == len(set(all_prefixes)) == 107
+    assert len(ADR_P1_DOMAIN_PREFIXES) == 104 and len(all_prefixes) == len(set(all_prefixes)) == 120
     assert WheelObjectLocator is AppWheelObjectLocator is contracts_pkg.WheelObjectLocator
 
     pure_layer_mods = (
         seam_mod, consumer_mod, gate3_mod, activation_mod, fork_mod, shadow_calendar_mod, shadow_acceptance_mod,
         shadow_proof_set_mod, rollback_protocol_mod, rollback_events_mod, rollback_execution_mod,
         pre_cutover_effects_mod, readiness_manifest_mod, readiness_attestation_mod, gate4_cutover_mod,
-        stabilization_mod, incident_rollback_mod,
+        stabilization_mod, incident_rollback_mod, legacy_deployment_mod, legacy_inventory_mod,
+        migration_completion_mod, retirement_mod,
     )
     for mod in pure_layer_mods:
         src = Path(mod.__file__).read_text(encoding="utf-8")
@@ -452,12 +458,18 @@ def _populate_pr5_seam_store() -> tuple[InMemoryCellObjectStore, ArtifactLocator
 
 def test_retention_schema_bijection_and_pr5_reachability_closure() -> None:
     parsers = retention_service._schema_parsers()
-    assert len(retention_service._OTHER_ADR_STANDALONE_SCHEMAS) == 29
+    assert len(retention_service._OTHER_ADR_STANDALONE_SCHEMAS) == 21
     assert len(parsers) == 117
+    s17_cls = (
+        legacy_deployment_mod.LegacyDeploymentStateSnapshot, legacy_deployment_mod.LegacySurfaceEnumerationContract,
+        legacy_deployment_mod.LegacyDeploymentReadback, legacy_inventory_mod.LegacyReadEndpointInventory,
+        retirement_mod.RetirementExecutionResult, retirement_mod.RetirementHourBucket,
+        retirement_mod.RetirementVerificationRecord, migration_completion_mod.MigrationCompletionRecord,
+    )
     for pr5_cls in (
         LegacySeamContract, LegacySeamRelease, SeamParityRecord, IbviAdsDelegationContext,
         IbviAdsDelegationContract, ConsumerFeatureFlagContract, ConsumerDeploymentReadback,
-        *S12_P1_TYPES, *S13_P1_TYPES, *S14_P1_TYPES, *S15_P1_TYPES, *S16_P1_TYPES,
+        *S12_P1_TYPES, *S13_P1_TYPES, *S14_P1_TYPES, *S15_P1_TYPES, *S16_P1_TYPES, *s17_cls,
     ):
         assert pr5_cls.SCHEMA in parsers and pr5_cls.SCHEMA not in retention_service._OTHER_ADR_STANDALONE_SCHEMAS
 

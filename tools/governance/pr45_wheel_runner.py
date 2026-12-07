@@ -122,6 +122,14 @@ PR45_CLI_P1_DOMAIN_PREFIXES: Final[Mapping[str, str]] = MappingProxyType(
         "smart_ads/stabilization_period_completion_record/v1": "SMART-ADS:STABILIZATION-COMPLETION:V1\n",
         "smart_ads/incident_rollback_result/v1": "SMART-ADS:INCIDENT-ROLLBACK-RESULT:V1\n",
         "smart_ads/incident_rollback_receipt/v1": "SMART-ADS:INCIDENT-ROLLBACK-RECEIPT:V1\n",
+        "smart_ads/legacy_deployment_state_snapshot/v1": "SMART-ADS:LEGACY-DEPLOYMENT-STATE:V1\n",
+        "smart_ads/legacy_surface_enumeration_contract/v1": "SMART-ADS:LEGACY-SURFACE-ENUMERATION:V1\n",
+        "smart_ads/legacy_deployment_readback/v1": "SMART-ADS:LEGACY-DEPLOYMENT-READBACK:V1\n",
+        "smart_ads/legacy_read_endpoint_inventory/v1": "SMART-ADS:LEGACY-READ-ENDPOINT-INVENTORY:V1\n",
+        "smart_ads/retirement_execution_result/v1": "SMART-ADS:RETIREMENT-RESULT:V1\n",
+        "smart_ads/retirement_hour_bucket/v1": "SMART-ADS:RETIREMENT-HOUR:V1\n",
+        "smart_ads/retirement_verification_record/v1": "SMART-ADS:RETIREMENT-VERIFICATION:V1\n",
+        "smart_ads/migration_completion_record/v1": "SMART-ADS:MIGRATION-COMPLETION:V1\n",
     }
 )
 
@@ -396,12 +404,8 @@ def _prepare_worker_request(
     pubkey_raw_base64: str | None,
     duckdb_timeout: int,
 ) -> tuple[Path, bytes, float]:
-    checked_wheel = validate_regular_non_symlink_path(
-        wheel_path, expect_dir=False, label="wheel"
-    )
-    checked_store = validate_regular_non_symlink_path(
-        store_root, expect_dir=True, label="store_root"
-    )
+    checked_wheel = validate_regular_non_symlink_path(wheel_path, expect_dir=False, label="wheel")
+    checked_store = validate_regular_non_symlink_path(store_root, expect_dir=True, label="store_root")
     if type(action) is not str or not action.strip():
         raise ValueError("action: expected non-empty str")
     if not isinstance(params, Mapping):
@@ -412,16 +416,10 @@ def _prepare_worker_request(
         raise ValueError("pubkey_raw_base64: expected str or None")
     timeout_seconds = _resolve_subprocess_timeout(worker_timeout)
     duckdb_t = normalize_duckdb_timeout(duckdb_timeout)
-    stdin_bytes = canonicalize(
-        {
-            "action": action,
-            "store_root": str(checked_store),
-            "params": dict(params),
-            "require_signed": require_signed,
-            "pubkey_raw_base64": pubkey_raw_base64,
-            "duckdb_timeout": duckdb_t,
-        }
-    )
+    stdin_bytes = canonicalize({
+        "action": action, "store_root": str(checked_store), "params": dict(params),
+        "require_signed": require_signed, "pubkey_raw_base64": pubkey_raw_base64, "duckdb_timeout": duckdb_t,
+    })
     return checked_wheel, stdin_bytes, timeout_seconds
 
 
@@ -539,9 +537,7 @@ def emit_cli_json_result(
 ) -> int:
     """Write `result` to `--out` atomically or print canonical JCS JSON to stdout."""
     if out_path is not None:
-        info = atomic_write_jcs_json(
-            out_path, result, allow_overwrite=allow_overwrite
-        )
+        info = atomic_write_jcs_json(out_path, result, allow_overwrite=allow_overwrite)
         print(canonicalize(info).decode("utf-8"))
     else:
         print(canonicalize(dict(result)).decode("utf-8"))

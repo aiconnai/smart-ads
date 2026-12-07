@@ -644,8 +644,8 @@ def test_domain_prefix_tables_immutable_and_pairwise_disjoint() -> None:
         ADR_DATA_DOMAIN_PREFIXES,
         SUPPLEMENTAL_DOMAIN_PREFIXES,
     )
-    assert len(ADR_P1_DOMAIN_PREFIXES) == 96
-    assert len(ADR_DATA_DOMAIN_PREFIXES) == 9
+    assert len(ADR_P1_DOMAIN_PREFIXES) == 104
+    assert len(ADR_DATA_DOMAIN_PREFIXES) == 14
     assert len(SUPPLEMENTAL_DOMAIN_PREFIXES) == 2
 
     all_values: list[str] = []
@@ -658,9 +658,9 @@ def test_domain_prefix_tables_immutable_and_pairwise_disjoint() -> None:
             assert prefix.startswith("SMART-ADS:") and prefix.endswith(":V1\n")
             all_values.append(prefix)
 
-    # All 107 prefix values across the 3 tables are pairwise disjoint
-    assert len(all_values) == 107
-    assert len(set(all_values)) == 107
+    # All 120 prefix values across the 3 tables are pairwise disjoint
+    assert len(all_values) == 120
+    assert len(set(all_values)) == 120
 
 
 _EXPECTED_ADR_PREFIX_GROUPS = (
@@ -743,6 +743,16 @@ _EXPECTED_ADR_PREFIX_GROUPS = (
         "smart_ads/rollback_toggle_result/v1": "SMART-ADS:ROLLBACK-TOGGLE-RESULT:V1\n",
         "smart_ads/rollback_test_receipt/v1": "SMART-ADS:ROLLBACK-RECEIPT:V1\n",
     },
+    {
+        "smart_ads/legacy_deployment_state_snapshot/v1": "SMART-ADS:LEGACY-DEPLOYMENT-STATE:V1\n",
+        "smart_ads/legacy_surface_enumeration_contract/v1": "SMART-ADS:LEGACY-SURFACE-ENUMERATION:V1\n",
+        "smart_ads/legacy_deployment_readback/v1": "SMART-ADS:LEGACY-DEPLOYMENT-READBACK:V1\n",
+        "smart_ads/legacy_read_endpoint_inventory/v1": "SMART-ADS:LEGACY-READ-ENDPOINT-INVENTORY:V1\n",
+        "smart_ads/retirement_execution_result/v1": "SMART-ADS:RETIREMENT-RESULT:V1\n",
+        "smart_ads/retirement_hour_bucket/v1": "SMART-ADS:RETIREMENT-HOUR:V1\n",
+        "smart_ads/retirement_verification_record/v1": "SMART-ADS:RETIREMENT-VERIFICATION:V1\n",
+        "smart_ads/migration_completion_record/v1": "SMART-ADS:MIGRATION-COMPLETION:V1\n",
+    },
 )
 
 
@@ -766,6 +776,15 @@ def test_domain_prefix_tables_match_adr_proposals() -> None:
     assert b'UTF8("SMART-ADS:7B-ROW-UNIVERSE:V1\\n")' in adr_bytes
     assert ADR_DATA_DOMAIN_PREFIXES["parquet_object_set"] == "SMART-ADS:PARQUET-OBJECT-SET:V1\n"
     assert b'UTF8("SMART-ADS:PARQUET-OBJECT-SET:V1\\n")' in adr_bytes
+    for data_key, data_prefix in (
+        ("deployment_source_set", "SMART-ADS:DEPLOYMENT-SOURCE-SET:V1\n"),
+        ("legacy_static_source_set", "SMART-ADS:LEGACY-STATIC-SOURCE-SET:V1\n"),
+        ("retired_read_id_set", "SMART-ADS:RETIRED-READ-ID-SET:V1\n"),
+        ("preserved_write_id_set", "SMART-ADS:PRESERVED-WRITE-ID-SET:V1\n"),
+        ("legacy_read_write_disjointness", "SMART-ADS:LEGACY-READ-WRITE-DISJOINTNESS:V1\n"),
+    ):
+        assert ADR_DATA_DOMAIN_PREFIXES[data_key] == data_prefix
+        assert f'UTF8("{data_prefix[:-1]}\\n")'.encode("utf-8") in adr_bytes
 
 
 def test_mapping_and_scalar_validators() -> None:

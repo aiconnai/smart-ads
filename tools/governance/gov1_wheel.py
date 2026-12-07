@@ -44,6 +44,20 @@ from tools.governance.gov1_sandbox import (
     verify_local_candidate_ref,
     wrap_local_candidate,
 )
+from tools.governance.gov1_wheel_profiles import (
+    ALLOWED_PACKAGED_MODULE_SETS,
+    EXPECTED_PACKAGED_MODULES,
+    HISTORICAL_S15_PACKAGED_MODULES,
+    HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST,
+    HISTORICAL_S16_PACKAGED_MODULES,
+    HISTORICAL_S16_SCHEMA_BUNDLE_DIGEST,
+    HISTORICAL_SCHEMA_BUNDLE_DIGESTS,
+    _S16_ONLY_MODULES,
+    _S17_ONLY_MODULES,
+    expected_packaged_modules_for_schema_bundle,
+    historical_schema_bundle_digest_for_modules,
+    resolve_expected_schema_bundle_digest,
+)
 from tools.governance.jcs import canonicalize, loads_strict
 from tools.governance.locator import (
     digest,
@@ -176,130 +190,6 @@ PINNED_UV_LOCK_CLOSURE_SPECS: Final[Mapping[str, tuple[str, str, str, str, str]]
         }
     )
 )
-
-EXPECTED_PACKAGED_MODULES: Final[frozenset[str]] = frozenset(
-    {
-        "smart_ads",
-        "smart_ads.adapters",
-        "smart_ads.adapters.consumer",
-        "smart_ads.adapters.consumer.routing_analyzer",
-        "smart_ads.adapters.duckdb",
-        "smart_ads.adapters.duckdb.cli_engine",
-        "smart_ads.adapters.pipeboard",
-        "smart_ads.adapters.pipeboard.adapter",
-        "smart_ads.adapters.pipeboard.reducer",
-        "smart_ads.adapters.pipeboard.wire",
-        "smart_ads.adapters.storage",
-        "smart_ads.adapters.storage.object_store",
-        "smart_ads.adapters.storage.parquet",
-        "smart_ads.contracts",
-        "smart_ads.contracts.activation_reconciliation",
-        "smart_ads.contracts.consumer",
-        "smart_ads.contracts.effects",
-        "smart_ads.contracts.fork_adjudication",
-        "smart_ads.contracts.gate3",
-        "smart_ads.contracts.gate4_cutover",
-        "smart_ads.contracts.git_provenance",
-        "smart_ads.contracts.incident_rollback",
-        "smart_ads.contracts.jcs",
-        "smart_ads.contracts.negative_security",
-        "smart_ads.contracts.numerics",
-        "smart_ads.contracts.operational_evidence",
-        "smart_ads.contracts.pre_cutover_effects",
-        "smart_ads.contracts.readiness_attestation",
-        "smart_ads.contracts.readiness_manifest",
-        "smart_ads.contracts.retention",
-        "smart_ads.contracts.rollback_events",
-        "smart_ads.contracts.rollback_execution",
-        "smart_ads.contracts.rollback_protocol",
-        "smart_ads.contracts.scalars",
-        "smart_ads.contracts.schemas",
-        "smart_ads.contracts.seam",
-        "smart_ads.contracts.shadow_acceptance",
-        "smart_ads.contracts.shadow_calendar",
-        "smart_ads.contracts.shadow_proof_set",
-        "smart_ads.contracts.stabilization",
-        "smart_ads.domain",
-        "smart_ads.domain.capabilities",
-        "smart_ads.domain.catalog",
-        "smart_ads.domain.curation",
-        "smart_ads.domain.pipeboard_contract",
-        "smart_ads.domain.registry",
-        "smart_ads.domain.resource_ref",
-        "smart_ads.ports",
-        "smart_ads.ports.cell_runtime",
-        "smart_ads.ports.consumer",
-        "smart_ads.ports.provider",
-        "smart_ads.ports.storage",
-        "smart_ads.application",
-        "smart_ads.application.admission",
-        "smart_ads.application.collection",
-        "smart_ads.application.completeness",
-        "smart_ads.application.conductor",
-        "smart_ads.application.consumer_verification",
-        "smart_ads.application.curation_pipeline",
-        "smart_ads.application.duckdb_execution",
-        "smart_ads.application.gate3_verification",
-        "smart_ads.application.gate4_cutover_verification",
-        "smart_ads.application.incident_rollback_verification",
-        "smart_ads.application.mcp_read_handler",
-        "smart_ads.application.non_pr4_effect_verification",
-        "smart_ads.application.predecessor_validators",
-        "smart_ads.application.readiness_attestation_verification",
-        "smart_ads.application.readiness_manifest_slots",
-        "smart_ads.application.readiness_manifest_verification",
-        "smart_ads.application.reconciliation_and_fork_verification",
-        "smart_ads.application.retention_service",
-        "smart_ads.application.rollback_drill_checks",
-        "smart_ads.application.rollback_verification",
-        "smart_ads.application.seam_parity",
-        "smart_ads.application.shadow_acceptance_verification",
-        "smart_ads.application.shadow_proof_verification",
-        "smart_ads.application.stabilization_verification",
-        "smart_ads.analytics",
-        "smart_ads.analytics.cells",
-        "smart_ads.analytics.certification",
-        "smart_ads.analytics.formulas",
-        "smart_ads.analytics.intelligence",
-        "smart_ads.analytics.lattice",
-        "smart_ads.analytics.policy",
-        "smart_ads.analytics.replay_bundle",
-        "smart_ads.analytics.reporting",
-        "smart_ads.analytics.results",
-        "smart_ads.reconciliation",
-        "smart_ads.reconciliation.bundle_7b",
-        "smart_ads.reconciliation.bundle_common",
-        "smart_ads.reconciliation.bundle_evidence",
-        "smart_ads.reconciliation.bundle_executions",
-        "smart_ads.reconciliation.bundle_native",
-        "smart_ads.reconciliation.bundle_reconcile",
-        "smart_ads.reconciliation.bundle_record",
-        "smart_ads.reconciliation.bundle_universe",
-        "smart_ads.reconciliation.bundle_verify",
-        "smart_ads.reconciliation.certification_7a",
-        "smart_ads.reconciliation.tolerance",
-        "smart_ads.transports",
-        "smart_ads.transports.mcp",
-        "smart_ads.transports.mcp.delegation",
-        "smart_ads.transports.mcp.gateway",
-        "smart_ads.transports.mcp.protocol",
-        "smart_ads.transports.mcp.schemas",
-    }
-)
-_S16_ONLY_MODULES: Final[frozenset[str]] = frozenset(
-    {
-        "smart_ads.application.incident_rollback_verification",
-        "smart_ads.application.stabilization_verification",
-        "smart_ads.contracts.incident_rollback",
-        "smart_ads.contracts.stabilization",
-    }
-)
-HISTORICAL_S15_PACKAGED_MODULES: Final[frozenset[str]] = EXPECTED_PACKAGED_MODULES - _S16_ONLY_MODULES
-HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST: Final[str] = "sha256:a0f5b65d9a1ca05a3f82b0fb256dca027d3cc68e0afa3befa544127ae3006e83"
-
-
-def expected_packaged_modules_for_schema_bundle(schema_bundle_digest: str | None) -> frozenset[str]:
-    return HISTORICAL_S15_PACKAGED_MODULES if schema_bundle_digest == HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST else EXPECTED_PACKAGED_MODULES
 
 _WHEEL_ALLOWLIST_RE: Final[re.Pattern[str]] = re.compile(
     r"\A(smart_ads(/[a-z0-9_]+)+\.py|smart_ads-0\.1\.0\.dist-info/(METADATA|WHEEL|RECORD))\Z"
@@ -2428,7 +2318,7 @@ def _read_and_validate_wheel_archive(
     *,
     expected_modules: frozenset[str] = EXPECTED_PACKAGED_MODULES,
 ) -> tuple[dict[str, bytes], list[dict[str, Any]], str, list[str]]:
-    if expected_modules not in (EXPECTED_PACKAGED_MODULES, HISTORICAL_S15_PACKAGED_MODULES):
+    if expected_modules not in ALLOWED_PACKAGED_MODULE_SETS:
         raise ValueError("expected_modules: unsupported packaged module profile")
     members = _extract_wheel_zip_members(wheel_bytes)
     sorted_record_entries, sorted_record_digest = _validate_wheel_record(members)
@@ -2761,7 +2651,7 @@ def verify_wheel_build_provenance(
     inspection = inspect_wheel_boundary(
         whl_file,
         probe_runner=runner,
-        expected_schema_bundle_digest=(payload["schema_bundle_digest"] if payload["schema_bundle_digest"] == HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST else None),
+        expected_schema_bundle_digest=resolve_expected_schema_bundle_digest(payload["schema_bundle_digest"]),
     )
     if inspection["wheel_digest"] != declared_wheel_digest:
         raise ValueError("provenance: wheel_digest mismatch against wheel_path")
@@ -3077,7 +2967,7 @@ def verify_wheel_boundary_report(
     live_inspection = inspect_wheel_boundary(
         wheel_path,
         probe_runner=runner,
-        expected_schema_bundle_digest=(declared_inspection["schema_bundle_digest"] if declared_inspection["schema_bundle_digest"] == HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST else None),
+        expected_schema_bundle_digest=resolve_expected_schema_bundle_digest(declared_inspection["schema_bundle_digest"]),
     )
     if canonicalize(declared_inspection) != canonicalize(live_inspection):
         raise ValueError("verify_wheel_boundary_report: declared report diverges from live wheel boundary inspection")

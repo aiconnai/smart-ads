@@ -1319,7 +1319,7 @@ def test_intrinsic_currency_self_consistency_and_non_brl_projection() -> None:
         )
 
 
-_EXPECTED_101_CORE_SCHEMA_IDS = {
+_EXPECTED_109_CORE_SCHEMA_IDS = {
     "smart_ads/workload_identity_execution_result/v1",
     "smart_ads/deployment_config_execution_result/v1",
     "smart_ads/migration_manifest/v1",
@@ -1419,6 +1419,14 @@ _EXPECTED_101_CORE_SCHEMA_IDS = {
     "smart_ads/stabilization_period_completion_record/v1",
     "smart_ads/incident_rollback_receipt/v1",
     "smart_ads/incident_rollback_result/v1",
+    "smart_ads/legacy_deployment_state_snapshot/v1",
+    "smart_ads/legacy_surface_enumeration_contract/v1",
+    "smart_ads/legacy_deployment_readback/v1",
+    "smart_ads/legacy_read_endpoint_inventory/v1",
+    "smart_ads/retirement_execution_result/v1",
+    "smart_ads/retirement_hour_bucket/v1",
+    "smart_ads/retirement_verification_record/v1",
+    "smart_ads/migration_completion_record/v1",
     "smart_ads/tolerance_profile/v1",
     "smart_ads/wheel_object_locator/v1",
 }
@@ -1427,9 +1435,9 @@ _EXPECTED_101_CORE_SCHEMA_IDS = {
 def test_core_schema_descriptors_and_bundle_digest_determinism() -> None:
     schema_ids = [d["schema_id"] for d in CORE_SCHEMA_DESCRIPTORS]
     assert schema_ids == sorted(schema_ids, key=lambda s: s.encode("utf-8"))
-    assert len(schema_ids) == 101
+    assert len(schema_ids) == 109
     assert len(set(schema_ids)) == len(schema_ids)
-    assert set(schema_ids) == _EXPECTED_101_CORE_SCHEMA_IDS
+    assert set(schema_ids) == _EXPECTED_109_CORE_SCHEMA_IDS
 
     by_id = {d["schema_id"]: d for d in CORE_SCHEMA_DESCRIPTORS}
     for sid, desc in by_id.items():

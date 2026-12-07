@@ -30,7 +30,7 @@ _DONE_TS = "2026-12-01T12:00:01.000000Z"
 def test_s16_schemas_are_typed_parsers_not_standalone_stand_ins() -> None:
     parsers = retention_service._schema_parsers()
     _expect(len(_S16_SCHEMAS) == len(set(_S16_SCHEMAS)) == 4, "expected 4 distinct S16 schemas")
-    _expect(len(retention_service._OTHER_ADR_STANDALONE_SCHEMAS) == 29, "expected 29 remaining standalone schemas")
+    _expect(len(retention_service._OTHER_ADR_STANDALONE_SCHEMAS) == 21, "expected 21 remaining standalone schemas")
     _expect(len(parsers) == 117 and "smart_ads/incident_event_stream_checkpoint/v1" not in parsers, "expected 117 total retention parsers without checkpoint")
     for cls in S16_P1_TYPES:
         _expect(cls.SCHEMA in parsers, f"{cls.SCHEMA} has no typed parser")
