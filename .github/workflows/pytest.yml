@@ -50,7 +50,7 @@ jobs:
           exec python3 -I "$router_file"
 
   pytest-shard:
-    name: pytest (shard ${{ matrix.shard + 1 }}/4)
+    name: pytest (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
     needs: [try-local]
     if: >-
