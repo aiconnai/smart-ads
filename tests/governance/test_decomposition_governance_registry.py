@@ -28,6 +28,7 @@ REGISTRY = 'smart_ads/key_authorization_registry/v1'
 DOMAIN = p1.DOMAIN_PREFIXES['key_authorization_registry/v1']
 EPOCH3 = 'cell-object:sha256:977df65902295709c1137fded674a5ba2766bb94ee61833d3018c47dda4d1936'
 EPOCH4 = 'cell-object:sha256:90c7686dc5f86f3964469a34100e0dbb134b482fb775ee1241db90cafb971eb4'
+EPOCH5 = 'cell-object:sha256:990ff6e7b239a372d2c151e29a7e345138c333c83cf7bfb45cea8268ac0c7362'
 OWNER_ACTION = {'schema': 'smart_ads/decomposition_manifest/v1', 'action': 'decomposition_manifest_issue'}
 
 
@@ -50,12 +51,12 @@ def _epoch4(root):
 
 # --- real repository ---------------------------------------------------------
 
-def test_real_repository_observes_epoch4_and_keeps_epoch3_historical():
+def test_real_repository_observes_epoch5_and_keeps_epoch3_historical():
     result = governance.inspect_governance(ROOT)
     assert result['registry_locator']['object_ref'] == EPOCH3
     assert result['epoch3_has_decomposition_action'] is False
-    assert result['locally_observed_registry_locator']['object_ref'] == EPOCH4
-    assert result['locally_observed_epoch'] == 4
+    assert result['locally_observed_registry_locator']['object_ref'] == EPOCH5
+    assert result['locally_observed_epoch'] == 5
     assert result['locally_observed_has_decomposition_action'] is True
 
 
@@ -66,9 +67,9 @@ def test_reported_scope_claims_observation_not_publication_or_authority():
         assert word not in result['locally_observed_registry_scope']
 
 
-def test_observed_epoch4_does_not_lift_any_admission_blocker():
+def test_observed_epoch5_does_not_lift_any_admission_blocker():
     result = governance.inspect_governance(ROOT)
-    assert result['locally_observed_epoch'] == 4
+    assert result['locally_observed_epoch'] == 5
     assert result['signable'] is False
     assert result['contract_ratification'] == 'NOT_RATIFIED'
     assert result['contract_inventory_admission'] == 'NOT_INSTALLED'
@@ -79,10 +80,14 @@ def test_observed_epoch4_does_not_lift_any_admission_blocker():
 def test_local_observation_falls_back_when_the_referencing_file_is_removed(tmp_path):
     """A local file is not evidence of publication: removing it lowers the observation."""
     root = _docs_copy(tmp_path)
+    (root / 'docs/governance/stage4-5/params/registry_epoch5_store_put.out').unlink()
+    result4 = governance.inspect_governance(root)
+    assert result4['locally_observed_epoch'] == 4
+    assert result4['locally_observed_registry_locator']['object_ref'] == EPOCH4
     (root / 'docs/governance/registry-epoch4/params/registry_epoch4_store_put.out').unlink()
-    result = governance.inspect_governance(root)
-    assert result['locally_observed_epoch'] == 3
-    assert result['locally_observed_registry_locator']['object_ref'] == EPOCH3
+    result3 = governance.inspect_governance(root)
+    assert result3['locally_observed_epoch'] == 3
+    assert result3['locally_observed_registry_locator']['object_ref'] == EPOCH3
 
 
 # --- store deposits and local references --------------------------------------
@@ -91,11 +96,11 @@ def test_registry_only_deposited_in_store_is_ignored(tmp_path):
     root = _docs_copy(tmp_path)
     store, reg4 = _epoch4(root)
     forged = copy.deepcopy(reg4)
-    forged['epoch'] = 5
+    forged['epoch'] = 6
     store.put(forged)  # no file anywhere in the tree references it
     result = governance.inspect_governance(root)
-    assert result['locally_observed_epoch'] == 4
-    assert result['locally_observed_registry_locator']['object_ref'] == EPOCH4
+    assert result['locally_observed_epoch'] == 5
+    assert result['locally_observed_registry_locator']['object_ref'] == EPOCH5
 
 
 def test_referenced_tampered_registry_rejects_on_signature(tmp_path):
@@ -103,8 +108,8 @@ def test_referenced_tampered_registry_rejects_on_signature(tmp_path):
     root = _docs_copy(tmp_path)
     store, reg4 = _epoch4(root)
     forged = copy.deepcopy(reg4)
-    forged['epoch'] = 5  # signature no longer matches
-    _reference(root, 'epoch5', store.put(forged))
+    forged['epoch'] = 6  # signature no longer matches
+    _reference(root, 'epoch6', store.put(forged))
     with pytest.raises(ValueError, match='content_digest|signature'):
         governance.inspect_governance(root)
 
@@ -117,12 +122,43 @@ def test_registry_signed_by_non_anchor_key_rejects_on_key_identity(tmp_path):
     subprocess.run(['openssl', 'genpkey', '-algorithm', 'Ed25519', '-out', str(private)],
                    check=True, capture_output=True)
     forged = copy.deepcopy(reg4)
-    forged['epoch'] = 5
+    forged['epoch'] = 6
     forged['integrity'] = {'key_id': p1.key_id_for(p1.raw_public_key_from_pem(private)),
                            'key_registry_snapshot_locator': None}
-    _reference(root, 'epoch5', store.put(p1.sign_envelope(forged, DOMAIN, private)))
+    _reference(root, 'epoch6', store.put(p1.sign_envelope(forged, DOMAIN, private)))
     with pytest.raises(ValueError, match='key_id mismatch'):
         governance.inspect_governance(root)
+
+
+def test_real_stage45_store_objects_and_d4_config_verify():
+    from tools.governance.decomposition_d4_builders import verify_d4_bootstrap_envelope
+    from tools.governance.decomposition_head import verify_decomposition_head
+    from tools.governance.decomposition_manifest_chain import verify_manifest_link_source_independent
+
+    store = Store(ROOT / 'docs/governance/cell-objects')
+    adr_bytes = (ROOT / 'docs/adr/ADR-0001-smart-ads-read-gateway.md').read_bytes()
+    d4_cfg = json.loads((ROOT / 'docs/governance/trust-anchor/cell_trust_anchor_config.d4.json').read_text(encoding='utf-8'))
+    assert verify_d4_bootstrap_envelope(d4_cfg, adr_bytes=adr_bytes)['status'] == 'VERIFIED'
+
+    pdir = ROOT / 'docs/governance/stage4-5/params'
+    for name in ('d4_inventory', 'd4_key_state', 'd4_key_state_head', 'd4_checkpoint'):
+        loc = json.loads((pdir / f'{name}_store_put.out').read_text(encoding='utf-8'))
+        res = verify_d4_bootstrap_envelope(store.get(loc), config=d4_cfg, store=store, adr_bytes=adr_bytes)
+        assert res['status'] == 'VERIFIED' and res['signed'] is True and res['signature_verified'] is True
+
+    man_loc = json.loads((pdir / 'decomposition_manifest_store_put.out').read_text(encoding='utf-8'))
+    verify_manifest_link_source_independent(store.get(man_loc), allow_synthetic_dispositions=False)
+
+    reg5_loc = json.loads((pdir / 'registry_epoch5_store_put.out').read_text(encoding='utf-8'))
+    head_svc = next(e for e in store.get(reg5_loc)['entries'] if e['role'] == 'decomposition_head_service')
+    head_loc = json.loads((pdir / 'decomposition_head_store_put.out').read_text(encoding='utf-8'))
+    sig_res = verify_decomposition_head(mode='signature', store=store, head_locator=head_loc, pubkey_raw_base64=head_svc['public_key_base64'])
+    assert sig_res['verification_status'] == 'VERIFIED'
+    chain_res = verify_decomposition_head(
+        mode='chain', store=store, head_locator=head_loc, expected_active_head_locator=head_loc,
+        allow_synthetic_dispositions=False, governance_root=ROOT,
+    )
+    assert chain_res['verification_status'] == 'VERIFIED' and chain_res['head_epoch'] == 1
 
 
 def test_referenced_registry_reusing_the_floor_epoch_rejects_on_that_rule(tmp_path, anchor):

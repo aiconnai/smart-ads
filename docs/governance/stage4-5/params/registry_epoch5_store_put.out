@@ -1,0 +1,8 @@
+{
+  "$schema": "smart_ads/artifact_locator/v1",
+  "artifact_type": "smart_ads/key_authorization_registry/v1",
+  "content_digest": "sha256:990ff6e7b239a372d2c151e29a7e345138c333c83cf7bfb45cea8268ac0c7362",
+  "object_ref": "cell-object:sha256:990ff6e7b239a372d2c151e29a7e345138c333c83cf7bfb45cea8268ac0c7362",
+  "serialization": "rfc8785-json",
+  "store_kind": "cell_immutable_object"
+}

@@ -1,0 +1,8 @@
+{
+  "$schema": "smart_ads/artifact_locator/v1",
+  "artifact_type": "smart_ads/key_state_anti_rollback_checkpoint/v1",
+  "content_digest": "sha256:4b27e9ede31b9ffd9c70c28b61598e13e885c960c0fa62ecdb04d3c628c2afb5",
+  "object_ref": "cell-object:sha256:4b27e9ede31b9ffd9c70c28b61598e13e885c960c0fa62ecdb04d3c628c2afb5",
+  "serialization": "rfc8785-json",
+  "store_kind": "cell_immutable_object"
+}
