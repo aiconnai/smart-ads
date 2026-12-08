@@ -48,10 +48,14 @@ jobs:
             exit 0
           fi
           exec python3 -I "$router_file"
+      - name: Mark local test failure for job-level reruns
+        if: steps.route.outputs.outcome == 'test-failed'
+        run: exit 1
 
   pytest-shard:
     name: pytest (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: [try-local]
     if: >-
       !cancelled()

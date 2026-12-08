@@ -59,3 +59,48 @@ def test_cli_validation_rejects_bad_shard_or_worker_args() -> None:
             text=True,
         )
         assert proc.returncode == 2
+
+
+def test_discover_test_files_includes_suffix_pattern_and_rejects_empty_suite(
+    tmp_path: Path,
+) -> None:
+    empty_dir = tmp_path / "empty_tests"
+    empty_dir.mkdir()
+    assert runner.discover_test_files(empty_dir) == []
+    assert runner.main(["--tests-root", str(empty_dir)]) == runner.EMPTY_SUITE_EXIT_CODE
+
+    (empty_dir / "test_alpha.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+    (empty_dir / "beta_test.py").write_text("def test_b():\n    pass\n", encoding="utf-8")
+    (empty_dir / "test_beta_test.py").write_text("def test_ab():\n    pass\n", encoding="utf-8")
+    assert runner.discover_test_files(empty_dir) == [
+        "beta_test.py",
+        "test_alpha.py",
+        "test_beta_test.py",
+    ]
+
+
+def test_run_worker_maps_oserror_and_timeout_to_infra_exit_codes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def raise_oserror(*_args: object, **_kwargs: object) -> object:
+        raise OSError("fork limit reached")
+
+    monkeypatch.setattr(runner.subprocess, "run", raise_oserror)
+    idx, rc, _, _, err = runner._run_worker(0, ["test_a.py"], tmp_path, tmp_path / "bt1", [])
+    assert idx == 0
+    assert rc == runner.INFRA_ERROR_EXIT_CODE
+    assert rc > 2
+    assert "OSError" in err
+
+    def raise_timeout(*_args: object, **_kwargs: object) -> object:
+        raise subprocess.TimeoutExpired(["pytest"], timeout=5.0, output=b"partial", stderr=b"hang")
+
+    monkeypatch.setattr(runner.subprocess, "run", raise_timeout)
+    _, rc2, _, out2, err2 = runner._run_worker(
+        1, ["test_b.py"], tmp_path, tmp_path / "bt2", [], worker_timeout=5.0
+    )
+    assert rc2 == runner.TIMEOUT_EXIT_CODE
+    assert rc2 > 2
+    assert out2 == "partial"
+    assert "timed out after 5.0s" in err2

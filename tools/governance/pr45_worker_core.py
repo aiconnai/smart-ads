@@ -107,9 +107,9 @@ def _load_ed25519_lib() -> ctypes.CDLL | None:
         if any(not hasattr(lib, s) for s in syms):
             continue
         lib.EVP_PKEY_new_raw_public_key.argtypes, lib.EVP_PKEY_new_raw_public_key.restype = [c_int, c_vp, c_cp, c_sz], c_vp
-        lib.EVP_PKEY_free.argtypes = [c_vp]
+        lib.EVP_PKEY_free.argtypes, lib.EVP_PKEY_free.restype = [c_vp], None
         lib.EVP_MD_CTX_new.argtypes, lib.EVP_MD_CTX_new.restype = [], c_vp
-        lib.EVP_MD_CTX_free.argtypes = [c_vp]
+        lib.EVP_MD_CTX_free.argtypes, lib.EVP_MD_CTX_free.restype = [c_vp], None
         lib.EVP_DigestVerifyInit.argtypes, lib.EVP_DigestVerifyInit.restype = [c_vp, c_vp, c_vp, c_vp, c_vp], c_int
         lib.EVP_DigestVerify.argtypes, lib.EVP_DigestVerify.restype = [c_vp, c_cp, c_sz, c_cp, c_sz], c_int
         _ED25519_LIB = lib

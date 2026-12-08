@@ -73,11 +73,16 @@ def key_id_for(raw32: bytes) -> str:
 
 def _raw_public_key_from_pem_cli(path: Path) -> bytes:
     """Extract the raw 32-byte Ed25519 public key via `openssl pkey` CLI."""
-    proc = subprocess.run(
-        ["openssl", "pkey", "-in", str(path), "-pubout", "-outform", "DER"],
-        check=True,
-        capture_output=True,
-    )
+    try:
+        lines = [ln.strip() for ln in path.read_text(encoding="ascii").splitlines() if ln.strip()]
+        is_pub = bool(lines and lines[0] == "-----BEGIN PUBLIC KEY-----")
+    except (OSError, UnicodeDecodeError):
+        is_pub = False
+    cmd = ["openssl", "pkey"]
+    if is_pub:
+        cmd.append("-pubin")
+    cmd.extend(["-in", str(path), "-pubout", "-outform", "DER"])
+    proc = subprocess.run(cmd, check=True, capture_output=True)
     der = proc.stdout
     if len(der) != 44 or der[:12] != _DER_ED25519_SPKI_HEADER:
         raise ValueError(

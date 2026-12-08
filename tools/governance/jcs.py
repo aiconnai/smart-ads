@@ -83,7 +83,7 @@ def _dump(value: Any, out: list[str]) -> None:
 
 
 def _dump_object(value: dict[Any, Any], out: list[str]) -> None:
-    if all(type(k) is str and k.isascii() for k in value):
+    if type(value) is dict and all(type(k) is str and k.isascii() for k in value):
         sorted_keys = sorted(value)
     else:
         keys: list[str] = []

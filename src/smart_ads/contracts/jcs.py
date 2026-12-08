@@ -336,7 +336,7 @@ def loads_strict_json(raw: str | bytes) -> Any:
             f"loads_strict_json: expected str or bytes, got {type(raw).__name__}"
         )
 
-    has_u_escape = "\\u" in text
+    has_u_escape = str.__contains__(text, "\\u")
     hook = _strict_object_pairs_hook if has_u_escape else _strict_object_pairs_hook_no_surrogates
     try:
         parsed = json.loads(

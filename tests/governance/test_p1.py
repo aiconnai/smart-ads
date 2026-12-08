@@ -426,11 +426,35 @@ def test_libcrypto_ed25519_parity_and_cli_fallback(
         capture_output=True,
     )
     assert p1._raw_public_key_from_pem_cli(priv) == raw32
+    assert p1._raw_public_key_from_pem_cli(pub_pem) == raw32
 
-    if _openssl_ed25519.is_available():
-        assert _openssl_ed25519.try_raw_public_key_from_pem(priv) == raw32
-        assert _openssl_ed25519.try_raw_public_key_from_pem(pub_pem) == raw32
-        msg = b"SMART-ADS:TEST:V1\n\x00" + b"x" * 32
+    # Force CLI fallback even when libcrypto is available (including public-key PEM).
+    monkeypatch.setattr(_openssl_ed25519, "try_raw_public_key_from_pem", lambda _p: None)
+    monkeypatch.setattr(_openssl_ed25519, "try_sign_ed25519_pem", lambda _p, _m: None)
+    monkeypatch.setattr(_openssl_ed25519, "try_verify_ed25519", lambda _r, _m, _s: None)
+    assert p1.raw_public_key_from_pem(priv) == raw32
+    assert p1.raw_public_key_from_pem(pub_pem) == raw32
+    env = _envelope(p1.key_id_for(raw32))
+    prefix = p1.DOMAIN_PREFIXES["gate2_authority_policy/v1"]
+    signed = p1.sign_envelope(env, prefix, priv)
+    p1.verify_envelope(signed, prefix, raw32)
+
+
+def test_libcrypto_ed25519_parity(keypair: tuple[Path, bytes], tmp_path: Path) -> None:
+    from tools.governance import _openssl_ed25519
+
+    if not _openssl_ed25519.is_available():
+        pytest.skip("versioned OpenSSL 3 libcrypto unavailable on host")
+    priv, raw32 = keypair
+    pub_pem = tmp_path / "pub.pem"
+    subprocess.run(
+        ["openssl", "pkey", "-in", str(priv), "-pubout", "-out", str(pub_pem)],
+        check=True,
+        capture_output=True,
+    )
+    assert _openssl_ed25519.try_raw_public_key_from_pem(priv) == raw32
+    assert _openssl_ed25519.try_raw_public_key_from_pem(pub_pem) == raw32
+    for msg in (b"", b"\x00", b"SMART-ADS:TEST:V1\n\x00" + b"x" * 32):
         sig_fast = _openssl_ed25519.try_sign_ed25519_pem(priv, msg)
         sig_cli = p1._openssl_sign_cli(priv, msg)
         assert sig_fast == sig_cli
@@ -439,17 +463,70 @@ def test_libcrypto_ed25519_parity_and_cli_fallback(
         assert _openssl_ed25519.try_verify_ed25519(raw32, msg + b"!", sig_cli) is False
         bad_sig = bytes([sig_cli[0] ^ 1]) + sig_cli[1:]
         assert _openssl_ed25519.try_verify_ed25519(raw32, msg, bad_sig) is False
-        other_raw = bytes([raw32[0] ^ 1]) + raw32[1:]
-        assert _openssl_ed25519.try_verify_ed25519(other_raw, msg, sig_cli) is False
-        assert _openssl_ed25519.try_verify_ed25519(b"short", msg, sig_cli) is False
-        assert _openssl_ed25519.try_verify_ed25519(raw32, msg, b"short") is False
+    other_raw = bytes([raw32[0] ^ 1]) + raw32[1:]
+    assert _openssl_ed25519.try_verify_ed25519(other_raw, b"m", b"0" * 64) is False
+    assert _openssl_ed25519.try_verify_ed25519(b"short", b"m", b"0" * 64) is False
+    assert _openssl_ed25519.try_verify_ed25519(raw32, b"m", b"short") is False
 
-    # Force CLI fallback even when libcrypto is available.
-    monkeypatch.setattr(_openssl_ed25519, "try_raw_public_key_from_pem", lambda _p: None)
-    monkeypatch.setattr(_openssl_ed25519, "try_sign_ed25519_pem", lambda _p, _m: None)
-    monkeypatch.setattr(_openssl_ed25519, "try_verify_ed25519", lambda _r, _m, _s: None)
-    assert p1.raw_public_key_from_pem(priv) == raw32
-    env = _envelope(p1.key_id_for(raw32))
-    prefix = p1.DOMAIN_PREFIXES["gate2_authority_policy/v1"]
-    signed = p1.sign_envelope(env, prefix, priv)
-    p1.verify_envelope(signed, prefix, raw32)
+
+def test_worker_core_cli_fallback_and_registry_cache_soundness(
+    keypair: tuple[Path, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    from smart_ads.adapters.storage.object_store import InMemoryCellObjectStore
+    from smart_ads.contracts.jcs import canonicalize_jcs
+    from smart_ads.contracts.scalars import ClosedValidationError
+    from tools.governance import pr45_worker_core as wc
+
+    head = wc.WORKER_CORE_SOURCE.split("\ndef _bootstrap_isolated_wheel", 1)[0]
+    tail = wc.WORKER_CORE_SOURCE.split("\nfrom smart_ads.adapters", 1)[1]
+    ns: dict[str, object] = {}
+    exec(f"{head}\nimport smart_ads\nfrom smart_ads.adapters{tail}", ns)
+    monkeypatch.setitem(ns, "_ED25519_LIB", None)  # force CLI fallback branch
+    priv, raw32 = keypair
+    kid = p1.key_id_for(raw32)
+    store = InMemoryCellObjectStore()
+    reg_unsigned = {
+        "$schema": "smart_ads/key_authorization_registry/v1",
+        "trust_anchor_id": "anchor:test",
+        "epoch": 1,
+        "issued_at_utc": "2026-09-01T00:00:00Z",
+        "entries": [{
+            "key_id": kid,
+            "role": "gate2_authority_policy_owner",
+            "public_key_base64": base64.b64encode(raw32).decode("ascii"),
+            "public_key_sha256": f"sha256:{hashlib.sha256(raw32).hexdigest()}",
+            "lifecycle_state": "active",
+            "allowed_actions": [{"schema": "smart_ads/gate2_authority_policy/v1", "action": "policy_issue"}],
+            "validity": {"from": "2026-08-01T00:00:00Z", "until": "2027-01-01T00:00:00Z"},
+        }],
+        "integrity": {"key_id": kid, "key_registry_snapshot_locator": None},
+    }
+    reg_signed = p1.sign_envelope(reg_unsigned, p1.DOMAIN_PREFIXES["key_authorization_registry/v1"], priv)
+    reg_loc = store.put_json_artifact("smart_ads/key_authorization_registry/v1", reg_signed)
+    doc = {
+        "$schema": "smart_ads/gate2_authority_policy/v1",
+        "repository": "aiconnai/smart-ads",
+        "designated_principals": ["principal:ronaldo"],
+        "issued_at_utc": "2026-09-10T00:00:00Z",
+        "integrity": {"key_id": kid, "key_registry_snapshot_locator": reg_loc.to_dict()},
+    }
+    domain = p1.DOMAIN_PREFIXES["gate2_authority_policy/v1"]
+    signed_doc = p1.sign_envelope(doc, domain, priv)
+    verifier = ns["OpenSslP1SignatureVerifier"]()  # type: ignore[operator]
+    verifier.verify_p1_envelope_signature(envelope=signed_doc, domain_prefix=domain, store=store)
+    verifier.verify_p1_envelope_signature(envelope=signed_doc, domain_prefix=domain, store=store)  # cache hit
+
+    tampered = copy.deepcopy(signed_doc)
+    tampered["repository"] = "evil/fork"
+    with pytest.raises(ClosedValidationError):
+        verifier.verify_p1_envelope_signature(envelope=tampered, domain_prefix=domain, store=store)
+
+    # Deleting or corrupting stored registry bytes must fail despite prior cache hit.
+    store._blobs[reg_loc.object_ref] = canonicalize_jcs({**reg_signed, "epoch": 2})
+    with pytest.raises(ClosedValidationError):
+        verifier.verify_p1_envelope_signature(envelope=signed_doc, domain_prefix=domain, store=store)
+    store._blobs.pop(reg_loc.object_ref)
+    with pytest.raises(ClosedValidationError):
+        verifier.verify_p1_envelope_signature(envelope=signed_doc, domain_prefix=domain, store=store)

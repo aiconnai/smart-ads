@@ -38,7 +38,7 @@ class ClosedValidationError(ValueError):
 
 
 def _has_surrogate(value: str) -> bool:
-    return (not value.isascii()) and (_SURROGATE_RE.search(value) is not None)
+    return (not str.isascii(value)) and (_SURROGATE_RE.search(value) is not None)
 
 
 def require_mapping(value: object, *, label: str) -> Mapping[str, Any]:
@@ -92,9 +92,9 @@ def validate_utf8_nfc(
         )
     if not allow_empty and len(value) == 0:
         raise ClosedValidationError(f"{field_name}: string must not be empty")
-    if "\x00" in value:
+    if str.__contains__(value, "\x00"):
         raise ClosedValidationError(f"{field_name}: NUL byte is forbidden")
-    if value.isascii():
+    if str.isascii(value):
         return value
     if _has_surrogate(value):
         raise ClosedValidationError(

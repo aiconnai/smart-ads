@@ -7,6 +7,7 @@ import hashlib
 from pathlib import Path
 import subprocess
 from types import MappingProxyType
+from typing import Any
 import unicodedata
 
 import pytest
@@ -1006,3 +1007,28 @@ def test_jcs_strict_json_object_fast_path_parity() -> None:
         canonicalize_jcs(deep)
     with pytest.raises(ClosedValidationError, match="nesting depth"):
         loads_strict_json(("[" * 129) + "0" + ("]" * 129))
+
+
+def test_jcs_and_scalars_subclass_spoof_guards() -> None:
+    from smart_ads.contracts.jcs import loads_strict_json
+    from smart_ads.contracts.scalars import validate_utf8_nfc
+
+    class _DupIterDict(dict):  # type: ignore[type-arg]
+        def __iter__(self):  # type: ignore[override]
+            return iter(["a", "a"])
+
+    with pytest.raises(ValueError, match="duplicate"):
+        gov_jcs.canonicalize(_DupIterDict({"a": 1}))
+
+    class _SpoofAsciiStr(str):
+        def isascii(self) -> bool:
+            return True
+
+        def __contains__(self, _item: object) -> bool:
+            return False
+
+    for bad_text in ("e\u0301", "\ud800"):
+        with pytest.raises(ClosedValidationError):
+            validate_utf8_nfc(_SpoofAsciiStr(bad_text), field_name="s")
+    with pytest.raises(ClosedValidationError):
+        loads_strict_json(_SpoofAsciiStr(r'{"s":"\uD800"}'))

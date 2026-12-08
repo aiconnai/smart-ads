@@ -49,9 +49,11 @@ def _bind_libcrypto(lib: ctypes.CDLL) -> ctypes.CDLL | None:
     lib.EVP_PKEY_get_raw_public_key.argtypes = [c_vp, c_cp, ctypes.POINTER(c_sz)]
     lib.EVP_PKEY_get_raw_public_key.restype = c_int
     lib.EVP_PKEY_free.argtypes = [c_vp]
+    lib.EVP_PKEY_free.restype = None
     lib.EVP_MD_CTX_new.argtypes = []
     lib.EVP_MD_CTX_new.restype = c_vp
     lib.EVP_MD_CTX_free.argtypes = [c_vp]
+    lib.EVP_MD_CTX_free.restype = None
     lib.EVP_DigestSignInit.argtypes = [c_vp, c_vp, c_vp, c_vp, c_vp]
     lib.EVP_DigestSignInit.restype = c_int
     lib.EVP_DigestSign.argtypes = [c_vp, c_cp, ctypes.POINTER(c_sz), c_cp, c_sz]
@@ -60,7 +62,15 @@ def _bind_libcrypto(lib: ctypes.CDLL) -> ctypes.CDLL | None:
     lib.EVP_DigestVerifyInit.restype = c_int
     lib.EVP_DigestVerify.argtypes = [c_vp, c_cp, c_sz, c_cp, c_sz]
     lib.EVP_DigestVerify.restype = c_int
+    if hasattr(lib, "ERR_clear_error"):
+        lib.ERR_clear_error.argtypes = []
+        lib.ERR_clear_error.restype = None
     return lib
+
+
+def _clear_errors(lib: ctypes.CDLL) -> None:
+    if hasattr(lib, "ERR_clear_error"):
+        lib.ERR_clear_error()
 
 
 def _get_lib() -> ctypes.CDLL | None:
@@ -122,6 +132,7 @@ def try_raw_public_key_from_pem(path: Path) -> bytes | None:
         return None
     pkey = lib.EVP_PKEY_new_raw_private_key(_EVP_PKEY_ED25519, None, priv_der[16:], 32)
     if not pkey:
+        _clear_errors(lib)
         return None
     try:
         pub_buf = ctypes.create_string_buffer(32)
@@ -133,6 +144,7 @@ def try_raw_public_key_from_pem(path: Path) -> bytes | None:
         return pub_buf.raw[:32]
     finally:
         lib.EVP_PKEY_free(pkey)
+        _clear_errors(lib)
 
 
 def try_sign_ed25519_pem(path: Path, msg: bytes) -> bytes | None:
@@ -149,10 +161,12 @@ def try_sign_ed25519_pem(path: Path, msg: bytes) -> bytes | None:
         return None
     pkey = lib.EVP_PKEY_new_raw_private_key(_EVP_PKEY_ED25519, None, priv_der[16:], 32)
     if not pkey:
+        _clear_errors(lib)
         return None
     ctx = lib.EVP_MD_CTX_new()
     if not ctx:
         lib.EVP_PKEY_free(pkey)
+        _clear_errors(lib)
         return None
     try:
         if lib.EVP_DigestSignInit(ctx, None, None, None, pkey) != 1:
@@ -167,6 +181,7 @@ def try_sign_ed25519_pem(path: Path, msg: bytes) -> bytes | None:
     finally:
         lib.EVP_MD_CTX_free(ctx)
         lib.EVP_PKEY_free(pkey)
+        _clear_errors(lib)
 
 
 def try_verify_ed25519(raw32: bytes, msg: bytes, sig: bytes) -> bool | None:
@@ -178,10 +193,12 @@ def try_verify_ed25519(raw32: bytes, msg: bytes, sig: bytes) -> bool | None:
         return False
     pkey = lib.EVP_PKEY_new_raw_public_key(_EVP_PKEY_ED25519, None, raw32, 32)
     if not pkey:
+        _clear_errors(lib)
         return False
     ctx = lib.EVP_MD_CTX_new()
     if not ctx:
         lib.EVP_PKEY_free(pkey)
+        _clear_errors(lib)
         return False
     try:
         if lib.EVP_DigestVerifyInit(ctx, None, None, None, pkey) != 1:
@@ -190,3 +207,4 @@ def try_verify_ed25519(raw32: bytes, msg: bytes, sig: bytes) -> bool | None:
     finally:
         lib.EVP_MD_CTX_free(ctx)
         lib.EVP_PKEY_free(pkey)
+        _clear_errors(lib)
