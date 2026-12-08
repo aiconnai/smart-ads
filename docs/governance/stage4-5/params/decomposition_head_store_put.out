@@ -1,0 +1,8 @@
+{
+  "$schema": "smart_ads/artifact_locator/v1",
+  "artifact_type": "smart_ads/decomposition_manifest_head/v1",
+  "content_digest": "sha256:b165be70f8be85db82c3ec46084e1f4fc92f000e3311b5cd4cb6d75b5461ba56",
+  "object_ref": "cell-object:sha256:b165be70f8be85db82c3ec46084e1f4fc92f000e3311b5cd4cb6d75b5461ba56",
+  "serialization": "rfc8785-json",
+  "store_kind": "cell_immutable_object"
+}

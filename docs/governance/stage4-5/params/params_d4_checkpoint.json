@@ -1,0 +1,10 @@
+{
+  "trust_anchor_id": "smart-ads-trust-anchor-2026-09-03",
+  "cell_id": "cell:smart-ads-migration",
+  "issued_at_utc": "2026-12-08T02:22:16Z",
+  "valid_until_utc": "2026-12-09T02:22:16Z",
+  "maximum_age_seconds": 86400,
+  "signer_key_id": "key:ed25519:2d20788f9a2b6ede1b1ba78dc81ebabfb21e52a2b5d3ba16df1466827757d60e",
+  "highest_seen_epoch": 1,
+  "head_digest": "sha256:46c4196c206476d22614d7765376b1f5beadd66d7fd7f595fcc4bdcabbb3d414"
+}

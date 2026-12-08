@@ -1,0 +1,325 @@
+{
+  "entries": [
+    {
+      "allowed_actions": [
+        {
+          "action": "decomposition_manifest_issue",
+          "schema": "smart_ads/decomposition_manifest/v1"
+        }
+      ],
+      "key_id": "key:ed25519:1edabd8181e41b864f2092031ab301a06519c011a5b4b1951e46ac36aabfae64",
+      "lifecycle_state": "active",
+      "principal": "principal:ronaldo",
+      "public_key_base64": "M1oKDv8q2tRe/UCi005R/rkeSHFMi3g9lSq6agRViMM=",
+      "public_key_sha256": "sha256:1edabd8181e41b864f2092031ab301a06519c011a5b4b1951e46ac36aabfae64",
+      "role": "decomposition_owner",
+      "tenant": "mbras",
+      "validity": {
+        "from": "2026-09-08T02:21:09Z",
+        "until": "2027-09-03T00:00:00Z"
+      }
+    },
+    {
+      "allowed_actions": [
+        {
+          "action": "registry_issue",
+          "schema": "smart_ads/key_authorization_registry/v1"
+        },
+        {
+          "action": "policy_issue",
+          "schema": "smart_ads/gate2_authority_policy/v1"
+        },
+        {
+          "action": "merge_evidence_issue",
+          "schema": "smart_ads/protected_merge_evidence/v1"
+        },
+        {
+          "action": "run_context_initialize",
+          "schema": "smart_ads/migration_run_context/v1"
+        },
+        {
+          "action": "legacy_step2_evidence_resolve",
+          "schema": "smart_ads/legacy_step2_implementation_evidence/v1"
+        },
+        {
+          "action": "contract_inventory_issue",
+          "schema": "smart_ads/artifact_contract_inventory/v1"
+        },
+        {
+          "action": "current_key_state_issue",
+          "schema": "smart_ads/current_key_state/v1"
+        },
+        {
+          "action": "current_key_state_head_issue",
+          "schema": "smart_ads/current_key_state_head/v1"
+        }
+      ],
+      "key_id": "key:ed25519:2d20788f9a2b6ede1b1ba78dc81ebabfb21e52a2b5d3ba16df1466827757d60e",
+      "lifecycle_state": "active",
+      "principal": "principal:smart-ads-trust-anchor",
+      "public_key_base64": "/BR0HdhylfJYte950hx1m/QNGCpfX/368Eyy5PiYbEI=",
+      "public_key_sha256": "sha256:2d20788f9a2b6ede1b1ba78dc81ebabfb21e52a2b5d3ba16df1466827757d60e",
+      "role": "trust_anchor",
+      "tenant": "mbras",
+      "validity": {
+        "from": "2026-09-03T00:00:00Z",
+        "until": "2027-09-03T00:00:00Z"
+      }
+    },
+    {
+      "allowed_actions": [
+        {
+          "action": "gate2_approve",
+          "schema": "smart_ads/gate2_approval_receipt/v1"
+        },
+        {
+          "action": "delivery_mode_decide",
+          "schema": "smart_ads/delivery_mode_decision_receipt/v1"
+        }
+      ],
+      "key_id": "key:ed25519:55e6ef88b81ba5292af43a567a83b2cdae090e1e8f00caf9e6832733d01dd92a",
+      "lifecycle_state": "active",
+      "principal": "principal:ronaldo",
+      "public_key_base64": "Y9TJhDpBWE2ni9kwlG8Xi4+j3S07BjMSmOVoZfNKL3s=",
+      "public_key_sha256": "sha256:55e6ef88b81ba5292af43a567a83b2cdae090e1e8f00caf9e6832733d01dd92a",
+      "role": "gate2_approver",
+      "tenant": "mbras",
+      "validity": {
+        "from": "2026-09-03T00:00:00Z",
+        "until": "2027-09-03T00:00:00Z"
+      }
+    },
+    {
+      "allowed_actions": [
+        {
+          "action": "decomposition_head_publish",
+          "schema": "smart_ads/decomposition_manifest_head/v1"
+        }
+      ],
+      "key_id": "key:ed25519:b6ae0a3246a514e46db4a689bb5b32826b6fbb245c15e2784deda03f2db7cc5c",
+      "lifecycle_state": "active",
+      "principal": "principal:smart-ads-head-service",
+      "public_key_base64": "KsRAFFjqHP2dYIKKoclMVeLVyaa9+kdEvqBWHHXTaSY=",
+      "public_key_sha256": "sha256:b6ae0a3246a514e46db4a689bb5b32826b6fbb245c15e2784deda03f2db7cc5c",
+      "role": "decomposition_head_service",
+      "tenant": "mbras",
+      "validity": {
+        "from": "2026-12-08T02:15:51Z",
+        "until": "2027-09-03T00:00:00Z"
+      }
+    },
+    {
+      "allowed_actions": [
+        {
+          "action": "certification_7a_record_issue",
+          "schema": "smart_ads/certification_7a_record/v1"
+        }
+      ],
+      "key_id": "key:ed25519:ad3464178c35a9f7348dbf9d64964850c9c7ff3127d3e461dcbe38937c15c27f",
+      "lifecycle_state": "active",
+      "principal": "principal:independent-7a-verifier",
+      "public_key_base64": "lt71LBmu63ZI0R4M6z+E1aDp/gs05m6ctAGfdolnYJM=",
+      "public_key_sha256": "sha256:ad3464178c35a9f7348dbf9d64964850c9c7ff3127d3e461dcbe38937c15c27f",
+      "role": "independent_7a_verifier",
+      "tenant": "mbras",
+      "validity": {
+        "from": "2026-12-08T02:15:51Z",
+        "until": "2027-09-03T00:00:00Z"
+      }
+    },
+    {
+      "allowed_actions": [
+        {
+          "action": "expected_resource_inventory_issue",
+          "schema": "smart_ads/expected_resource_inventory/v1"
+        }
+      ],
+      "key_id": "key:ed25519:c93fa14e0d5bf3cafacaeec14a4b4a1c09774ba973b5bb736df6b36159c72501",
+      "lifecycle_state": "active",
+      "principal": "principal:private-registry-publisher",
+      "public_key_base64": "D1Np3nJTTmqMFQCRExGx8/knnB0oyrHJSoHeHqJriD0=",
+      "public_key_sha256": "sha256:c93fa14e0d5bf3cafacaeec14a4b4a1c09774ba973b5bb736df6b36159c72501",
+      "role": "private_registry_publisher",
+      "tenant": "mbras",
+      "validity": {
+        "from": "2026-12-08T02:15:51Z",
+        "until": "2027-09-03T00:00:00Z"
+      }
+    },
+    {
+      "allowed_actions": [
+        {
+          "action": "git_artifact_provenance_issue",
+          "schema": "smart_ads/git_artifact_provenance/v1"
+        }
+      ],
+      "key_id": "key:ed25519:cb0d1137ed8c377692cea3bf7151423a97388d5a9992859351621984243e1376",
+      "lifecycle_state": "active",
+      "principal": "principal:git-provenance-verifier",
+      "public_key_base64": "Aqmx2sSkVDAVvMq+Y5j7US7yIVVRUBV42+E8Pc87VgE=",
+      "public_key_sha256": "sha256:cb0d1137ed8c377692cea3bf7151423a97388d5a9992859351621984243e1376",
+      "role": "git_provenance_verifier",
+      "tenant": "mbras",
+      "validity": {
+        "from": "2026-12-08T02:15:51Z",
+        "until": "2027-09-03T00:00:00Z"
+      }
+    },
+    {
+      "allowed_actions": [
+        {
+          "action": "gov1_convergence_record_issue",
+          "schema": "smart_ads/gov1_convergence_record/v1"
+        }
+      ],
+      "key_id": "key:ed25519:f5a7f20bf886a5f9b0682bd440a4fee4d836730219f16dc1fed6c519964393dc",
+      "lifecycle_state": "active",
+      "principal": "principal:gov1-convergence-verifier",
+      "public_key_base64": "WTeMXTPKyCKV6DebJsiipDkOsEvOUm1j+k2Zegj/xow=",
+      "public_key_sha256": "sha256:f5a7f20bf886a5f9b0682bd440a4fee4d836730219f16dc1fed6c519964393dc",
+      "role": "gov1_convergence_verifier",
+      "tenant": "mbras",
+      "validity": {
+        "from": "2026-12-08T02:15:51Z",
+        "until": "2027-09-03T00:00:00Z"
+      }
+    },
+    {
+      "allowed_actions": [
+        {
+          "action": "mcp_rejection_matrix_report_issue",
+          "schema": "smart_ads/mcp_rejection_matrix_report/v1"
+        }
+      ],
+      "key_id": "key:ed25519:b30f9e01107bf6de0e9434c4c03fc54df1bb5407d42f62e4d29c86567d661ace",
+      "lifecycle_state": "active",
+      "principal": "principal:security-verifier",
+      "public_key_base64": "zm8Z03Y+55dU8hq5mJx5SbBEcLHfLgxC81GtrnB17z8=",
+      "public_key_sha256": "sha256:b30f9e01107bf6de0e9434c4c03fc54df1bb5407d42f62e4d29c86567d661ace",
+      "role": "security_verifier",
+      "tenant": "mbras",
+      "validity": {
+        "from": "2026-12-08T02:15:51Z",
+        "until": "2027-09-03T00:00:00Z"
+      }
+    },
+    {
+      "allowed_actions": [
+        {
+          "action": "negative_security_test_report_issue",
+          "schema": "smart_ads/negative_security_test_report/v1"
+        }
+      ],
+      "key_id": "key:ed25519:f7201be92ff45b52aeb7278a530d02e8521b28ee5baf397289388d4362f12732",
+      "lifecycle_state": "active",
+      "principal": "principal:7a-verifier",
+      "public_key_base64": "ZuPY1iaVQid2Y+Ea/8Wq14lUZqbaB/ugxjGjll/ibQI=",
+      "public_key_sha256": "sha256:f7201be92ff45b52aeb7278a530d02e8521b28ee5baf397289388d4362f12732",
+      "role": "7a_verifier",
+      "tenant": "mbras",
+      "validity": {
+        "from": "2026-12-08T02:15:51Z",
+        "until": "2027-09-03T00:00:00Z"
+      }
+    },
+    {
+      "allowed_actions": [
+        {
+          "action": "pipeboard_phase1_contract_issue",
+          "schema": "smart_ads/pipeboard_phase1_contract/v1"
+        }
+      ],
+      "key_id": "key:ed25519:c5348a4e51be249453e49fa0375caf973c9a6727c42c375e9cce938517fdb6fb",
+      "lifecycle_state": "active",
+      "principal": "principal:provider-port-policy-owner",
+      "public_key_base64": "ARpRBUxifpBxUqqrGv4lz1hi9szNpb9QwjoRMJr9j9I=",
+      "public_key_sha256": "sha256:c5348a4e51be249453e49fa0375caf973c9a6727c42c375e9cce938517fdb6fb",
+      "role": "provider_port_policy_owner",
+      "tenant": "mbras",
+      "validity": {
+        "from": "2026-12-08T02:15:51Z",
+        "until": "2027-09-03T00:00:00Z"
+      }
+    },
+    {
+      "allowed_actions": [
+        {
+          "action": "private_registry_snapshot_issue",
+          "schema": "smart_ads/private_registry_snapshot/v1"
+        }
+      ],
+      "key_id": "key:ed25519:ac493da1e70c99a9123a08176436952f7f3f4cfd3c63c0852428478f087b347f",
+      "lifecycle_state": "active",
+      "principal": "principal:registry-publisher",
+      "public_key_base64": "OIN03FoXR3mf9vHv7k+MYPl23xg1MBAxpFBSpx0mt4Y=",
+      "public_key_sha256": "sha256:ac493da1e70c99a9123a08176436952f7f3f4cfd3c63c0852428478f087b347f",
+      "role": "registry_publisher",
+      "tenant": "mbras",
+      "validity": {
+        "from": "2026-12-08T02:15:51Z",
+        "until": "2027-09-03T00:00:00Z"
+      }
+    },
+    {
+      "allowed_actions": [
+        {
+          "action": "sealed_sandbox_profile_issue",
+          "schema": "smart_ads/sealed_sandbox_profile/v1"
+        }
+      ],
+      "key_id": "key:ed25519:7cfa28378e4d3f656e5f38d877edb3a7673c949818c1a2be1defae54e30349a8",
+      "lifecycle_state": "active",
+      "principal": "principal:security-owner",
+      "public_key_base64": "GEs2dTAY6crs6kV4c3Vew0AUd3zHFkxhsHqXNxkP5Eg=",
+      "public_key_sha256": "sha256:7cfa28378e4d3f656e5f38d877edb3a7673c949818c1a2be1defae54e30349a8",
+      "role": "security_owner",
+      "tenant": "mbras",
+      "validity": {
+        "from": "2026-12-08T02:15:51Z",
+        "until": "2027-09-03T00:00:00Z"
+      }
+    },
+    {
+      "allowed_actions": [
+        {
+          "action": "wheel_boundary_report_issue",
+          "schema": "smart_ads/wheel_boundary_report/v1"
+        }
+      ],
+      "key_id": "key:ed25519:9fff3e6728f0e4437d8d97ae8d1fbca99f04893b8bcad3947b71f5c57e8b3896",
+      "lifecycle_state": "active",
+      "principal": "principal:build-boundary-verifier",
+      "public_key_base64": "sHGbJbSyS9urCSLYz2HC1n0YeIcH7KsOhU7QXdhOWYc=",
+      "public_key_sha256": "sha256:9fff3e6728f0e4437d8d97ae8d1fbca99f04893b8bcad3947b71f5c57e8b3896",
+      "role": "build_boundary_verifier",
+      "tenant": "mbras",
+      "validity": {
+        "from": "2026-12-08T02:15:51Z",
+        "until": "2027-09-03T00:00:00Z"
+      }
+    },
+    {
+      "allowed_actions": [
+        {
+          "action": "wheel_build_provenance_issue",
+          "schema": "smart_ads/wheel_build_provenance/v1"
+        }
+      ],
+      "key_id": "key:ed25519:f0326894b9b94477f23480c9815dc22ce2922b2bc4eaab944930165e1940f4d6",
+      "lifecycle_state": "active",
+      "principal": "principal:build-provenance-verifier",
+      "public_key_base64": "phI/rYM6XYScX+D2pqEcO0EMiXbsXTQMBS5YZYCkFEQ=",
+      "public_key_sha256": "sha256:f0326894b9b94477f23480c9815dc22ce2922b2bc4eaab944930165e1940f4d6",
+      "role": "build_provenance_verifier",
+      "tenant": "mbras",
+      "validity": {
+        "from": "2026-12-08T02:15:51Z",
+        "until": "2027-09-03T00:00:00Z"
+      }
+    }
+  ],
+  "epoch": 5,
+  "issued_at_utc": "2026-12-08T02:15:51Z",
+  "signer_key_id": "key:ed25519:2d20788f9a2b6ede1b1ba78dc81ebabfb21e52a2b5d3ba16df1466827757d60e",
+  "trust_anchor_id": "smart-ads-trust-anchor-2026-09-03"
+}
