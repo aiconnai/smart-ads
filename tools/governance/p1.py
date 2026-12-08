@@ -19,6 +19,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from tools.governance import _openssl_ed25519
 from tools.governance.jcs import canonicalize
 from tools.governance.locator import exact_fields, timestamp
 
@@ -70,13 +71,18 @@ def key_id_for(raw32: bytes) -> str:
     return "key:ed25519:" + hashlib.sha256(raw32).hexdigest()
 
 
-def raw_public_key_from_pem(path: Path) -> bytes:
-    """Extract the raw 32-byte Ed25519 public key from a PEM private or public key."""
-    proc = subprocess.run(
-        ["openssl", "pkey", "-in", str(path), "-pubout", "-outform", "DER"],
-        check=True,
-        capture_output=True,
-    )
+def _raw_public_key_from_pem_cli(path: Path) -> bytes:
+    """Extract the raw 32-byte Ed25519 public key via `openssl pkey` CLI."""
+    try:
+        lines = [ln.strip() for ln in path.read_text(encoding="ascii").splitlines() if ln.strip()]
+        is_pub = bool(lines and lines[0] == "-----BEGIN PUBLIC KEY-----")
+    except (OSError, UnicodeDecodeError):
+        is_pub = False
+    cmd = ["openssl", "pkey"]
+    if is_pub:
+        cmd.append("-pubin")
+    cmd.extend(["-in", str(path), "-pubout", "-outform", "DER"])
+    proc = subprocess.run(cmd, check=True, capture_output=True)
     der = proc.stdout
     if len(der) != 44 or der[:12] != _DER_ED25519_SPKI_HEADER:
         raise ValueError(
@@ -87,7 +93,15 @@ def raw_public_key_from_pem(path: Path) -> bytes:
     return der[12:]
 
 
-def _openssl_sign(private_key_pem_path: Path, msg: bytes) -> bytes:
+def raw_public_key_from_pem(path: Path) -> bytes:
+    """Extract the raw 32-byte Ed25519 public key from a PEM private or public key."""
+    fast = _openssl_ed25519.try_raw_public_key_from_pem(Path(path))
+    if fast is not None:
+        return fast
+    return _raw_public_key_from_pem_cli(Path(path))
+
+
+def _openssl_sign_cli(private_key_pem_path: Path, msg: bytes) -> bytes:
     with tempfile.TemporaryDirectory() as tmpdir:
         msg_path = Path(tmpdir) / "message.bin"
         sig_path = Path(tmpdir) / "signature.bin"
@@ -110,7 +124,18 @@ def _openssl_sign(private_key_pem_path: Path, msg: bytes) -> bytes:
     return sig
 
 
-def _openssl_verify(raw32: bytes, msg: bytes, sig: bytes) -> bool:
+def _openssl_sign(private_key_pem_path: Path, msg: bytes) -> bytes:
+    fast = _openssl_ed25519.try_sign_ed25519_pem(Path(private_key_pem_path), msg)
+    if fast is not None:
+        if len(fast) != 64:
+            raise ValueError(
+                f"p1._openssl_sign: expected a 64-byte Ed25519 signature, got {len(fast)}"
+            )
+        return fast
+    return _openssl_sign_cli(private_key_pem_path, msg)
+
+
+def _openssl_verify_cli(raw32: bytes, msg: bytes, sig: bytes) -> bool:
     with tempfile.TemporaryDirectory() as tmpdir:
         der_path = Path(tmpdir) / "pub.der"
         msg_path = Path(tmpdir) / "message.bin"
@@ -128,6 +153,13 @@ def _openssl_verify(raw32: bytes, msg: bytes, sig: bytes) -> bool:
             capture_output=True,
         )
     return proc.returncode == 0
+
+
+def _openssl_verify(raw32: bytes, msg: bytes, sig: bytes) -> bool:
+    fast = _openssl_ed25519.try_verify_ed25519(raw32, msg, sig)
+    if fast is not None:
+        return fast
+    return _openssl_verify_cli(raw32, msg, sig)
 
 
 def sign_envelope(

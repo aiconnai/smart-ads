@@ -41,6 +41,7 @@ _ARTIFACT_TYPE_RE: Final[re.Pattern[str]] = re.compile(
     r"\Asmart_ads/[a-z0-9_]+/v[1-9][0-9]*\Z"
 )
 _JCS_ESCAPE_NEEDED_RE: Final[re.Pattern[str]] = re.compile('[\x00-\x1f"\\\\\ud800-\udfff]')
+_SURROGATE_RE: Final[re.Pattern[str]] = re.compile(r"[\ud800-\udfff]")
 _LOCATOR_KEYS: Final[frozenset[str]] = frozenset(
     {
         "$schema",
@@ -66,11 +67,14 @@ _KEY_REGISTRY_SCHEMA: Final[str] = "smart_ads/key_authorization_registry/v1"
 
 
 def _reject_surrogates(value: str, *, label: str) -> None:
-    for ch in value:
-        if 0xD800 <= ord(ch) <= 0xDFFF:
-            raise ClosedValidationError(
-                f"{label}: lone UTF-16 surrogate U+{ord(ch):04X} is forbidden"
-            )
+    if type(value) is str and value.isascii():
+        return
+    match = _SURROGATE_RE.search(value)
+    if match is not None:
+        code = ord(match.group(0))
+        raise ClosedValidationError(
+            f"{label}: lone UTF-16 surrogate U+{code:04X} is forbidden"
+        )
 
 
 def _utf16be_sort_key(key: str) -> bytes:
@@ -107,6 +111,47 @@ def _dump_jcs(value: object, out: list[str], depth: int = 0) -> None:
     if value is None:
         out.append("null")
         return
+    t = type(value)
+    if t is bool:
+        out.append("true" if value else "false")
+        return
+    if t is int:
+        if not (MIN_JCS_SAFE_INT <= value <= MAX_JCS_SAFE_INT):  # type: ignore[operator]
+            raise ClosedValidationError(
+                f"canonicalize_jcs: integer {value} outside RFC 8785 I-JSON safe range "
+                f"[{MIN_JCS_SAFE_INT}, {MAX_JCS_SAFE_INT}]"
+            )
+        out.append(str(value))
+        return
+    if t is str:
+        if _JCS_ESCAPE_NEEDED_RE.search(value) is None:  # type: ignore[arg-type]
+            out.append(f'"{value}"')
+        else:
+            out.append(_escape_jcs_string(value))  # type: ignore[arg-type]
+        return
+    if t is list:
+        out.append("[")
+        for idx, item in enumerate(value):  # type: ignore[arg-type]
+            if idx:
+                out.append(",")
+            _dump_jcs(item, out, depth + 1)
+        out.append("]")
+        return
+    if t is dict:
+        if all(type(k) is str and k.isascii() for k in value):  # type: ignore[attr-defined]
+            sorted_keys = sorted(value)  # type: ignore[arg-type]
+            out.append("{")
+            for idx, key in enumerate(sorted_keys):
+                if idx:
+                    out.append(",")
+                if _JCS_ESCAPE_NEEDED_RE.search(key) is None:
+                    out.append(f'"{key}"')
+                else:
+                    out.append(_escape_jcs_string(key))
+                out.append(":")
+                _dump_jcs(value[key], out, depth + 1)  # type: ignore[index]
+            out.append("}")
+            return
     if isinstance(value, bool):
         out.append("true" if value else "false")
         return
@@ -161,6 +206,23 @@ def _dump_jcs(value: object, out: list[str], depth: int = 0) -> None:
     )
 
 
+def canonicalize_strict_json_object_bytes(parsed: dict[str, Any]) -> bytes:
+    """Fast-path RFC 8785 serialization for dicts already verified by `loads_strict_json`."""
+    try:
+        fast = json.dumps(
+            parsed,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+    except (TypeError, ValueError, RecursionError):
+        return canonicalize_jcs(parsed)
+    if fast.isascii():
+        return fast.encode("ascii")
+    return canonicalize_jcs(parsed)
+
+
 def canonicalize_jcs(value: object) -> bytes:
     """Serialize `value` to strict RFC 8785 canonical JSON UTF-8 bytes."""
     out: list[str] = []
@@ -177,6 +239,17 @@ def _strict_object_pairs_hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, val in pairs:
         _reject_surrogates(key, label="loads_strict_json")
+        if key in result:
+            raise ClosedValidationError(
+                f"loads_strict_json: duplicate object key {key!r}"
+            )
+        result[key] = val
+    return result
+
+
+def _strict_object_pairs_hook_no_surrogates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, val in pairs:
         if key in result:
             raise ClosedValidationError(
                 f"loads_strict_json: duplicate object key {key!r}"
@@ -221,21 +294,36 @@ def _check_loaded_strings(node: Any, depth: int = 0) -> None:
         raise ClosedValidationError(
             "loads_strict_json: maximum nesting depth exceeded"
         )
-    if isinstance(node, str):
+    t = type(node)
+    if t is str:
         _reject_surrogates(node, label="loads_strict_json")
-    elif isinstance(node, list):
+    elif t is list:
         for elem in node:
             _check_loaded_strings(elem, depth + 1)
-    elif isinstance(node, dict):
+    elif t is dict:
         for val in node.values():
             _check_loaded_strings(val, depth + 1)
+
+
+def _check_loaded_depth(node: Any, depth: int = 0) -> None:
+    if depth > _MAX_JCS_NESTING_DEPTH:
+        raise ClosedValidationError(
+            "loads_strict_json: maximum nesting depth exceeded"
+        )
+    t = type(node)
+    if t is list:
+        for elem in node:
+            _check_loaded_depth(elem, depth + 1)
+    elif t is dict:
+        for val in node.values():
+            _check_loaded_depth(val, depth + 1)
 
 
 def loads_strict_json(raw: str | bytes) -> Any:
     """Parse strict I-JSON / JCS-compatible JSON without floats, duplicates, or surrogates."""
     if isinstance(raw, bytes):
         try:
-            text = raw.decode("utf-8", errors="strict")
+            text = bytes.decode(raw, "utf-8", errors="strict")
         except UnicodeDecodeError as exc:
             raise ClosedValidationError(
                 f"loads_strict_json: invalid UTF-8 input: {exc}"
@@ -248,15 +336,20 @@ def loads_strict_json(raw: str | bytes) -> Any:
             f"loads_strict_json: expected str or bytes, got {type(raw).__name__}"
         )
 
+    has_u_escape = str.__contains__(text, "\\u")
+    hook = _strict_object_pairs_hook if has_u_escape else _strict_object_pairs_hook_no_surrogates
     try:
         parsed = json.loads(
             text,
-            object_pairs_hook=_strict_object_pairs_hook,
+            object_pairs_hook=hook,
             parse_float=_strict_parse_float,
             parse_int=_strict_parse_int,
             parse_constant=_strict_parse_constant,
         )
-        _check_loaded_strings(parsed)
+        if has_u_escape:
+            _check_loaded_strings(parsed)
+        else:
+            _check_loaded_depth(parsed)
     except (json.JSONDecodeError, RecursionError) as exc:
         raise ClosedValidationError(
             f"loads_strict_json: invalid JSON: {exc}"

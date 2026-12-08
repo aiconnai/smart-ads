@@ -112,6 +112,7 @@ class _S17UnitVerifier:
         self._anchor_id = anchor_key.key_id
         self._anchor_raw32 = anchor_key.raw32
         self._cache: set[tuple[str, str, str, str, str]] = set()
+        self._rkids: dict[tuple[ArtifactLocator, bytes], set[str]] = {}
 
     def _verify_sig(self, env: dict[str, Any], domain: str, raw32: bytes, integ: P1Integrity, reg_dig: str) -> None:
         ckey = (domain, p1_content_digest(env), integ.key_id, integ.signature_base64 or "", reg_dig)
@@ -131,13 +132,15 @@ class _S17UnitVerifier:
                 raise ClosedValidationError("verifier: invalid root registry anchor")
             self._verify_sig(env_dict, domain_prefix, self._anchor_raw32, integ, "anchor")
             return
-        if integ.key_registry_snapshot_locator is None:
+        if (rloc := integ.key_registry_snapshot_locator) is None:
             raise ClosedValidationError("verifier: key_registry_snapshot_locator required")
-        reg = store.get_json_artifact(integ.key_registry_snapshot_locator)
-        reg_kids = {e["key_id"] for e in reg.get("entries", ()) if isinstance(e, Mapping)} | set(reg.get("keys", ()))
+        rk = (rloc, store.get_bytes(rloc.object_ref))
+        if (reg_kids := self._rkids.get(rk)) is None:
+            reg = store.get_json_artifact(rloc)
+            reg_kids = self._rkids[rk] = {e["key_id"] for e in reg.get("entries", ()) if isinstance(e, Mapping)} | set(reg.get("keys", ()))
         if integ.key_id not in reg_kids or integ.key_id not in self._raw:
             raise ClosedValidationError("verifier: key not in registry snapshot")
-        self._verify_sig(env_dict, domain_prefix, self._raw[integ.key_id], integ, integ.key_registry_snapshot_locator.content_digest)
+        self._verify_sig(env_dict, domain_prefix, self._raw[integ.key_id], integ, rloc.content_digest)
 
 
 class FakeLegacySurfaceEnumerator:

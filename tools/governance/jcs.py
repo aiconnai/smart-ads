@@ -11,7 +11,10 @@ members, so silently accepting one would hide a modeling bug.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
+
+_ESCAPE_NEEDED_RE = re.compile(r'[\x00-\x1f"\\]')
 
 _SHORT_ESCAPES = {
     "\\": "\\\\",
@@ -30,6 +33,8 @@ def _utf16_key(key: str) -> bytes:
 
 
 def _escape_string(value: str) -> str:
+    if type(value) is str and _ESCAPE_NEEDED_RE.search(value) is None:
+        return f'"{value}"'
     out: list[str] = ['"']
     for ch in value:
         if ch in _SHORT_ESCAPES:
@@ -78,16 +83,19 @@ def _dump(value: Any, out: list[str]) -> None:
 
 
 def _dump_object(value: dict[Any, Any], out: list[str]) -> None:
-    keys: list[str] = []
-    for key in value:
-        if not isinstance(key, str):
-            raise ValueError(
-                f"jcs.canonicalize: object keys must be str, got {type(key).__name__!r}"
-            )
-        keys.append(key)
-    sorted_keys = sorted(keys, key=_utf16_key)
-    if len(set(sorted_keys)) != len(sorted_keys):
-        raise ValueError("jcs.canonicalize: duplicate object keys after sorting")
+    if type(value) is dict and all(type(k) is str and k.isascii() for k in value):
+        sorted_keys = sorted(value)
+    else:
+        keys: list[str] = []
+        for key in value:
+            if not isinstance(key, str):
+                raise ValueError(
+                    f"jcs.canonicalize: object keys must be str, got {type(key).__name__!r}"
+                )
+            keys.append(key)
+        sorted_keys = sorted(keys, key=_utf16_key)
+        if len(set(sorted_keys)) != len(sorted_keys):
+            raise ValueError("jcs.canonicalize: duplicate object keys after sorting")
     out.append("{")
     for i, key in enumerate(sorted_keys):
         if i:

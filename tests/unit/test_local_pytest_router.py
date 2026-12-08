@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import subprocess
+import textwrap
 from typing import Any
 
 import pytest
@@ -174,6 +177,34 @@ def test_api_raises_api_error_on_non_object_json(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(router.subprocess, "run", lambda *args, **kwargs: _Completed())
     with pytest.raises(router.APIError, match="GitHub Actions response was not an object"):
         router.api("GET", "actions/runs/1/jobs")
+
+
+@pytest.mark.parametrize("has_parallel_runner", [False, True])
+def test_macbook_worker_uses_runner_available_at_checked_out_sha(
+    tmp_path: Path, has_parallel_runner: bool,
+) -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "local-pytest.yml").read_text(encoding="utf-8")
+    step = workflow.split("      - name: Run tests\n", 1)[1].split("\n      - name:", 1)[0]
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    interpreter = tmp_path / "ci-venv" / "bin" / "python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n", encoding="utf-8")
+    interpreter.chmod(0o755)
+    if has_parallel_runner:
+        module = tmp_path / "tools" / "ci" / "run_parallel_pytest.py"
+        module.parent.mkdir(parents=True)
+        module.touch()
+    result_path = tmp_path / "result"
+    proc = subprocess.run(
+        ["bash", "-c", script], cwd=tmp_path, capture_output=True, text=True, check=True,
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(result_path)},
+    )
+    expected_args = (
+        ["-m", "tools.ci.run_parallel_pytest", "--workers", "4"] if has_parallel_runner
+        else ["-m", "pytest", "-q", "-W", "error", "-p", "no:cacheprovider"]
+    )
+    assert proc.stdout.splitlines() == expected_args
+    assert result_path.read_text(encoding="utf-8") == "exit_code=0\n"
 
 
 def test_workflows_preserve_required_check_and_public_repo_guards() -> None:
