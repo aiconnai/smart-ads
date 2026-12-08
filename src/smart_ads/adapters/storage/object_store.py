@@ -19,6 +19,7 @@ from smart_ads.contracts.jcs import (
     MAX_JCS_SAFE_INT,
     ArtifactLocator,
     canonicalize_jcs,
+    canonicalize_strict_json_object_bytes,
     loads_strict_json,
 )
 from smart_ads.contracts.scalars import (
@@ -109,7 +110,7 @@ def _parse_verified_json_artifact(
         raise ClosedValidationError(
             f"object_store.get_json_artifact: expected JSON object for {locator.object_ref!r}"
         )
-    if canonicalize_jcs(parsed) != raw:
+    if canonicalize_strict_json_object_bytes(parsed) != raw:
         raise ClosedValidationError(
             f"object_store.get_json_artifact: stored bytes at {locator.object_ref!r} "
             "are not canonical RFC 8785 JSON"

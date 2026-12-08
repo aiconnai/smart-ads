@@ -17,6 +17,7 @@ from tools.governance import gov1_wheel, p1
 from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+_CACHED_CLEAN_WHEEL: tuple[str, bytes] | None = None
 
 
 def make_ed25519_keypair(tmp_dir: Path, name: str = "signer") -> tuple[Path, bytes, str]:
@@ -142,9 +143,18 @@ def sign_and_store_envelope(
 
 
 def build_clean_wheel(tmp_dir: Path) -> Path:
-    """Build the reproducible `smart-ads` wheel in `tmp_dir / 'whl'`."""
-    whl_path, _ = gov1_wheel.build_reproducible_wheel(REPO_ROOT, tmp_dir / "whl")
-    return whl_path
+    """Build (and cache within process) the reproducible `smart-ads` wheel in `tmp_dir / 'whl'`."""
+    global _CACHED_CLEAN_WHEEL
+    out_dir = tmp_dir / "whl"
+    if _CACHED_CLEAN_WHEEL is None:
+        whl_path, _ = gov1_wheel.build_reproducible_wheel(REPO_ROOT, out_dir)
+        _CACHED_CLEAN_WHEEL = (whl_path.name, whl_path.read_bytes())
+        return whl_path
+    whl_name, whl_bytes = _CACHED_CLEAN_WHEEL
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cached_copy = out_dir / whl_name
+    cached_copy.write_bytes(whl_bytes)
+    return cached_copy
 
 
 def tamper_wheel_member(

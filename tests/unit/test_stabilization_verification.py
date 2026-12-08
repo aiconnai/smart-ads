@@ -52,6 +52,7 @@ class _S16UnitVerifier:
     def __init__(self, keys: Mapping[str, rbt._Key], anchor_key: rbt._Key, cache: set[tuple[str, str, str, str, str]] | None = None) -> None:
         self._raw, self._anchor_id, self._anchor_raw32 = {k.key_id: k.raw32 for k in keys.values()}, anchor_key.key_id, anchor_key.raw32
         self._cache: set[tuple[str, str, str, str, str]] = set() if cache is None else cache
+        self._rkids: dict[tuple[ArtifactLocator, bytes], set[str]] = {}
     def _verify_sig(self, env: dict[str, Any], domain: str, raw32: bytes, integ: P1Integrity, reg_dig: str) -> None:
         ckey = (domain, p1_content_digest(env), integ.key_id, integ.signature_base64 or "", reg_dig)
         if ckey in self._cache: return
@@ -63,10 +64,13 @@ class _S16UnitVerifier:
         if str(envelope["$schema"]) == "smart_ads/key_authorization_registry/v1":
             if integ.key_id != self._anchor_id or integ.key_registry_snapshot_locator is not None: raise ClosedValidationError("verifier: invalid root registry anchor")
             self._verify_sig(env_dict, domain_prefix, self._anchor_raw32, integ, "anchor"); return
-        if integ.key_registry_snapshot_locator is None: raise ClosedValidationError("verifier: key_registry_snapshot_locator required")
-        reg = store.get_json_artifact(integ.key_registry_snapshot_locator)
-        if integ.key_id not in ({e["key_id"] for e in reg.get("entries", ()) if isinstance(e, Mapping)} | set(reg.get("keys", ()))): raise ClosedValidationError("verifier: key not in registry snapshot")
-        self._verify_sig(env_dict, domain_prefix, self._raw[integ.key_id], integ, integ.key_registry_snapshot_locator.content_digest)
+        if (rloc := integ.key_registry_snapshot_locator) is None: raise ClosedValidationError("verifier: key_registry_snapshot_locator required")
+        rk = (rloc, store.get_bytes(rloc.object_ref))
+        if (kids := self._rkids.get(rk)) is None:
+            reg = store.get_json_artifact(rloc)
+            kids = self._rkids[rk] = {e["key_id"] for e in reg.get("entries", ()) if isinstance(e, Mapping)} | set(reg.get("keys", ()))
+        if integ.key_id not in kids: raise ClosedValidationError("verifier: key not in registry snapshot")
+        self._verify_sig(env_dict, domain_prefix, self._raw[integ.key_id], integ, rloc.content_digest)
 def _raises(fragment: str, fn: Callable[[], Any]) -> None:
     with pytest.raises(ClosedValidationError) as info: fn()
     _expect(fragment in str(info.value), f"{fragment!r} not in {info.value}")
@@ -100,8 +104,7 @@ def _clone_world(base: SimpleNamespace) -> SimpleNamespace:
 def _sign_put(store: Any, keys: Mapping[str, rbt._Key], reg_loc: ArtifactLocator, doc: Mapping[str, Any], role: str) -> ArtifactLocator:
     schema, key = str(doc["$schema"]), keys[role]
     return store.put_json_artifact(schema, gov_p1.sign_envelope({**_strip(doc), "integrity": P1Integrity(key.key_id, reg_loc).to_dict()}, _resolve_p1_prefix(schema), key.pem))
-def _make_clk(store: Any, keys: Mapping[str, rbt._Key], reg_loc: ArtifactLocator, tag: str, ts_us: int, *, unc_ms: int = 10) -> ArtifactLocator:
-    return _sign_put(store, keys, reg_loc, ClockAttestation(f"clock:{tag}", _iso_us(ts_us), unc_ms, _iso_us(ts_us - 60_000_000, secs=True), _iso_us(ts_us + 120_000_000, secs=True), 600).to_dict(), "clock")
+def _make_clk(store: Any, keys: Mapping[str, rbt._Key], reg_loc: ArtifactLocator, tag: str, ts_us: int, *, unc_ms: int = 10) -> ArtifactLocator: return _sign_put(store, keys, reg_loc, ClockAttestation(f"clock:{tag}", _iso_us(ts_us), unc_ms, _iso_us(ts_us - 60_000_000, secs=True), _iso_us(ts_us + 120_000_000, secs=True), 600).to_dict(), "clock")
 
 def _make_bucket_wide_clk(w: SimpleNamespace, idx: int, *, err: int = 0, gw: int = 100_001, healthy: bool = True, obs_flag: bool = True, route: str | None = None, signer: str = "monitoring_verifier", suffix: str = "ok") -> ArtifactLocator:
     rt, fk = route or w.routing_target, w.flag_key
@@ -275,9 +278,7 @@ def _mutate_live_cert_chain(w: SimpleNamespace, sign_fn: Any, ctx: S15CheckConte
     w.man_loc = sign_fn(man, "readiness_builder")
     rewire_from_manifest(w.store, sign_fn, ctx, w, recompute_mvr=False)
     return w, w.cut_proof
-def test_s16_cutover_chain_and_previous_clock_negatives(
-    s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace, stab_world: SimpleNamespace,
-) -> None:
+def test_s16_cutover_chain_and_previous_clock_negatives(s16_keys: dict[str, rbt._Key], s15_base: SimpleNamespace, stab_world: SimpleNamespace) -> None:
     for label, mode in (
         ("predecessor_locators", "preds_empty"), ("verified_at_utc", "ver_early"), ("exceeds profile", "prof_until"), ("cert_valid_until_utc", "cert_until"),
         ("finalized <= issued <= published", "cert_late"), ("certified_fingerprint_digest", "cert_fp"), ("head.certificate_locator", "head_alt_cert"),

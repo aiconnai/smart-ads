@@ -971,3 +971,38 @@ def test_jcs_fast_path_ignores_str_subclass_format_override() -> None:
 
     assert canonicalize_jcs(_EvilStr("abc")) == b'"abc"'
     assert canonicalize_jcs({_EvilStr("k"): _EvilStr("v")}) == b'{"k":"v"}'
+
+
+def test_jcs_strict_json_object_fast_path_parity() -> None:
+    from smart_ads.contracts.jcs import canonicalize_strict_json_object_bytes, loads_strict_json
+
+    for cp in range(128):
+        ch = chr(cp)
+        doc = {"ascii": ch, f"k_{cp}": [ch, True, False, None, 0, cp, -cp]}
+        assert canonicalize_strict_json_object_bytes(doc) == canonicalize_jcs(doc)
+        assert gov_jcs.canonicalize(doc) == canonicalize_jcs(doc)
+
+    # UTF-16BE key sort order on BMP (U+E000) vs supplementary (U+10000) + non-ASCII strings
+    non_ascii_doc = {
+        "\U00010000": "supp",
+        "\uE000": "bmp",
+        "text": "café\n\t\"\\",
+        "ascii_key": 42,
+    }
+    raw_non_ascii = canonicalize_jcs(non_ascii_doc)
+    assert canonicalize_strict_json_object_bytes(non_ascii_doc) == raw_non_ascii
+    assert gov_jcs.canonicalize(non_ascii_doc) == raw_non_ascii
+    assert list(loads_strict_json(raw_non_ascii).keys()) == ["ascii_key", "text", "\U00010000", "\uE000"]
+
+    # \\uXXXX escapes, lone surrogates, floats, unsafe ints, and nesting depth > 128
+    assert loads_strict_json(r'{"ok":"\u0061"}') == {"ok": "a"}
+    for bad_json in (r'{"s":"\uD800"}', r'{"\uD800":"k"}', '{"f":1.5}', f'{{"n":{1 << 53}}}'):
+        with pytest.raises(ClosedValidationError):
+            loads_strict_json(bad_json)
+    deep: Any = "x"
+    for _ in range(129):
+        deep = [deep]
+    with pytest.raises(ClosedValidationError, match="nesting depth"):
+        canonicalize_jcs(deep)
+    with pytest.raises(ClosedValidationError, match="nesting depth"):
+        loads_strict_json(("[" * 129) + "0" + ("]" * 129))

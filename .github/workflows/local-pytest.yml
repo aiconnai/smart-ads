@@ -181,7 +181,7 @@ jobs:
         run: |
           set -euo pipefail
           rc=0
-          "$RUNNER_TEMP/ci-venv/bin/python" -m pytest -q -W error -p no:cacheprovider || rc=$?
+          "$RUNNER_TEMP/ci-venv/bin/python" -m tools.ci.run_parallel_pytest --workers 4 || rc=$?
           printf 'exit_code=%s\n' "$rc" >> "$GITHUB_OUTPUT"
           if [[ "$rc" -eq 0 || "$rc" -eq 1 || "$rc" -eq 2 ]]; then
             exit 0

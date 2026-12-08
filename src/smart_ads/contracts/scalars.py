@@ -30,6 +30,7 @@ _TIMESTAMP_UTC_SECONDS_RE: Final[re.Pattern[str]] = re.compile(
     r"\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z\Z"
 )
 _UNIX_EPOCH_DATE: Final[datetime.date] = datetime.date(1970, 1, 1)
+_SURROGATE_RE: Final[re.Pattern[str]] = re.compile(r"[\ud800-\udfff]")
 
 
 class ClosedValidationError(ValueError):
@@ -37,7 +38,7 @@ class ClosedValidationError(ValueError):
 
 
 def _has_surrogate(value: str) -> bool:
-    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
+    return (not value.isascii()) and (_SURROGATE_RE.search(value) is not None)
 
 
 def require_mapping(value: object, *, label: str) -> Mapping[str, Any]:
@@ -93,6 +94,8 @@ def validate_utf8_nfc(
         raise ClosedValidationError(f"{field_name}: string must not be empty")
     if "\x00" in value:
         raise ClosedValidationError(f"{field_name}: NUL byte is forbidden")
+    if value.isascii():
+        return value
     if _has_surrogate(value):
         raise ClosedValidationError(
             f"{field_name}: lone UTF-16 surrogates are forbidden"

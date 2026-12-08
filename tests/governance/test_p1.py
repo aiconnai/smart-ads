@@ -409,3 +409,47 @@ def test_verify_historical_signer_rejects_every_invalid_state(
     tampered["repository"] = "evil/repo"
     with pytest.raises(ValueError, match="content_digest mismatch"):
         p1.verify_historical_signer(tampered, registry, prefix, action, when)
+
+
+def test_libcrypto_ed25519_parity_and_cli_fallback(
+    keypair: tuple[Path, bytes],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools.governance import _openssl_ed25519
+
+    priv, raw32 = keypair
+    pub_pem = tmp_path / "pub.pem"
+    subprocess.run(
+        ["openssl", "pkey", "-in", str(priv), "-pubout", "-out", str(pub_pem)],
+        check=True,
+        capture_output=True,
+    )
+    assert p1._raw_public_key_from_pem_cli(priv) == raw32
+
+    if _openssl_ed25519.is_available():
+        assert _openssl_ed25519.try_raw_public_key_from_pem(priv) == raw32
+        assert _openssl_ed25519.try_raw_public_key_from_pem(pub_pem) == raw32
+        msg = b"SMART-ADS:TEST:V1\n\x00" + b"x" * 32
+        sig_fast = _openssl_ed25519.try_sign_ed25519_pem(priv, msg)
+        sig_cli = p1._openssl_sign_cli(priv, msg)
+        assert sig_fast == sig_cli
+        assert _openssl_ed25519.try_verify_ed25519(raw32, msg, sig_cli) is True
+        assert p1._openssl_verify_cli(raw32, msg, sig_cli) is True
+        assert _openssl_ed25519.try_verify_ed25519(raw32, msg + b"!", sig_cli) is False
+        bad_sig = bytes([sig_cli[0] ^ 1]) + sig_cli[1:]
+        assert _openssl_ed25519.try_verify_ed25519(raw32, msg, bad_sig) is False
+        other_raw = bytes([raw32[0] ^ 1]) + raw32[1:]
+        assert _openssl_ed25519.try_verify_ed25519(other_raw, msg, sig_cli) is False
+        assert _openssl_ed25519.try_verify_ed25519(b"short", msg, sig_cli) is False
+        assert _openssl_ed25519.try_verify_ed25519(raw32, msg, b"short") is False
+
+    # Force CLI fallback even when libcrypto is available.
+    monkeypatch.setattr(_openssl_ed25519, "try_raw_public_key_from_pem", lambda _p: None)
+    monkeypatch.setattr(_openssl_ed25519, "try_sign_ed25519_pem", lambda _p, _m: None)
+    monkeypatch.setattr(_openssl_ed25519, "try_verify_ed25519", lambda _r, _m, _s: None)
+    assert p1.raw_public_key_from_pem(priv) == raw32
+    env = _envelope(p1.key_id_for(raw32))
+    prefix = p1.DOMAIN_PREFIXES["gate2_authority_policy/v1"]
+    signed = p1.sign_envelope(env, prefix, priv)
+    p1.verify_envelope(signed, prefix, raw32)

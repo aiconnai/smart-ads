@@ -6,6 +6,7 @@ from typing import Final
 WORKER_CORE_SOURCE: Final[str] = r'''from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+import ctypes
 import hashlib
 from pathlib import Path
 import subprocess
@@ -56,35 +57,18 @@ if type(_MOD_FILE) is not str or not Path(_MOD_FILE).resolve().is_relative_to(_P
     raise RuntimeError(f"smart_ads imported outside extracted wheel: {_MOD_FILE!r}")
 
 from smart_ads.adapters.storage.object_store import FilesystemCellObjectStore
-from smart_ads.analytics.intelligence import (
-    AnalysisEvidence,
-    EvaluationContext,
-    Finding,
-    evaluate_findings,
-)
+from smart_ads.analytics.intelligence import AnalysisEvidence, EvaluationContext, Finding, evaluate_findings
 from smart_ads.application import PREDECESSOR_P1_DOMAIN_PREFIXES
 from smart_ads.contracts.jcs import (
-    ADR_P1_DOMAIN_PREFIXES,
-    ArtifactLocator,
-    P1Integrity,
-    canonicalize_jcs,
-    decode_strict_base64,
-    loads_strict_json,
-    p1_content_digest,
-    p1_signing_message,
+    ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity, canonicalize_jcs,
+    decode_strict_base64, loads_strict_json, p1_content_digest, p1_signing_message,
 )
 from smart_ads.contracts.operational_evidence import AlgorithmProvenanceIdentity
 from smart_ads.contracts.scalars import (
-    ClosedValidationError,
-    parse_timestamp_utc_micros,
-    validate_ed25519_key_id,
-    validate_sha256_prefixed,
+    ClosedValidationError, parse_timestamp_utc_micros, validate_ed25519_key_id, validate_sha256_prefixed,
 )
 from smart_ads.ports.consumer import (
-    OfflineIntelligencePort,
-    P1SignatureVerifierPort,
-    SeamDualProjectionCase,
-    SeamLegacyProjectorPort,
+    OfflineIntelligencePort, P1SignatureVerifierPort, SeamDualProjectionCase, SeamLegacyProjectorPort,
 )
 from smart_ads.ports.storage import CellObjectStorePort
 
@@ -101,39 +85,74 @@ _ENVELOPE_TS_FIELDS = (
     "retrieved_at_utc", "revalidated_at_utc", "transitioned_at_utc", "created_at",
     "certificate_issued_at_utc", "generated_at", "now_utc", "approved_at_utc", "decided_at_utc",
 )
+_LIB_SENTINEL: Any = object()
+_ED25519_LIB: Any = _LIB_SENTINEL
 
 
-def _verify_openssl_ed25519(
-    raw32: bytes, msg: bytes, sig64: bytes, *, timeout: int
-) -> None:
+def _load_ed25519_lib() -> ctypes.CDLL | None:
+    global _ED25519_LIB
+    if _ED25519_LIB is not _LIB_SENTINEL:
+        return _ED25519_LIB
+    cands = ("libcrypto.so.3",) if sys.platform.startswith("linux") else (
+        ("/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib")
+        if sys.platform == "darwin" else ()
+    )
+    syms = ("EVP_PKEY_new_raw_public_key", "EVP_PKEY_free", "EVP_MD_CTX_new", "EVP_MD_CTX_free", "EVP_DigestVerifyInit", "EVP_DigestVerify")
+    c_vp, c_sz, c_cp, c_int = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_int
+    for cand in cands:
+        try:
+            lib = ctypes.CDLL(cand)
+        except OSError:
+            continue
+        if any(not hasattr(lib, s) for s in syms):
+            continue
+        lib.EVP_PKEY_new_raw_public_key.argtypes, lib.EVP_PKEY_new_raw_public_key.restype = [c_int, c_vp, c_cp, c_sz], c_vp
+        lib.EVP_PKEY_free.argtypes = [c_vp]
+        lib.EVP_MD_CTX_new.argtypes, lib.EVP_MD_CTX_new.restype = [], c_vp
+        lib.EVP_MD_CTX_free.argtypes = [c_vp]
+        lib.EVP_DigestVerifyInit.argtypes, lib.EVP_DigestVerifyInit.restype = [c_vp, c_vp, c_vp, c_vp, c_vp], c_int
+        lib.EVP_DigestVerify.argtypes, lib.EVP_DigestVerify.restype = [c_vp, c_cp, c_sz, c_cp, c_sz], c_int
+        _ED25519_LIB = lib
+        return lib
+    _ED25519_LIB = None
+    return None
+
+
+def _verify_ed25519_libcrypto(raw32: bytes, msg: bytes, sig64: bytes) -> bool | None:
+    lib = _load_ed25519_lib()
+    if lib is None:
+        return None
+    if len(raw32) != 32 or len(sig64) != 64:
+        return False
+    pkey = lib.EVP_PKEY_new_raw_public_key(1087, None, raw32, 32)
+    if not pkey:
+        return False
+    ctx = lib.EVP_MD_CTX_new()
+    if not ctx:
+        lib.EVP_PKEY_free(pkey)
+        return False
+    try:
+        if lib.EVP_DigestVerifyInit(ctx, None, None, None, pkey) != 1:
+            return False
+        return lib.EVP_DigestVerify(ctx, sig64, 64, msg, len(msg)) == 1
+    finally:
+        lib.EVP_MD_CTX_free(ctx)
+        lib.EVP_PKEY_free(pkey)
+
+
+def _verify_openssl_ed25519(raw32: bytes, msg: bytes, sig64: bytes, *, timeout: int) -> None:
+    fast = _verify_ed25519_libcrypto(raw32, msg, sig64)
+    if fast is True:
+        return
+    if fast is False:
+        raise ClosedValidationError("Ed25519 signature verification failed")
     with tempfile.TemporaryDirectory(prefix="p1-openssl-") as tmpdir:
         base = Path(tmpdir)
-        der_path = base / "pub.der"
-        msg_path = base / "message.bin"
-        sig_path = base / "signature.bin"
-        der_path.write_bytes(_DER_ED25519_SPKI_HEADER + raw32)
-        msg_path.write_bytes(msg)
-        sig_path.write_bytes(sig64)
+        der_p, msg_p, sig_p = base / "pub.der", base / "message.bin", base / "signature.bin"
+        der_p.write_bytes(_DER_ED25519_SPKI_HEADER + raw32); msg_p.write_bytes(msg); sig_p.write_bytes(sig64)
+        cmd = ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(der_p), "-keyform", "DER", "-rawin", "-in", str(msg_p), "-sigfile", str(sig_p)]
         try:
-            proc = subprocess.run(
-                [
-                    "openssl",
-                    "pkeyutl",
-                    "-verify",
-                    "-pubin",
-                    "-inkey",
-                    str(der_path),
-                    "-keyform",
-                    "DER",
-                    "-rawin",
-                    "-in",
-                    str(msg_path),
-                    "-sigfile",
-                    str(sig_path),
-                ],
-                capture_output=True,
-                timeout=timeout,
-            )
+            proc = subprocess.run(cmd, capture_output=True, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ClosedValidationError(f"openssl verify failed: {exc}") from exc
     if proc.returncode != 0:
@@ -150,41 +169,25 @@ def _extract_envelope_ts_us(envelope: Mapping[str, Any]) -> int | None:
     return None
 
 
-def _select_registry_entry(
-    reg_doc: Mapping[str, Any], *, key_id: str
-) -> Mapping[str, Any]:
+def _select_registry_entry(reg_doc: Mapping[str, Any], *, key_id: str) -> Mapping[str, Any]:
     entries = reg_doc.get("entries")
     if entries is None and isinstance(reg_doc.get("keys"), list):
         entries = reg_doc["keys"]
     if not isinstance(entries, list):
         raise ClosedValidationError("key_authorization_registry: missing entries list")
-    matches = [
-        item
-        for item in entries
-        if isinstance(item, Mapping) and item.get("key_id") == key_id
-    ]
+    matches = [item for item in entries if isinstance(item, Mapping) and item.get("key_id") == key_id]
     if len(matches) != 1:
-        raise ClosedValidationError(
-            f"key_authorization_registry: expected unique entry for {key_id!r}"
-        )
+        raise ClosedValidationError(f"key_authorization_registry: expected unique entry for {key_id!r}")
     return matches[0]
 
 
 def _validate_registry_entry(
-    entry: Mapping[str, Any],
-    *,
-    key_id: str,
-    schema_id: str,
-    env_ts_us: int | None,
+    entry: Mapping[str, Any], *, key_id: str, schema_id: str, env_ts_us: int | None
 ) -> bytes:
     validate_ed25519_key_id(entry.get("key_id"), field_name="entry.key_id")
     if entry.get("key_id") != key_id:
         raise ClosedValidationError("registry entry key_id mismatch")
-    raw32 = decode_strict_base64(
-        entry.get("public_key_base64"),
-        field_name="entry.public_key_base64",
-        expected_len=32,
-    )
+    raw32 = decode_strict_base64(entry.get("public_key_base64"), field_name="entry.public_key_base64", expected_len=32)
     expected_sha = "sha256:" + hashlib.sha256(raw32).hexdigest()
     if entry.get("public_key_sha256") != expected_sha:
         raise ClosedValidationError("registry entry public_key_sha256 mismatch")
@@ -194,15 +197,10 @@ def _validate_registry_entry(
         raise ClosedValidationError("registry signer key lifecycle_state is not active")
     allowed = entry.get("allowed_actions")
     if not isinstance(allowed, list) or not any(
-        isinstance(item, Mapping)
-        and item.get("schema") == schema_id
-        and type(item.get("action")) is str
-        and bool(item["action"].strip())
+        isinstance(item, Mapping) and item.get("schema") == schema_id and type(item.get("action")) is str and bool(item["action"].strip())
         for item in allowed
     ):
-        raise ClosedValidationError(
-            f"registry signer lacks allowed_actions entry for {schema_id!r}"
-        )
+        raise ClosedValidationError(f"registry signer lacks allowed_actions entry for {schema_id!r}")
     _validate_entry_validity(entry.get("validity"), env_ts_us=env_ts_us)
     return raw32
 
@@ -210,12 +208,8 @@ def _validate_registry_entry(
 def _validate_entry_validity(validity: object, *, env_ts_us: int | None) -> None:
     if not isinstance(validity, Mapping) or set(validity.keys()) != {"from", "until"}:
         raise ClosedValidationError("registry entry validity must have from/until")
-    v_from = parse_timestamp_utc_micros(
-        validity["from"], field_name="validity.from", allow_whole_seconds=True
-    )
-    v_until = parse_timestamp_utc_micros(
-        validity["until"], field_name="validity.until", allow_whole_seconds=True
-    )
+    v_from = parse_timestamp_utc_micros(validity["from"], field_name="validity.from", allow_whole_seconds=True)
+    v_until = parse_timestamp_utc_micros(validity["until"], field_name="validity.until", allow_whole_seconds=True)
     if v_from >= v_until:
         raise ClosedValidationError("registry entry validity interval is empty")
     if env_ts_us is not None and not (v_from <= env_ts_us < v_until):
@@ -231,22 +225,17 @@ class OpenSslP1SignatureVerifier(P1SignatureVerifierPort):
         if type(openssl_timeout) is not int or not (1 <= openssl_timeout <= 60):
             raise ClosedValidationError("openssl_timeout: expected integer in [1, 60]")
         self._timeout = openssl_timeout
+        self._reg_cache: dict[tuple[ArtifactLocator, bytes], Mapping[str, Any]] = {}
         if expected_pubkey_b64 is None:
             self._expected_raw32: bytes | None = None
             self._expected_key_id: str | None = None
         else:
-            raw32 = decode_strict_base64(
-                expected_pubkey_b64, field_name="pubkey_raw_base64", expected_len=32
-            )
+            raw32 = decode_strict_base64(expected_pubkey_b64, field_name="pubkey_raw_base64", expected_len=32)
             self._expected_raw32 = raw32
             self._expected_key_id = "key:ed25519:" + hashlib.sha256(raw32).hexdigest()
 
     def verify_p1_envelope_signature(
-        self,
-        *,
-        envelope: Mapping[str, Any],
-        domain_prefix: str,
-        store: CellObjectStorePort,
+        self, *, envelope: Mapping[str, Any], domain_prefix: str, store: CellObjectStorePort
     ) -> None:
         if not isinstance(envelope, Mapping) or not isinstance(store, CellObjectStorePort):
             raise ClosedValidationError("verifier: expected envelope Mapping and store")
@@ -258,23 +247,22 @@ class OpenSslP1SignatureVerifier(P1SignatureVerifierPort):
             raise ClosedValidationError("verifier: content_digest mismatch")
         if self._expected_key_id is not None and integ.key_id != self._expected_key_id:
             raise ClosedValidationError("verifier: key_id mismatch against pubkey")
-        reg_doc = _load_verified_registry(store, integ.key_registry_snapshot_locator)
+        reg_loc = integ.key_registry_snapshot_locator
+        if isinstance(reg_loc, ArtifactLocator):
+            reg_raw = store.get_bytes(reg_loc.object_ref)
+            rk = (reg_loc, reg_raw)
+            if (reg_doc := self._reg_cache.get(rk)) is None:
+                reg_doc = _load_verified_registry(store, reg_loc)
+                self._reg_cache[rk] = reg_doc
+        else:
+            reg_doc = _load_verified_registry(store, reg_loc)
         env_ts_us = _extract_envelope_ts_us(envelope)
         _check_registry_issued_before_envelope(reg_doc, env_ts_us)
-        entry = _select_registry_entry(reg_doc, key_id=integ.key_id)
-        raw32 = _validate_registry_entry(
-            entry, key_id=integ.key_id, schema_id=schema_id, env_ts_us=env_ts_us
-        )
+        raw32 = _validate_registry_entry(_select_registry_entry(reg_doc, key_id=integ.key_id), key_id=integ.key_id, schema_id=schema_id, env_ts_us=env_ts_us)
         if self._expected_raw32 is not None and raw32 != self._expected_raw32:
             raise ClosedValidationError("verifier: pubkey bytes mismatch")
-        sig64 = decode_strict_base64(
-            integ.signature_base64,
-            field_name="integrity.signature_base64",
-            expected_len=64,
-        )
-        _verify_openssl_ed25519(
-            raw32, p1_signing_message(envelope, domain_prefix), sig64, timeout=self._timeout
-        )
+        sig64 = decode_strict_base64(integ.signature_base64, field_name="integrity.signature_base64", expected_len=64)
+        _verify_openssl_ed25519(raw32, p1_signing_message(envelope, domain_prefix), sig64, timeout=self._timeout)
 
 
 def _load_verified_registry(
@@ -542,8 +530,6 @@ def _run_worker_main(
         sys.stdout.write(canonicalize_jcs(result).decode("utf-8") + "\n")
         return 0
     except (ClosedValidationError, ValueError, KeyError, TypeError) as exc:
-        sys.stdout.write(
-            canonicalize_jcs({"status": "FAIL", "error": str(exc)}).decode("utf-8") + "\n"
-        )
+        sys.stdout.write(canonicalize_jcs({"status": "FAIL", "error": str(exc)}).decode("utf-8") + "\n")
         return 1
 '''
