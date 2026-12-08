@@ -131,27 +131,51 @@ def test_registry_signed_by_non_anchor_key_rejects_on_key_identity(tmp_path):
 
 
 def test_real_stage45_store_objects_and_d4_config_verify():
-    from tools.governance.decomposition_d4_builders import verify_d4_bootstrap_envelope
+    from tools.governance import decomposition_d4_builders as d4
     from tools.governance.decomposition_head import verify_decomposition_head
     from tools.governance.decomposition_manifest_chain import verify_manifest_link_source_independent
+    from tools.governance.gov1_d4_helpers import _verify_d4_registry_lineage_step
 
     store = Store(ROOT / 'docs/governance/cell-objects')
     adr_bytes = (ROOT / 'docs/adr/ADR-0001-smart-ads-read-gateway.md').read_bytes()
     d4_cfg = json.loads((ROOT / 'docs/governance/trust-anchor/cell_trust_anchor_config.d4.json').read_text(encoding='utf-8'))
-    assert verify_d4_bootstrap_envelope(d4_cfg, adr_bytes=adr_bytes)['status'] == 'VERIFIED'
+    assert d4_cfg['public_key_base64'] == governance.ANCHOR_PUBLIC
+    assert d4.verify_d4_bootstrap_envelope(d4_cfg, adr_bytes=adr_bytes)['status'] == 'VERIFIED'
 
     pdir = ROOT / 'docs/governance/stage4-5/params'
-    for name in ('d4_inventory', 'd4_key_state', 'd4_key_state_head', 'd4_checkpoint'):
-        loc = json.loads((pdir / f'{name}_store_put.out').read_text(encoding='utf-8'))
-        res = verify_d4_bootstrap_envelope(store.get(loc), config=d4_cfg, store=store, adr_bytes=adr_bytes)
+    reg5_loc = json.loads((pdir / 'registry_epoch5_store_put.out').read_text(encoding='utf-8'))
+    assert reg5_loc['object_ref'] == EPOCH5
+    _, reg4_obj = _epoch4(ROOT)
+    reg5_obj = store.get(reg5_loc)
+    _verify_d4_registry_lineage_step(reg4_obj, reg5_obj, d4_cfg)
+
+    inv_loc, state_loc, khead_loc, ckpt_loc = (
+        json.loads((pdir / f'{n}_store_put.out').read_text(encoding='utf-8'))
+        for n in ('d4_inventory', 'd4_key_state', 'd4_key_state_head', 'd4_checkpoint')
+    )
+    objs = []
+    for loc in (inv_loc, state_loc, khead_loc, ckpt_loc):
+        obj = store.get(loc)
+        res = d4.verify_d4_bootstrap_envelope(obj, config=d4_cfg, store=store, adr_bytes=adr_bytes)
         assert res['status'] == 'VERIFIED' and res['signed'] is True and res['signature_verified'] is True
+        objs.append(obj)
+    inv_obj, state_obj, khead_obj, ckpt_obj = objs
+    assert [o['$schema'] for o in objs] == [d4.INVENTORY, d4.STATE, d4.HEAD, d4.CHECKPOINT]
+    assert inv_obj['integrity']['key_registry_snapshot_locator'] == reg5_loc
+    assert state_obj['registry_locator'] == reg5_loc
+    assert khead_obj['current_state_locator'] == state_loc
+    assert ckpt_obj['head_digest'] == khead_loc['content_digest']
+    assert state_obj['key_states'] == [
+        {'key_id': e['key_id'], 'public_key_sha256': e['public_key_sha256'], 'lifecycle_state': e['lifecycle_state']}
+        for e in reg5_obj['entries']
+    ]
 
     man_loc = json.loads((pdir / 'decomposition_manifest_store_put.out').read_text(encoding='utf-8'))
     verify_manifest_link_source_independent(store.get(man_loc), allow_synthetic_dispositions=False)
 
-    reg5_loc = json.loads((pdir / 'registry_epoch5_store_put.out').read_text(encoding='utf-8'))
-    head_svc = next(e for e in store.get(reg5_loc)['entries'] if e['role'] == 'decomposition_head_service')
+    head_svc = next(e for e in reg5_obj['entries'] if e['role'] == 'decomposition_head_service')
     head_loc = json.loads((pdir / 'decomposition_head_store_put.out').read_text(encoding='utf-8'))
+    assert head_loc['object_ref'] == 'cell-object:sha256:b165be70f8be85db82c3ec46084e1f4fc92f000e3311b5cd4cb6d75b5461ba56'
     sig_res = verify_decomposition_head(mode='signature', store=store, head_locator=head_loc, pubkey_raw_base64=head_svc['public_key_base64'])
     assert sig_res['verification_status'] == 'VERIFIED'
     chain_res = verify_decomposition_head(
@@ -159,6 +183,7 @@ def test_real_stage45_store_objects_and_d4_config_verify():
         allow_synthetic_dispositions=False, governance_root=ROOT,
     )
     assert chain_res['verification_status'] == 'VERIFIED' and chain_res['head_epoch'] == 1
+    assert chain_res['active_manifest_locator'] == man_loc
 
 
 def test_referenced_registry_reusing_the_floor_epoch_rejects_on_that_rule(tmp_path, anchor):
