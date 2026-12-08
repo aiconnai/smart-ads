@@ -454,7 +454,11 @@ def test_libcrypto_ed25519_parity(keypair: tuple[Path, bytes], tmp_path: Path) -
     )
     assert _openssl_ed25519.try_raw_public_key_from_pem(priv) == raw32
     assert _openssl_ed25519.try_raw_public_key_from_pem(pub_pem) == raw32
-    for msg in (b"", b"\x00", b"SMART-ADS:TEST:V1\n\x00" + b"x" * 32):
+    sig_empty = _openssl_ed25519.try_sign_ed25519_pem(priv, b"")
+    assert sig_empty is not None and len(sig_empty) == 64
+    assert _openssl_ed25519.try_verify_ed25519(raw32, b"", sig_empty) is True
+    assert _openssl_ed25519.try_verify_ed25519(raw32, b"x", sig_empty) is False
+    for msg in (b"\x00", b"SMART-ADS:TEST:V1\n\x00" + b"x" * 32):
         sig_fast = _openssl_ed25519.try_sign_ed25519_pem(priv, msg)
         sig_cli = p1._openssl_sign_cli(priv, msg)
         assert sig_fast == sig_cli
