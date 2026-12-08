@@ -692,7 +692,8 @@ def test_pyproject_uv_lock_and_ci_workflow_hash_pinning(tmp_path: Path) -> None:
 
     workflow_text = PYTEST_WORKFLOW_PATH.read_text(encoding="utf-8")
     uses_actions = re.findall(r"^\s*-\s*uses:\s*(\S+)", workflow_text, flags=re.MULTILINE)
-    assert uses_actions == ["actions/checkout@v4", "actions/setup-python@v5"]
+    # The hosted shards and the standalone hosted re-run use the same pinned actions.
+    assert uses_actions == ["actions/checkout@v4", "actions/setup-python@v5"] * 2
     assert "permissions:\n  contents: read" in workflow_text
     assert "uv.lock" in workflow_text
     assert "--require-hashes" in workflow_text

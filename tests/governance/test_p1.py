@@ -4,7 +4,9 @@ from __future__ import annotations
 import base64
 import copy
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -473,6 +475,65 @@ def test_libcrypto_ed25519_parity(keypair: tuple[Path, bytes], tmp_path: Path) -
     assert _openssl_ed25519.try_verify_ed25519(raw32, b"m", b"short") is False
 
 
+def _worker_core_namespace() -> dict[str, object]:
+    from tools.governance import pr45_worker_core as wc
+
+    head = wc.WORKER_CORE_SOURCE.split("\ndef _bootstrap_isolated_wheel", 1)[0]
+    tail = wc.WORKER_CORE_SOURCE.split("\nfrom smart_ads.adapters", 1)[1]
+    ns: dict[str, object] = {}
+    exec(f"{head}\nimport smart_ads\nfrom smart_ads.adapters{tail}", ns)
+    return ns
+
+
+@pytest.mark.parametrize("failure_stage", ["key", "init", "verify"])
+def test_cli_verifies_when_loaded_native_verifier_is_unavailable(
+    keypair: tuple[Path, bytes], monkeypatch: pytest.MonkeyPatch, failure_stage: str,
+) -> None:
+    from tools.governance import _openssl_ed25519
+
+    priv, raw32 = keypair
+    msg = b"verify a valid signature with the available backend"
+    sig = p1._openssl_sign_cli(priv, msg)
+    lib = SimpleNamespace(
+        EVP_PKEY_new_raw_public_key=lambda *_: None if failure_stage == "key" else 1,
+        EVP_PKEY_free=lambda _: None,
+        EVP_MD_CTX_new=lambda: 1,
+        EVP_MD_CTX_free=lambda _: None,
+        EVP_DigestVerifyInit=lambda *_: 0 if failure_stage == "init" else 1,
+        EVP_DigestVerify=lambda *_: -1 if failure_stage == "verify" else 1,
+    )
+    monkeypatch.setattr(_openssl_ed25519, "_CACHED_LIB", lib)
+    ns = _worker_core_namespace()
+    monkeypatch.setitem(ns, "_ED25519_LIB", lib)
+
+    assert p1._openssl_verify(raw32, msg, sig)
+    ns["_verify_openssl_ed25519"](raw32, msg, sig, timeout=10)  # type: ignore[operator]
+
+
+def test_toolkit_and_worker_use_cli_without_ctypes(keypair: tuple[Path, bytes]) -> None:
+    priv, _ = keypair
+    script = """
+import sys
+from pathlib import Path
+sys.modules["_ctypes"] = None
+sys.path.insert(0, str(Path.cwd() / "src"))
+from tools.governance import p1
+from tests.governance.test_p1 import _worker_core_namespace
+priv = Path(sys.argv[1])
+message = b"verify without native Python bindings"
+raw32 = p1.raw_public_key_from_pem(priv)
+sig = p1._openssl_sign(priv, message)
+if not p1._openssl_verify(raw32, message, sig):
+    raise RuntimeError("toolkit failed to verify with CLI")
+_worker_core_namespace()["_verify_openssl_ed25519"](raw32, message, sig, timeout=10)
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(priv)], cwd=Path(__file__).resolve().parents[2],
+        capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
 def test_worker_core_cli_fallback_and_registry_cache_soundness(
     keypair: tuple[Path, bytes],
     monkeypatch: pytest.MonkeyPatch,
@@ -481,12 +542,8 @@ def test_worker_core_cli_fallback_and_registry_cache_soundness(
     from smart_ads.adapters.storage.object_store import InMemoryCellObjectStore
     from smart_ads.contracts.jcs import canonicalize_jcs
     from smart_ads.contracts.scalars import ClosedValidationError
-    from tools.governance import pr45_worker_core as wc
 
-    head = wc.WORKER_CORE_SOURCE.split("\ndef _bootstrap_isolated_wheel", 1)[0]
-    tail = wc.WORKER_CORE_SOURCE.split("\nfrom smart_ads.adapters", 1)[1]
-    ns: dict[str, object] = {}
-    exec(f"{head}\nimport smart_ads\nfrom smart_ads.adapters{tail}", ns)
+    ns = _worker_core_namespace()
     monkeypatch.setitem(ns, "_ED25519_LIB", None)  # force CLI fallback branch
     priv, raw32 = keypair
     kid = p1.key_id_for(raw32)

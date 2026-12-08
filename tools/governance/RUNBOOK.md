@@ -7,8 +7,11 @@ descritos na ADR-0001 (`docs/adr/ADR-0001-smart-ads-read-gateway.md`, seções
 
 **Nenhum comando deste toolkit gera chaves de produção nem chama rede por
 conta própria** (exceto `check_branch_protection_via_gh`, que roda `gh api`
-sob comando explícito do humano). Todas as operações Ed25519 usam o
-`openssl` CLI via subprocess — não há dependência `cryptography`.
+sob comando explícito do humano). O toolkit e o worker isolado priorizam
+`libcrypto` do OpenSSL 3 via `ctypes` para as operações Ed25519 que ela
+suporta. O executável `openssl` no `PATH` é usado quando o caminho nativo
+está indisponível ou o formato da chave exige a CLI. Uma assinatura que o
+verificador nativo identifica como inválida continua sendo rejeitada.
 
 ## 0. Pré-requisitos e o que ainda bloqueia
 

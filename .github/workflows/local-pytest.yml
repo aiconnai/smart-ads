@@ -181,7 +181,12 @@ jobs:
         run: |
           set -euo pipefail
           rc=0
-          "$RUNNER_TEMP/ci-venv/bin/python" -m tools.ci.run_parallel_pytest --workers 4 || rc=$?
+          # A re-run can check out a revision from before the parallel runner was added.
+          if [[ -f tools/ci/run_parallel_pytest.py ]]; then
+            "$RUNNER_TEMP/ci-venv/bin/python" -m tools.ci.run_parallel_pytest --workers 4 || rc=$?
+          else
+            "$RUNNER_TEMP/ci-venv/bin/python" -m pytest -q -W error -p no:cacheprovider || rc=$?
+          fi
           printf 'exit_code=%s\n' "$rc" >> "$GITHUB_OUTPUT"
           if [[ "$rc" -eq 0 || "$rc" -eq 1 || "$rc" -eq 2 ]]; then
             exit 0

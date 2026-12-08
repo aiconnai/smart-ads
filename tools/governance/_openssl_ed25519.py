@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import base64
-import ctypes
 from pathlib import Path
 import sys
 from typing import Any
+
+try:
+    import ctypes
+except ImportError:
+    ctypes = None
 
 _EVP_PKEY_ED25519 = 1087
 _DER_ED25519_PKCS8_HEADER = bytes.fromhex("302e020100300506032b657004220420")
@@ -75,6 +79,8 @@ def _clear_errors(lib: ctypes.CDLL) -> None:
 
 def _get_lib() -> ctypes.CDLL | None:
     global _CACHED_LIB
+    if ctypes is None:
+        return None
     if _CACHED_LIB is not _LIB_SENTINEL:
         return _CACHED_LIB
     for cand in _candidate_library_names():
@@ -194,16 +200,17 @@ def try_verify_ed25519(raw32: bytes, msg: bytes, sig: bytes) -> bool | None:
     pkey = lib.EVP_PKEY_new_raw_public_key(_EVP_PKEY_ED25519, None, raw32, 32)
     if not pkey:
         _clear_errors(lib)
-        return False
+        return None
     ctx = lib.EVP_MD_CTX_new()
     if not ctx:
         lib.EVP_PKEY_free(pkey)
         _clear_errors(lib)
-        return False
+        return None
     try:
         if lib.EVP_DigestVerifyInit(ctx, None, None, None, pkey) != 1:
-            return False
-        return lib.EVP_DigestVerify(ctx, sig, 64, msg, len(msg)) == 1
+            return None
+        result = lib.EVP_DigestVerify(ctx, sig, 64, msg, len(msg))
+        return result == 1 if result in (0, 1) else None
     finally:
         lib.EVP_MD_CTX_free(ctx)
         lib.EVP_PKEY_free(pkey)

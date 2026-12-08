@@ -1032,3 +1032,15 @@ def test_jcs_and_scalars_subclass_spoof_guards() -> None:
             validate_utf8_nfc(_SpoofAsciiStr(bad_text), field_name="s")
     with pytest.raises(ClosedValidationError):
         loads_strict_json(_SpoofAsciiStr(r'{"s":"\uD800"}'))
+
+
+def test_loads_strict_json_decodes_the_supplied_bytes() -> None:
+    from smart_ads.contracts.jcs import loads_strict_json
+
+    class _CustomDecoder(bytes):
+        def decode(self, encoding: str = "utf-8", errors: str = "strict") -> str:
+            return '{"source":"custom decoder"}'
+
+    assert loads_strict_json(_CustomDecoder(b'{"source":"actual bytes"}')) == {
+        "source": "actual bytes",
+    }

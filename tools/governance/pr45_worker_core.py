@@ -6,7 +6,6 @@ from typing import Final
 WORKER_CORE_SOURCE: Final[str] = r'''from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-import ctypes
 import hashlib
 from pathlib import Path
 import subprocess
@@ -15,6 +14,11 @@ import sysconfig
 import tempfile
 from types import MappingProxyType
 from typing import Any
+
+try:
+    import ctypes
+except ImportError:
+    ctypes = None
 
 
 def _bootstrap_isolated_wheel() -> Path:
@@ -91,6 +95,8 @@ _ED25519_LIB: Any = _LIB_SENTINEL
 
 def _load_ed25519_lib() -> ctypes.CDLL | None:
     global _ED25519_LIB
+    if ctypes is None:
+        return None
     if _ED25519_LIB is not _LIB_SENTINEL:
         return _ED25519_LIB
     cands = ("libcrypto.so.3",) if sys.platform.startswith("linux") else (
@@ -126,15 +132,16 @@ def _verify_ed25519_libcrypto(raw32: bytes, msg: bytes, sig64: bytes) -> bool | 
         return False
     pkey = lib.EVP_PKEY_new_raw_public_key(1087, None, raw32, 32)
     if not pkey:
-        return False
+        return None
     ctx = lib.EVP_MD_CTX_new()
     if not ctx:
         lib.EVP_PKEY_free(pkey)
-        return False
+        return None
     try:
         if lib.EVP_DigestVerifyInit(ctx, None, None, None, pkey) != 1:
-            return False
-        return lib.EVP_DigestVerify(ctx, sig64, 64, msg, len(msg)) == 1
+            return None
+        result = lib.EVP_DigestVerify(ctx, sig64, 64, msg, len(msg))
+        return result == 1 if result in (0, 1) else None
     finally:
         lib.EVP_MD_CTX_free(ctx)
         lib.EVP_PKEY_free(pkey)
@@ -217,7 +224,7 @@ def _validate_entry_validity(validity: object, *, env_ts_us: int | None) -> None
 
 
 class OpenSslP1SignatureVerifier(P1SignatureVerifierPort):
-    """P1 Ed25519 signature and key-registry verifier backed by OpenSSL CLI."""
+    """P1 Ed25519 and key-registry verifier using libcrypto with a CLI fallback."""
 
     def __init__(
         self, expected_pubkey_b64: str | None = None, *, openssl_timeout: int = 10

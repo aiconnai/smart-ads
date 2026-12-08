@@ -323,7 +323,7 @@ def loads_strict_json(raw: str | bytes) -> Any:
     """Parse strict I-JSON / JCS-compatible JSON without floats, duplicates, or surrogates."""
     if isinstance(raw, bytes):
         try:
-            text = raw.decode("utf-8", errors="strict")
+            text = bytes.decode(raw, "utf-8", errors="strict")
         except UnicodeDecodeError as exc:
             raise ClosedValidationError(
                 f"loads_strict_json: invalid UTF-8 input: {exc}"
