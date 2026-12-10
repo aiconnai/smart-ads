@@ -752,6 +752,27 @@ def test_intelligence_findings_zero_findings_and_filtered_projection(world: McpH
     assert waste_only["mutation_recommendations_blocked"] is True
 
 
+@pytest.mark.parametrize("period_start", ["2026-11-05", "2026-11-03"])
+def test_invalid_weekly_summary_window_is_rejected_before_admission(
+    world: McpHandlerWorld, period_start: str,
+) -> None:
+    method = "smart_ads.reports.generate_recurrent_summary_v1"
+    params = {
+        "tenant_ref": "tenant:ibvi",
+        "binding_ref": "binding:meta-primary",
+        "resource_scope_ref": "scope:campaigns-active",
+        "dataset_snapshot_locator": world.snap2_loc.to_dict(),
+        "cadence": "weekly",
+        "period_start_date": period_start,
+        "period_end_date": "2026-11-10",
+    }
+    raw = canonicalize_jcs({"jsonrpc": "2.0", "id": "sum-invalid", "method": method, "params": params})
+    outcome = handle_mcp_request_bytes(raw, _mcp_ctx(method), handler=world.default_handler)
+    assert outcome.admitted_request is None
+    assert outcome.rejection is not None
+    assert loads_strict_json(outcome.wire_bytes)["error"]["code"] == -32602
+
+
 def test_recurrent_summary_daily_weekly_and_missing_entry_rejection(world: McpHandlerWorld) -> None:
     handler = world.default_handler
     method = "smart_ads.reports.generate_recurrent_summary_v1"

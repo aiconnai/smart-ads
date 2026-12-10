@@ -14,6 +14,11 @@ uv run --locked --python 3.12 python -m tools.ci.run_parallel_pytest --workers 4
 
 O check obrigatório `pytest` tenta o runner `macbook-ci-1` quando elegível. Se o runner não ficar disponível na janela local de 75 segundos, os shards do Ubuntu executam a suíte. O resumo do job indica o runner, a espera observada e o motivo do fallback. O check `oci-governance` valida o resultado OCI em PRs no escopo. A suíte OCI completa também roda nos pushes para `main`. [Pytest](.github/workflows/pytest.yml) · [OCI](.github/workflows/gov1-etapa11-oci.yml)
 
+O mesmo check exige um job de integração no Ubuntu com DuckDB CLI fixado por
+versão e SHA-256 para verificar replay de dados e interoperabilidade com Parquet.
+Na suíte geral, testes que dependem do DuckDB registram skip quando ele estiver
+indisponível.
+
 No resumo, `queue-timeout` indica que o coordenador não observou o início do job a tempo. Abra o link do worker para conferir a atribuição e o estado da fila. `worker-infrastructure` indica que o worker terminou sem um resultado válido da suíte. Uma falha registrada pelo pytest reprova o check.
 
 ## Estado da governança

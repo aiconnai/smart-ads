@@ -30,10 +30,9 @@ verificador nativo identifica como inválida continua sendo rejeitada.
   pode ser produzido honestamente**. O builder
   (`artifacts.build_protected_merge_evidence`) recusa a construção a menos
   que o chamador prove explicitamente `branch_protection_verified=True`
-  (nunca há valor default). A CLI (`build-merge-evidence`) exige um arquivo
-  `--protection-json` com `{"protected": true}` — obtido via
-  `check_branch_protection_via_gh` ou inspeção manual — como substituto
-  offline da chamada de rede.
+  (nunca há valor default). A CLI consulta o GitHub para o repositório e a
+  branch declarados nos parâmetros. O modo offline produz um diagnóstico
+  local sem assinatura.
 - Sem esse artefato, `gate2_approval_receipt/v1` pode ser **construído e
   assinado** (para fins de preparação/dry-run), mas não é uma autorização
   válida de efeito enquanto seu `protected_merge_evidence_locator` apontar
@@ -158,20 +157,18 @@ python3 -m tools.governance.cli build-merge-evidence \
   --params merge_params.json \
   --protection-json protection.json \
   --offline-protection-ack I_UNDERSTAND_THIS_IS_NOT_LIVE_EVIDENCE \
-  --out protected_merge_evidence_unsigned.json
+  --out branch_protection_diagnostic.json
 ```
 
-Em qualquer um dos dois caminhos, `protected_merge_evidence/v1` só pode ser
-produzido honestamente depois que:
+A consulta ao vivo exige que repositório e branch coincidam com os parâmetros
+do artefato e registra o alvo e a origem no relatório JSON da CLI.
+`protected_merge_evidence/v1` conserva o formato v1. Sua emissão pressupõe
+proteção vigente no alvo e evidência de que o merge real ocorreu sob essa
+proteção. A consulta ao GitHub informa a configuração atual da branch.
 
-1. `main` for protegida (branch protection rules / rulesets), e
-2. o merge PR real acontecer sob essa proteção, e
-3. a checagem (ao vivo ou, excepcionalmente, offline com o ack acima)
-   confirmar `protected: true` para o SHA correspondente.
-
-O caminho offline serve apenas para preparação/dry-run local — nunca deve
-substituir a checagem ao vivo na produção real do artefato que autoriza o
-Gate 2.
+O arquivo offline identifica o resultado como `branch_protection_diagnostic`
+com `signable: false`. Use-o para preparar a operação em ambiente local. A CLI
+recusa sua assinatura como evidência de Gate 2.
 
 ## 6. Build + assinar (operador) + verificar + store-put do `gate2_approval_receipt/v1`
 

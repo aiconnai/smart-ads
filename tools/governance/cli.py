@@ -162,6 +162,9 @@ _STRICT_SCHEMA_CHECK_SCHEMAS: Final[frozenset[str]] = frozenset(
 
 
 def _reject_schema_mismatch(envelope: dict[str, Any], schema: str) -> bool:
+    if envelope.get("kind") == "branch_protection_diagnostic":
+        print("error: branch protection diagnostics cannot be signed or verified as evidence", file=sys.stderr)
+        return True
     env_schema = envelope.get("$schema")
     if schema in _STRICT_SCHEMA_CHECK_SCHEMAS and env_schema != schema:
         print(
@@ -316,43 +319,21 @@ def cmd_build_policy(args: argparse.Namespace) -> int:
 _OFFLINE_ACK_LITERAL = "I_UNDERSTAND_THIS_IS_NOT_LIVE_EVIDENCE"
 
 
-def _resolve_branch_protection(args: argparse.Namespace) -> bool:
-    """Return whether the branch is protected, live by default.
-
-    The live path (default) calls `gh api repos/<repo>/branches/<ref>` via
-    `artifacts.check_branch_protection_via_gh`. The offline substitute
-    (`--protection-json`) requires an explicit, literal acknowledgement via
-    `--offline-protection-ack` so it can never be used casually in place of
-    real evidence.
-    """
+def _resolve_branch_protection(args: argparse.Namespace, repository: str, branch: str) -> bool:
     if args.protection_json is not None:
         if args.offline_protection_ack != _OFFLINE_ACK_LITERAL:
-            print(
-                "error: --protection-json requires --offline-protection-ack "
-                f"{_OFFLINE_ACK_LITERAL!r} (got {args.offline_protection_ack!r}); "
-                "the offline path cannot be used casually",
-                file=sys.stderr,
-            )
+            print(f"error: --protection-json requires --offline-protection-ack {_OFFLINE_ACK_LITERAL!r}", file=sys.stderr)
             raise SystemExit(1)
-        print(
-            "WARNING: using --protection-json offline substitute, not live "
-            "'gh api' branch-protection evidence. Only valid for dry-run "
-            "preparation, never as real Gate 2 evidence.",
-            file=sys.stderr,
-        )
-        protection = _read_json_file(args.protection_json)
-        return bool(protection.get("protected", False))
+        return _read_json_file(args.protection_json).get("protected") is True
 
     if not args.repository or not args.ref:
-        print(
-            "error: build-merge-evidence needs --repository and --ref for the "
-            "live 'gh api' branch-protection check (or --protection-json plus "
-            "--offline-protection-ack for the offline substitute)",
-            file=sys.stderr,
-        )
+        print("error: build-merge-evidence needs --repository and --ref for the live check", file=sys.stderr)
         raise SystemExit(2)
-    protection = artifacts.check_branch_protection_via_gh(args.repository, args.ref)
-    return bool(protection.get("protected", False))
+    if (args.repository, args.ref.removeprefix("refs/heads/")) != (repository, branch):
+        print("error: protection check target must match repository and protected_branch in params", file=sys.stderr)
+        raise SystemExit(2)
+    protection = artifacts.check_branch_protection_via_gh(repository, branch)
+    return protection["protected"] is True
 
 
 def cmd_build_merge_evidence(args: argparse.Namespace) -> int:
@@ -374,8 +355,11 @@ def cmd_build_merge_evidence(args: argparse.Namespace) -> int:
         },
         "build-merge-evidence params",
     )
-    verified = _resolve_branch_protection(args)
     try:
+        repository, branch = params["repository"], params["protected_branch"]
+        if not isinstance(repository, str) or not isinstance(branch, str) or not branch.removeprefix("refs/heads/"):
+            raise ValueError("merge evidence requires repository and protected_branch strings")
+        verified = _resolve_branch_protection(args, repository, branch.removeprefix("refs/heads/"))
         evidence = artifacts.build_protected_merge_evidence(
             repository=params["repository"],
             protected_branch=params["protected_branch"],
@@ -393,8 +377,13 @@ def cmd_build_merge_evidence(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    observation = {"source": "github_api", "repository": repository, "protected_branch": branch}
+    if args.protection_json is not None:
+        observation["source"] = "offline_fixture"
+        evidence = {"kind": "branch_protection_diagnostic", "signable": False, **observation, "protected": verified}
+        print("WARNING: offline branch protection diagnostic only", file=sys.stderr)
     info = _write_json_file(args.out, evidence, allow_overwrite=True)
-    _print_json(info)
+    _print_json({**info, "branch_protection_observation": observation})
     return 0
 
 
@@ -586,7 +575,7 @@ def _run_decomposition(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     governance = inspect_governance()
     return {
         "candidate_matches_recomputation": True,
-        "validation_status": "INCOMPLETE",
+        "validation_status": candidate["validation_status"],
         "pending_decision_count": candidate["pending_decision_count"],
         "admission_blockers": candidate["admission_blockers"],
         "governance": governance,

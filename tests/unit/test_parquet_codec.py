@@ -439,12 +439,31 @@ def test_filesystem_object_store_permissions_symlinks_and_bitrot(tmp_path: Path)
         store.put_bytes(planted_bytes)
 
 
+@pytest.mark.parametrize("rows_count", [0, 1])
+def test_parquet_encoder_enforces_file_limit(monkeypatch: pytest.MonkeyPatch, rows_count: int) -> None:
+    rows = tuple(_make_row(idx=i) for i in range(rows_count))
+    partition_key = "year=2026/month=08"
+    raw = encode_landing_parquet(rows, partition_key=partition_key)
+    monkeypatch.setattr(parquet_mod, "_MAX_PARQUET_FILE_BYTES", len(raw))
+    assert encode_landing_parquet(rows, partition_key=partition_key) == raw
+    monkeypatch.setattr(parquet_mod, "_MAX_PARQUET_FILE_BYTES", len(raw) - 1)
+    with pytest.raises(ClosedValidationError, match="encoded file exceeds byte limit"):
+        encode_landing_parquet(rows, partition_key=partition_key)
+
+
+@pytest.mark.parametrize("compression", ["uncompressed", "gzip"])
+def test_parquet_encoder_enforces_uncompressed_page_limit(
+    monkeypatch: pytest.MonkeyPatch, compression: str,
+) -> None:
+    monkeypatch.setattr(parquet_mod, "_MAX_PARQUET_PAGE_BYTES", 4)
+    with pytest.raises(ClosedValidationError, match="uncompressed page exceeds byte limit"):
+        encode_landing_parquet((_make_row(idx=1),), partition_key="year=2026/month=08", compression=compression)
+
+
 def _find_duckdb_binary() -> Path | None:
-    duckdb_bin = Path("/opt/homebrew/bin/duckdb")
-    if duckdb_bin.is_file():
-        return duckdb_bin
     found = shutil.which("duckdb")
-    return None if found is None else Path(found)
+    duckdb_bin = Path(found) if found else Path("/opt/homebrew/bin/duckdb")
+    return duckdb_bin if duckdb_bin.is_file() else None
 
 
 def test_duckdb_cli_reads_stdlib_parquet_uncompressed_and_gzip(
@@ -452,7 +471,10 @@ def test_duckdb_cli_reads_stdlib_parquet_uncompressed_and_gzip(
 ) -> None:
     duckdb_bin = _find_duckdb_binary()
     if duckdb_bin is None:
-        return
+        reason = "DuckDB CLI is unavailable for Parquet interoperability"
+        if os.environ.get("SMART_ADS_REQUIRE_DUCKDB") == "1":
+            pytest.fail(reason)
+        pytest.skip(reason)
     for codec in ("uncompressed", "gzip"):
         raw = encode_landing_parquet(
             sample_12_matrix_rows, partition_key="year=2026/month=08", compression=codec

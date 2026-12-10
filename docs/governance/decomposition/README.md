@@ -8,16 +8,31 @@ ratificadas e o head inicial da Etapa 5. A configuração pública do Trust
 Anchor D4 está em [trust-anchor](../trust-anchor/cell_trust_anchor_config.d4.json).
 Os objetos assinados ficam no [cell object store](../cell-objects/sha256).
 
-Use os parâmetros em [stage4-5/params](../stage4-5/params) para localizar os
-objetos e reproduzir a verificação. O [recibo de admissão](../stage4-5/params/decomposition_admission.out)
+Os parâmetros em [stage4-5/params](../stage4-5/params) localizam os objetos
+usados na execução histórica. O [recibo de admissão](../stage4-5/params/decomposition_admission.out)
 registra `verification_status: VERIFIED`. A [leitura do head D4](../stage4-5/params/decomposition_head_d4_tip.out)
 registra a transição e a leitura posterior. Ambos registram
 `authority_mode: local_file_runtime_non_production` e `effect_authorized: false`.
 
-A CLI expõe `verify-decomposition-admission` e `verify-decomposition-head`.
-Use `--help` em cada comando para conferir os argumentos exigidos. Para
-documentar validação operacional, registre a evidência do runtime protegido
-no ambiente alvo e a autorização aplicável a cada efeito.
+### Revisão histórica
+
+Use os locators dos parâmetros para localizar os objetos correspondentes no
+store e conferir seu conteúdo. Para repetir a admissão histórica com
+`verify-decomposition-admission` e a leitura com `verify-decomposition-head
+--mode d4-tip`, são necessários os pins da execução, o estado do runtime local,
+o checkout legado vinculado e os limites de relógio da execução. Os recibos
+versionados registram a execução anterior. O estado do runtime e os pins
+específicos daquela execução precisam ser fornecidos separadamente.
+
+Em um ambiente de teste, use `--clock-provider fixture` com o intervalo
+registrado e o estado de teste correspondente. A janela dos objetos
+históricos consta nos [parâmetros D4](../stage4-5/params/params_d4_common.json).
+
+### Validação operacional
+
+Use o runtime protegido do ambiente alvo, os pins vigentes e o relógio
+autenticado. Registre a leitura do head e dos checkpoints e a autorização
+aplicável a cada efeito. Os recibos acima documentam o modo local.
 
 ## Fluxo local de candidatos
 

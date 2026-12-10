@@ -417,7 +417,7 @@ def test_check_branch_protection_via_gh_parses_json(monkeypatch) -> None:
 
     def fake_run(cmd, *a, **kw):
         class R:
-            stdout = '{"protected": true, "other": 1}'
+            stdout = '{"name": "main", "protected": true, "other": 1}'
             returncode = 0
 
         assert cmd[0] == "gh"

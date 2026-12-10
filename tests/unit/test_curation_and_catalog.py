@@ -598,6 +598,38 @@ def test_genesis_consumption_record_and_same_service_replay_rejection(curation_w
         )
 
 
+@pytest.mark.parametrize("persist_before_error", [False, True])
+def test_genesis_cut_can_retry_after_receipt_write_error(
+    curation_world: CurationWorld, monkeypatch: pytest.MonkeyPatch, persist_before_error: bool,
+) -> None:
+    world = curation_world
+    svc = world.catalog_service
+    original_head = svc.current_head()
+    put = type(world.store).put_json_artifact
+    written_receipts = []
+
+    def interrupted_put(store, schema, payload):
+        if schema != DatasetCatalogCutReceipt.SCHEMA:
+            return put(store, schema, payload)
+        if persist_before_error:
+            written_receipts.append(put(store, schema, payload))
+        raise OSError("receipt write interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(world.store), "put_json_artifact", interrupted_put)
+        with pytest.raises(OSError, match="receipt write interrupted"):
+            world.commit_first_cut(svc)
+
+    assert svc.current_head() == original_head
+    assert world.genesis_loc.content_digest not in world.consumed_ledger
+    catalog, locator, receipt, receipt_locator = world.commit_first_cut(svc)
+    assert svc.current_head() == (locator, catalog)
+    assert world.genesis_loc.content_digest in world.consumed_ledger
+    if persist_before_error:
+        assert written_receipts == [receipt_locator]
+    verify_dataset_catalog_cut_receipt(receipt, store=world.store, parquet_codec=world.codec)
+
+
 def test_parquet_generation_manifest_gzip_and_tamper_rejections(curation_world: CurationWorld) -> None:
     _, ev_loc, _, _ = curation_world.store_operational_read("2026-11-10", tag="gz-1", obs_ref="observation:gz-1")
     cset = build_sanitized_candidate_fact_set(

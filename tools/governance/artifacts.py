@@ -21,6 +21,7 @@ import json
 import re
 import subprocess
 from typing import Any
+from urllib.parse import quote
 
 from tools.governance.decomposition_scope import LEGACY_SOURCE_IDENTITY
 from tools.governance.locator import validate_locator
@@ -197,16 +198,20 @@ def build_gate2_authority_policy(
 
 def check_branch_protection_via_gh(repository: str, ref: str) -> dict[str, Any]:
     """Query GitHub branch protection for `repository`/`ref` via the `gh` CLI."""
+    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository):
+        raise ValueError("branch protection: expected an owner/repository name")
     proc = subprocess.run(
-        ["gh", "api", f"repos/{repository}/branches/{ref}"],
+        ["gh", "api", f"repos/{repository}/branches/{quote(ref, safe='')}"],
         capture_output=True,
         text=True,
         check=True,
     )
     data = json.loads(proc.stdout)
+    if data.get("name") != ref:
+        raise ValueError("branch protection: GitHub returned a different branch")
     protection = data.get("protection") or {}
     return {
-        "protected": bool(data.get("protected", False)),
+        "protected": data.get("protected") is True,
         "raw": data,
         "protection_enabled": bool(protection.get("enabled", False)),
     }
@@ -227,7 +232,7 @@ def _validate_merge_evidence_inputs(
         raise ValueError(
             "protected_branch_not_verified: build_protected_merge_evidence refuses to "
             "produce evidence unless the caller explicitly proves the branch is protected "
-            "(branch_protection_verified=True); main is unprotected today"
+            "(branch_protection_verified=True)"
         )
     if not isinstance(reviewed_head_sha, str) or not _HEX40.fullmatch(reviewed_head_sha):
         raise ValueError("build_protected_merge_evidence: reviewed_head_sha must be 40 lowercase hex")

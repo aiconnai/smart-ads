@@ -745,8 +745,10 @@ class GlobalDatasetCatalogService:
         self._store.put_json_artifact(DatasetCatalog.SCHEMA, new_catalog.to_dict())
         if cons_rec is not None and genesis_record_locator is not None:
             self._store.put_json_artifact(DatasetCatalogGenesisConsumptionRecord.SCHEMA, cons_rec.to_dict())
-            self._consumed_genesis.add(genesis_record_locator.content_digest)
         receipt_loc = self._store.put_json_artifact(DatasetCatalogCutReceipt.SCHEMA, receipt.to_dict())
+        # Content-addressed writes can be retried until the receipt is persisted.
+        if cons_rec is not None and genesis_record_locator is not None:
+            self._consumed_genesis.add(genesis_record_locator.content_digest)
         self._used_cut_ids.add(cut_id)
         self._used_linearization_ids.add(cas_linearization_id)
         self._head_locator, self._head_catalog = new_cat_loc, new_catalog
