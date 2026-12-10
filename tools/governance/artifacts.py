@@ -198,22 +198,31 @@ def build_gate2_authority_policy(
 
 def check_branch_protection_via_gh(repository: str, ref: str) -> dict[str, Any]:
     """Query GitHub branch protection for `repository`/`ref` via the `gh` CLI."""
-    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository):
+    if (
+        not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository)
+        or repository.split("/", 1)[1] in {".", ".."}
+    ):
         raise ValueError("branch protection: expected an owner/repository name")
-    proc = subprocess.run(
-        ["gh", "api", f"repos/{repository}/branches/{quote(ref, safe='')}"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    data = json.loads(proc.stdout)
-    if data.get("name") != ref:
-        raise ValueError("branch protection: GitHub returned a different branch")
-    protection = data.get("protection") or {}
+    try:
+        proc = subprocess.run(
+            ["gh", "api", f"repos/{repository}/branches/{quote(ref, safe='')}"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        data = json.loads(proc.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise ValueError("branch protection: GitHub API query failed") from exc
+    if not isinstance(data, dict) or data.get("name") != ref:
+        raise ValueError("branch protection: GitHub response did not identify the requested branch")
+    protection = data.get("protection")
+    if protection is not None and not isinstance(protection, dict):
+        raise ValueError("branch protection: malformed GitHub protection details")
     return {
         "protected": data.get("protected") is True,
         "raw": data,
-        "protection_enabled": bool(protection.get("enabled", False)),
+        "protection_enabled": (protection or {}).get("enabled") is True,
     }
 
 

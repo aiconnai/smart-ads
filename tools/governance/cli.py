@@ -377,10 +377,13 @@ def cmd_build_merge_evidence(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    observation = {"source": "github_api", "repository": repository, "protected_branch": branch}
+    observation = {
+        "source": "github_api", "repository": repository,
+        "protected_branch": branch.removeprefix("refs/heads/"), "protected": verified,
+    }
     if args.protection_json is not None:
         observation["source"] = "offline_fixture"
-        evidence = {"kind": "branch_protection_diagnostic", "signable": False, **observation, "protected": verified}
+        evidence = {"kind": "branch_protection_diagnostic", "signable": False, **observation}
         print("WARNING: offline branch protection diagnostic only", file=sys.stderr)
     info = _write_json_file(args.out, evidence, allow_overwrite=True)
     _print_json({**info, "branch_protection_observation": observation})
@@ -575,7 +578,8 @@ def _run_decomposition(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     governance = inspect_governance()
     return {
         "candidate_matches_recomputation": True,
-        "validation_status": candidate["validation_status"],
+        "candidate_validation_status": candidate["validation_status"],
+        "validation_status": "INCOMPLETE",
         "pending_decision_count": candidate["pending_decision_count"],
         "admission_blockers": candidate["admission_blockers"],
         "governance": governance,
@@ -1598,7 +1602,7 @@ def _register_gate2_and_run_subparsers(sub: argparse._SubParsersAction[Any]) -> 
     p_merge.add_argument("--params", required=True)
     p_merge.add_argument(
         "--protection-json",
-        help="Offline substitute for the live 'gh api' branch-protection check. Requires --offline-protection-ack.",
+        help="Offline input for an unsigned branch-protection diagnostic. Requires --offline-protection-ack.",
     )
     p_merge.add_argument(
         "--offline-protection-ack",

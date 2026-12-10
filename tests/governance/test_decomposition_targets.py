@@ -56,7 +56,8 @@ def test_verify_cli_reports_structural_validity_without_granting_admission(tmp_p
     code = cli.main(["verify-decomposition-manifest", "--legacy-repo", str(tmp_path), "--in", str(path)])
     assert code == 5
     result = json.loads(capsys.readouterr().out)
-    assert result["validation_status"] == "STRUCTURALLY_VALID"
+    assert result["validation_status"] == "INCOMPLETE"
+    assert result["candidate_validation_status"] == "STRUCTURALLY_VALID"
     assert not result["signable"]
     assert result["admission_blockers"]
 

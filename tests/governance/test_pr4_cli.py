@@ -7,8 +7,6 @@ import copy
 import json
 import os
 from pathlib import Path
-import re
-import shutil
 import subprocess
 import sys
 from typing import Any
@@ -16,6 +14,7 @@ from typing import Any
 import pytest
 
 from smart_ads.adapters.storage.object_store import FilesystemCellObjectStore
+from tests._duckdb_cli import require_duckdb_cli
 from tests.governance._pr45_fixtures import REPO_ROOT, build_clean_wheel, sign_and_store_envelope
 from tests.governance._pr45_pr4_fixtures import seed_pr4_store
 from tests.governance._pr45_ret_fixtures import seed_retention_world
@@ -264,19 +263,14 @@ def test_execute_analysis_replay_with_deterministic_duckdb_blob(
     res = _run_replay_and_check(built_wheel, world, tmp_path, tag="fake")
     assert len(res["results"]) == 1
 
-    real_duck = Path("/opt/homebrew/bin/duckdb")
-    if not real_duck.is_file():
-        which_duck = shutil.which("duckdb")
-        real_duck = Path(which_duck) if which_duck else Path("/nonexistent")
-    if real_duck.is_file():
-        ver_proc = subprocess.run([str(real_duck), "--version"], capture_output=True, text=True, check=False)
-        m = re.match(r"\Av([0-9]+\.[0-9]+\.[0-9]+)(?:\s|\Z)", ver_proc.stdout.strip())
-        if ver_proc.returncode == 0 and m is not None:
-            real_world = seed_pr4_store(
-                tmp_path / "real", signed=True, duckdb_bytes=real_duck.read_bytes(), engine_version=m.group(1)
-            )
-            real_res = _run_replay_and_check(built_wheel, real_world, tmp_path, tag="real")
-            assert real_res["results"][0]["envelope"]["result_projection"]["row_count"] == 2
+
+def test_execute_analysis_replay_with_live_duckdb_binary(built_wheel: Path, tmp_path: Path) -> None:
+    duck = require_duckdb_cli("PR4 CLI live DuckDB replay")
+    world = seed_pr4_store(
+        tmp_path / "real", signed=True, duckdb_bytes=duck.read_bytes(), engine_version=duck.version
+    )
+    res = _run_replay_and_check(built_wheel, world, tmp_path, tag="real")
+    assert res["results"][0]["envelope"]["result_projection"]["row_count"] == 2
 
 
 def _sign_replay_for_report(world: dict[str, Any], replay_out: dict[str, Any]) -> Any:

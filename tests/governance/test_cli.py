@@ -332,7 +332,8 @@ def test_build_merge_evidence_requires_repository_and_ref_without_protection_jso
     (("aiconnai/smart-ads", "another"), 2),
 ])
 def test_live_branch_protection_matches_evidence_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: tuple[str, str], expected: int,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    target: tuple[str, str], expected: int,
 ) -> None:
     from tools.governance import cli
 
@@ -356,6 +357,12 @@ def test_live_branch_protection_matches_evidence_target(
     if expected == 0:
         assert calls == [("aiconnai/smart-ads", "main")]
         assert json.loads(out.read_text())["$schema"] == "smart_ads/protected_merge_evidence/v1"
+        report = json.loads(capsys.readouterr().out)
+        assert report["sha256"] == hashlib.sha256(out.read_bytes()).hexdigest()
+        assert report["branch_protection_observation"] == {
+            "source": "github_api", "repository": "aiconnai/smart-ads",
+            "protected_branch": "main", "protected": True,
+        }
     else:
         assert not calls
         assert not out.exists()

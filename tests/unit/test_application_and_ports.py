@@ -1625,6 +1625,67 @@ def test_admission_rejects_invalid_7b_and_operational_prerequisites() -> None:
         )
 
 
+_EQ_NOW = "2026-11-11T15:00:00.000000Z"  # +/-1000ms -> lower 14:59:59Z, upper 15:00:01Z
+_EQ_UPPER = "2026-11-11T15:00:01Z"
+_EQ_UPPER_MINUS_1S = "2026-11-11T15:00:00Z"
+
+
+def _eq_ports(purpose, *, reg=None, require_hermes=False, **prereq_kwargs) -> CellRuntimePorts:
+    return CellRuntimePorts(
+        clock_port=StaticClockPort(_make_clock_state(now_utc=_EQ_NOW, uncertainty_ms=1000)),
+        timezone_port=StaticTimezonePort(_make_sao_paulo_tz_rules()),
+        registry_port=StaticRegistryPort(reg if reg is not None else _make_registry_state()),
+        prerequisite_port=StaticPrerequisitePort(_make_prereq_bundle(purpose, **prereq_kwargs)),
+        require_hermes_delegation=require_hermes,
+    )
+
+
+@pytest.mark.parametrize(
+    ("label", "kwargs", "expected_code"),
+    [
+        ("registry", {"reg": _make_registry_state(valid_until_utc=_EQ_UPPER)}, None),
+        ("registry", {"reg": _make_registry_state(valid_until_utc=_EQ_UPPER_MINUS_1S)},
+         "registry_snapshot_outside_validity_window"),
+        ("certificate", {"certificate_valid_until_utc": _EQ_UPPER}, None),
+        ("certificate", {"certificate_valid_until_utc": _EQ_UPPER_MINUS_1S}, "expired_live_certificate"),
+        ("hermes", {"require_hermes": True, "include_delegation_context": True,
+                    "delegation_valid_until_utc": _EQ_UPPER}, None),
+        ("hermes", {"require_hermes": True, "include_delegation_context": True,
+                    "delegation_valid_until_utc": _EQ_UPPER_MINUS_1S}, "expired_hermes_delegation"),
+    ],
+)
+def test_admission_valid_until_equal_to_clock_upper_is_admitted(label, kwargs, expected_code) -> None:
+    ports = _eq_ports("operational_read", **kwargs)
+    if expected_code is None:
+        bundle = admit_collection(_make_request("operational_read"), ports, admission_id=f"admission:eq-{label}")
+        assert bundle.admitted.admitted_at_utc == "2026-11-11T15:00:00Z"
+    else:
+        _assert_zero_io_admission_failure(
+            _make_request("operational_read"), ports, expected_reason_code=expected_code
+        )
+
+
+@pytest.mark.parametrize("purpose", ["live_verification_7b", "operational_read"])
+@pytest.mark.parametrize(
+    ("revalidated", "valid_until", "expected_code"),
+    [
+        ("2026-11-11T14:45:00Z", "2026-11-11T15:00:00Z", "expired_gate3_selection"),                    # upper-1s
+        ("2026-11-11T14:45:01Z", "2026-11-11T15:00:01Z", "gate3_dispatch_deadline_exceeds_validity"),   # == upper
+        ("2026-11-11T14:46:00Z", "2026-11-11T15:01:00Z", "gate3_dispatch_deadline_exceeds_validity"),   # upper+59s
+        ("2026-11-11T14:46:01Z", "2026-11-11T15:01:01Z", None),                                         # upper+60s
+    ],
+)
+def test_gate3_validity_boundaries_around_clock_upper_and_dispatch_deadline(
+    purpose, revalidated, valid_until, expected_code
+) -> None:
+    ports = _eq_ports(purpose, gate3_revalidated_at_utc=revalidated, gate3_valid_until_utc=valid_until)
+    if expected_code is None:
+        bundle = admit_collection(_make_request(purpose), ports, admission_id="admission:eq-gate3")
+        assert bundle.admitted.admitted_at_utc == "2026-11-11T15:00:00Z"
+    else:
+        _assert_zero_io_admission_failure(_make_request(purpose), ports, expected_reason_code=expected_code)
+
+
 def test_admission_succeeds_with_hermes_delegation_and_ed25519_signer(
     tmp_path: Path,
 ) -> None:

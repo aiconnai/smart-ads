@@ -74,71 +74,16 @@ jobs:
           # Decomposition AST identity is pinned to the actual CPython 3.12 ABI.
           python-version: '3.12'
       - name: Generate hash-pinned Linux requirements from uv.lock
-        run: &pytest_locked_requirements |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          import tomllib
-
-          pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
-          lock = tomllib.loads(Path("uv.lock").read_text(encoding="utf-8"))
-          windows_markers = {"os_name == 'nt'", "sys_platform == 'win32'"}
-
-          assert pyproject["project"]["dependencies"] == []
-          build_requires = set(pyproject["build-system"]["requires"])
-          dev_group = set(pyproject["dependency-groups"]["dev"])
-          assert build_requires and build_requires.issubset(dev_group)
-
-          packages = {pkg["name"]: pkg for pkg in lock["package"]}
-          assert len(packages) == len(lock["package"])
-          root = packages["smart-ads"]
-          assert root.get("source") == {"editable": "."}
-          locked_dev = {
-              f"{d['name']}{d['specifier']}"
-              for d in root["metadata"]["requires-dev"]["dev"]
-          }
-          assert dev_group == locked_dev
-
-          for name, pkg in packages.items():
-              if pkg.get("source") == {"editable": "."}:
-                  continue
-              wheels = pkg.get("wheels", [])
-              assert wheels, f"Missing wheels for {name}"
-              for w in wheels:
-                  assert re.fullmatch(r"sha256:[0-9a-f]{64}", w.get("hash", ""))
-
-          queue = [
-              d["name"]
-              for d in root["dev-dependencies"]["dev"]
-              if d.get("marker") not in windows_markers
-          ]
-          selected: set[str] = set()
-          while queue:
-              curr = queue.pop()
-              if curr in selected:
-                  continue
-              pkg = packages[curr]
-              if pkg.get("source") == {"editable": "."}:
-                  continue
-              selected.add(curr)
-              for dep in pkg.get("dependencies", []):
-                  if dep.get("marker") not in windows_markers:
-                      queue.append(dep["name"])
-
-          lines = []
-          for name in sorted(selected):
-              pkg = packages[name]
-              hashes = sorted({w["hash"] for w in pkg["wheels"]})
-              lines.append(f"{name}=={pkg['version']} " + " ".join(f"--hash={h}" for h in hashes))
-
-          Path("/tmp/ci-locked-dev.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-          PY
+        run: &pytest_locked_requirements >-
+          python3 -I tools/ci/lock_requirements.py --pyproject pyproject.toml
+          --lock uv.lock --output "$RUNNER_TEMP/ci-locked-dev.txt"
       - name: Install hash-pinned test and build dependencies
-        run: &pytest_locked_install python3 -m pip install --no-deps --require-hashes -r /tmp/ci-locked-dev.txt
+        run: &pytest_locked_install python3 -m pip install --no-deps --require-hashes -r "$RUNNER_TEMP/ci-locked-dev.txt"
       - name: Run tests
         env:
           SHARD_INDEX: ${{ matrix.shard }}
-        run: python3 -m tools.ci.run_parallel_pytest --shard-index "$SHARD_INDEX" --total-shards 4 --workers 4
+          TOTAL_SHARDS: ${{ strategy.job-total }}
+        run: python3 -m tools.ci.run_parallel_pytest --shard-index "$SHARD_INDEX" --total-shards "$TOTAL_SHARDS" --workers 4
 
   duckdb-integration:
     name: DuckDB integration
@@ -170,12 +115,14 @@ jobs:
           unzip -q "$archive" -d "$bin_dir"
           export PATH="$bin_dir:$PATH"
           duckdb --version
-          python3 -m pytest -q -rs \
-            tests/unit/test_parquet_codec.py tests/unit/test_duckdb_replay_and_reporting.py
+          python3 -m pytest -q -rs -W error -p no:cacheprovider \
+            tests/unit/test_parquet_codec.py tests/unit/test_duckdb_replay_and_reporting.py \
+            tests/governance/test_pr4_cli.py::test_execute_analysis_replay_with_live_duckdb_binary
 
   pytest:
     name: pytest
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: [try-local, pytest-shard, duckdb-integration]
     if: ${{ !cancelled() }}
     env:
@@ -185,9 +132,6 @@ jobs:
             && needs.try-local.outputs.attempt != github.run_attempt
             && (needs.try-local.outputs.outcome == 'success' || needs.try-local.outputs.outcome == 'test-failed') }}
     steps:
-      - name: Verify DuckDB integration
-        if: needs.duckdb-integration.result != 'success'
-        run: exit 1
       - name: Summarize pytest routing
         env:
           LOCAL_OUTCOME: ${{ needs.try-local.outputs.outcome }}
@@ -261,3 +205,6 @@ jobs:
       - name: Re-run the full pytest suite on ubuntu-latest
         if: env.RUN_HOSTED_RERUN == 'true'
         run: python3 -m tools.ci.run_parallel_pytest --workers 4
+      - name: Verify DuckDB integration
+        if: ${{ !cancelled() && needs.duckdb-integration.result != 'success' }}
+        run: exit 1

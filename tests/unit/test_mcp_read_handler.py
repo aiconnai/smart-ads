@@ -642,6 +642,32 @@ def test_handler_registry_freshness_and_scope_gates_fail_closed_32603(world: Mcp
         handler.handle("not-an-admitted-request")  # type: ignore[arg-type]
 
 
+def test_registry_freshness_edges_lower_inclusive_upper_exclusive(world: McpHandlerWorld) -> None:
+    method = "smart_ads.queries.get_campaign_performance_v1"
+    params = {
+        "tenant_ref": "tenant:ibvi", "binding_ref": "binding:meta-primary",
+        "resource_scope_ref": "scope:campaigns-active",
+        "date_range": {"start_date": "2026-11-10", "end_date": "2026-11-10"},
+    }
+    closed = {"jsonrpc": "2.0", "error": {"code": -32603, "message": "Internal error"}}
+    cases = (
+        ("lower==issued_at", dict(clock_lower_utc="2026-11-10T00:00:00Z", clock_upper_utc="2026-11-10T00:00:01Z",
+                                  issued_at_utc="2026-11-09T23:50:00Z", valid_until_utc="2026-11-10T00:10:00Z"), True),
+        ("upper==valid_until-1s", dict(clock_lower_utc="2026-11-14T23:59:58Z", clock_upper_utc="2026-11-14T23:59:59Z",
+                                       issued_at_utc="2026-11-14T23:50:00Z", valid_until_utc="2026-11-15T00:10:00Z"), True),
+        ("upper==valid_until", dict(clock_lower_utc="2026-11-14T23:59:59Z", clock_upper_utc="2026-11-15T00:00:00Z",
+                                    issued_at_utc="2026-11-14T23:50:00Z", valid_until_utc="2026-11-15T00:10:00Z"), False),
+        ("lower<issued_at", dict(clock_lower_utc="2026-11-09T23:59:59Z", clock_upper_utc="2026-11-10T00:00:00Z",
+                                 issued_at_utc="2026-11-09T23:50:00Z", valid_until_utc="2026-11-10T00:10:00Z"), False),
+    )
+    for idx, (label, kw, admitted) in enumerate(cases):
+        resp = _call_wire(world.default_handler, method, params, req_id=f"edge-{idx}", ctx=_mcp_ctx(method, **kw))
+        if admitted:
+            assert resp["result"]["$schema"] == "smart_ads/mcp_campaign_performance_result/v1", label
+        else:
+            assert resp == {**closed, "id": f"edge-{idx}"}, label
+
+
 @pytest.mark.parametrize(
     "deferred_method",
     (
@@ -752,9 +778,16 @@ def test_intelligence_findings_zero_findings_and_filtered_projection(world: McpH
     assert waste_only["mutation_recommendations_blocked"] is True
 
 
-@pytest.mark.parametrize("period_start", ["2026-11-05", "2026-11-03"])
-def test_invalid_weekly_summary_window_is_rejected_before_admission(
-    world: McpHandlerWorld, period_start: str,
+@pytest.mark.parametrize(("cadence", "period_start"), [
+    ("weekly", "2026-11-05"),
+    ("weekly", "2026-11-03"),
+    ("weekly", "2026-11-11"),
+    ("daily", "2026-11-09"),
+    ("weekly", "2026-11-31"),
+    ("monthly", "2026-11-04"),
+])
+def test_invalid_summary_window_is_rejected_before_admission(
+    world: McpHandlerWorld, cadence: str, period_start: str,
 ) -> None:
     method = "smart_ads.reports.generate_recurrent_summary_v1"
     params = {
@@ -762,7 +795,7 @@ def test_invalid_weekly_summary_window_is_rejected_before_admission(
         "binding_ref": "binding:meta-primary",
         "resource_scope_ref": "scope:campaigns-active",
         "dataset_snapshot_locator": world.snap2_loc.to_dict(),
-        "cadence": "weekly",
+        "cadence": cadence,
         "period_start_date": period_start,
         "period_end_date": "2026-11-10",
     }

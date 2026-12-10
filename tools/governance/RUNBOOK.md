@@ -139,15 +139,19 @@ python3 -m tools.governance.cli store-put \
 python3 -m tools.governance.cli build-merge-evidence \
   --params merge_params.json \
   --repository aiconnai/smart-ads --ref main \
-  --out protected_merge_evidence_unsigned.json
+  --out protected_merge_evidence_unsigned.json \
+  > branch_protection_observation.json
 ```
+
+Arquive o relatório JSON ao lado do artefato. O relatório registra a origem da
+observação, o alvo consultado e o SHA-256 do arquivo de saída. A configuração
+atual da branch deve ser acompanhada pela evidência de proteção na data do merge.
 
 Omitir `--repository`/`--ref` (sem fornecer `--protection-json`) é erro de
 uso (`exit 2`) — a CLI nunca cai silenciosamente em um caminho offline.
 
-Existe um substituto offline (`--protection-json <arquivo>`) apenas para
-quando a checagem ao vivo genuinamente não está disponível (ex.: ambiente
-sem acesso à API do GitHub). Esse caminho **exige** também
+Use `--protection-json <arquivo>` para gerar um diagnóstico offline quando a API
+do GitHub estiver indisponível. Esse modo exige também
 `--offline-protection-ack I_UNDERSTAND_THIS_IS_NOT_LIVE_EVIDENCE` (o literal
 exato) e emite um aviso em stderr — para que o caminho offline nunca seja
 usado casualmente no lugar de evidência real:

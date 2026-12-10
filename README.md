@@ -19,6 +19,10 @@ versão e SHA-256 para verificar replay de dados e interoperabilidade com Parque
 Na suíte geral, testes que dependem do DuckDB registram skip quando ele estiver
 indisponível.
 
+Se o job de integração falhar, use **Re-run failed jobs** para repeti-lo
+junto com a checagem agregadora. Reexecutar só o agregador reaproveita o
+resultado anterior da integração.
+
 No resumo, `queue-timeout` indica que o coordenador não observou o início do job a tempo. Abra o link do worker para conferir a atribuição e o estado da fila. `worker-infrastructure` indica que o worker terminou sem um resultado válido da suíte. Uma falha registrada pelo pytest reprova o check.
 
 ## Estado da governança
@@ -27,5 +31,6 @@ No resumo, `queue-timeout` indica que o coordenador não observou o início do j
 | --- | --- |
 | Etapas 4 e 5 | Registry Epoch 5, cadeia D4, manifesto ratificado de 122 unidades e head inicial publicados. Os recibos registram admissão e transição de head em runtime local de arquivos. [Decomposição](docs/governance/decomposition/README.md) · [Recibos Stage 4–5](docs/governance/stage4-5/params) |
 | Subprojeto 17 | Contratos, verificadores de encerramento e perfis cumulativos do wheel implementados. Os comandos de verificação operam em modo somente leitura. [CLI de encerramento](tools/governance/retirement_cli.py) · [PR #37](https://github.com/aiconnai/smart-ads/pull/37) |
+| Integridade da ratificação | Índice de fontes, verificação D4 local versus alvo e pré-requisitos de readback. [Índice](docs/governance/README.md) |
 
 O recibo de admissão publicado identifica o ambiente como `local_file_runtime_non_production` e registra `effect_authorized: false`. Antes de registrar avanço operacional, confirme no ambiente alvo a instalação protegida, os valores fixados da instalação, o relógio autenticado e a leitura do head e dos checkpoints. Para o encerramento do legado, reúna as autorizações, as leituras de implantação e os artefatos assinados requeridos pelos verificadores. [Recibo de admissão](docs/governance/stage4-5/params/decomposition_admission.out) · [Runbook](tools/governance/RUNBOOK.md) · [Glossário](GLOSSARY.md)

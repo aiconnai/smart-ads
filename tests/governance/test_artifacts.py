@@ -428,6 +428,29 @@ def test_check_branch_protection_via_gh_parses_json(monkeypatch) -> None:
     assert result["protected"] is True
 
 
+@pytest.mark.parametrize(("body", "expected"), [
+    ('{"name": "main", "protected": "true"}', False),
+    ('{"name": "main", "protected": true}', True),
+    ('{"name": "other", "protected": true}', None),
+    ('[]', None),
+    ('{"name": "main", "protected": true, "protection": []}', None),
+])
+def test_branch_protection_response_is_bound_to_requested_target(monkeypatch, body, expected):
+    import subprocess
+
+    def run(command, **kwargs):
+        assert command[-1] == "repos/aiconnai/smart-ads/branches/main"
+        assert kwargs["timeout"] == 30
+        return subprocess.CompletedProcess(command, 0, stdout=body)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    if expected is None:
+        with pytest.raises(ValueError, match="branch protection:"):
+            artifacts.check_branch_protection_via_gh("aiconnai/smart-ads", "main")
+    else:
+        assert artifacts.check_branch_protection_via_gh("aiconnai/smart-ads", "main")["protected"] is expected
+
+
 # ---------------------------------------------------------------------------
 # build_gate2_receipt
 # ---------------------------------------------------------------------------

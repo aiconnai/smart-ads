@@ -702,26 +702,27 @@ def test_pyproject_uv_lock_and_ci_workflow_hash_pinning(tmp_path: Path) -> None:
     assert "--no-deps" in workflow_text
     assert "pip install --upgrade pip" not in workflow_text
 
-    match = re.search(
-        r"python3 - <<'PY'\n(.*?)\n\s*PY",
-        workflow_text,
-        flags=re.DOTALL,
-    )
-    assert match is not None, "Expected inline python3 - <<'PY' block in pytest.yml"
-    raw_script = "\n".join(
-        line[10:] if line.startswith("          ") else line
-        for line in match.group(1).splitlines()
-    )
+    local_workflow = (PYTEST_WORKFLOW_PATH.parent / "local-pytest.yml").read_text(encoding="utf-8")
+    for text in (workflow_text, local_workflow):
+        assert "python3 - <<'PY'" not in text
+        assert "tools/ci/lock_requirements.py" in text
+    assert "ref: ${{ github.workflow_sha }}" in local_workflow
+    assert workflow_text.index("Summarize pytest routing") < workflow_text.index("Verify DuckDB integration")
+    assert "TOTAL_SHARDS: ${{ strategy.job-total }}" in workflow_text
+    assert '--total-shards "$TOTAL_SHARDS"' in workflow_text
+
+    duckdb_job = workflow_text.split("\n  duckdb-integration:", 1)[1].split("\n  pytest:", 1)[0]
+    assert "SMART_ADS_REQUIRE_DUCKDB: '1'" in duckdb_job
+    assert re.search(r"DUCKDB_SHA256: [0-9a-f]{64}\n", duckdb_job)
+    assert "sha256sum --check --strict" in duckdb_job
+    assert "test_execute_analysis_replay_with_live_duckdb_binary" in duckdb_job
+    assert "needs: [try-local, pytest-shard, duckdb-integration]" in workflow_text
+
     out_req = tmp_path / "ci-locked-dev.txt"
-    script_under_test = raw_script.replace(
-        "/tmp/ci-locked-dev.txt", str(out_req)
-    )
     subprocess.run(
-        [sys.executable, "-c", script_under_test],
-        cwd=str(REPO_ROOT),
-        check=True,
-        capture_output=True,
-        text=True,
+        [sys.executable, "-I", str(REPO_ROOT / "tools/ci/lock_requirements.py"),
+         "--pyproject", str(PYPROJECT_PATH), "--lock", str(UV_LOCK_PATH),
+         "--output", str(out_req)],
+        check=True, capture_output=True, text=True,
     )
-    emitted_lines = out_req.read_text(encoding="utf-8").strip().splitlines()
-    assert emitted_lines == req_lines
+    assert out_req.read_text(encoding="utf-8").splitlines() == req_lines

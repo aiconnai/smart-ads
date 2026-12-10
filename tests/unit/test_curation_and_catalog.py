@@ -599,34 +599,94 @@ def test_genesis_consumption_record_and_same_service_replay_rejection(curation_w
 
 
 @pytest.mark.parametrize("persist_before_error", [False, True])
-def test_genesis_cut_can_retry_after_receipt_write_error(
-    curation_world: CurationWorld, monkeypatch: pytest.MonkeyPatch, persist_before_error: bool,
+@pytest.mark.parametrize("failed_schema", [
+    DatasetCatalog.SCHEMA, DatasetCatalogGenesisConsumptionRecord.SCHEMA, DatasetCatalogCutReceipt.SCHEMA,
+])
+def test_genesis_cut_can_retry_after_write_error(
+    curation_world: CurationWorld, monkeypatch: pytest.MonkeyPatch,
+    failed_schema: str, persist_before_error: bool,
 ) -> None:
     world = curation_world
     svc = world.catalog_service
     original_head = svc.current_head()
     put = type(world.store).put_json_artifact
     written_receipts = []
+    _, generation = world.build_genesis_generation(tag="first-cut")
+    world._first_gen_loc = generation
 
     def interrupted_put(store, schema, payload):
-        if schema != DatasetCatalogCutReceipt.SCHEMA:
+        if schema != failed_schema:
             return put(store, schema, payload)
         if persist_before_error:
-            written_receipts.append(put(store, schema, payload))
-        raise OSError("receipt write interrupted")
+            loc = put(store, schema, payload)
+            if schema == DatasetCatalogCutReceipt.SCHEMA:
+                written_receipts.append(loc)
+        raise OSError("cut write interrupted")
 
     with monkeypatch.context() as patch:
         patch.setattr(type(world.store), "put_json_artifact", interrupted_put)
-        with pytest.raises(OSError, match="receipt write interrupted"):
-            world.commit_first_cut(svc)
+        with pytest.raises(OSError, match="cut write interrupted"):
+            svc.commit_partition_cut(
+                cut_id="cut:epoch-0-to-1", cas_linearization_id="lin:cat-001",
+                committed_at_utc="2026-11-11T03:07:00Z", expected_old_catalog_locator=world.epoch0_loc,
+                expected_old_catalog_epoch=0, generation_manifest_locator=generation,
+                new_catalog_id="catalog:epoch-1", genesis_record_locator=world.genesis_loc,
+            )
 
     assert svc.current_head() == original_head
-    assert world.genesis_loc.content_digest not in world.consumed_ledger
+    assert world.genesis_loc.content_digest in world.consumed_ledger
+    with pytest.raises(ClosedValidationError, match="single-use"):
+        world.replay_genesis_cut_against_fresh_service_sharing_consumed_ledger()
     catalog, locator, receipt, receipt_locator = world.commit_first_cut(svc)
     assert svc.current_head() == (locator, catalog)
     assert world.genesis_loc.content_digest in world.consumed_ledger
-    if persist_before_error:
+    if persist_before_error and failed_schema == DatasetCatalogCutReceipt.SCHEMA:
         assert written_receipts == [receipt_locator]
+    verify_dataset_catalog_cut_receipt(receipt, store=world.store, parquet_codec=world.codec)
+
+
+def test_ambiguous_receipt_error_pins_cut_rejects_changed_and_accepts_exact_retry(
+    curation_world: CurationWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = curation_world
+    svc = world.catalog_service
+    original_head = svc.current_head()
+    put = type(world.store).put_json_artifact
+    calls: list[str] = []
+    persisted_receipts: list[ArtifactLocator] = []
+
+    def persist_then_raise(store, schema, payload):
+        calls.append(schema)
+        loc = put(store, schema, payload)
+        if schema == DatasetCatalogCutReceipt.SCHEMA:
+            persisted_receipts.append(loc)
+            raise OSError("receipt ack lost")
+        return loc
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(world.store), "put_json_artifact", persist_then_raise)
+        with pytest.raises(OSError, match="receipt ack lost"):
+            world.commit_first_cut(svc)
+        writes_before = list(calls)
+        with pytest.raises(ClosedValidationError, match="identical cut bytes"):
+            svc.commit_partition_cut(
+                cut_id="cut:epoch-0-to-1", cas_linearization_id="lin:cat-001", committed_at_utc="2026-11-11T03:08:00Z",
+                expected_old_catalog_locator=world.epoch0_loc, expected_old_catalog_epoch=0,
+                generation_manifest_locator=world._first_gen_loc, new_catalog_id="catalog:epoch-1",
+                genesis_record_locator=world.genesis_loc,
+            )
+        assert calls == writes_before  # changed cut rejected before any write
+
+    assert len(persisted_receipts) == 1
+    assert svc.current_head() == original_head
+    assert world.genesis_loc.content_digest in world.consumed_ledger
+    with pytest.raises(ClosedValidationError, match="single-use"):
+        world.replay_genesis_cut_against_fresh_service_sharing_consumed_ledger()
+
+    catalog, locator, receipt, receipt_locator = world.commit_first_cut(svc)  # exact retry
+    assert receipt_locator == persisted_receipts[0]
+    assert svc.current_head() == (locator, catalog)
+    assert world.genesis_loc.content_digest in world.consumed_ledger
     verify_dataset_catalog_cut_receipt(receipt, store=world.store, parquet_codec=world.codec)
 
 

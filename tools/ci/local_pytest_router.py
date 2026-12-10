@@ -103,6 +103,14 @@ def route(
                 jobs = request("GET", f"actions/runs/{run_id}/jobs").get("jobs", [])
             except APIError:
                 jobs = []
+            if any(
+                item.get("name") == AUTHORIZE_JOB
+                and item.get("status") == "completed"
+                and item.get("conclusion") != "success"
+                for item in jobs
+            ):
+                observed_wait = int(clock() - queued_at) if local_wait is None else local_wait
+                return RouteResult("fallback", run_url, observed_wait, "authorization-failed")
             job = next((item for item in jobs if item.get("name") == TEST_JOB), {})
             if job.get("status") == "completed":
                 terminal = True
@@ -120,14 +128,6 @@ def route(
                 started_at = clock()
                 local_wait = int(started_at - queued_at)
                 deadline = started_at + TEST_SECONDS
-            if any(
-                item.get("name") == AUTHORIZE_JOB
-                and item.get("status") == "completed"
-                and item.get("conclusion") != "success"
-                for item in jobs
-            ):
-                observed_wait = int(clock() - queued_at) if local_wait is None else local_wait
-                return RouteResult("fallback", run_url, observed_wait, "authorization-failed")
             sleep(min(5, max(0.0, deadline - clock())))
         print("MacBook CI fallback: local execution deadline elapsed", flush=True)
         if local_wait is None:

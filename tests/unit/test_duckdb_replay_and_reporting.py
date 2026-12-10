@@ -4,15 +4,12 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 import hashlib
-import os
-from pathlib import Path
-import re
-import shutil
-import subprocess
 from types import MappingProxyType
 from typing import Any
 
 import pytest
+
+from tests._duckdb_cli import require_duckdb_cli
 
 import smart_ads.adapters as adapters_pkg
 import smart_ads.adapters.duckdb as duckdb_adapter_pkg
@@ -50,7 +47,6 @@ from tests.unit.test_curation_and_catalog import CurationWorld, _CAMP_A, _loc, _
 
 _METRIC_UKEY = ("metric_semantic_ref", "resource_ref", "window_end_date", "window_start_date")
 _METRIC_ORDER = ("resource_ref", "window_start_date", "window_end_date", "metric_semantic_ref")
-_DUCKDB_VER_RE = re.compile(r"\Av([0-9]+\.[0-9]+\.[0-9]+)(?:\s|\Z)")
 _LIVE_METRICS_WINDOW_SQL = (
     "SELECT resource_ref, DATE '2026-11-08' AS window_start_date, DATE '2026-11-10' AS window_end_date, "
     "metric_semantic_ref, 'provider_observation' AS metric_origin, 'observed' AS presence_status, "
@@ -244,16 +240,6 @@ def pipeline_world() -> SignedPipelineWorld:
     return SignedPipelineWorld()
 
 
-def _discover_duckdb_binary() -> tuple[bytes, str] | None:
-    which_path = shutil.which("duckdb")
-    cand = Path(which_path) if which_path else Path("/opt/homebrew/bin/duckdb")
-    if not cand.is_file():
-        return None
-    proc = subprocess.run([str(cand), "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
-    m = _DUCKDB_VER_RE.match(proc.stdout.strip())
-    return None if (proc.returncode != 0 or m is None) else (cand.read_bytes(), m.group(1))
-
-
 class _LiveDuckDbWorld:
     """Helper wrapping real DuckDB CLI binary bytes and `CliDuckDbBinaryAdapter`."""
 
@@ -297,13 +283,8 @@ class _LiveDuckDbWorld:
 
 @pytest.fixture(scope="module")
 def live_duckdb_world() -> _LiveDuckDbWorld:
-    found = _discover_duckdb_binary()
-    if found is None:
-        reason = "DuckDB CLI is unavailable or has an unsupported version string"
-        if os.environ.get("SMART_ADS_REQUIRE_DUCKDB") == "1":
-            pytest.fail(reason)
-        pytest.skip(reason)
-    return _LiveDuckDbWorld(*found)
+    cli = require_duckdb_cli("live CLI DuckDB adapter")
+    return _LiveDuckDbWorld(cli.read_bytes(), cli.version)
 
 
 def test_public_exports_and_adapter_boundary_isolation() -> None:

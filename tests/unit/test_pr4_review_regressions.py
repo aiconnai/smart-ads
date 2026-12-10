@@ -679,9 +679,11 @@ class _FaultyPutStore(CellObjectStorePort):
 
     def __init__(
         self, base: InMemoryCellObjectStore, faults: Mapping[str, tuple[int, type[Exception], str]] | None = None,
+        *, persist_before_error: bool = False,
     ) -> None:
         self._base = base
         self._faults = dict(faults or {})
+        self._persist_before_error = persist_before_error
         self._calls: dict[str, int] = {}
         self.puts: list[tuple[str, ArtifactLocator]] = []
 
@@ -696,7 +698,10 @@ class _FaultyPutStore(CellObjectStorePort):
 
     def put_json_artifact(self, schema_id: str, payload: Mapping[str, Any]) -> ArtifactLocator:
         calls = self._calls[schema_id] = self._calls.get(schema_id, 0) + 1
-        if (fault := self._faults.get(schema_id)) is not None and calls >= fault[0]:
+        fault = self._faults.get(schema_id)
+        if fault is not None and calls >= fault[0]:
+            if self._persist_before_error:
+                self.puts.append((schema_id, self._base.put_json_artifact(schema_id, payload)))
             raise fault[1](fault[2])
         locator = self._base.put_json_artifact(schema_id, payload)
         self.puts.append((schema_id, locator))
@@ -762,6 +767,49 @@ def test_r2_3_os_error_during_cas_put_persists_signed_ambiguous_in_doubt(retenti
     if svc.current_head() != head_before:
         raise AssertionError("head must be unchanged after OSError during CAS put")
     _r23_check_only_signed_reason(store, "resv:r23os", "ambiguous_external_effect")
+
+
+_R23_ENVELOPE_ORDER = {
+    "admit": (
+        _CAS_RECEIPT_SCHEMA, "smart_ads/retention_root_admission_result/v1", ExecutionReceipt.SCHEMA,
+        AuthorizationConsumptionRecord.SCHEMA, EffectProof.SCHEMA, "smart_ads/retention_root_admission_proof/v1",
+        RetentionRootSetHead.SCHEMA,
+    ),
+    "release": (
+        _CAS_RECEIPT_SCHEMA, "smart_ads/retention_release_result/v1", ExecutionReceipt.SCHEMA,
+        AuthorizationConsumptionRecord.SCHEMA, EffectProof.SCHEMA, "smart_ads/retention_release_proof/v1",
+        RetentionRootSetHead.SCHEMA,
+    ),
+}
+
+
+@pytest.mark.parametrize("op", _R23_OPS)
+@pytest.mark.parametrize("after", (False, True), ids=("before", "after"))
+@pytest.mark.parametrize("pos", range(7))
+def test_r2_3_fault_around_each_envelope_write_keeps_head_and_signs_ambiguous_in_doubt(
+    retention_world: RetentionWorld, op: str, after: bool, pos: int,
+) -> None:
+    rw = retention_world
+    order = _R23_ENVELOPE_ORDER[op]
+    store = _FaultyPutStore(
+        rw.store, {order[pos]: (1, OSError, "envelope io err")}, persist_before_error=after,
+    )
+    svc, auth_loc, call = _r23_signed_op(rw, store, op=op, tag="r23ev")
+    head_before = svc.current_head()
+    with pytest.raises(OSError) as exc_info:
+        call()
+    if type(exc_info.value) is not OSError or str(exc_info.value) != "envelope io err":
+        raise AssertionError(f"primary error must propagate unchanged, got {exc_info.value!r}")
+    if getattr(exc_info.value, "__notes__", ()):
+        raise AssertionError(f"no 'NOT persisted' note expected when the signed in_doubt write succeeded: {exc_info.value.__notes__!r}")
+    if svc.reservation_status_for(auth_loc) != "in_doubt":
+        raise AssertionError("envelope write fault must quarantine the nonce as in_doubt")
+    if svc.current_head() != head_before:
+        raise AssertionError("current head must be unchanged after an envelope write fault")
+    written = [schema for schema, _ in store.puts if schema != AuthorizationReservationRecord.SCHEMA]
+    if written != list(order[: pos + int(after)]):
+        raise AssertionError(f"envelope writes must stop at the fault, in commit order: {written!r}")
+    _r23_check_only_signed_reason(store, "resv:r23ev", "ambiguous_external_effect")
 
 
 @pytest.mark.parametrize("op", _R23_OPS)
