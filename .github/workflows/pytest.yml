@@ -148,9 +148,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: false
+      - uses: actions/setup-python@v5
+        with: *pytest_python
+      - name: Generate hash-pinned Linux requirements from uv.lock
+        run: *pytest_locked_requirements
+      - name: Install hash-pinned test and build dependencies
+        run: *pytest_locked_install
       - name: Install pinned DuckDB CLI and run integration tests
         env:
           SMART_ADS_REQUIRE_DUCKDB: '1'
@@ -167,7 +170,7 @@ jobs:
           unzip -q "$archive" -d "$bin_dir"
           export PATH="$bin_dir:$PATH"
           duckdb --version
-          uv run --locked --python 3.12 pytest -q -rs \
+          python3 -m pytest -q -rs \
             tests/unit/test_parquet_codec.py tests/unit/test_duckdb_replay_and_reporting.py
 
   pytest:
