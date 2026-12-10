@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import os
 import signal
@@ -22,6 +23,14 @@ TEST_SECONDS = 40 * 60
 
 class APIError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class RouteResult:
+    outcome: str
+    run_url: str = ""
+    local_wait_seconds: int | None = None
+    fallback_reason: str = ""
 
 
 def api(method: str, endpoint: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -72,7 +81,7 @@ def route(
     request: Callable[..., dict[str, Any]] = api,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
-) -> tuple[str, str]:
+) -> RouteResult:
     try:
         response = request("POST", f"actions/workflows/{WORKFLOW}/dispatches", payload)
         run_id = response.get("workflow_run_id")
@@ -80,12 +89,13 @@ def route(
             raise APIError("GitHub did not return a worker run ID")
     except APIError as error:
         print(f"MacBook CI fallback: {error}", flush=True)
-        return "fallback", ""
+        return RouteResult("fallback", fallback_reason="dispatch-unavailable")
 
     run_url = f"https://github.com/{REPOSITORY}/actions/runs/{run_id}"
     print(f"MacBook CI worker: {run_url}", flush=True)
-    deadline = clock() + QUEUE_SECONDS
-    started = False
+    queued_at = clock()
+    deadline = queued_at + QUEUE_SECONDS
+    local_wait: int | None = None
     terminal = False
     try:
         while clock() < deadline:
@@ -96,24 +106,33 @@ def route(
             job = next((item for item in jobs if item.get("name") == TEST_JOB), {})
             if job.get("status") == "completed":
                 terminal = True
-                return test_outcome(job), run_url
+                outcome = test_outcome(job)
+                reason = ""
+                if outcome == "fallback":
+                    reason = "worker-infrastructure" if job.get("runner_name") == RUNNER else "runner-unassigned"
+                observed_wait = int(clock() - queued_at) if local_wait is None else local_wait
+                return RouteResult(outcome, run_url, observed_wait, reason)
             if (
-                not started
+                local_wait is None
                 and job.get("status") == "in_progress"
                 and job.get("runner_name") == RUNNER
             ):
-                started = True
-                deadline = clock() + TEST_SECONDS
+                started_at = clock()
+                local_wait = int(started_at - queued_at)
+                deadline = started_at + TEST_SECONDS
             if any(
                 item.get("name") == AUTHORIZE_JOB
                 and item.get("status") == "completed"
                 and item.get("conclusion") != "success"
                 for item in jobs
             ):
-                return "fallback", run_url
+                observed_wait = int(clock() - queued_at) if local_wait is None else local_wait
+                return RouteResult("fallback", run_url, observed_wait, "authorization-failed")
             sleep(min(5, max(0.0, deadline - clock())))
         print("MacBook CI fallback: local execution deadline elapsed", flush=True)
-        return "fallback", run_url
+        if local_wait is None:
+            return RouteResult("fallback", run_url, int(clock() - queued_at), "queue-timeout")
+        return RouteResult("fallback", run_url, local_wait, "execution-timeout")
     finally:
         if not terminal:
             try:
@@ -141,9 +160,16 @@ def main() -> None:
             "pr_number": os.environ.get("CI_PR_NUMBER") or "0",
         },
     }
-    outcome, run_url = route(payload)
+    result = route(payload)
+    wait = "" if result.local_wait_seconds is None else str(result.local_wait_seconds)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-        print(f"outcome={outcome}\nrun_url={run_url}", file=output)
+        print(
+            f"outcome={result.outcome}\n"
+            f"run_url={result.run_url}\n"
+            f"local_wait_seconds={wait}\n"
+            f"fallback_reason={result.fallback_reason}",
+            file=output,
+        )
 
 
 if __name__ == "__main__":

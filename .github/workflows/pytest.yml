@@ -26,6 +26,8 @@ jobs:
     outputs:
       outcome: ${{ steps.route.outputs.outcome }}
       run_url: ${{ steps.route.outputs.run_url }}
+      local_wait_seconds: ${{ steps.route.outputs.local_wait_seconds }}
+      fallback_reason: ${{ steps.route.outputs.fallback_reason }}
       attempt: ${{ github.run_attempt }}
     steps:
       - name: Dispatch and monitor bounded local pytest
@@ -44,7 +46,7 @@ jobs:
             "repos/$GITHUB_REPOSITORY/contents/tools/ci/local_pytest_router.py?ref=$CI_BASE_SHA" \
             > "$router_file" 2>/dev/null || [[ ! -s "$router_file" ]]; then
             echo 'Local MacBook pytest router is not on the trusted base yet; using ubuntu-latest fallback'
-            printf 'outcome=fallback\nrun_url=\n' >> "$GITHUB_OUTPUT"
+            printf 'outcome=fallback\nrun_url=\nfallback_reason=router-unavailable\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           exec python3 -I "$router_file"
@@ -150,6 +152,41 @@ jobs:
             && needs.try-local.outputs.attempt != github.run_attempt
             && (needs.try-local.outputs.outcome == 'success' || needs.try-local.outputs.outcome == 'test-failed') }}
     steps:
+      - name: Summarize pytest routing
+        env:
+          LOCAL_OUTCOME: ${{ needs.try-local.outputs.outcome }}
+          LOCAL_RESULT: ${{ needs.try-local.result }}
+          LOCAL_ATTEMPT: ${{ needs.try-local.outputs.attempt }}
+          LOCAL_RUN_URL: ${{ needs.try-local.outputs.run_url }}
+          LOCAL_WAIT: ${{ needs.try-local.outputs.local_wait_seconds }}
+          FALLBACK_REASON: ${{ needs.try-local.outputs.fallback_reason }}
+          CURRENT_LOCAL_RESULT: >-
+            ${{ needs.try-local.outputs.attempt == github.run_attempt
+                && (needs.try-local.outputs.outcome == 'success' || needs.try-local.outputs.outcome == 'test-failed') }}
+        run: |
+          set -euo pipefail
+          {
+            printf '### Pytest routing\n\n'
+            if [[ "$CURRENT_LOCAL_RESULT" == true ]]; then
+              printf -- '- Runner: macbook-ci-1 (%s)\n' "$LOCAL_OUTCOME"
+            elif [[ "$RUN_HOSTED_RERUN" == true ]]; then
+              printf -- '- Runner: ubuntu-latest (standalone rerun)\n'
+            else
+              printf -- '- Runner: ubuntu-latest (shards)\n'
+              if [[ "$LOCAL_RESULT" == skipped ]]; then
+                printf -- '- MacBook routing: skipped by runner eligibility rules\n'
+              else
+                printf -- '- Fallback reason: %s\n' "${FALLBACK_REASON:-coordinator did not report a reason}"
+              fi
+            fi
+            if [[ "$LOCAL_WAIT" =~ ^[0-9]+$ ]]; then
+              printf -- '- Local dispatch wait observed by the coordinator: %s s (attempt %s)\n' \
+                "$LOCAL_WAIT" "$LOCAL_ATTEMPT"
+            fi
+            if [[ -n "$LOCAL_RUN_URL" ]]; then
+              printf -- '- [MacBook worker run](%s)\n' "$LOCAL_RUN_URL"
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Report local MacBook pytest result
         if: >-
           needs.try-local.outputs.attempt == github.run_attempt

@@ -11,8 +11,35 @@ permissions:
   contents: read
 
 jobs:
+  scope:
+    name: Determine OCI scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.scope.outputs.required }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check whether the OCI suite is required
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          required=true
+          if [[ "$EVENT_NAME" == pull_request ]]; then
+            required=$(python3 -I tools/ci/oci_scope.py "$BASE_SHA")
+          fi
+          printf 'required=%s\n' "$required" >> "$GITHUB_OUTPUT"
+
   etapa11-oci-linux-amd64:
     name: etapa11-oci-linux-amd64
+    needs: scope
+    if: needs.scope.outputs.required == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -131,3 +158,30 @@ jobs:
             /tmp/etapa11-oci-out/candidates/
             /tmp/etapa11-oci-out/etapa11_oci_summary.json
             !/tmp/etapa11-oci-out/**/*.pem
+
+  oci-governance:
+    name: oci-governance
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    needs: [scope, etapa11-oci-linux-amd64]
+    if: ${{ always() }}
+    steps:
+      - name: Verify OCI scope and result
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          OCI_REQUIRED: ${{ needs.scope.outputs.required }}
+          OCI_RESULT: ${{ needs.etapa11-oci-linux-amd64.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$SCOPE_RESULT" != success ]]; then
+            echo "::error::Could not determine whether OCI verification is required"
+            exit 1
+          fi
+          case "$OCI_REQUIRED:$OCI_RESULT" in
+            true:success) echo "Required OCI verification passed" ;;
+            false:skipped) echo "OCI verification is outside the scope of this change" ;;
+            *)
+              echo "::error::Unexpected OCI result ($OCI_RESULT) for required=$OCI_REQUIRED"
+              exit 1
+              ;;
+          esac
