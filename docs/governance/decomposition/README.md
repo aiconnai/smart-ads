@@ -1,9 +1,30 @@
-# Decomposição — builder local de candidatos
+# Decomposição do legado
 
-Novos candidatos usam `step4-local-draft-v2`, sob a
-[emenda proposta](ADR-AMENDMENT.proposed.patch), ainda não ratificada. O comando
-`build-decomposition-manifest` **gera um candidato**, não o manifesto admitido
-`smart_ads/decomposition_manifest/v1`. Nenhum domínio P1 novo foi habilitado.
+## Etapas 4 e 5 publicadas
+
+O [PR #38](https://github.com/aiconnai/smart-ads/pull/38) publicou o Registry
+Epoch 5, o bootstrap D4, o manifesto inicial de 122 unidades com disposições
+ratificadas e o head inicial da Etapa 5. A configuração pública do Trust
+Anchor D4 está em [trust-anchor](../trust-anchor/cell_trust_anchor_config.d4.json).
+Os objetos assinados ficam no [cell object store](../cell-objects/sha256).
+
+Use os parâmetros em [stage4-5/params](../stage4-5/params) para localizar os
+objetos e reproduzir a verificação. O [recibo de admissão](../stage4-5/params/decomposition_admission.out)
+registra `verification_status: VERIFIED`. A [leitura do head D4](../stage4-5/params/decomposition_head_d4_tip.out)
+registra a transição e a leitura posterior. Ambos registram
+`authority_mode: local_file_runtime_non_production` e `effect_authorized: false`.
+
+A CLI expõe `verify-decomposition-admission` e `verify-decomposition-head`.
+Use `--help` em cada comando para conferir os argumentos exigidos. Para
+documentar validação operacional, registre a evidência do runtime protegido
+no ambiente alvo e a autorização aplicável a cada efeito.
+
+## Fluxo local de candidatos
+
+O comando histórico `build-decomposition-manifest` gera candidatos
+`step4-local-draft-v2`. Seu contrato de rascunho está na
+[emenda proposta](ADR-AMENDMENT.proposed.patch). O manifesto assinado publicado
+acima usa o fluxo de admissão D4.
 
 ## Execução offline
 
@@ -68,16 +89,10 @@ O candidato não tem `$schema` de envelope nem `integrity` e sempre informa
 payload proposto, não de um objeto P1 assinado. `STRUCTURALLY_VALID` é somente
 consistência mecânica; os invariantes declarados não são provados pelo builder.
 
-Os bloqueios explícitos são a emenda não ratificada, o perfil não admitido e a
-revisão humana das decisões não atestada. A registry época 3 existente não
-autoriza a ação de emissão. O verificador proposto de bootstrap/owner está
-implementado como biblioteca e testado com autoridade sintética, mas não há
-configuração nem adapter de runtime protegidos instalados. O preflight do
-candidato registra `NOT_INSTALLED`. Conferir assinaturas públicas anteriores
-não substitui essa admissão.
-
-Este diretório não fecha a etapa 4 nem publica head/CAS da etapa 5. O ADR aprovado
-permanece byte-idêntico; a emenda é entregue como patch para revisão separada.
+O preflight histórico registra `NOT_INSTALLED` no contrato de rascunho. Para
+verificar a Etapa 4 e o head da Etapa 5, siga os recibos publicados acima e
+seus locators. O ADR aprovado permanece byte-idêntico e a proposta de emenda
+continua disponível como referência do builder local.
 
 ## Preparar o contrato e a revisão das unidades
 
