@@ -1,4 +1,4 @@
-"""Opt-in real-PostgreSQL support. Nothing here runs unless SMART_ADS_TEST_PG_DSN is set.
+"""Opt-in real-PostgreSQL support. Nothing here runs unless SMART_ADS_TEST_POSTGRES_DSN is set.
 
 The DSN must point at a DISPOSABLE database (never production). The fixture drops and
 recreates the `smart_ads_d4` schema, but refuses to touch a schema that this suite did not
@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-DSN_ENV = "SMART_ADS_TEST_PG_DSN"
+DSN_ENV = "SMART_ADS_TEST_POSTGRES_DSN"
 TEST_SCHEMA_COMMENT = "smart_ads_d4 DISPOSABLE TEST FIXTURE"
 ROLES = ("smart_ads_d4_runtime", "smart_ads_d4_admin", "smart_ads_d4_owner")
 
@@ -65,6 +65,11 @@ class PgEnv:
 @pytest.fixture(scope="session")
 def pg_dsn() -> str:
     dsn = os.environ.get(DSN_ENV)
+    if os.environ.get("SMART_ADS_REQUIRE_POSTGRES") == "1":
+        if not dsn:
+            pytest.fail("required PostgreSQL instance missing")
+        import psycopg  # required even if the optional module was skipped
+        return dsn
     if not dsn:
         pytest.skip(f"{DSN_ENV} not set: real PostgreSQL tests are opt-in")
     pytest.importorskip("psycopg", reason="psycopg (v3) is required for the real PostgreSQL tests")
@@ -82,13 +87,13 @@ def pg(pg_dsn: str) -> PgEnv:
     if not confirmed.startswith("smart_ads_test_") or env.scalar("SELECT current_database()") != confirmed:
         pytest.fail("D4 tests require confirmation of a disposable smart_ads_test_* database")
     if int(env.scalar("SHOW server_version_num")) < 160000:
-        pytest.skip("PostgreSQL 16 or newer is required")
+        pytest.fail("PostgreSQL 16 or newer is required")
     comment = env.scalar(
         "SELECT obj_description(oid, 'pg_namespace') FROM pg_namespace WHERE nspname = 'smart_ads_d4'"
     )
     exists = env.scalar("SELECT count(*) FROM pg_namespace WHERE nspname = 'smart_ads_d4'")
     if exists and comment != TEST_SCHEMA_COMMENT:
-        pytest.skip("refusing to drop a smart_ads_d4 schema that this test suite did not create")
+        pytest.fail("refusing to drop a smart_ads_d4 schema that this test suite did not create")
     conn = env.connect()
     try:
         with conn.cursor() as cur:

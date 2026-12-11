@@ -221,9 +221,13 @@ class PostgresProtectedRuntime:
             clock_lower=lower.strftime(_TS_FORMAT) if lower is not None else None,
         )
 
-    def compare_and_swap_decomposition_head(self, **_: Any) -> dict[str, Any]:
-        """Stage-5 head publication is not provided by this adapter (fail closed)."""
-        raise ProtectedRuntimeError("runtime: Stage-5 decomposition head CAS is not implemented")
+    def observe_key_head_identity(self) -> tuple[int, str]:
+        """Read the epoch and digest under the same lock, for injected authority observers."""
+        row, _ = self._observe(sample_clock=False)
+        locator = _locator(row.key_head_locator, HEAD)
+        if row.key_head_epoch < 1 or locator["content_digest"] != row.key_head_digest:
+            raise ProtectedRuntimeError("runtime: inconsistent key head")
+        return row.key_head_epoch, row.key_head_digest
 
 
 def open_protected_runtime(

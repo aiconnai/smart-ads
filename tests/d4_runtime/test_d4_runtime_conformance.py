@@ -3,7 +3,7 @@
 `local`    LocalFileProtectedRuntime (existing, non-production reference behaviour)
 `pg-fake`  PostgresProtectedRuntime over the in-memory SQL model (always runs)
 `pg-real`  PostgresProtectedRuntime over a disposable PostgreSQL 16+ (opt-in:
-           SMART_ADS_TEST_PG_DSN + psycopg; skipped otherwise)
+           SMART_ADS_TEST_POSTGRES_DSN + psycopg; skipped otherwise)
 Every case must behave the same on all of them.
 """
 from __future__ import annotations

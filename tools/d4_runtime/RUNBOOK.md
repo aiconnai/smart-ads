@@ -42,7 +42,7 @@ database driver is injected by the caller as a connection factory.
   A mismatch is `NotInstalledError`; the factory returns `NOT_INSTALLED`. The factory never
   falls back to `LocalFileProtectedRuntime`.
 * **Defense in depth.** `ENABLE ALWAYS` triggers reject deletes, truncates, identity/config
-  edits and any floor/head/watermark regression, even from an owner or a buggy admin function.
+  edits and any floor/head/watermark regression, while the guard triggers remain enabled. The owner can disable them.
 * **Redaction.** Driver text, DSNs and credentials never appear in raised messages
   (only the exception class name and SQLSTATE); the original exception is not chained.
 
@@ -166,7 +166,7 @@ Real PostgreSQL (opt-in; a **disposable** database only — the fixture drops an
 
 ```sh
 pip install "psycopg[binary]>=3.2"           # test-only; NOT a project dependency
-SMART_ADS_TEST_PG_CONFIRM_DB=smart_ads_test_d4 SMART_ADS_TEST_PG_DSN='dbname=smart_ads_test_d4' python -m pytest tests/d4_runtime -q
+SMART_ADS_REQUIRE_POSTGRES=1 SMART_ADS_TEST_PG_CONFIRM_DB=smart_ads_test_d4 SMART_ADS_TEST_POSTGRES_DSN='dbname=smart_ads_test_d4' python -m pytest tests/d4_runtime -q
 ```
 
 Use an isolated disposable cluster. Create a dedicated database prefixed with `smart_ads_test_` and confirm its exact name before running the suite. The test creates cluster-wide roles.
@@ -177,8 +177,7 @@ The DSN is never printed.
 
 ## 8. Known limits (acceptance gaps)
 
-* Stage-5 decomposition-head **CAS is not implemented** (`compare_and_swap_decomposition_head`
-  fails closed). The head and floor epoch are stored and readable.
+* Stage-5 decomposition-head **CAS is not implemented** (the adapter exposes no such method). The head and floor epoch are stored and readable.
 * The clock watermark is persisted only by CAS/install, not by read-only observation (a shared
   lock cannot write). A clock source that is behind the last *observed but not persisted*
   value is only caught in-process.

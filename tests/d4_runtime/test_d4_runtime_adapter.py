@@ -150,8 +150,13 @@ def test_published_stage5_head_is_read_but_its_cas_is_not_implemented(pgh: Harne
     assert rt.read_decomposition_head(pgh.pins.decomposition_head_register) == (locator, 1)
     snap = rt.observe_coherent_state_and_clock()
     assert snap["decomposition_head_locator"] == locator and snap["decomposition_floor_epoch"] == 1
-    with pytest.raises(ProtectedRuntimeError, match="not implemented"):
-        rt.compare_and_swap_decomposition_head(expected_floor=Floor(0, None, "v:1"))
+    assert not callable(getattr(rt, "compare_and_swap_decomposition_head", None))
+
+
+def test_observe_key_head_identity(pg_harness: Harness) -> None:
+    runtime = pg_harness.runtime()
+    head = runtime.read_head(pg_harness.pins.head_register)
+    assert runtime.observe_key_head_identity() == (1, head["content_digest"])
 
 
 # -- the clock is sampled while the shared lock is held ----------------------------------------

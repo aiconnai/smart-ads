@@ -1,4 +1,4 @@
-"""Opt-in tests against a REAL, DISPOSABLE PostgreSQL 16+ (SMART_ADS_TEST_PG_DSN + psycopg 3).
+"""Opt-in tests against a REAL, DISPOSABLE PostgreSQL 16+ (SMART_ADS_TEST_POSTGRES_DSN + psycopg 3).
 
 Skipped when psycopg is missing or the DSN is unset. Never point the DSN at production: the
 `pg` fixture drops and recreates the `smart_ads_d4` schema (only if this suite created it).
