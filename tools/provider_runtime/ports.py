@@ -9,6 +9,7 @@ exception text, credential material, URLs or provider payloads.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
@@ -131,9 +132,20 @@ class Gate3SelectionResolverPort(Protocol):
 
 @runtime_checkable
 class AuthorityHeadPort(Protocol):
-    """Observes the protected authority head; structurally satisfied by the D4 adapter."""
+    """Observes the protected authority head through a trusted installation."""
 
     def observe_authority_head(self) -> AuthorityHead: ...
+
+
+@dataclass(frozen=True, slots=True)
+class AuthorityHeadReader:
+    """Bind a trusted atomic read, e.g. PostgresProtectedRuntime.observe_key_head_identity."""
+
+    read_identity: Callable[[], tuple[int, str]]
+
+    def observe_authority_head(self) -> AuthorityHead:
+        epoch, digest = self.read_identity()
+        return AuthorityHead(epoch=epoch, digest=digest)
 
 
 @runtime_checkable
@@ -175,6 +187,7 @@ __all__ = [
     "AmbiguousExternalEffectError",
     "AuthorityHead",
     "AuthorityHeadPort",
+    "AuthorityHeadReader",
     "AuthorizationResolverPort",
     "CredentialHandle",
     "CredentialMaterializerPort",

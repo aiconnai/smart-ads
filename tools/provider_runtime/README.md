@@ -39,3 +39,11 @@ Execute `uv run --locked --python 3.12 python -m pytest -q -W error tests/provid
 Os testes injetam falhas, encerram processos filhos e inspecionam contadores
 de despacho. Nenhum teste acessa uma conta de anúncios. O uso operacional
 depende de integração privada e de comprovação do ciclo completo no alvo.
+
+Para integrar com o D4, injete `AuthorityHeadReader(runtime.observe_key_head_identity)`
+de `tools.provider_runtime.ports` depois de confirmar que o registrador de chaves
+é a autoridade configurada para a coleta. Um registro assinado anterior a
+uma reserva recusada não comprova que a transação foi aceita. Após perda
+da confirmação de consumo, releia a linha e os comprovantes antes de classificar
+o resultado. O adaptador PostgreSQL de reservas compartilhadas e a quarentena
+de restauração da seção 3.7 do ADR proposto ainda dependem de implementação.

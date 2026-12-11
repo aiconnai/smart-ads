@@ -521,3 +521,13 @@ def test_reject_consumption_from_another_reservation(tmp_path: Path) -> None:
         )
     assert other.ledger.get_consumption(key) is None
     assert other.ledger.get(target).state == "reserved"
+
+
+def test_authority_reader_refreshes_the_atomic_pair_on_each_call() -> None:
+    from tools.provider_runtime.ports import AuthorityHeadReader, AuthorityHeadPort
+
+    observations = iter([(HEAD0.epoch, HEAD0.digest), (HEAD1.epoch, HEAD1.digest)])
+    reader = AuthorityHeadReader(lambda: next(observations))
+    assert isinstance(reader, AuthorityHeadPort)
+    assert reader.observe_authority_head() == HEAD0
+    assert reader.observe_authority_head() == HEAD1
