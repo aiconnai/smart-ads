@@ -90,3 +90,17 @@ def test_genesis_is_single_use_across_processes_and_restarts(env: DurableEnv) ->
     assert list(consumption) == [env.world.genesis_loc.content_digest] and consumption[env.world.genesis_loc.content_digest] == "cut:once"
     _, _, receipt, _ = restarted.commit_partition_cut(**cut_kwargs(env.genesis_args("once")))  # idempotent
     verify_dataset_catalog_cut_receipt(receipt, store=env.world.store, parquet_codec=env.codec)
+
+
+def test_postgres_transactions_bound_waits(backend_spec) -> None:
+    from tests.catalog_runtime._support import build_ledger
+
+    ledger = build_ledger(backend_spec)
+    if ledger.dialect.name == "postgresql":
+        for write in (False, True):
+            with ledger.transaction(write=write) as tx:
+                assert tx.query("SHOW lock_timeout") == [("5s",)]
+                assert tx.query("SHOW statement_timeout") == [("15s",)]
+    else:
+        with ledger.transaction(write=True) as tx:
+            assert tx.query("PRAGMA busy_timeout")[0][0] > 0

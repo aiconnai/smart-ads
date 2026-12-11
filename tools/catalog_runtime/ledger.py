@@ -308,6 +308,9 @@ class CatalogLedger:
             tx = LedgerTx(conn, self._dialect)
             tx.execute(self._dialect.begin_write if write else self._dialect.begin_read)
             try:
+                if self._dialect.name == "postgresql":
+                    tx.execute("SET LOCAL lock_timeout = '5s'")
+                    tx.execute("SET LOCAL statement_timeout = '15s'")
                 yield tx
                 tx.execute("COMMIT")
             except BaseException:
