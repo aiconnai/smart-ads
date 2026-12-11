@@ -101,11 +101,24 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.workflow_sha }}
+          path: .trusted-ci-tools
           persist-credentials: false
           sparse-checkout: tools/ci/lock_requirements.py
           sparse-checkout-cone-mode: false
       - name: Keep the trusted generator available for historical source revisions
-        run: install -m 600 tools/ci/lock_requirements.py "$RUNNER_TEMP/smart-ads-lock-requirements.py"
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -m 600 .trusted-ci-tools/tools/ci/lock_requirements.py "$RUNNER_TEMP/smart-ads-lock-requirements.py"
+          rm -rf .trusted-ci-tools
+          # Clear any stale sparse-checkout state left in a persistent runner workspace.
+          if [[ -d .git ]]; then
+            git sparse-checkout disable
+            # checkout@v4 unsets extensions.worktreeConfig, exposing the old local flag.
+            if git config --local --get core.sparseCheckout >/dev/null; then
+              git config --local --unset-all core.sparseCheckout
+            fi
+          fi
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_sha }}
