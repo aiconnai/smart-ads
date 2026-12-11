@@ -113,7 +113,11 @@ jobs:
           rm -rf .trusted-ci-tools
           # Clear any stale sparse-checkout state left in a persistent runner workspace.
           if [[ -d .git ]]; then
-            git sparse-checkout disable 2>/dev/null || true
+            git sparse-checkout disable
+            # checkout@v4 unsets extensions.worktreeConfig, exposing the old local flag.
+            if git config --local --get core.sparseCheckout >/dev/null; then
+              git config --local --unset-all core.sparseCheckout
+            fi
           fi
       - uses: actions/checkout@v4
         with:
