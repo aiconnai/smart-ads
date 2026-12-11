@@ -1,0 +1,37 @@
+"""NON-PRODUCTION live provider lifecycle with a durable one-way reservation ledger (P0.2).
+
+Lives outside the ``smart_ads`` wheel on purpose (``tests/contract/test_packaging_boundary.py``
+fixes the packaged module set). Standard library plus imports of existing ``smart_ads`` types only.
+Every trusted input is constructor-injected; with a missing port the factory returns
+``NOT_INSTALLED`` and never falls back to a local adapter. ``effect_authorized`` semantics of the
+repository are unchanged: this package authorizes nothing by itself.
+"""
+from __future__ import annotations
+
+from tools.provider_runtime.executor import (
+    NOT_INSTALLED,
+    FinalizedConsumption,
+    LiveProviderExecutor,
+    create_live_provider_executor,
+    execute_live_call,
+)
+from tools.provider_runtime.reservation_ledger import (
+    ReservationFacts,
+    ReservationKey,
+    ReservationLedger,
+    ReservationRow,
+)
+from tools.provider_runtime.reservation_service import LiveReservationService
+
+__all__ = [
+    "NOT_INSTALLED",
+    "FinalizedConsumption",
+    "LiveProviderExecutor",
+    "LiveReservationService",
+    "ReservationFacts",
+    "ReservationKey",
+    "ReservationLedger",
+    "ReservationRow",
+    "create_live_provider_executor",
+    "execute_live_call",
+]
