@@ -497,6 +497,8 @@ def _encode_single_column_chunk(
             raise ClosedValidationError(f"parquet: null value in REQUIRED {col_name!r}")
         uncomp = _encode_plain_utf8([v for v in values if v is not None])
         encodings = (_ENC_PLAIN,)
+    if len(uncomp) > _MAX_PARQUET_PAGE_BYTES:
+        raise ClosedValidationError(f"parquet: uncompressed page exceeds byte limit for {col_name!r}")
     comp = _compress_gzip_rfc1952(uncomp) if codec_id == _CODEC_GZIP else uncomp
     ph_bytes = _serialize_page_header(uncompressed_size=len(uncomp), compressed_size=len(comp), num_values=len(values))
     chunk_bytes = ph_bytes + comp
@@ -563,20 +565,26 @@ def _encode_columns_to_parquet(
         raise ClosedValidationError(f"compression: unsupported codec {compression!r}")
     codec_id = _CODEC_GZIP if compression == "gzip" else _CODEC_UNCOMPRESSED
     schema = _build_schema_specs(columns_spec)
-    if num_rows == 0:
-        footer = _serialize_file_metadata(version=1, schema=schema, num_rows=0, row_groups=())
-        return _PARQUET_MAGIC + footer + struct.pack("<I", len(footer)) + _PARQUET_MAGIC
-    out, chunks, total_uncomp = bytearray(_PARQUET_MAGIC), list[_ColumnChunkSpec](), 0
-    for (col_name, is_opt), col_vals in zip(columns_spec, column_lists, strict=True):
-        chunk_bytes, chunk_spec = _encode_single_column_chunk(
-            col_name, is_opt, col_vals, offset=len(out), codec_id=codec_id
-        )
-        out.extend(chunk_bytes)
-        chunks.append(chunk_spec)
-        total_uncomp += chunk_spec.meta_data.total_uncompressed_size
-    rg = _RowGroupSpec(tuple(chunks), total_uncomp, num_rows, file_offset=4)
-    footer = _serialize_file_metadata(version=1, schema=schema, num_rows=num_rows, row_groups=(rg,))
+    out = bytearray(_PARQUET_MAGIC)
+    row_groups: tuple[_RowGroupSpec, ...] = ()
+    if num_rows:
+        chunks: list[_ColumnChunkSpec] = []
+        total_uncomp = 0
+        for (col_name, is_opt), col_vals in zip(columns_spec, column_lists, strict=True):
+            chunk_bytes, chunk_spec = _encode_single_column_chunk(
+                col_name, is_opt, col_vals, offset=len(out), codec_id=codec_id
+            )
+            if len(out) + len(chunk_bytes) > _MAX_PARQUET_FILE_BYTES:
+                raise ClosedValidationError("parquet: encoded file exceeds byte limit")
+            out.extend(chunk_bytes)
+            chunks.append(chunk_spec)
+            total_uncomp += chunk_spec.meta_data.total_uncompressed_size
+        row_groups = (_RowGroupSpec(tuple(chunks), total_uncomp, num_rows, file_offset=4),)
+    footer = _serialize_file_metadata(version=1, schema=schema, num_rows=num_rows, row_groups=row_groups)
+    if len(out) + len(footer) + 8 > _MAX_PARQUET_FILE_BYTES:
+        raise ClosedValidationError("parquet: encoded file exceeds byte limit")
     return bytes(out) + footer + struct.pack("<I", len(footer)) + _PARQUET_MAGIC
+
 
 def _validate_and_sort_input_rows(
     rows: Sequence[AnalyticsLandingRow], *, partition_key: str

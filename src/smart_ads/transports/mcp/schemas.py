@@ -264,6 +264,24 @@ class IntelligenceFindingsQueryParams:
         )
 
 
+def validate_summary_cadence_window(
+    cadence: object, period_start_date: object, period_end_date: object, *, label: str
+) -> tuple[str, str, str]:
+    if type(cadence) is not str or cadence not in _ALLOWED_CADENCES:
+        raise ClosedValidationError(f"{label}.cadence: expected 'daily' or 'weekly'")
+    if type(period_start_date) is not str or type(period_end_date) is not str:
+        raise ClosedValidationError(f"{label}: period dates must be exact str")
+    start_d = parse_iso_date(period_start_date, field_name=f"{label}.period_start_date")
+    end_d = parse_iso_date(period_end_date, field_name=f"{label}.period_end_date")
+    if start_d > end_d:
+        raise ClosedValidationError(f"{label}: period_start_date > period_end_date")
+    if cadence == "daily" and period_start_date != period_end_date:
+        raise ClosedValidationError(f"{label}: daily cadence requires period_start_date == period_end_date")
+    if cadence == "weekly" and (end_d - start_d).days != 6:
+        raise ClosedValidationError(f"{label}: weekly cadence requires 7-day inclusive window")
+    return cadence, period_start_date, period_end_date
+
+
 @dataclass(frozen=True, slots=True)
 class RecurrentSummaryReportParams:
     """Validated closed parameters for `smart_ads.reports.generate_recurrent_summary_v1`."""
@@ -294,33 +312,9 @@ class RecurrentSummaryReportParams:
                 "RecurrentSummaryReportParams.dataset_snapshot_locator must target "
                 f"{_DATASET_SNAPSHOT_SCHEMA!r}"
             )
-        if (
-            type(self.cadence) is not str
-            or self.cadence not in _ALLOWED_CADENCES
-        ):
-            raise ClosedValidationError(
-                f"RecurrentSummaryReportParams.cadence invalid: {self.cadence!r}"
-            )
-        start_str = _require_exact_str(
-            self.period_start_date, field_name="params.period_start_date"
+        validate_summary_cadence_window(
+            self.cadence, self.period_start_date, self.period_end_date, label="params"
         )
-        end_str = _require_exact_str(
-            self.period_end_date, field_name="params.period_end_date"
-        )
-        validate_iso_date(start_str, field_name="params.period_start_date")
-        validate_iso_date(end_str, field_name="params.period_end_date")
-        start_d = parse_iso_date(
-            start_str, field_name="params.period_start_date"
-        )
-        end_d = parse_iso_date(end_str, field_name="params.period_end_date")
-        if start_d > end_d:
-            raise ClosedValidationError(
-                "RecurrentSummaryReportParams: period_start_date > period_end_date"
-            )
-        if self.cadence == "daily" and start_str != end_str:
-            raise ClosedValidationError(
-                "RecurrentSummaryReportParams: daily cadence requires period_start_date == period_end_date"
-            )
 
 
 McpMethodParams: TypeAlias = (

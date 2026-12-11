@@ -126,7 +126,8 @@ def test_route_cancels_and_falls_back_when_queue_deadline_elapses() -> None:
     assert clock.now >= router.QUEUE_SECONDS
 
 
-def test_route_cancels_and_falls_back_when_authorization_fails() -> None:
+@pytest.mark.parametrize("includes_skipped_worker", [False, True])
+def test_route_cancels_and_falls_back_when_authorization_fails(includes_skipped_worker: bool) -> None:
     cancelled = False
 
     def fake_request(method: str, endpoint: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -134,15 +135,10 @@ def test_route_cancels_and_falls_back_when_authorization_fails() -> None:
         if method == "POST" and endpoint.endswith("/dispatches"):
             return {"workflow_run_id": 99}
         if method == "GET" and endpoint == "actions/runs/99/jobs":
-            return {
-                "jobs": [
-                    {
-                        "name": router.AUTHORIZE_JOB,
-                        "status": "completed",
-                        "conclusion": "failure",
-                    }
-                ]
-            }
+            jobs = [{"name": router.AUTHORIZE_JOB, "status": "completed", "conclusion": "failure"}]
+            if includes_skipped_worker:
+                jobs.append({"name": router.TEST_JOB, "status": "completed", "conclusion": "skipped"})
+            return {"jobs": jobs}
         if method == "POST" and endpoint == "actions/runs/99/cancel":
             cancelled = True
             return {}

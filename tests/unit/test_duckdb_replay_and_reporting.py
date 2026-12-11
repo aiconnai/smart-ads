@@ -4,14 +4,12 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 import hashlib
-from pathlib import Path
-import re
-import shutil
-import subprocess
 from types import MappingProxyType
 from typing import Any
 
 import pytest
+
+from tests._duckdb_cli import require_duckdb_cli
 
 import smart_ads.adapters as adapters_pkg
 import smart_ads.adapters.duckdb as duckdb_adapter_pkg
@@ -49,7 +47,6 @@ from tests.unit.test_curation_and_catalog import CurationWorld, _CAMP_A, _loc, _
 
 _METRIC_UKEY = ("metric_semantic_ref", "resource_ref", "window_end_date", "window_start_date")
 _METRIC_ORDER = ("resource_ref", "window_start_date", "window_end_date", "metric_semantic_ref")
-_DUCKDB_VER_RE = re.compile(r"\Av([0-9]+\.[0-9]+\.[0-9]+)(?:\s|\Z)")
 _LIVE_METRICS_WINDOW_SQL = (
     "SELECT resource_ref, DATE '2026-11-08' AS window_start_date, DATE '2026-11-10' AS window_end_date, "
     "metric_semantic_ref, 'provider_observation' AS metric_origin, 'observed' AS presence_status, "
@@ -243,18 +240,6 @@ def pipeline_world() -> SignedPipelineWorld:
     return SignedPipelineWorld()
 
 
-def _discover_duckdb_binary() -> tuple[bytes, str] | None:
-    cand = Path("/opt/homebrew/bin/duckdb")
-    if not cand.is_file():
-        which_path = shutil.which("duckdb")
-        if which_path is None:
-            return None
-        cand = Path(which_path)
-    proc = subprocess.run([str(cand), "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
-    m = _DUCKDB_VER_RE.match(proc.stdout.strip())
-    return None if (proc.returncode != 0 or m is None) else (cand.read_bytes(), m.group(1))
-
-
 class _LiveDuckDbWorld:
     """Helper wrapping real DuckDB CLI binary bytes and `CliDuckDbBinaryAdapter`."""
 
@@ -297,9 +282,9 @@ class _LiveDuckDbWorld:
 
 
 @pytest.fixture(scope="module")
-def live_duckdb_world() -> _LiveDuckDbWorld | None:
-    found = _discover_duckdb_binary()
-    return None if found is None else _LiveDuckDbWorld(found[0], found[1])
+def live_duckdb_world() -> _LiveDuckDbWorld:
+    cli = require_duckdb_cli("live CLI DuckDB adapter")
+    return _LiveDuckDbWorld(cli.read_bytes(), cli.version)
 
 
 def test_public_exports_and_adapter_boundary_isolation() -> None:
@@ -407,10 +392,8 @@ def test_execute_certified_report_rejects_bad_render_schema_and_unlinked_curatio
 
 
 def test_live_cli_duckdb_adapter_handles_int64_extremes_and_rejects_zero_row_float(
-    live_duckdb_world: Any,
+    live_duckdb_world: _LiveDuckDbWorld,
 ) -> None:
-    if live_duckdb_world is None:
-        return
     projections = live_duckdb_world.run_extreme_types_bundle()
     row = projections["result:extremes"].rows[0]
     assert row[0] == TaggedScalarCell("int64", "9223372036854775807")
@@ -427,9 +410,7 @@ def test_live_cli_duckdb_adapter_handles_int64_extremes_and_rejects_zero_row_flo
         live_duckdb_world.run_zero_row_double_query_bundle()
 
 
-def test_live_cli_duckdb_security_lockdown_views_and_full_pipeline(live_duckdb_world: _LiveDuckDbWorld | None) -> None:
-    if live_duckdb_world is None:
-        return
+def test_live_cli_duckdb_security_lockdown_views_and_full_pipeline(live_duckdb_world: _LiveDuckDbWorld) -> None:
     lw = live_duckdb_world
     for cols, sql, ver in (
         ((ResultColumn("d2", "decimal6", False),), "SELECT 1.25::DECIMAL(18,2) AS d2 WHERE 1 = 0", None),
@@ -493,7 +474,7 @@ def test_cli_adapter_direct_prechecks_and_malformed_engine_output(pipeline_world
 
 
 def test_restatement_history_generation_and_locked_directory_settings(
-    pipeline_world: SignedPipelineWorld, live_duckdb_world: _LiveDuckDbWorld | None
+    pipeline_world: SignedPipelineWorld,
 ) -> None:
     pw = pipeline_world
     _, exec_loc, _ = execute_analysis_replay_bundle(
@@ -517,8 +498,10 @@ def test_restatement_history_generation_and_locked_directory_settings(
             attested_certification_inputs=attested, report_template_provenance_locator=pw.tmpl_loc,
             render_algorithm_identity=pw.render_alg, store=pw.store, parquet_codec=pw.codec,
         )
-    if live_duckdb_world is None:
-        return
+
+
+def test_live_cli_duckdb_comments_and_locked_directory_settings(live_duckdb_world: _LiveDuckDbWorld) -> None:
+    pw = live_duckdb_world.pw
     # Trailing '--' SQL comments inside view and query must not break subquery wrapping
     v_comment = DuckDbViewDefinition("v_cmt", "SELECT 42::BIGINT AS k -- trailing view comment", ())
     proj = live_duckdb_world.run_single_query(

@@ -249,7 +249,7 @@ def test_build_merge_evidence_fails_without_protection(tmp_path: Path) -> None:
     assert not out.exists()
 
 
-def test_build_merge_evidence_succeeds_with_protection(tmp_path: Path) -> None:
+def test_offline_branch_protection_emits_only_a_diagnostic(tmp_path: Path, anchor_key: Path) -> None:
     protection_json = tmp_path / "protection.json"
     protection_json.write_text(json.dumps({"protected": True}))
     params = tmp_path / "merge_params.json"
@@ -263,8 +263,17 @@ def test_build_merge_evidence_succeeds_with_protection(tmp_path: Path) -> None:
         cwd=REPO_ROOT,
     )
     assert proc.returncode == 0, proc.stderr
-    assert out.stat().st_size > 0
-    assert "offline" in proc.stderr.lower() or "warning" in proc.stderr.lower()
+    assert json.loads(out.read_text()) == {
+        "kind": "branch_protection_diagnostic", "signable": False, "source": "offline_fixture",
+        "repository": "aiconnai/smart-ads", "protected_branch": "main", "protected": True,
+    }
+    signed = tmp_path / "signed.json"
+    result = run_cli(
+        "sign", "--schema", "protected_merge_evidence/v1", "--key", str(anchor_key),
+        "--in", str(out), "--out", str(signed), cwd=REPO_ROOT,
+    )
+    assert result.returncode == 1
+    assert not signed.exists()
 
 
 def test_build_merge_evidence_rejects_protection_json_without_ack(tmp_path: Path) -> None:
@@ -315,6 +324,48 @@ def test_build_merge_evidence_requires_repository_and_ref_without_protection_jso
     )
     assert proc.returncode == 2
     assert not out.exists()
+
+
+@pytest.mark.parametrize("target,expected", [
+    (("aiconnai/smart-ads", "refs/heads/main"), 0),
+    (("aiconnai/other", "main"), 2),
+    (("aiconnai/smart-ads", "another"), 2),
+])
+def test_live_branch_protection_matches_evidence_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    target: tuple[str, str], expected: int,
+) -> None:
+    from tools.governance import cli
+
+    params = tmp_path / "merge_params.json"
+    params.write_text(json.dumps(_merge_params()))
+    out = tmp_path / "evidence.json"
+    calls = []
+
+    def observe(repository: str, branch: str) -> dict[str, bool]:
+        calls.append((repository, branch))
+        return {"protected": True}
+
+    monkeypatch.setattr(cli.artifacts, "check_branch_protection_via_gh", observe)
+    argv = ["build-merge-evidence", "--params", str(params), "--out", str(out),
+            "--repository", target[0], "--ref", target[1]]
+    try:
+        result = cli.main(argv)
+    except SystemExit as exc:
+        result = exc.code
+    assert result == expected
+    if expected == 0:
+        assert calls == [("aiconnai/smart-ads", "main")]
+        assert json.loads(out.read_text())["$schema"] == "smart_ads/protected_merge_evidence/v1"
+        report = json.loads(capsys.readouterr().out)
+        assert report["sha256"] == hashlib.sha256(out.read_bytes()).hexdigest()
+        assert report["branch_protection_observation"] == {
+            "source": "github_api", "repository": "aiconnai/smart-ads",
+            "protected_branch": "main", "protected": True,
+        }
+    else:
+        assert not calls
+        assert not out.exists()
 
 
 def _merge_params() -> dict:

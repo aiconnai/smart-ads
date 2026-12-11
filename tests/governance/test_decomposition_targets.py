@@ -1,6 +1,9 @@
 """v2 assemblies identify source members without pretending code was migrated."""
+import json
+
 import pytest
 
+from tools.governance import cli
 from tools.governance import decomposition as dec
 from tools.governance.decomposition import (
     SECURITY_PATH,
@@ -39,6 +42,24 @@ def test_pending_assembly_has_exact_members_and_no_implicit_approval():
     for e in entries:
         e.update(decision_status='approved', system_owner='principal:example')
     assert dec.build_candidate(source, inventory, entries, '2026-09-07T00:00:00Z')['validation_status'] == 'STRUCTURALLY_VALID'
+
+
+def test_verify_cli_reports_structural_validity_without_granting_admission(tmp_path, monkeypatch, capsys):
+    source, inventory, entries = assembly()
+    for entry in entries:
+        entry.update(decision_status="approved", system_owner="principal:example")
+    candidate = dec.build_candidate(source, inventory, entries, "2026-09-07T00:00:00Z")
+    path = tmp_path / "candidate.json"
+    path.write_text(json.dumps(candidate))
+    monkeypatch.setattr(cli, "resolve_scope", lambda _: source)
+    monkeypatch.setattr(cli, "inspect_governance", lambda: {})
+    code = cli.main(["verify-decomposition-manifest", "--legacy-repo", str(tmp_path), "--in", str(path)])
+    assert code == 5
+    result = json.loads(capsys.readouterr().out)
+    assert result["validation_status"] == "INCOMPLETE"
+    assert result["candidate_validation_status"] == "STRUCTURALLY_VALID"
+    assert not result["signable"]
+    assert result["admission_blockers"]
 
 
 @pytest.mark.parametrize('mutation', ['missing_selector', 'companion', 'assembly_id', 'duplicate_role',

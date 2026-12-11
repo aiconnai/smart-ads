@@ -21,7 +21,7 @@ from smart_ads.contracts.effects import _typed_locator, sort_artifact_locators
 from smart_ads.contracts.git_provenance import GitArtifactProvenance
 from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity, canonicalize_jcs
 from smart_ads.contracts.operational_evidence import OperationalReadEvidence
-from smart_ads.contracts.scalars import ClosedValidationError, parse_iso_date, parse_timestamp_utc_micros, require_mapping, validate_iso_date, validate_opaque_ref
+from smart_ads.contracts.scalars import ClosedValidationError, parse_timestamp_utc_micros, require_mapping, validate_opaque_ref
 from smart_ads.contracts.schemas import AnalyticsLandingRow
 from smart_ads.domain.catalog import DatasetCatalogCutReceipt, DatasetSnapshot, GenerationManifest, compute_logical_rows_digest
 from smart_ads.domain.curation import CurationExecution, partition_key_for_metric_date
@@ -31,6 +31,7 @@ from smart_ads.ports.storage import CellObjectStorePort, ParquetLandingCodecPort
 from smart_ads.transports.mcp.gateway import AdmittedMcpRequest, McpReadHandlerPort
 from smart_ads.transports.mcp.schemas import (
     IntelligenceFindingsQueryParams, PerformanceQueryParams, RecurrentSummaryReportParams,
+    validate_summary_cadence_window,
 )
 
 _ScopeKey: TypeAlias = tuple[str, str, str]
@@ -48,7 +49,6 @@ _DEFERRED_PERF_METHODS: Final[frozenset[str]] = frozenset(
 _CAMPAIGN_PERF_METHOD: Final[str] = "smart_ads.queries.get_campaign_performance_v1"
 _FINDINGS_METHOD: Final[str] = "smart_ads.queries.get_intelligence_findings_v1"
 _SUMMARY_METHOD: Final[str] = "smart_ads.reports.generate_recurrent_summary_v1"
-_ALLOWED_CADENCES: Final[frozenset[str]] = frozenset({"daily", "weekly"})
 
 
 class _SignatureVerifyingStoreProxy(CellObjectStorePort):
@@ -422,26 +422,6 @@ def _index_findings_entries(
     return MappingProxyType(out)
 
 
-def _validate_summary_cadence_window(
-    cadence: object, period_start_date: object, period_end_date: object, *, label: str
-) -> tuple[str, str, str]:
-    if type(cadence) is not str or cadence not in _ALLOWED_CADENCES:
-        raise ClosedValidationError(f"{label}.cadence: expected 'daily' or 'weekly'")
-    if type(period_start_date) is not str or type(period_end_date) is not str:
-        raise ClosedValidationError(f"{label}: period dates must be exact str")
-    validate_iso_date(period_start_date, field_name=f"{label}.period_start_date")
-    validate_iso_date(period_end_date, field_name=f"{label}.period_end_date")
-    start_d = parse_iso_date(period_start_date, field_name=f"{label}.period_start_date")
-    end_d = parse_iso_date(period_end_date, field_name=f"{label}.period_end_date")
-    if start_d > end_d:
-        raise ClosedValidationError(f"{label}: period_start_date > period_end_date")
-    if cadence == "daily" and period_start_date != period_end_date:
-        raise ClosedValidationError(f"{label}: daily cadence requires period_start_date == period_end_date")
-    if cadence == "weekly" and (end_d - start_d).days != 6:
-        raise ClosedValidationError(f"{label}: weekly cadence requires 7-day inclusive window")
-    return cadence, period_start_date, period_end_date
-
-
 def _load_snapshot_lineage_generations(
     snapshot: DatasetSnapshot, *, proxy_store: _SignatureVerifyingStoreProxy,
     parquet_codec: ParquetLandingCodecPort, require_signed: bool,
@@ -516,7 +496,7 @@ def _index_summary_report_entries(
             raise ClosedValidationError(f"summary_report_entries[{idx}]: expected 8-tuple")
         snap_loc, t_ref, b_ref, s_ref, cadence, p_start, p_end, rep_loc = entry
         scope_key, binding = _validate_scope_against_registry(t_ref, b_ref, s_ref, registry=registry, label=f"summary_report_entries[{idx}]")
-        c_cadence, c_start, c_end = _validate_summary_cadence_window(cadence, p_start, p_end, label=f"summary_report_entries[{idx}]")
+        c_cadence, c_start, c_end = validate_summary_cadence_window(cadence, p_start, p_end, label=f"summary_report_entries[{idx}]")
         checked_snap_loc, snapshot, snap_run_loc = _get_or_verify_snapshot(
             snap_loc, expected_tenant_ref=registry.tenant_ref, proxy_store=proxy_store, parquet_codec=parquet_codec,
             require_signed=require_signed, snap_memo=snap_memo, label=f"summary_report_entries[{idx}].snapshot",
@@ -717,7 +697,7 @@ class VerifiedStoreMcpReadHandler(McpReadHandlerPort):
         return res
 
     def _handle_recurrent_summary(self, params: RecurrentSummaryReportParams) -> dict[str, Any]:
-        _validate_summary_cadence_window(params.cadence, params.period_start_date, params.period_end_date, label="params")
+        validate_summary_cadence_window(params.cadence, params.period_start_date, params.period_end_date, label="params")
         key = (
             params.dataset_snapshot_locator.content_digest, params.tenant_ref, params.binding_ref,
             params.resource_scope_ref, params.cadence, params.period_start_date, params.period_end_date,

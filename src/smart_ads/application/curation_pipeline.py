@@ -670,7 +670,11 @@ def _build_cut_envelopes(
 
 
 class GlobalDatasetCatalogService:
-    """Linearizable single-writer global CAS service for `dataset_catalog/v1`."""
+    """Global catalog CAS for one serialized writer.
+
+    A failed receipt write pins the exact retry until it succeeds in this instance.
+    The runtime owns serialization and recovery across process restarts.
+    """
 
     def __init__(
         self, store: CellObjectStorePort, initial_catalog_locator: ArtifactLocator, *,
@@ -689,6 +693,7 @@ class GlobalDatasetCatalogService:
         self._consumed_genesis: MutableSet[str] = consumed_genesis_digests if consumed_genesis_digests is not None else set()
         self._used_cut_ids: set[str] = set()
         self._used_linearization_ids: set[str] = set()
+        self._pending_cut: tuple[ArtifactLocator, str | None] | None = None
         self._require_signed = require_signed
 
     def current_head(self) -> tuple[ArtifactLocator, DatasetCatalog]:
@@ -707,8 +712,10 @@ class GlobalDatasetCatalogService:
         exp_ep = _safe_int(expected_old_catalog_epoch, field_name="expected_old_catalog_epoch", minimum=0)
         if exp_ep == 0 and genesis_record_locator is not None:
             gen_loc = _typed_locator(genesis_record_locator, field_name="genesis_record_locator", expected_type=DatasetCatalogGenesisRecord.SCHEMA)
-            if gen_loc.content_digest in self._consumed_genesis:
-                raise ClosedValidationError("dataset_catalog_cas: genesis record is single-use and already consumed")
+            if gen_loc.content_digest in self._consumed_genesis and (
+                self._pending_cut is None or self._pending_cut[1] != gen_loc.content_digest
+            ):
+                raise ClosedValidationError("dataset_catalog_cas: genesis record is single-use and already reserved or consumed")
         if (exp_loc, exp_ep) != (self._head_locator, self._head_catalog.catalog_epoch):
             raise ClosedValidationError("dataset_catalog_cas: stale expected_old_catalog_locator or expected_old_catalog_epoch")
         if exp_ep == 0:
@@ -742,14 +749,26 @@ class GlobalDatasetCatalogService:
             consumption_integrity=consumption_integrity, catalog_integrity=catalog_integrity,
             receipt_integrity=receipt_integrity, require_signed=self._require_signed,
         )
+        receipt_pin = receipt.locator()
+        genesis_digest = genesis_record_locator.content_digest if genesis_record_locator is not None else None
+        pending_cut = (receipt_pin, genesis_digest)
+        if self._pending_cut is not None and self._pending_cut != pending_cut:
+            raise ClosedValidationError("dataset_catalog_cas: prior cut write outcome unknown; retry must use identical cut bytes")
+        # Reserve genesis before persisting any part of the cut. A fresh service
+        # sharing this ledger cannot commit a different cut after an uncertain write.
+        if genesis_digest is not None:
+            self._consumed_genesis.add(genesis_digest)
+        self._pending_cut = pending_cut
         self._store.put_json_artifact(DatasetCatalog.SCHEMA, new_catalog.to_dict())
-        if cons_rec is not None and genesis_record_locator is not None:
+        if cons_rec is not None:
             self._store.put_json_artifact(DatasetCatalogGenesisConsumptionRecord.SCHEMA, cons_rec.to_dict())
-            self._consumed_genesis.add(genesis_record_locator.content_digest)
         receipt_loc = self._store.put_json_artifact(DatasetCatalogCutReceipt.SCHEMA, receipt.to_dict())
+        if receipt_loc != receipt_pin:
+            raise ClosedValidationError("dataset_catalog_cas: stored receipt locator differs from pinned locator")
         self._used_cut_ids.add(cut_id)
         self._used_linearization_ids.add(cas_linearization_id)
         self._head_locator, self._head_catalog = new_cat_loc, new_catalog
+        self._pending_cut = None
         return new_catalog, new_cat_loc, receipt, receipt_loc
 
 

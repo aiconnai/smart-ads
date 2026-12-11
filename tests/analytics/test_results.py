@@ -788,6 +788,41 @@ def test_result_set_entry_lookup() -> None:
     _raises("unknown_result_key", result_set.entry, 1)
 
 
+
+TIED_SCHEMA = AnalysisResultSchema.from_dict(_schema_dict(REL_COLUMNS))  # unique_key=None
+TIED_ROWS = [
+    _row("campaign:a", "2026-11-01", "1.500000"),
+    _row("campaign:a", "2026-11-01", "2.500000"),  # tied with the row above on (resource_ref, day)
+]
+
+
+def _tied_result(rows: list[list[dict[str, Any]]]) -> AnalysisResult:
+    data = {**_result_dict("metric:tied"), "result_projection": _projection_dict(TIED_SCHEMA, rows)}
+    return AnalysisResult.from_dict(data)
+
+
+def _tied_set(rows: list[list[dict[str, Any]]]) -> CanonicalResultSet:
+    return CanonicalResultSet.build(BUNDLE, [CanonicalResultEntry.from_result(_tied_result(rows))])
+
+
+def test_tied_rows_result_digest_depends_on_row_order() -> None:
+    forward, backward = _tied_set(TIED_ROWS), _tied_set(list(reversed(TIED_ROWS)))
+    assert forward.canonical_result_digest != backward.canonical_result_digest
+    assert forward.results[0].result_locator != backward.results[0].result_locator
+    # rows are preserved verbatim in each order (never re-sorted)
+    assert forward.results[0].result_projection.to_dict()["rows"] == TIED_ROWS
+    assert backward.results[0].result_projection.to_dict()["rows"] == list(reversed(TIED_ROWS))
+    for result_set in (forward, backward):
+        assert CanonicalResultSet.from_dict(result_set.to_dict()) == result_set
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_tied_set_parses_via_independent_test_oracle(reverse: bool) -> None:
+    rows = list(reversed(TIED_ROWS)) if reverse else TIED_ROWS
+    parsed = CanonicalResultSet.from_dict(_set_dict([_entry(_tied_result(rows))]))
+    assert parsed == _tied_set(rows)
+
+
 class _AlwaysEq:
     def __eq__(self, other: object) -> bool:
         return True
