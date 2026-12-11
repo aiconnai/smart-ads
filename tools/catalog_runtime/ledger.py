@@ -1,0 +1,374 @@
+"""Durable catalog ledger: head CAS, genesis single-use and cut intents (NON-PRODUCTION, ADR-0001 §§5.3, 12.4).
+
+One ``catalog_cell`` row per cell is the linearization point: every head swap is a compare-and-swap on
+``(head_digest, head_version)`` executed while that row is locked (``BEGIN IMMEDIATE`` on SQLite,
+``SELECT ... FOR UPDATE`` on PostgreSQL).  ``catalog_cut`` pins every attempt (intent -> committed |
+abandoned); a partial unique index admits at most one open intent per cell.  ``catalog_genesis_consumption``
+is the durable, never-deleted single-use set for genesis records.  A SHA-256 hash chain over the committed
+cuts makes accidental or partial tampering detectable; it is NOT a MAC, so an actor who can rewrite the
+whole database and recompute the chain is out of scope (the object store re-verification covers content).
+"""
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import astuple, dataclass
+import hashlib
+from typing import Any, Final
+
+from smart_ads.contracts.scalars import ClosedValidationError
+from tools.catalog_runtime.backends import ConnectionFactory, LedgerDialect
+
+SCHEMA_VERSION: Final[str] = "1"
+_CHAIN_DOMAIN: Final[str] = "smart_ads/catalog_ledger_chain/v1"
+
+_DDL: Final[tuple[str, ...]] = (
+    "CREATE TABLE IF NOT EXISTS catalog_schema_meta (meta_key TEXT PRIMARY KEY, meta_value TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS catalog_cell (cell_ref TEXT PRIMARY KEY, genesis_digest TEXT NOT NULL, "
+    "head_digest TEXT NOT NULL, head_epoch BIGINT NOT NULL CHECK (head_epoch >= 0), "
+    "head_version BIGINT NOT NULL CHECK (head_version >= 0), chain_digest TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS catalog_cut (cut_id TEXT PRIMARY KEY, "
+    "cell_ref TEXT NOT NULL REFERENCES catalog_cell (cell_ref), linearization_id TEXT NOT NULL UNIQUE, "
+    "receipt_digest TEXT NOT NULL UNIQUE, genesis_digest TEXT UNIQUE, old_digest TEXT NOT NULL, "
+    "old_epoch BIGINT NOT NULL, new_digest TEXT NOT NULL, new_epoch BIGINT NOT NULL, "
+    "generation_digest TEXT NOT NULL, request_digest TEXT NOT NULL, "
+    "state TEXT NOT NULL CHECK (state IN ('intent', 'committed', 'abandoned')), chain_digest TEXT)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS catalog_cut_one_open_intent ON catalog_cut (cell_ref) WHERE state = 'intent'",
+    "CREATE UNIQUE INDEX IF NOT EXISTS catalog_cut_one_per_epoch ON catalog_cut (cell_ref, new_epoch) "
+    "WHERE state = 'committed'",
+    "CREATE TABLE IF NOT EXISTS catalog_genesis_consumption (genesis_digest TEXT PRIMARY KEY, "
+    "cell_ref TEXT NOT NULL, cut_id TEXT NOT NULL UNIQUE)",
+)
+_CELL_COLS: Final[str] = "cell_ref, genesis_digest, head_digest, head_epoch, head_version, chain_digest"
+_CUT_COLS: Final[str] = (
+    "cut_id, cell_ref, linearization_id, receipt_digest, genesis_digest, old_digest, old_epoch, "
+    "new_digest, new_epoch, generation_digest, request_digest, state, chain_digest"
+)
+
+
+class LedgerError(ClosedValidationError):
+    """Decisive ledger rejection; nothing was persisted by the rejected operation."""
+
+
+class CasConflict(LedgerError):
+    """The head moved, or another cut owns the cell's single open intent."""
+
+
+class AmbiguousCutPending(LedgerError):
+    """The outcome of a cut is unknown or incomplete; an intent stays pinned until retried or abandoned."""
+
+
+class LedgerTamperError(LedgerError):
+    """Ledger rows are internally inconsistent; the ledger fails closed."""
+
+
+class LedgerNotInstalled(LedgerError):
+    """Schema or genesis is missing; nothing may be committed."""
+
+
+@dataclass(frozen=True, slots=True)
+class CellRow:
+    """Linearization row of one cell."""
+
+    cell_ref: str
+    genesis_digest: str
+    head_digest: str
+    head_epoch: int
+    head_version: int
+    chain_digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class CutRow:
+    """One pinned cut attempt."""
+
+    cut_id: str
+    cell_ref: str
+    linearization_id: str
+    receipt_digest: str
+    genesis_digest: str | None
+    old_digest: str
+    old_epoch: int
+    new_digest: str
+    new_epoch: int
+    generation_digest: str
+    request_digest: str
+    state: str
+    chain_digest: str | None
+
+
+def _hash(*parts: str) -> str:
+    return "sha256:" + hashlib.sha256("\x1f".join((_CHAIN_DOMAIN, *parts)).encode("utf-8")).hexdigest()
+
+
+def genesis_chain(cell_ref: str, genesis_digest: str) -> str:
+    """Chain anchor of a cell."""
+    return _hash("genesis", cell_ref, genesis_digest)
+
+
+def next_chain(prev_chain: str, cut: CutRow) -> str:
+    """Chain value after committing ``cut`` on top of ``prev_chain`` (state and own chain excluded)."""
+    return _hash(
+        "cut", prev_chain, cut.cut_id, cut.cell_ref, cut.linearization_id, cut.receipt_digest,
+        cut.genesis_digest or "-", cut.old_digest, str(cut.old_epoch), cut.new_digest, str(cut.new_epoch),
+        cut.generation_digest, cut.request_digest,
+    )
+
+
+def _cell(row: Sequence[Any]) -> CellRow:
+    return CellRow(row[0], row[1], row[2], int(row[3]), int(row[4]), row[5])
+
+
+def _cut(row: Sequence[Any]) -> CutRow:
+    return CutRow(
+        row[0], row[1], row[2], row[3], row[4], row[5], int(row[6]), row[7], int(row[8]),
+        row[9], row[10], row[11], row[12],
+    )
+
+
+class LedgerTx:
+    """One open ledger transaction on a dedicated connection."""
+
+    def __init__(self, conn: Any, dialect: LedgerDialect) -> None:
+        self._conn, self._dialect = conn, dialect
+
+    def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
+        """Execute one statement and return its affected-row count."""
+        cur = self._conn.cursor()
+        try:
+            cur.execute(self._dialect.sql(sql), tuple(params))
+            return int(cur.rowcount)
+        finally:
+            cur.close()
+
+    def query(self, sql: str, params: Sequence[Any] = ()) -> list[tuple[Any, ...]]:
+        """Execute one query and return all rows."""
+        cur = self._conn.cursor()
+        try:
+            cur.execute(self._dialect.sql(sql), tuple(params))
+            return [tuple(r) for r in cur.fetchall()]
+        finally:
+            cur.close()
+
+    def get_cell(self, cell_ref: str, *, lock: bool = False) -> CellRow | None:
+        suffix = self._dialect.row_lock_suffix if lock else ""
+        rows = self.query(f"SELECT {_CELL_COLS} FROM catalog_cell WHERE cell_ref = ?{suffix}", (cell_ref,))
+        return _cell(rows[0]) if rows else None
+
+    def insert_cell(self, cell_ref: str, genesis_digest: str) -> bool:
+        params = (cell_ref, genesis_digest, genesis_digest, 0, 0, genesis_chain(cell_ref, genesis_digest))
+        return self.execute(
+            f"INSERT INTO catalog_cell ({_CELL_COLS}) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", params
+        ) == 1
+
+    def get_cut(self, cut_id: str) -> CutRow | None:
+        rows = self.query(f"SELECT {_CUT_COLS} FROM catalog_cut WHERE cut_id = ?", (cut_id,))
+        return _cut(rows[0]) if rows else None
+
+    def conflicting_cuts(self, cut: CutRow) -> list[CutRow]:
+        """Return OTHER cut rows sharing the linearization id, receipt digest or genesis digest."""
+        rows = self.query(
+            f"SELECT {_CUT_COLS} FROM catalog_cut WHERE cut_id <> ? AND "
+            "(linearization_id = ? OR receipt_digest = ? OR (genesis_digest IS NOT NULL AND genesis_digest = ?))",
+            (cut.cut_id, cut.linearization_id, cut.receipt_digest, cut.genesis_digest),
+        )
+        return [_cut(r) for r in rows]
+
+    def open_intent(self, cell_ref: str) -> CutRow | None:
+        rows = self.query(f"SELECT {_CUT_COLS} FROM catalog_cut WHERE cell_ref = ? AND state = 'intent'", (cell_ref,))
+        return _cut(rows[0]) if rows else None
+
+    def insert_cut(self, cut: CutRow) -> bool:
+        marks = ", ".join("?" for _ in astuple(cut))
+        return self.execute(
+            f"INSERT INTO catalog_cut ({_CUT_COLS}) VALUES ({marks}) ON CONFLICT DO NOTHING", astuple(cut)
+        ) == 1
+
+    def committed_cuts(self, cell_ref: str) -> list[CutRow]:
+        rows = self.query(
+            f"SELECT {_CUT_COLS} FROM catalog_cut WHERE cell_ref = ? AND state = 'committed' ORDER BY new_epoch",
+            (cell_ref,),
+        )
+        return [_cut(r) for r in rows]
+
+    def recent_committed(self, cell_ref: str, count: int) -> list[CutRow]:
+        rows = self.query(
+            f"SELECT {_CUT_COLS} FROM catalog_cut WHERE cell_ref = ? AND state = 'committed' "
+            f"ORDER BY new_epoch DESC LIMIT {int(count)}",
+            (cell_ref,),
+        )
+        return [_cut(r) for r in rows]
+
+    def consumption(self, cell_ref: str) -> dict[str, str]:
+        rows = self.query("SELECT genesis_digest, cut_id FROM catalog_genesis_consumption WHERE cell_ref = ?", (cell_ref,))
+        return {r[0]: r[1] for r in rows}
+
+    def burned_genesis(self, exclude_cut_id: str) -> frozenset[str]:
+        """Genesis digests reserved by any cut row other than ``exclude_cut_id``, or ever consumed."""
+        held = self.query(
+            "SELECT genesis_digest FROM catalog_cut WHERE genesis_digest IS NOT NULL AND cut_id <> ?", (exclude_cut_id,)
+        )
+        used = self.query("SELECT genesis_digest FROM catalog_genesis_consumption")
+        return frozenset(r[0] for r in (*held, *used))
+
+    def cas_head(self, cell: CellRow, new_digest: str, new_epoch: int, chain_digest: str) -> bool:
+        """Compare-and-swap the head on ``(head_digest, head_version)``; exactly one row must change."""
+        return self.execute(
+            "UPDATE catalog_cell SET head_digest = ?, head_epoch = ?, head_version = head_version + 1, "
+            "chain_digest = ? WHERE cell_ref = ? AND head_digest = ? AND head_version = ?",
+            (new_digest, new_epoch, chain_digest, cell.cell_ref, cell.head_digest, cell.head_version),
+        ) == 1
+
+    def mark_committed(self, cut_id: str, chain_digest: str) -> bool:
+        return self.execute(
+            "UPDATE catalog_cut SET state = 'committed', chain_digest = ? WHERE cut_id = ? AND state = 'intent'",
+            (chain_digest, cut_id),
+        ) == 1
+
+    def mark_abandoned(self, cut_id: str) -> bool:
+        return self.execute(
+            "UPDATE catalog_cut SET state = 'abandoned' WHERE cut_id = ? AND state = 'intent'", (cut_id,)
+        ) == 1
+
+    def insert_consumption(self, genesis_digest: str, cell_ref: str, cut_id: str) -> bool:
+        return self.execute(
+            "INSERT INTO catalog_genesis_consumption (genesis_digest, cell_ref, cut_id) VALUES (?, ?, ?) "
+            "ON CONFLICT DO NOTHING",
+            (genesis_digest, cell_ref, cut_id),
+        ) == 1
+
+
+def verify_tail(tx: LedgerTx, cell: CellRow) -> None:
+    """Cheap per-operation consistency check of the cell row against its last committed cuts."""
+    anchor = genesis_chain(cell.cell_ref, cell.genesis_digest)
+    recent = tx.recent_committed(cell.cell_ref, 2)
+    got = (cell.head_digest, cell.head_epoch, cell.head_version, cell.chain_digest)
+    if not recent:
+        if got != (cell.genesis_digest, 0, 0, anchor):
+            raise LedgerTamperError("catalog_ledger: cell row diverges from genesis anchor")
+        return
+    last = recent[0]
+    prev_chain = recent[1].chain_digest if len(recent) > 1 else anchor
+    prev_epoch = recent[1].new_epoch if len(recent) > 1 else 0
+    if (
+        got != (last.new_digest, last.new_epoch, last.new_epoch, last.chain_digest)
+        or last.new_epoch != prev_epoch + 1 or prev_chain is None or last.chain_digest != next_chain(prev_chain, last)
+    ):
+        raise LedgerTamperError("catalog_ledger: cell row diverges from its last committed cut")
+
+
+def _check_cut_link(cut: CutRow, digest: str, epoch: int, prev_chain: str, consumption: Mapping[str, str]) -> None:
+    if (
+        cut.old_digest != digest or cut.old_epoch != epoch or cut.new_epoch != epoch + 1
+        or cut.chain_digest != next_chain(prev_chain, cut)
+    ):
+        raise LedgerTamperError(f"catalog_ledger: committed cut {cut.cut_id!r} breaks the hash chain")
+    if (cut.genesis_digest is None) != (epoch != 0):
+        raise LedgerTamperError(f"catalog_ledger: committed cut {cut.cut_id!r} has an inconsistent genesis binding")
+    if cut.genesis_digest is not None and consumption.get(cut.genesis_digest) != cut.cut_id:
+        raise LedgerTamperError(f"catalog_ledger: genesis consumption row missing for cut {cut.cut_id!r}")
+
+
+def verify_cell_chain(cell: CellRow, cuts: Sequence[CutRow], consumption: Mapping[str, str]) -> None:
+    """Full replay of a cell's committed cuts; raises ``LedgerTamperError`` on any divergence."""
+    prev_chain = genesis_chain(cell.cell_ref, cell.genesis_digest)
+    digest, epoch = cell.genesis_digest, 0
+    for cut in cuts:
+        _check_cut_link(cut, digest, epoch, prev_chain, consumption)
+        prev_chain, digest, epoch = str(cut.chain_digest), cut.new_digest, cut.new_epoch
+    if (cell.head_digest, cell.head_epoch, cell.head_version, cell.chain_digest) != (digest, epoch, epoch, prev_chain):
+        raise LedgerTamperError("catalog_ledger: cell row diverges from the replayed chain")
+    if set(consumption) != {c.genesis_digest for c in cuts if c.genesis_digest is not None}:
+        raise LedgerTamperError("catalog_ledger: genesis consumption rows diverge from committed cuts")
+
+
+class CatalogLedger:
+    """Transactional access to the durable ledger through an injected connection factory."""
+
+    def __init__(self, connect: ConnectionFactory, dialect: LedgerDialect) -> None:
+        if not callable(connect):
+            raise ClosedValidationError("catalog_ledger.connect: expected a connection factory")
+        if not isinstance(dialect, LedgerDialect):
+            raise ClosedValidationError("catalog_ledger.dialect: expected LedgerDialect")
+        self._connect, self._dialect = connect, dialect
+
+    @property
+    def dialect(self) -> LedgerDialect:
+        return self._dialect
+
+    def raw_connection(self) -> Any:
+        """Open a NEW autocommit connection (operators and tests only; bypasses every ledger invariant)."""
+        return self._connect()
+
+    @contextmanager
+    def transaction(self, *, write: bool) -> Iterator[LedgerTx]:
+        """Run one transaction on a fresh connection; any exception rolls back, a failing COMMIT propagates."""
+        conn = self._connect()
+        try:
+            tx = LedgerTx(conn, self._dialect)
+            tx.execute(self._dialect.begin_write if write else self._dialect.begin_read)
+            try:
+                yield tx
+                tx.execute("COMMIT")
+            except BaseException:
+                try:
+                    tx.execute("ROLLBACK")
+                except Exception:  # noqa: BLE001 - the original failure is the one worth reporting
+                    pass
+                raise
+        finally:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def install_schema(self) -> None:
+        """Create the schema (idempotent).  Run from ONE installer process: PostgreSQL DDL races are unsafe."""
+        with self.transaction(write=True) as tx:
+            for statement in _DDL:
+                tx.execute(statement)
+            tx.execute(
+                "INSERT INTO catalog_schema_meta (meta_key, meta_value) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                ("schema_version", SCHEMA_VERSION),
+            )
+            rows = tx.query("SELECT meta_value FROM catalog_schema_meta WHERE meta_key = ?", ("schema_version",))
+            if rows != [(SCHEMA_VERSION,)]:
+                raise LedgerError("catalog_ledger: unsupported schema_version already installed")
+
+    def schema_installed(self) -> bool:
+        """True iff the expected schema version is present; any failure (absent or unreachable) is False."""
+        try:
+            with self.transaction(write=False) as tx:
+                rows = tx.query("SELECT meta_value FROM catalog_schema_meta WHERE meta_key = ?", ("schema_version",))
+            return rows == [(SCHEMA_VERSION,)]
+        except Exception:  # noqa: BLE001 - fail closed
+            return False
+
+    def read_cell(self, cell_ref: str) -> CellRow | None:
+        """Read one cell row after the tail consistency check."""
+        with self.transaction(write=False) as tx:
+            cell = tx.get_cell(cell_ref)
+            if cell is not None:
+                verify_tail(tx, cell)
+            return cell
+
+    def read_cut(self, cut_id: str) -> CutRow | None:
+        with self.transaction(write=False) as tx:
+            return tx.get_cut(cut_id)
+
+    def burned_genesis(self, *, exclude_cut_id: str) -> frozenset[str]:
+        with self.transaction(write=False) as tx:
+            return tx.burned_genesis(exclude_cut_id)
+
+    def snapshot(self, cell_ref: str) -> tuple[CellRow | None, list[CutRow], dict[str, str], CutRow | None]:
+        """Consistent read of cell row, committed cuts, genesis consumption and the open intent."""
+        with self.transaction(write=False) as tx:
+            cell = tx.get_cell(cell_ref)
+            return cell, tx.committed_cuts(cell_ref), tx.consumption(cell_ref), tx.open_intent(cell_ref)
+
+
+__all__ = [
+    "AmbiguousCutPending", "CasConflict", "CatalogLedger", "CellRow", "CutRow", "LedgerError",
+    "LedgerNotInstalled", "LedgerTamperError", "LedgerTx", "SCHEMA_VERSION", "genesis_chain", "next_chain",
+    "verify_cell_chain", "verify_tail",
+]
