@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='utf-8'?>
-<bpmn:definitions xmlns:bioc="http://bpmn.io/schema/bpmn/biocolor/1.0" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="SmartAds" targetNamespace="https://github.com/aiconnai/smart-ads/bpmn" exporter="Smart Ads" exporterVersion="c48e216">
-  <bpmn:collaboration id="Mapa" name="Smart Ads • c48e216">
+<bpmn:definitions xmlns:bioc="http://bpmn.io/schema/bpmn/biocolor/1.0" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="SmartAds" targetNamespace="https://github.com/aiconnai/smart-ads/bpmn" exporter="Smart Ads" exporterVersion="65d4b0f">
+  <bpmn:collaboration id="Mapa" name="Smart Ads • 65d4b0f">
     <bpmn:participant id="P01_Pool" name="01  ·  Governança D4" processRef="P01" />
     <bpmn:participant id="P02_Pool" name="02  ·  Coleta" processRef="P02" />
     <bpmn:participant id="P03_Pool" name="03  ·  Catálogo" processRef="P03" />
@@ -19,7 +19,7 @@
 A fábrica PostgreSQL retorna NOT_INSTALLED sem as portas ou os valores de instalação exigidos. O verificador confere a cadeia, o inventário e o manifesto inicial.
 O CAS compara o floor anterior e o head esperado. Depois da escrita, o head deve continuar igual e o limite inferior do relógio não pode recuar.
 Após falha final, o floor pode já ter avançado. Releia o estado e refaça a verificação. Mesmo com sucesso, o recibo mantém effect_authorized=false.
-Código de referência · c48e216
+Código de referência · 65d4b0f
 tools/d4_runtime/runtime.py
 tools/d4_runtime/registers.py
 tools/governance/decomposition_runtime.py
@@ -122,7 +122,7 @@ tools/d4_runtime/RUNBOOK.md</bpmn:documentation>
 O serviço verifica seleção, autoridade e relógio antes de reservar. O ledger de referência usa SQLite local e travas de arquivo em um único host.
 Um conflito de reserva ou uma tentativa concorrente sem posse encerra apenas a chamada recusada. A credencial só é obtida pelo titular.
 A segunda checagem ocorre após marcar a intenção e antes de abrir o transporte. Uma falha de preparação do titular também leva a in_doubt.
-Código de referência · c48e216
+Código de referência · 65d4b0f
 tools/provider_runtime/reservation_service.py
 tools/provider_runtime/executor.py
 tools/provider_runtime/reservation_ledger.py
@@ -225,7 +225,7 @@ tools/provider_runtime/revalidation.py</bpmn:documentation>
 Um consumo registrado não garante completude. Após o corte, o serviço confere a cadeia e fixa um pedido por corte, com data, identificador e integridade.
 Na retomada, use resume_dataset_snapshot com o cut_id. O serviço confere o pedido salvo e o digest. Se o objeto já existir, ele verifica o conteúdo sem gravá-lo de novo.
 Se a confirmação se perder, consulte o pedido pelo mesmo corte. Se houver divergência, interrompa e investigue. A retomada não repete a coleta nem ativa o índice.
-Código de referência · c48e216
+Código de referência · 65d4b0f
 src/smart_ads/application/completeness.py
 src/smart_ads/application/curation_pipeline.py
 tools/catalog_runtime/service.py
@@ -357,7 +357,7 @@ tests/catalog_runtime/test_snapshot_publication.py</bpmn:documentation>
 O serviço exige portas, esquema e gênese instalados. A verificação inclui gerações substituídas, hashes e tamanhos. Com codec, também reproduz as linhas.
 A presença dos dois objetos pendentes é informativa. Só se retoma o fluxo 10 com argumentos idênticos. O abandono explícito inutiliza identificadores.
 O estado clean descreve os cortes. Ele não confirma a gravação do snapshot. Retome a publicação no fluxo 03. Em caso de dano, suspenda as escritas e restaure uma cópia verificada.
-Código de referência · c48e216
+Código de referência · 65d4b0f
 tools/catalog_runtime/service.py
 tools/catalog_runtime/ledger.py
 tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
@@ -434,7 +434,7 @@ tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
 O condutor recebe execuções e resultados. A identidade do algoritmo e os artefatos seguem a política de assinatura aplicável.
 A avaliação usa o contexto reduzido e as evidências ordenadas. O resultado inclui o status derivado de certificação e os digests.
 O retorno pode indicar bloqueio de recomendações de alteração. Ele não executa mutações nem produz automaticamente um resumo recorrente.
-Código de referência · c48e216
+Código de referência · 65d4b0f
 src/smart_ads/application/conductor.py
 src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
     <bpmn:startEvent id="P05_N0" name="Execução offline">
@@ -512,7 +512,7 @@ src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
 O construtor verifica as assinaturas por padrão e confere o tenant do contexto do snapshot contra o do registro privado.
 Os achados e relatórios podem vir de snapshots específicos. As entradas dependentes são verificadas antes de disponibilizar o índice.
 A montagem ocorre fora da consulta. O handler usa o índice recebido. A troca de versões no ambiente servido fica a cargo do integrador.
-Código de referência · c48e216
+Código de referência · 65d4b0f
 src/smart_ads/application/mcp_read_handler.py
 src/smart_ads/application/curation_pipeline.py</bpmn:documentation>
     <bpmn:startEvent id="P06_N0" name="Montagem do índice">
@@ -590,7 +590,7 @@ src/smart_ads/application/curation_pipeline.py</bpmn:documentation>
 Falha de protocolo ou de delegação encerra a requisição antes da consulta ao registro privado. A admissão vincula método, tenant, vínculo e escopo.
 Depois da admissão, a ausência de handler, uma exceção de leitura ou uma falha de serialização produzem o erro interno fechado −32603.
 O cliente não recebe o motivo privado da recusa. O fluxo 11 detalha a projeção sobre o índice, sem coletar novos dados do provedor.
-Código de referência · c48e216
+Código de referência · 65d4b0f
 src/smart_ads/transports/mcp/gateway.py
 src/smart_ads/transports/mcp/delegation.py
 src/smart_ads/transports/mcp/schemas.py
@@ -684,7 +684,7 @@ src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
 O gateway paralelo inicia a rota da suíte e o teste dedicado com DuckDB no Ubuntu. O agregador espera os dois ramos. O desenho cobre execuções sem cancelamento.
 A rota isolada exige shards pulados e resultado local de uma tentativa anterior. A suíte inteira roda no Ubuntu e o agregador reaproveita o resultado anterior do DuckDB.
 Este check não representa todo o CI. PostgreSQL e OCI têm workflows próprios. Um job DuckDB no Ubuntu não demonstra fallback da suíte geral.
-Código de referência · c48e216
+Código de referência · 65d4b0f
 .github/workflows/pytest.yml
 .github/workflows/local-pytest.yml
 tools/ci/local_pytest_router.py
@@ -779,7 +779,7 @@ tools/ci/local_pytest_router.py
 O executor grava o digest da resposta e os limites de tempo do despacho. Falhas de transporte, gravação ou limpeza após o envio exigem tratar o efeito como ambíguo.
 O instante e o limite inferior não podem recuar. A leitura da reserva e a escrita dos comprovantes de execução e consumo compartilham a trava de escrita.
 Se a confirmação se perder, um consumo pode já existir. Não repita o envio. A recuperação exclusiva trata reservas órfãs e, por padrão, preserva as ainda sem titular.
-Código de referência · c48e216
+Código de referência · 65d4b0f
 tools/provider_runtime/executor.py
 tools/provider_runtime/reservation_ledger.py
 src/smart_ads/application/collection.py
@@ -882,7 +882,7 @@ tools/provider_runtime/README.md</bpmn:documentation>
 Uma repetição idêntica revalida a cadeia e os objetos. Se outra execução vencer a corrida durante a preparação, a nova consulta pode recuperar o recibo já confirmado.
 A primeira transação reserva identificadores. A segunda confere head e intenção, registra consumo de gênese quando aplicável e atualiza a cadeia de hashes.
 Uma intenção pendente exige diagnóstico no fluxo 04. Somente o corte confirmado permite iniciar a publicação no fluxo 03. Falhas nessa etapa preservam o corte.
-Código de referência · c48e216
+Código de referência · 65d4b0f
 tools/catalog_runtime/service.py
 tools/catalog_runtime/ledger.py
 tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
@@ -997,7 +997,7 @@ tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
 Desempenho usa o snapshot ativo e a cobertura do inventário. Filtra conta, campanha, datas e métricas, confere moeda e inclui o digest do snapshot.
 Achados exigem snapshot e escopo exatos e permitem filtro por tipo. O resumo exige também cadência e período exatos, com um dia ou sete dias inclusivos.
 Conjuntos e anúncios estão adiados na fase 1. Método indisponível, entrada ausente ou escopo inválido produzem exceção para o gateway.
-Código de referência · c48e216
+Código de referência · 65d4b0f
 src/smart_ads/application/mcp_read_handler.py
 src/smart_ads/transports/mcp/schemas.py
 src/smart_ads/transports/mcp/gateway.py</bpmn:documentation>
@@ -1087,7 +1087,7 @@ src/smart_ads/transports/mcp/gateway.py</bpmn:documentation>
 Push na main e PR interno fora de rascunho são elegíveis no repositório configurado. O worker valida a origem antes de executar o SHA solicitado.
 A fila tem limite de 75 segundos e a execução local tem limite de 40 minutos. Indisponibilidade, timeout ou falta de resultado da tentativa atual levam aos shards.
 Uma falha real do pytest local reprova a suíte sem fallback. A repetição isolada do agregador é tratada à parte no fluxo 08.
-Código de referência · c48e216
+Código de referência · 65d4b0f
 .github/workflows/pytest.yml
 .github/workflows/local-pytest.yml
 tools/ci/local_pytest_router.py</bpmn:documentation>
