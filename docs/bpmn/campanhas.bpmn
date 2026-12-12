@@ -1,0 +1,648 @@
+<?xml version='1.0' encoding='utf-8'?>
+<bpmn:definitions xmlns:bioc="http://bpmn.io/schema/bpmn/biocolor/1.0" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="SmartAdsCampanhas" targetNamespace="https://github.com/aiconnai/smart-ads/bpmn" exporter="Smart Ads" exporterVersion="9c1306b">
+  <bpmn:collaboration id="Mapa" name="Smart Ads · Campanhas • 9c1306b">
+    <bpmn:participant id="C01_Pool" name="01  ·  Campanhas" processRef="C01" />
+    <bpmn:participant id="C02_Pool" name="02  ·  Retomada" processRef="C02" />
+    <bpmn:participant id="C03_Pool" name="03  ·  Consulta" processRef="C03" />
+  </bpmn:collaboration>
+  <bpmn:process id="C01" name="Da coleta de ontem à consulta por campanha" isExecutable="false">
+    <bpmn:documentation>Dois cenários simulam a mesma jornada para contas, campanhas e escopos diferentes. A data segue o fuso de São Paulo.
+O primeiro cenário reúne duas campanhas. O segundo reúne três e usa outro vínculo de conta, outro escopo e filtros próprios. Os dados são sintéticos.
+Zero observado é um valor válido. Gasto desconhecido, campanha ausente ou erro HTTP 503 impedem a promoção do lote. O ensaio verifica que o catálogo permanece intacto.
+Cada coleta chama o provedor simulado uma vez. Publicação, retomada e consulta usam os artefatos locais. O ensaio não acessa uma conta de anúncios.
+Código de referência · 9c1306b
+tests/integration/test_campaign_phase1.py
+tests/integration/_campaign.py
+src/smart_ads/application/collection.py</bpmn:documentation>
+    <bpmn:startEvent id="C01_N0" name="Cenário local">
+      <bpmn:outgoing>C01_F1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="C01_N1" name="Preparar admissão e reserva simuladas">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/integration/_campaign.py
+src/smart_ads/application/collection.py</bpmn:documentation>
+      <bpmn:incoming>C01_F1</bpmn:incoming>
+      <bpmn:outgoing>C01_F2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="C01_N2" name="Fazer uma coleta no provedor simulado">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/integration/_campaign.py
+src/smart_ads/application/collection.py</bpmn:documentation>
+      <bpmn:incoming>C01_F2</bpmn:incoming>
+      <bpmn:outgoing>C01_F3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="C01_N3" name="Evidência completa?" gatewayDirection="Diverging">
+      <bpmn:incoming>C01_F3</bpmn:incoming>
+      <bpmn:outgoing>C01_F4</bpmn:outgoing>
+      <bpmn:outgoing>C01_F5</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="C01_X3" name="Sem novo corte">
+      <bpmn:incoming>C01_F5</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="C01_N4" name="Materializar a partição Parquet">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/integration/_campaign.py
+src/smart_ads/application/collection.py</bpmn:documentation>
+      <bpmn:incoming>C01_F4</bpmn:incoming>
+      <bpmn:outgoing>C01_F6</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="C01_N5" name="Confirmar corte no SQLite">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/integration/_campaign.py
+src/smart_ads/application/collection.py</bpmn:documentation>
+      <bpmn:incoming>C01_F6</bpmn:incoming>
+      <bpmn:outgoing>C01_F7</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="C01_N6" name="Corte íntegro?" gatewayDirection="Diverging">
+      <bpmn:incoming>C01_F7</bpmn:incoming>
+      <bpmn:outgoing>C01_F8</bpmn:outgoing>
+      <bpmn:outgoing>C01_F9</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="C01_X6" name="Interromper ensaio">
+      <bpmn:incoming>C01_F9</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:callActivity id="C01_N7" name="Publicar e retomar (02)" calledElement="C02">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/integration/_campaign.py
+src/smart_ads/application/collection.py</bpmn:documentation>
+      <bpmn:incoming>C01_F8</bpmn:incoming>
+      <bpmn:outgoing>C01_F10</bpmn:outgoing>
+    </bpmn:callActivity>
+    <bpmn:exclusiveGateway id="C01_N8" name="Retomada válida?" gatewayDirection="Diverging">
+      <bpmn:incoming>C01_F10</bpmn:incoming>
+      <bpmn:outgoing>C01_F11</bpmn:outgoing>
+      <bpmn:outgoing>C01_F12</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="C01_X8" name="Sem novo leitor">
+      <bpmn:incoming>C01_F12</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:callActivity id="C01_N9" name="Consultar pelo índice (03)" calledElement="C03">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/integration/_campaign.py
+src/smart_ads/application/collection.py</bpmn:documentation>
+      <bpmn:incoming>C01_F11</bpmn:incoming>
+      <bpmn:outgoing>C01_F13</bpmn:outgoing>
+    </bpmn:callActivity>
+    <bpmn:endEvent id="C01_N10" name="Resultado do ensaio">
+      <bpmn:incoming>C01_F13</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="C01_F1" sourceRef="C01_N0" targetRef="C01_N1" />
+    <bpmn:sequenceFlow id="C01_F2" sourceRef="C01_N1" targetRef="C01_N2" />
+    <bpmn:sequenceFlow id="C01_F3" sourceRef="C01_N2" targetRef="C01_N3" />
+    <bpmn:sequenceFlow id="C01_F4" sourceRef="C01_N3" targetRef="C01_N4" name="Sim" />
+    <bpmn:sequenceFlow id="C01_F5" sourceRef="C01_N3" targetRef="C01_X3" name="Não" />
+    <bpmn:sequenceFlow id="C01_F6" sourceRef="C01_N4" targetRef="C01_N5" />
+    <bpmn:sequenceFlow id="C01_F7" sourceRef="C01_N5" targetRef="C01_N6" />
+    <bpmn:sequenceFlow id="C01_F8" sourceRef="C01_N6" targetRef="C01_N7" name="Sim" />
+    <bpmn:sequenceFlow id="C01_F9" sourceRef="C01_N6" targetRef="C01_X6" name="Não" />
+    <bpmn:sequenceFlow id="C01_F10" sourceRef="C01_N7" targetRef="C01_N8" />
+    <bpmn:sequenceFlow id="C01_F11" sourceRef="C01_N8" targetRef="C01_N9" name="Sim" />
+    <bpmn:sequenceFlow id="C01_F12" sourceRef="C01_N8" targetRef="C01_X8" name="Não" />
+    <bpmn:sequenceFlow id="C01_F13" sourceRef="C01_N9" targetRef="C01_N10" />
+  </bpmn:process>
+  <bpmn:process id="C02" name="Recuperar a mesma publicação após reabrir o catálogo" isExecutable="false">
+    <bpmn:documentation>O teste simula a perda da confirmação depois de gravar o objeto. A retomada usa apenas o identificador do corte.
+A publicação registra o pedido assinado no catálogo antes da gravação do objeto. O teste também cobre a reabertura após uma confirmação normal.
+A falha injetada em after_snapshot_put deixa o objeto gravado. Ao retomar pelo cut_id, o serviço recupera os parâmetros originais e verifica os bytes armazenados.
+A referência e a resposta MCP precisam ser idênticas após a retomada. Uma nova tentativa de publicação preserva o único corte e a contagem de chamadas ao provedor.
+Código de referência · 9c1306b
+tests/integration/test_campaign_phase1.py
+tests/_signed_read.py
+tools/catalog_runtime/service.py</bpmn:documentation>
+    <bpmn:startEvent id="C02_Start" name="Corte confirmado">
+      <bpmn:outgoing>C02_F1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="C02_Sign" name="Assinar o snapshot em memória">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/_signed_read.py
+tools/catalog_runtime/service.py</bpmn:documentation>
+      <bpmn:incoming>C02_F1</bpmn:incoming>
+      <bpmn:outgoing>C02_F2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="C02_Pin" name="Fixar o pedido pelo cut_id">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/_signed_read.py
+tools/catalog_runtime/service.py</bpmn:documentation>
+      <bpmn:incoming>C02_F2</bpmn:incoming>
+      <bpmn:outgoing>C02_F3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="C02_Write" name="Gravar o objeto assinado">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/_signed_read.py
+tools/catalog_runtime/service.py</bpmn:documentation>
+      <bpmn:incoming>C02_F3</bpmn:incoming>
+      <bpmn:outgoing>C02_F4</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="C02_Ack" name="Confirmação recebida?" gatewayDirection="Diverging">
+      <bpmn:incoming>C02_F4</bpmn:incoming>
+      <bpmn:outgoing>C02_F5</bpmn:outgoing>
+      <bpmn:outgoing>C02_F6</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="C02_Confirmed" name="Conferir resposta da publicação">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/_signed_read.py
+tools/catalog_runtime/service.py</bpmn:documentation>
+      <bpmn:incoming>C02_F5</bpmn:incoming>
+      <bpmn:outgoing>C02_F7</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="C02_Lost" name="Constatar a perda da confirmação">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/_signed_read.py
+tools/catalog_runtime/service.py</bpmn:documentation>
+      <bpmn:incoming>C02_F6</bpmn:incoming>
+      <bpmn:outgoing>C02_F8</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="C02_Merge" gatewayDirection="Converging">
+      <bpmn:incoming>C02_F7</bpmn:incoming>
+      <bpmn:incoming>C02_F8</bpmn:incoming>
+      <bpmn:outgoing>C02_F9</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="C02_Reopen" name="Reabrir o serviço com o mesmo catálogo">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/_signed_read.py
+tools/catalog_runtime/service.py</bpmn:documentation>
+      <bpmn:incoming>C02_F9</bpmn:incoming>
+      <bpmn:outgoing>C02_F10</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="C02_Resume" name="Retomar pelo cut_id e conferir o objeto">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/_signed_read.py
+tools/catalog_runtime/service.py</bpmn:documentation>
+      <bpmn:incoming>C02_F10</bpmn:incoming>
+      <bpmn:outgoing>C02_F11</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="C02_Same" name="Mesma referência?" gatewayDirection="Diverging">
+      <bpmn:incoming>C02_F11</bpmn:incoming>
+      <bpmn:outgoing>C02_F12</bpmn:outgoing>
+      <bpmn:outgoing>C02_F13</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="C02_XInvalid" name="Falha no ensaio">
+      <bpmn:incoming>C02_F12</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="C02_Verified" name="Publicação verificada">
+      <bpmn:incoming>C02_F13</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="C02_F1" sourceRef="C02_Start" targetRef="C02_Sign" />
+    <bpmn:sequenceFlow id="C02_F2" sourceRef="C02_Sign" targetRef="C02_Pin" />
+    <bpmn:sequenceFlow id="C02_F3" sourceRef="C02_Pin" targetRef="C02_Write" />
+    <bpmn:sequenceFlow id="C02_F4" sourceRef="C02_Write" targetRef="C02_Ack" />
+    <bpmn:sequenceFlow id="C02_F5" sourceRef="C02_Ack" targetRef="C02_Confirmed" name="Sim" />
+    <bpmn:sequenceFlow id="C02_F6" sourceRef="C02_Ack" targetRef="C02_Lost" name="Não" />
+    <bpmn:sequenceFlow id="C02_F7" sourceRef="C02_Confirmed" targetRef="C02_Merge" />
+    <bpmn:sequenceFlow id="C02_F8" sourceRef="C02_Lost" targetRef="C02_Merge" />
+    <bpmn:sequenceFlow id="C02_F9" sourceRef="C02_Merge" targetRef="C02_Reopen" />
+    <bpmn:sequenceFlow id="C02_F10" sourceRef="C02_Reopen" targetRef="C02_Resume" />
+    <bpmn:sequenceFlow id="C02_F11" sourceRef="C02_Resume" targetRef="C02_Same" />
+    <bpmn:sequenceFlow id="C02_F12" sourceRef="C02_Same" targetRef="C02_XInvalid" name="Não" />
+    <bpmn:sequenceFlow id="C02_F13" sourceRef="C02_Same" targetRef="C02_Verified" name="Sim" />
+  </bpmn:process>
+  <bpmn:process id="C03" name="Consultar o índice verificado sem nova coleta" isExecutable="false">
+    <bpmn:documentation>O leitor recebe uma versão do índice antes da consulta. Durante uma atualização, o leitor anterior continua servindo a versão que recebeu.
+O ensaio confere cliques, impressões e gasto em centavos de real. Os filtros isolam uma campanha e uma métrica. Uma métrica sem observações devolve a lista vazia.
+A delegação vencida interrompe o pedido antes do handler. O leitor confere o acesso com o registro e o inventário do escopo antes de projetar as linhas.
+A construção do índice lê os artefatos. A consulta usa o índice em memória. A ativação automática de uma versão nova em produção fica fora deste ensaio.
+Código de referência · 9c1306b
+tests/integration/test_campaign_phase1.py
+tests/integration/_campaign.py
+src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
+    <bpmn:startEvent id="C03_N0" name="Snapshot retomado">
+      <bpmn:outgoing>C03_F1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="C03_N1" name="Montar o índice com registro e inventário">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/integration/_campaign.py
+src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
+      <bpmn:incoming>C03_F1</bpmn:incoming>
+      <bpmn:outgoing>C03_F2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="C03_N2" name="Receber consulta JSON-RPC">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/integration/_campaign.py
+src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
+      <bpmn:incoming>C03_F2</bpmn:incoming>
+      <bpmn:outgoing>C03_F3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="C03_N3" name="Delegação válida?" gatewayDirection="Diverging">
+      <bpmn:incoming>C03_F3</bpmn:incoming>
+      <bpmn:outgoing>C03_F4</bpmn:outgoing>
+      <bpmn:outgoing>C03_F5</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="C03_X3" name="Recusar no gateway">
+      <bpmn:incoming>C03_F5</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="C03_N4" name="Conferir perfil, vínculo e escopo">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/integration/_campaign.py
+src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
+      <bpmn:incoming>C03_F4</bpmn:incoming>
+      <bpmn:outgoing>C03_F6</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="C03_N5" name="Acesso válido?" gatewayDirection="Diverging">
+      <bpmn:incoming>C03_F6</bpmn:incoming>
+      <bpmn:outgoing>C03_F7</bpmn:outgoing>
+      <bpmn:outgoing>C03_F8</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="C03_X5" name="Recusar consulta">
+      <bpmn:incoming>C03_F8</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="C03_N6" name="Filtrar por dia, campanha e métrica">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/integration/_campaign.py
+src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
+      <bpmn:incoming>C03_F7</bpmn:incoming>
+      <bpmn:outgoing>C03_F9</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="C03_N7" name="Projetar valores e referência do snapshot">
+      <bpmn:documentation>tests/integration/test_campaign_phase1.py
+tests/integration/_campaign.py
+src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
+      <bpmn:incoming>C03_F9</bpmn:incoming>
+      <bpmn:outgoing>C03_F10</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="C03_N8" name="Resposta MCP">
+      <bpmn:incoming>C03_F10</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="C03_F1" sourceRef="C03_N0" targetRef="C03_N1" />
+    <bpmn:sequenceFlow id="C03_F2" sourceRef="C03_N1" targetRef="C03_N2" />
+    <bpmn:sequenceFlow id="C03_F3" sourceRef="C03_N2" targetRef="C03_N3" />
+    <bpmn:sequenceFlow id="C03_F4" sourceRef="C03_N3" targetRef="C03_N4" name="Sim" />
+    <bpmn:sequenceFlow id="C03_F5" sourceRef="C03_N3" targetRef="C03_X3" name="Não" />
+    <bpmn:sequenceFlow id="C03_F6" sourceRef="C03_N4" targetRef="C03_N5" />
+    <bpmn:sequenceFlow id="C03_F7" sourceRef="C03_N5" targetRef="C03_N6" name="Sim" />
+    <bpmn:sequenceFlow id="C03_F8" sourceRef="C03_N5" targetRef="C03_X5" name="Não" />
+    <bpmn:sequenceFlow id="C03_F9" sourceRef="C03_N6" targetRef="C03_N7" />
+    <bpmn:sequenceFlow id="C03_F10" sourceRef="C03_N7" targetRef="C03_N8" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagrama" name="Smart Ads · Campanhas">
+    <bpmndi:BPMNPlane id="Plano" bpmnElement="Mapa">
+      <bpmndi:BPMNShape id="C01_Pool_di" bpmnElement="C01_Pool" isHorizontal="true" bioc:stroke="#476276" bioc:fill="#ffffff">
+        <dc:Bounds x="30" y="30" width="1690" height="368" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C01_N0_di" bpmnElement="C01_N0" bioc:stroke="#087661" bioc:fill="#e0f7ef">
+        <dc:Bounds x="112.0" y="120.0" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="82" y="163" width="96" height="45" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C01_N1_di" bpmnElement="C01_N1" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="220.0" y="99.0" width="122" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C01_N2_di" bpmnElement="C01_N2" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="371.0" y="99.0" width="122" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C01_N3_di" bpmnElement="C01_N3" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
+        <dc:Bounds x="560.0" y="115.0" width="46" height="46" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="535" y="67" width="96" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C01_X3_di" bpmnElement="C01_X3" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
+        <dc:Bounds x="565.0" y="268.0" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="535" y="311" width="96" height="45" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C01_N4_di" bpmnElement="C01_N4" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="673.0" y="99.0" width="122" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C01_N5_di" bpmnElement="C01_N5" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="824.0" y="99.0" width="122" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C01_N6_di" bpmnElement="C01_N6" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
+        <dc:Bounds x="1013.0" y="115.0" width="46" height="46" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="988" y="67" width="96" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C01_X6_di" bpmnElement="C01_X6" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
+        <dc:Bounds x="1018.0" y="268.0" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="988" y="311" width="96" height="45" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C01_N7_di" bpmnElement="C01_N7" bioc:stroke="#037766" bioc:fill="#edfaf6">
+        <dc:Bounds x="1124.0" y="96.0" width="126" height="84" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C01_N8_di" bpmnElement="C01_N8" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
+        <dc:Bounds x="1315.0" y="115.0" width="46" height="46" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1290" y="67" width="96" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C01_X8_di" bpmnElement="C01_X8" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
+        <dc:Bounds x="1320.0" y="268.0" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1290" y="311" width="96" height="45" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C01_N9_di" bpmnElement="C01_N9" bioc:stroke="#037766" bioc:fill="#edfaf6">
+        <dc:Bounds x="1426.0" y="96.0" width="126" height="84" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C01_N10_di" bpmnElement="C01_N10" bioc:stroke="#14557a" bioc:fill="#e3f3ff">
+        <dc:Bounds x="1622.0" y="120.0" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1592" y="163" width="96" height="45" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="C01_F1_di" bpmnElement="C01_F1" bioc:stroke="#465f70">
+        <di:waypoint x="148.0" y="138" />
+        <di:waypoint x="220.0" y="138" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C01_F2_di" bpmnElement="C01_F2" bioc:stroke="#465f70">
+        <di:waypoint x="342.0" y="138" />
+        <di:waypoint x="371.0" y="138" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C01_F3_di" bpmnElement="C01_F3" bioc:stroke="#465f70">
+        <di:waypoint x="493.0" y="138" />
+        <di:waypoint x="560.0" y="138" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C01_F4_di" bpmnElement="C01_F4" bioc:stroke="#465f70">
+        <di:waypoint x="606.0" y="138" />
+        <di:waypoint x="673.0" y="138" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="596.5" y="119" width="86" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C01_F5_di" bpmnElement="C01_F5" bioc:stroke="#465f70">
+        <di:waypoint x="583" y="161.0" />
+        <di:waypoint x="583" y="268.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="562" y="177" width="86" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C01_F6_di" bpmnElement="C01_F6" bioc:stroke="#465f70">
+        <di:waypoint x="795.0" y="138" />
+        <di:waypoint x="824.0" y="138" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C01_F7_di" bpmnElement="C01_F7" bioc:stroke="#465f70">
+        <di:waypoint x="946.0" y="138" />
+        <di:waypoint x="1013.0" y="138" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C01_F8_di" bpmnElement="C01_F8" bioc:stroke="#465f70">
+        <di:waypoint x="1059.0" y="138" />
+        <di:waypoint x="1124.0" y="138" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1048.5" y="119" width="86" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C01_F9_di" bpmnElement="C01_F9" bioc:stroke="#465f70">
+        <di:waypoint x="1036" y="161.0" />
+        <di:waypoint x="1036" y="268.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1015" y="177" width="86" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C01_F10_di" bpmnElement="C01_F10" bioc:stroke="#465f70">
+        <di:waypoint x="1250.0" y="138" />
+        <di:waypoint x="1315.0" y="138" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C01_F11_di" bpmnElement="C01_F11" bioc:stroke="#465f70">
+        <di:waypoint x="1361.0" y="138" />
+        <di:waypoint x="1426.0" y="138" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1350.5" y="119" width="86" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C01_F12_di" bpmnElement="C01_F12" bioc:stroke="#465f70">
+        <di:waypoint x="1338" y="161.0" />
+        <di:waypoint x="1338" y="268.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1317" y="177" width="86" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C01_F13_di" bpmnElement="C01_F13" bioc:stroke="#465f70">
+        <di:waypoint x="1552.0" y="138" />
+        <di:waypoint x="1622.0" y="138" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="C02_Pool_di" bpmnElement="C02_Pool" isHorizontal="true" bioc:stroke="#476276" bioc:fill="#ffffff">
+        <dc:Bounds x="30" y="422" width="1690" height="368" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C02_Start_di" bpmnElement="C02_Start" bioc:stroke="#087661" bioc:fill="#e0f7ef">
+        <dc:Bounds x="99.0" y="507.0" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="69" y="550" width="96" height="45" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C02_Sign_di" bpmnElement="C02_Sign" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="189.0" y="486.0" width="122" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C02_Pin_di" bpmnElement="C02_Pin" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="344.0" y="486.0" width="122" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C02_Write_di" bpmnElement="C02_Write" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="499.0" y="486.0" width="122" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C02_Ack_di" bpmnElement="C02_Ack" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
+        <dc:Bounds x="702.0" y="502.0" width="46" height="46" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="677" y="454" width="96" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C02_Confirmed_di" bpmnElement="C02_Confirmed" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="820.0" y="486.0" width="122" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C02_Lost_di" bpmnElement="C02_Lost" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="820.0" y="629.0" width="122" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C02_Merge_di" bpmnElement="C02_Merge" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
+        <dc:Bounds x="997.0" y="502.0" width="46" height="46" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C02_Reopen_di" bpmnElement="C02_Reopen" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="1081.0" y="486.0" width="122" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C02_Resume_di" bpmnElement="C02_Resume" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="1241.0" y="486.0" width="122" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C02_Same_di" bpmnElement="C02_Same" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
+        <dc:Bounds x="1437.0" y="502.0" width="46" height="46" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1412" y="454" width="96" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C02_XInvalid_di" bpmnElement="C02_XInvalid" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
+        <dc:Bounds x="1442.0" y="650.0" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1412" y="693" width="96" height="45" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C02_Verified_di" bpmnElement="C02_Verified" bioc:stroke="#14557a" bioc:fill="#e3f3ff">
+        <dc:Bounds x="1595.0" y="507.0" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1565" y="550" width="96" height="45" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="C02_F1_di" bpmnElement="C02_F1" bioc:stroke="#465f70">
+        <di:waypoint x="135.0" y="525" />
+        <di:waypoint x="189.0" y="525" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C02_F2_di" bpmnElement="C02_F2" bioc:stroke="#465f70">
+        <di:waypoint x="311.0" y="525" />
+        <di:waypoint x="344.0" y="525" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C02_F3_di" bpmnElement="C02_F3" bioc:stroke="#465f70">
+        <di:waypoint x="466.0" y="525" />
+        <di:waypoint x="499.0" y="525" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C02_F4_di" bpmnElement="C02_F4" bioc:stroke="#465f70">
+        <di:waypoint x="621.0" y="525" />
+        <di:waypoint x="702.0" y="525" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C02_F5_di" bpmnElement="C02_F5" bioc:stroke="#465f70">
+        <di:waypoint x="748.0" y="525" />
+        <di:waypoint x="820.0" y="525" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="741.0" y="506" width="86" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C02_F6_di" bpmnElement="C02_F6" bioc:stroke="#465f70">
+        <di:waypoint x="725" y="548.0" />
+        <di:waypoint x="725" y="668" />
+        <di:waypoint x="820.0" y="668" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="704" y="564" width="86" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C02_F7_di" bpmnElement="C02_F7" bioc:stroke="#465f70">
+        <di:waypoint x="942.0" y="525" />
+        <di:waypoint x="997.0" y="525" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C02_F8_di" bpmnElement="C02_F8" bioc:stroke="#465f70">
+        <di:waypoint x="942.0" y="668" />
+        <di:waypoint x="1020" y="668" />
+        <di:waypoint x="1020" y="548.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C02_F9_di" bpmnElement="C02_F9" bioc:stroke="#465f70">
+        <di:waypoint x="1043.0" y="525" />
+        <di:waypoint x="1081.0" y="525" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C02_F10_di" bpmnElement="C02_F10" bioc:stroke="#465f70">
+        <di:waypoint x="1203.0" y="525" />
+        <di:waypoint x="1241.0" y="525" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C02_F11_di" bpmnElement="C02_F11" bioc:stroke="#465f70">
+        <di:waypoint x="1363.0" y="525" />
+        <di:waypoint x="1437.0" y="525" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C02_F12_di" bpmnElement="C02_F12" bioc:stroke="#465f70">
+        <di:waypoint x="1460" y="548.0" />
+        <di:waypoint x="1460" y="650.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1439" y="564" width="86" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C02_F13_di" bpmnElement="C02_F13" bioc:stroke="#465f70">
+        <di:waypoint x="1483.0" y="525" />
+        <di:waypoint x="1595.0" y="525" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1496.0" y="506" width="86" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="C03_Pool_di" bpmnElement="C03_Pool" isHorizontal="true" bioc:stroke="#476276" bioc:fill="#ffffff">
+        <dc:Bounds x="30" y="814" width="1690" height="368" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C03_N0_di" bpmnElement="C03_N0" bioc:stroke="#087661" bioc:fill="#e0f7ef">
+        <dc:Bounds x="112.0" y="904.0" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="82" y="947" width="96" height="45" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C03_N1_di" bpmnElement="C03_N1" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="258.0" y="883.0" width="122" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C03_N2_di" bpmnElement="C03_N2" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="447.0" y="883.0" width="122" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C03_N3_di" bpmnElement="C03_N3" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
+        <dc:Bounds x="673.0" y="899.0" width="46" height="46" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="648" y="851" width="96" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C03_X3_di" bpmnElement="C03_X3" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
+        <dc:Bounds x="678.0" y="1052.0" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="648" y="1095" width="96" height="45" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C03_N4_di" bpmnElement="C03_N4" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="824.0" y="883.0" width="122" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C03_N5_di" bpmnElement="C03_N5" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
+        <dc:Bounds x="1051.0" y="899.0" width="46" height="46" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1026" y="851" width="96" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C03_X5_di" bpmnElement="C03_X5" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
+        <dc:Bounds x="1056.0" y="1052.0" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1026" y="1095" width="96" height="45" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C03_N6_di" bpmnElement="C03_N6" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="1201.0" y="883.0" width="122" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C03_N7_di" bpmnElement="C03_N7" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="1390.0" y="883.0" width="122" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="C03_N8_di" bpmnElement="C03_N8" bioc:stroke="#14557a" bioc:fill="#e3f3ff">
+        <dc:Bounds x="1622.0" y="904.0" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1592" y="947" width="96" height="45" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="C03_F1_di" bpmnElement="C03_F1" bioc:stroke="#465f70">
+        <di:waypoint x="148.0" y="922" />
+        <di:waypoint x="258.0" y="922" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C03_F2_di" bpmnElement="C03_F2" bioc:stroke="#465f70">
+        <di:waypoint x="380.0" y="922" />
+        <di:waypoint x="447.0" y="922" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C03_F3_di" bpmnElement="C03_F3" bioc:stroke="#465f70">
+        <di:waypoint x="569.0" y="922" />
+        <di:waypoint x="673.0" y="922" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C03_F4_di" bpmnElement="C03_F4" bioc:stroke="#465f70">
+        <di:waypoint x="719.0" y="922" />
+        <di:waypoint x="824.0" y="922" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="728.5" y="903" width="86" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C03_F5_di" bpmnElement="C03_F5" bioc:stroke="#465f70">
+        <di:waypoint x="696" y="945.0" />
+        <di:waypoint x="696" y="1052.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="675" y="961" width="86" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C03_F6_di" bpmnElement="C03_F6" bioc:stroke="#465f70">
+        <di:waypoint x="946.0" y="922" />
+        <di:waypoint x="1051.0" y="922" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C03_F7_di" bpmnElement="C03_F7" bioc:stroke="#465f70">
+        <di:waypoint x="1097.0" y="922" />
+        <di:waypoint x="1201.0" y="922" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1106.0" y="903" width="86" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C03_F8_di" bpmnElement="C03_F8" bioc:stroke="#465f70">
+        <di:waypoint x="1074" y="945.0" />
+        <di:waypoint x="1074" y="1052.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1053" y="961" width="86" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C03_F9_di" bpmnElement="C03_F9" bioc:stroke="#465f70">
+        <di:waypoint x="1323.0" y="922" />
+        <di:waypoint x="1390.0" y="922" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="C03_F10_di" bpmnElement="C03_F10" bioc:stroke="#465f70">
+        <di:waypoint x="1512.0" y="922" />
+        <di:waypoint x="1622.0" y="922" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
