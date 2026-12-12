@@ -1,8 +1,9 @@
 # Durable catalog transaction runtime — setup and recovery (NON-PRODUCTION)
 
 Scope: P0.1. Not a production-readiness claim. `effect_authorized` behaviour elsewhere is unchanged; this
-runtime only linearizes catalog heads. Nothing here touches `src/smart_ads`, `pyproject.toml`, `uv.lock`,
-governance artifacts or existing tests.
+runtime linearizes catalog heads and supports restartable snapshot publication. It never dispatches a
+provider call or activates an MCP reader. See [process 03](../../docs/bpmn/smart-ads.pdf#page=3) in the
+[editable process map](../../docs/bpmn/smart-ads.bpmn).
 
 ## What it is
 
@@ -27,7 +28,7 @@ record and receipt) runs just before tx2; the objects are content-addressed and 
 outside the lock is equivalent and keeps the lock short.
 
 Tables: `catalog_cell`, `catalog_cut` (`intent` → `committed` | `abandoned`), `catalog_genesis_consumption`,
-`catalog_schema_meta`. Rows are never deleted by the runtime.
+`catalog_schema_meta` and `catalog_snapshot_publication`. Rows are never deleted by the runtime.
 
 ## Setup
 
@@ -41,7 +42,16 @@ Inputs are injected; the runtime reads no environment variable and opens no netw
 * **Object store**: a durable shared `CellObjectStorePort`, e.g. `FilesystemCellObjectStore(root)` on a local
   or POSIX-coherent volume visible to every process.
 * **Schema** – once, from ONE installer process (concurrent PostgreSQL DDL is unsafe):
-  `CatalogLedger(connect, dialect).install_schema()`. Re-running is a no-op.
+  `CatalogLedger(connect, dialect).install_schema()`. For a v1 installation, stop writers, back up the
+  ledger and object store together, and run the installer once. It adds the publication table and moves
+  the schema marker to v2 in one transaction. Verify `schema_installed()` and reconcile before allowing
+  writes. Existing cuts and receipts are unchanged. No requests are inferred from historical snapshots.
+  For a previously published cut, obtain the original parameters and verify the expected locator before
+  adoption. Never mint a new timestamp to reconstruct history.
+  A v2 database missing its publication table requires recovery. Reinstalling cannot rebuild its records.
+  If catalog tables survive but the version marker is missing, the installer refuses to treat the
+  database as new. Stop writers and verify the schema and ledger against a trusted backup.
+  A rollback to v1 code requires a coordinated restore or compatible reader because v1 checks its version.
 * **Genesis** – once per cell, after the epoch-0 catalog is in the store:
   `DurableCatalogTransactionService(ledger, store, epoch0_locator, parquet_codec=...).install_genesis()`.
   Same bytes again is a no-op; different bytes are rejected (`LedgerError`).
@@ -62,6 +72,39 @@ schema (`catalog_test_<uuid>`) and fails unless the server major version is 18. 
 importable on the test host. Never point the DSN at a production database. Competing processes use the
 `spawn` start method; crashes are `os._exit(17)` at injected fault points.
 
+## Publish and resume a snapshot
+
+Use the durable service for both calls. The standalone curation helper and governance fixtures have
+no ledger and do not provide this recovery guarantee. For a committed cut, choose the publication
+parameters once. Keep them until the request has been recorded.
+
+```python
+snapshot, locator = service.publish_dataset_snapshot(
+    cut_id=receipt.cut_id, snapshot_id=snapshot_id, created_at=created_at, integrity=integrity,
+)
+# After an interruption, using a newly opened service for the same cell
+snapshot, locator = service.resume_dataset_snapshot(cut_id=receipt.cut_id)
+```
+
+The service verifies the committed cut against the ledger chain, receipt and generation objects.
+It pins one canonical snapshot envelope and its full object digest per cut in a separate transaction.
+This includes the original timestamp, complete set of partition heads and optional integrity fields.
+After that transaction commits, the service checks the exact object, writes only if absent, then
+verifies the stored bytes before returning. Concurrent identical puts are safe under the immutable
+object-store contract. A newer head does not replace the requested cut. Publication never moves the head.
+
+| Observation | Recovery |
+|---|---|
+| Pending, abandoned or unknown cut | Stop publication. Follow the cut runbook below. The mere presence of a receipt object proves no commit. |
+| Pin acknowledgement lost | Try `resume_dataset_snapshot` with the same cut ID. If no pin exists, verify the ledger is intact and resubmit only the original request. |
+| Write failed or acknowledgement lost | Resume by cut ID. A matching object is returned without another put. A missing object is written from the pin. |
+| Different ID, timestamp or integrity for a pinned cut | Reject the conflict. Recover the original publication by cut ID. |
+| Damaged ledger, changed object or unexpected locator | Stop writers and investigate. Restore verified data before resuming. Never overwrite a divergent object. |
+
+A restored or manually altered ledger can lose a publication pin. Keep the publication rows in the same
+backup as the cut ledger and reconcile them against previously issued locators after a restore. No local
+check can recover a deleted request from a cut alone.
+
 ## Recovery runbook
 
 Always start with `service.reconcile()` (read-only). It replays the hash chain and checks each committed
@@ -72,7 +115,7 @@ sizes. With a codec they also replay the decoded rows.
 
 | Observed | Meaning | Action |
 |---|---|---|
-| `clean` | no open intent; ledger and store agree | nothing |
+| `clean` | no open cut intent | Check publication separately. This status says nothing about a snapshot write. |
 | `intent_pending`, `objects_present=False/True` | a cut was pinned but not committed (crash, store outage, lost ack) | retry `commit_partition_cut` with the **identical** arguments; it resumes and completes (idempotent writes). A different cut is rejected while the intent is open |
 | `AmbiguousCutPending` from a commit | outcome unknown or incomplete; intent stays pinned | run `reconcile()`, then retry identically |
 | commit raised after COMMIT was applied but acknowledgement lost | the service rereads the ledger on a fresh connection | returns success if committed; otherwise `AmbiguousCutPending` |

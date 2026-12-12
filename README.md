@@ -4,6 +4,8 @@ Implementação do Read Gateway e da migração de governança definida no [ADR-
 
 Proposta de infraestrutura de runtime (topologia transacional PostgreSQL, com Fly.io e Neon como candidatos pendentes de confirmação): [ADR-0002](docs/adr/ADR-0002-runtime-infrastructure.md). Status: proposto, sem operação ao vivo.
 
+O [mapa de processos em PDF](docs/bpmn/smart-ads.pdf) e o [BPMN editável](docs/bpmn/smart-ads.bpmn) mostram os fluxos do projeto. O fluxo 03 detalha a [publicação e a retomada do snapshot](tools/catalog_runtime/SETUP-AND-RECOVERY.md#publish-and-resume-a-snapshot).
+
 ## Rodar localmente
 
 Use CPython 3.12 para reproduzir o CI e os seletores AST da decomposição. O ambiente de desenvolvimento é definido pelo [uv.lock](uv.lock).
