@@ -1,0 +1,51 @@
+name: Runtime PostgreSQL
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install locked test dependencies and PostgreSQL client
+        run: |
+          python3 -I tools/ci/lock_requirements.py --pyproject pyproject.toml --lock uv.lock --output "$RUNNER_TEMP/dev.txt"
+          python3 -m pip install --no-deps --require-hashes -r "$RUNNER_TEMP/dev.txt" -r tools/d4_runtime/ci-postgres.txt
+      - name: Test runtime contracts on a disposable PostgreSQL 18.6 cluster
+        shell: bash
+        env:
+          SMART_ADS_REQUIRE_POSTGRES: '1'
+          SMART_ADS_TEST_PG_CONFIRM_DB: smart_ads_test_d4
+        run: |
+          set -euo pipefail
+          # Only the Unix socket is shared. No published ports, credentials or persistent data.
+          socket=$(mktemp -d "$RUNNER_TEMP/pg.XXXXXXXX")
+          image=postgres:18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+          cid=$(docker run --detach --rm --network none -e POSTGRES_HOST_AUTH_METHOD=trust \
+            -e POSTGRES_DB="$SMART_ADS_TEST_PG_CONFIRM_DB" -v "$socket:/var/run/postgresql" \
+            "$image" -c listen_addresses='')
+          trap 'docker rm -f "$cid" >/dev/null || true' EXIT
+          # Wait for the final postmaster, after the temporary bootstrap server exits.
+          for attempt in {1..60}; do
+            if docker exec "$cid" sh -c 'test "$(cat /proc/1/comm)" = postgres && pg_isready -U postgres'; then
+              break
+            fi
+            if (( attempt == 60 )); then echo "::error::PostgreSQL did not start"; exit 1; fi
+            sleep 1
+          done
+          export SMART_ADS_TEST_POSTGRES_DSN="host=$socket dbname=$SMART_ADS_TEST_PG_CONFIRM_DB user=postgres connect_timeout=5"
+          suites=(tests/d4_runtime)
+          if [[ -d tests/catalog_runtime ]]; then suites+=(tests/catalog_runtime); fi
+          python3 -m pytest -q -W error -p no:cacheprovider "${suites[@]}"

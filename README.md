@@ -2,6 +2,8 @@
 
 Implementação do Read Gateway e da migração de governança definida no [ADR-0001](docs/adr/ADR-0001-smart-ads-read-gateway.md). O pacote Python fica em [src/smart_ads](src/smart_ads). Os comandos de governança ficam em [tools/governance](tools/governance).
 
+Proposta de infraestrutura de runtime (topologia transacional PostgreSQL, com Fly.io e Neon como candidatos pendentes de confirmação): [ADR-0002](docs/adr/ADR-0002-runtime-infrastructure.md). Status: proposto, sem operação ao vivo.
+
 ## Rodar localmente
 
 Use CPython 3.12 para reproduzir o CI e os seletores AST da decomposição. O ambiente de desenvolvimento é definido pelo [uv.lock](uv.lock).
