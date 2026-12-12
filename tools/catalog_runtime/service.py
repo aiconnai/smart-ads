@@ -1,0 +1,455 @@
+"""Durable catalog transaction service bound to the real ``GlobalDatasetCatalogService`` (NON-PRODUCTION).
+
+Every cut is executed by a FRESH real ``GlobalDatasetCatalogService`` seeded from the ledger head, so the
+envelope construction, CAS preconditions, genesis rules and receipt bytes are the in-memory service's own.
+This module adds only durability and cross-process linearization:
+
+1. plan   - run the real service against a staging store (no durable side effect) and pin the receipt digest;
+2. tx1    - lock the cell row, re-check the head, claim cut/linearization/genesis ids, record the intent;
+3. write  - replay the staged immutable objects on the shared durable store (idempotent);
+4. tx2    - lock again, re-check head and intent, swap the head, consume the genesis, mark the cut committed.
+
+``effect_authorized`` behaviour of the surrounding system is untouched: this service never authorizes any
+provider effect, it only linearizes catalog heads.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, fields, replace
+import hashlib
+from typing import Any, Final, Literal
+
+from smart_ads.application.curation_pipeline import GlobalDatasetCatalogService, _load_p1
+from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs
+from smart_ads.contracts.scalars import ClosedValidationError
+from smart_ads.domain.catalog import DatasetCatalog, DatasetCatalogCutReceipt
+from smart_ads.ports.storage import CellObjectStorePort, ParquetLandingCodecPort
+from tools.catalog_runtime.ledger import (
+    AmbiguousCutPending, CasConflict, CatalogLedger, CellRow, CutRow, LedgerError, LedgerNotInstalled,
+    LedgerTamperError, next_chain, verify_cell_chain, verify_tail,
+)
+from tools.catalog_runtime.staging import StagedPut, StagingCellObjectStore
+
+FaultHook = Callable[[str], None]
+CutResult = tuple[DatasetCatalog, ArtifactLocator, DatasetCatalogCutReceipt, ArtifactLocator]
+_ERR_STALE: Final[str] = "dataset_catalog_cas: stale expected_old_catalog_locator or expected_old_catalog_epoch"
+
+
+class _NotInstalled:
+    """Falsy sentinel returned instead of falling back to any local or in-memory adapter."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "NOT_INSTALLED"
+
+    def __bool__(self) -> bool:
+        return False
+
+
+NOT_INSTALLED: Final[_NotInstalled] = _NotInstalled()
+
+
+def _no_fault(point: str) -> None:
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class CutRequest:
+    """Exact ``commit_partition_cut`` arguments; its digest pins a cut across retries and restarts."""
+
+    cut_id: str
+    cas_linearization_id: str
+    committed_at_utc: str
+    expected_old_catalog_locator: ArtifactLocator
+    expected_old_catalog_epoch: int
+    generation_manifest_locator: ArtifactLocator
+    new_catalog_id: str
+    genesis_record_locator: ArtifactLocator | None = None
+    consumption_integrity: P1Integrity | None = None
+    catalog_integrity: P1Integrity | None = None
+    receipt_integrity: P1Integrity | None = None
+
+    def validated(self) -> CutRequest:
+        """Reject wrongly typed fields before anything is hashed; the real service validates the grammar."""
+        for name in ("cut_id", "cas_linearization_id", "committed_at_utc", "new_catalog_id"):
+            if type(getattr(self, name)) is not str:
+                raise ClosedValidationError(f"dataset_catalog_cas: {name} must be str")
+        if type(self.expected_old_catalog_epoch) is not int:
+            raise ClosedValidationError("dataset_catalog_cas: expected_old_catalog_epoch must be int")
+        for name in ("expected_old_catalog_locator", "generation_manifest_locator"):
+            if not isinstance(getattr(self, name), ArtifactLocator):
+                raise ClosedValidationError(f"dataset_catalog_cas: {name} must be ArtifactLocator")
+        if self.genesis_record_locator is not None and not isinstance(self.genesis_record_locator, ArtifactLocator):
+            raise ClosedValidationError("dataset_catalog_cas: genesis_record_locator must be ArtifactLocator or None")
+        for name in ("consumption_integrity", "catalog_integrity", "receipt_integrity"):
+            if getattr(self, name) is not None and not isinstance(getattr(self, name), P1Integrity):
+                raise ClosedValidationError(f"dataset_catalog_cas: {name} must be P1Integrity or None")
+        return self
+
+    def kwargs(self) -> dict[str, Any]:
+        return {f.name: getattr(self, f.name) for f in fields(self)}
+
+    def digest(self) -> str:
+        body = {
+            name: (value.to_dict() if hasattr(value, "to_dict") else value) for name, value in self.kwargs().items()
+        }
+        return "sha256:" + hashlib.sha256(canonicalize_jcs(body)).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class _CutPlan:
+    request: CutRequest
+    request_digest: str
+    cell: CellRow
+    new_catalog: DatasetCatalog
+    new_catalog_locator: ArtifactLocator
+    receipt: DatasetCatalogCutReceipt
+    receipt_locator: ArtifactLocator
+    staged: tuple[StagedPut, ...]
+
+    def result(self) -> CutResult:
+        return self.new_catalog, self.new_catalog_locator, self.receipt, self.receipt_locator
+
+    def intent_row(self) -> CutRow:
+        req, gen = self.request, self.request.genesis_record_locator
+        return CutRow(
+            req.cut_id, self.cell.cell_ref, req.cas_linearization_id, self.receipt_locator.content_digest,
+            None if gen is None else gen.content_digest, self.cell.head_digest, self.cell.head_epoch,
+            self.new_catalog_locator.content_digest, self.new_catalog.catalog_epoch,
+            req.generation_manifest_locator.content_digest, self.request_digest, "intent", None,
+        )
+
+    def pinned_locators(self) -> tuple[ArtifactLocator, ...]:
+        cons = self.receipt.genesis_consumption_locator
+        return tuple(loc for loc in (self.new_catalog_locator, cons, self.receipt_locator) if loc is not None)
+
+
+@dataclass(frozen=True, slots=True)
+class ReconcileReport:
+    """Outcome of ``reconcile()``; it never mutates the ledger."""
+
+    cell_ref: str
+    head_digest: str
+    head_epoch: int
+    committed_cuts: int
+    status: Literal["clean", "intent_pending"]
+    open_cut_id: str | None = None
+    objects_present: bool | None = None
+    guidance: str = ""
+
+
+def _describe(exc: BaseException) -> str:
+    """Redacted description: driver and OS errors may embed connection details, so only their type is kept."""
+    if isinstance(exc, ClosedValidationError):
+        return f"{type(exc).__name__}: {exc}"
+    return type(exc).__name__
+
+
+class DurableCatalogTransactionService:
+    """Cross-process, restart-safe catalog CAS with the ``GlobalDatasetCatalogService`` commit signature."""
+
+    def __init__(
+        self, ledger: CatalogLedger, store: CellObjectStorePort, initial_catalog_locator: ArtifactLocator, *,
+        parquet_codec: ParquetLandingCodecPort | None = None, require_signed: bool = False,
+        fault_hook: FaultHook | None = None,
+    ) -> None:
+        if not isinstance(ledger, CatalogLedger):
+            raise ClosedValidationError("ledger: expected CatalogLedger")
+        if not isinstance(store, CellObjectStorePort):
+            raise ClosedValidationError("store: expected CellObjectStorePort")
+        if type(require_signed) is not bool:
+            raise ClosedValidationError("require_signed: expected bool")
+        if fault_hook is not None and not callable(fault_hook):
+            raise ClosedValidationError("fault_hook: expected callable or None")
+        if not isinstance(initial_catalog_locator, ArtifactLocator) or initial_catalog_locator.artifact_type != DatasetCatalog.SCHEMA:
+            raise ClosedValidationError("initial_catalog_locator: expected dataset_catalog locator")
+        genesis = _load_p1(store, initial_catalog_locator, DatasetCatalog, field_name="initial_catalog_locator", require_signed=require_signed)
+        if genesis.catalog_epoch != 0 or genesis.partition_heads:
+            raise ClosedValidationError("initial_catalog_locator: genesis catalog must be the empty epoch-0 catalog")
+        self._ledger, self._store, self._codec = ledger, store, parquet_codec
+        self._require_signed, self._fault = require_signed, fault_hook or _no_fault
+        self._cell_ref, self._genesis_digest = genesis.cell_ref, initial_catalog_locator.content_digest
+
+    @property
+    def cell_ref(self) -> str:
+        return self._cell_ref
+
+    # ------------------------------------------------------------------ genesis / head
+    def install_genesis(self) -> bool:
+        """Register this cell's epoch-0 catalog.  Same bytes again is a no-op; other bytes are rejected."""
+        with self._ledger.transaction(write=True) as tx:
+            created = tx.insert_cell(self._cell_ref, self._genesis_digest)
+            cell = tx.get_cell(self._cell_ref, lock=True)
+            self._require_cell(cell)
+            if cell is not None:
+                verify_tail(tx, cell)
+        return created
+
+    def _require_cell(self, cell: CellRow | None) -> CellRow:
+        if cell is None:
+            raise LedgerNotInstalled("catalog_ledger: genesis is not installed for this cell")
+        if cell.genesis_digest != self._genesis_digest:
+            raise LedgerError("catalog_ledger: installed genesis differs from the supplied genesis catalog")
+        return cell
+
+    def current_head(self) -> tuple[ArtifactLocator, DatasetCatalog]:
+        """Return the durable ``(catalog_locator, DatasetCatalog)`` head, re-verified against the store."""
+        cell = self._require_cell(self._ledger.read_cell(self._cell_ref))
+        locator = ArtifactLocator.from_digest(DatasetCatalog.SCHEMA, cell.head_digest)
+        catalog = _load_p1(self._store, locator, DatasetCatalog, field_name="ledger.head", require_signed=self._require_signed)
+        if (catalog.cell_ref, catalog.catalog_epoch) != (cell.cell_ref, cell.head_epoch):
+            raise LedgerTamperError("catalog_ledger: head object diverges from the ledger head row")
+        return locator, catalog
+
+    # ------------------------------------------------------------------ commit
+    def commit_partition_cut(
+        self, *, cut_id: str, cas_linearization_id: str, committed_at_utc: str,
+        expected_old_catalog_locator: ArtifactLocator, expected_old_catalog_epoch: int,
+        generation_manifest_locator: ArtifactLocator, new_catalog_id: str,
+        genesis_record_locator: ArtifactLocator | None = None, consumption_integrity: P1Integrity | None = None,
+        catalog_integrity: P1Integrity | None = None, receipt_integrity: P1Integrity | None = None,
+    ) -> CutResult:
+        """Durably and atomically verify and commit a single-partition global catalog CAS cut."""
+        request = CutRequest(
+            cut_id, cas_linearization_id, committed_at_utc, expected_old_catalog_locator, expected_old_catalog_epoch,
+            generation_manifest_locator, new_catalog_id, genesis_record_locator, consumption_integrity,
+            catalog_integrity, receipt_integrity,
+        ).validated()
+        digest = request.digest()
+        done = self._already_committed(request, digest)
+        if done is not None:
+            return done
+        try:
+            plan = self._plan(request, digest)
+            self._fault("after_dry_run")
+            self._record_intent(plan)
+        except ClosedValidationError:
+            # Another process may have completed the exact cut since our first read.
+            done = self._already_committed(request, digest)
+            if done is None:
+                raise
+            return done
+        self._fault("after_intent")
+        try:
+            self._write_objects(plan)
+            self._commit_head(plan)
+        except Exception as exc:  # noqa: BLE001 - every failure after the intent is resolved against the ledger
+            return self._resolve(plan, exc)
+        return plan.result()
+
+    def _already_committed(self, request: CutRequest, digest: str) -> CutResult | None:
+        row = self._ledger.read_cut(request.cut_id)
+        if row is None or row.state != "committed" or row.request_digest != digest:
+            return None
+        if row.cell_ref != self._cell_ref:
+            raise LedgerTamperError("catalog_ledger: committed cut belongs to another cell")
+        cell, cuts, consumption, _ = self._ledger.snapshot(self._cell_ref)
+        verify_cell_chain(self._require_cell(cell), cuts, consumption)
+        if row not in cuts:
+            raise LedgerTamperError("catalog_ledger: committed cut missing from verified chain")
+        self._verify_cut_objects(row)
+        loc = ArtifactLocator.from_digest(DatasetCatalogCutReceipt.SCHEMA, row.receipt_digest)
+        receipt = _load_p1(self._store, loc, DatasetCatalogCutReceipt, field_name="ledger.receipt", require_signed=self._require_signed)
+        cat_loc = receipt.new_catalog_locator
+        catalog = _load_p1(self._store, cat_loc, DatasetCatalog, field_name="ledger.new_catalog", require_signed=self._require_signed)
+        return catalog, cat_loc, receipt, loc
+
+    def _plan(self, request: CutRequest, digest: str) -> _CutPlan:
+        cell = self._require_cell(self._ledger.read_cell(self._cell_ref))
+        head_loc = ArtifactLocator.from_digest(DatasetCatalog.SCHEMA, cell.head_digest)
+        burned = self._ledger.burned_genesis(exclude_cut_id=request.cut_id)
+        staging = StagingCellObjectStore(self._store)
+        real = GlobalDatasetCatalogService(
+            staging, head_loc, parquet_codec=self._codec, consumed_genesis_digests=set(burned),
+            require_signed=self._require_signed,
+        )
+        if real.current_head()[1].catalog_epoch != cell.head_epoch:
+            raise LedgerTamperError("catalog_ledger: head object epoch diverges from the ledger head row")
+        catalog, cat_loc, receipt, receipt_loc = real.commit_partition_cut(**request.kwargs())
+        return _CutPlan(request, digest, cell, catalog, cat_loc, receipt, receipt_loc, staging.staged)
+
+    def _record_intent(self, plan: _CutPlan) -> None:
+        try:
+            self._intent_transaction(plan)
+        except LedgerError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - unknown tx1 outcome: confirm against a fresh connection
+            row = self._reread(plan, exc)
+            if row is None or row.state != "intent" or row.request_digest != plan.request_digest:
+                raise LedgerError(
+                    f"dataset_catalog_cas: cut {plan.request.cut_id} was not recorded ({_describe(exc)}); safe to retry"
+                ) from None
+
+    def _intent_transaction(self, plan: _CutPlan) -> None:
+        intent = plan.intent_row()
+        with self._ledger.transaction(write=True) as tx:
+            cell = self._require_cell(tx.get_cell(self._cell_ref, lock=True))
+            verify_tail(tx, cell)
+            if (cell.head_digest, cell.head_version) != (plan.cell.head_digest, plan.cell.head_version):
+                raise CasConflict(f"{_ERR_STALE} (head moved since planning)")
+            existing = tx.get_cut(intent.cut_id)
+            if existing is not None:
+                if existing == intent:
+                    return
+                raise LedgerError("dataset_catalog_cas: duplicate cut_id or cas_linearization_id")
+            self._claim_ids(tx, intent)
+            if not tx.insert_cut(intent):
+                raise LedgerError("dataset_catalog_cas: intent rejected by ledger constraints")
+
+    def _claim_ids(self, tx: Any, intent: CutRow) -> None:
+        others = tx.conflicting_cuts(intent)
+        if others:
+            if intent.genesis_digest is not None and any(o.genesis_digest == intent.genesis_digest for o in others):
+                raise LedgerError("dataset_catalog_cas: genesis record is single-use and already reserved or consumed")
+            raise LedgerError("dataset_catalog_cas: duplicate cut_id or cas_linearization_id")
+        pending = tx.open_intent(intent.cell_ref)
+        if pending is not None:
+            raise CasConflict(f"dataset_catalog_cas: open intent {pending.cut_id!r} pins this cell (pending cut)")
+
+    def _write_objects(self, plan: _CutPlan) -> None:
+        for index, put in enumerate(plan.staged, start=1):
+            put.apply(self._store)
+            self._fault(f"after_object_{index}")
+        self._fault("after_objects")
+
+    def _verify_readback(self, plan: _CutPlan) -> None:
+        for locator in plan.pinned_locators():
+            if not self._store.has_object(locator.object_ref):
+                raise LedgerError("dataset_catalog_cas: pinned cut object missing from the durable store")
+            raw = self._store.get_json_artifact(locator)
+            if ArtifactLocator.for_canonical_bytes(locator.artifact_type, canonicalize_jcs(raw)) != locator:
+                raise LedgerError("dataset_catalog_cas: stored cut object digest differs from the pinned digest")
+
+    def _commit_head(self, plan: _CutPlan) -> None:
+        self._fault("before_tx2")
+        self._verify_readback(plan)
+        intent = plan.intent_row()
+        with self._ledger.transaction(write=True) as tx:
+            cell = self._require_cell(tx.get_cell(self._cell_ref, lock=True))
+            verify_tail(tx, cell)
+            cut = tx.get_cut(intent.cut_id)
+            if cut is not None and cut.state == "committed" and cut.request_digest == plan.request_digest:
+                return
+            if cut != intent:
+                raise LedgerError("dataset_catalog_cas: pinned intent is no longer open")
+            if (cell.head_digest, cell.head_version) != (intent.old_digest, plan.cell.head_version):
+                raise CasConflict(f"{_ERR_STALE} (head moved while intent open)")
+            chain = next_chain(cell.chain_digest, replace(intent, state="committed"))
+            if not tx.cas_head(cell, intent.new_digest, intent.new_epoch, chain):
+                raise CasConflict(f"{_ERR_STALE} (head compare-and-swap lost)")
+            if intent.genesis_digest is not None and not tx.insert_consumption(intent.genesis_digest, cell.cell_ref, intent.cut_id):
+                raise LedgerError("dataset_catalog_cas: genesis record is single-use and already reserved or consumed")
+            if not tx.mark_committed(intent.cut_id, chain):
+                raise LedgerError("dataset_catalog_cas: intent could not be marked committed")
+            self._fault("tx2_before_commit")
+        self._fault("after_commit")
+
+    def _reread(self, plan: _CutPlan, exc: BaseException) -> CutRow | None:
+        try:
+            return self._ledger.read_cut(plan.request.cut_id)
+        except Exception:  # noqa: BLE001
+            raise AmbiguousCutPending(
+                f"dataset_catalog_cas: cut {plan.request.cut_id} outcome unknown ({_describe(exc)}) and the ledger is "
+                "unreadable; restore the ledger, then run reconcile()"
+            ) from None
+
+    def _resolve(self, plan: _CutPlan, exc: BaseException) -> CutResult:
+        row = self._reread(plan, exc)
+        if row is not None and row.request_digest == plan.request_digest:
+            if row.state == "committed":
+                result = self._already_committed(plan.request, plan.request_digest)
+                if result is None:
+                    raise LedgerTamperError("catalog_ledger: committed cut disappeared")
+                return result
+            if row.state == "intent":
+                raise AmbiguousCutPending(
+                    f"dataset_catalog_cas: cut {row.cut_id} is pending ({_describe(exc)}); retry with identical cut "
+                    "bytes or abandon it after reconcile()"
+                ) from None
+        raise LedgerError(f"dataset_catalog_cas: cut {plan.request.cut_id} failed ({_describe(exc)})") from None
+
+    # ------------------------------------------------------------------ restart / recovery
+    def verify_ledger(self) -> int:
+        """Replay the hash chain and re-verify every committed cut against the store; returns the cut count."""
+        return self._verified_snapshot()[1]
+
+    def _verified_snapshot(self) -> tuple[CellRow, int, CutRow | None]:
+        cell, cuts, consumption, open_cut = self._ledger.snapshot(self._cell_ref)
+        cell = self._require_cell(cell)
+        verify_cell_chain(cell, cuts, consumption)
+        self.current_head()
+        for cut in cuts:
+            self._verify_cut_objects(cut)
+        return cell, len(cuts), open_cut
+
+    def _verify_cut_objects(self, cut: CutRow) -> None:
+        loc = ArtifactLocator.from_digest(DatasetCatalogCutReceipt.SCHEMA, cut.receipt_digest)
+        receipt = _load_p1(self._store, loc, DatasetCatalogCutReceipt, field_name="ledger.receipt", require_signed=self._require_signed)
+        got = (
+            receipt.cut_id, receipt.cas_linearization_id, receipt.old_catalog_digest, receipt.new_catalog_digest,
+            receipt.old_catalog_epoch, receipt.new_catalog_epoch,
+        )
+        if got != (cut.cut_id, cut.linearization_id, cut.old_digest, cut.new_digest, cut.old_epoch, cut.new_epoch):
+            raise LedgerTamperError(f"catalog_ledger: stored receipt diverges from committed cut {cut.cut_id!r}")
+        if not self._store.has_object(receipt.new_catalog_locator.object_ref):
+            raise LedgerTamperError(f"catalog_ledger: new catalog of cut {cut.cut_id!r} missing from the store")
+
+    def reconcile(self) -> ReconcileReport:
+        """Restart reconciliation.  Read-only: verifies the chain and objects and classifies the open intent."""
+        cell, count, open_cut = self._verified_snapshot()
+        if open_cut is None:
+            return ReconcileReport(cell.cell_ref, cell.head_digest, cell.head_epoch, count, "clean")
+        if open_cut.new_digest == cell.head_digest or (cell.head_digest, cell.head_epoch) != (open_cut.old_digest, open_cut.old_epoch):
+            raise LedgerTamperError("catalog_ledger: open intent is inconsistent with the head; refusing to guess")
+        present = all(
+            self._store.has_object(f"cell-object:{digest}") for digest in (open_cut.new_digest, open_cut.receipt_digest)
+        )
+        return ReconcileReport(
+            cell.cell_ref, cell.head_digest, cell.head_epoch, count, "intent_pending", open_cut.cut_id, present,
+            "retry commit_partition_cut with the identical arguments, or abandon_open_intent(...) "
+            "(abandoning permanently burns the cut id, linearization id and genesis record)",
+        )
+
+    def abandon_open_intent(self, *, cut_id: str, acknowledge_burn: bool) -> None:
+        """Release the cell's open intent.  Burns its cut id, linearization id, receipt digest and genesis record."""
+        if acknowledge_burn is not True:
+            raise LedgerError("dataset_catalog_cas: abandoning permanently burns ids; pass acknowledge_burn=True")
+        with self._ledger.transaction(write=True) as tx:
+            cell = self._require_cell(tx.get_cell(self._cell_ref, lock=True))
+            verify_tail(tx, cell)
+            cut = tx.get_cut(cut_id)
+            if cut is None or cut.cell_ref != cell.cell_ref or cut.state != "intent":
+                raise LedgerError("dataset_catalog_cas: no open intent with this cut_id (committed cuts cannot be abandoned)")
+            if (cell.head_digest, cell.head_epoch) != (cut.old_digest, cut.old_epoch):
+                raise LedgerTamperError("catalog_ledger: open intent is inconsistent with the head; refusing to abandon")
+            if not tx.mark_abandoned(cut_id):
+                raise LedgerError("dataset_catalog_cas: intent could not be abandoned")
+
+
+def build_durable_catalog_service(
+    *, ledger: CatalogLedger | None, store: CellObjectStorePort | None, initial_catalog_locator: ArtifactLocator | None,
+    parquet_codec: ParquetLandingCodecPort | None = None, require_signed: bool = False,
+    fault_hook: FaultHook | None = None,
+) -> DurableCatalogTransactionService | _NotInstalled:
+    """Return the service, or ``NOT_INSTALLED`` when a port, the schema or the genesis is missing.
+
+    There is deliberately no fallback to an in-memory service or a local adapter.
+    """
+    if ledger is None or store is None or initial_catalog_locator is None:
+        return NOT_INSTALLED
+    if isinstance(ledger, CatalogLedger) and not ledger.schema_installed():
+        return NOT_INSTALLED
+    service = DurableCatalogTransactionService(
+        ledger, store, initial_catalog_locator, parquet_codec=parquet_codec, require_signed=require_signed,
+        fault_hook=fault_hook,
+    )
+    if ledger.read_cell(service.cell_ref) is None:
+        return NOT_INSTALLED
+    return service
+
+
+__all__ = [
+    "CutRequest", "DurableCatalogTransactionService", "NOT_INSTALLED", "ReconcileReport",
+    "build_durable_catalog_service",
+]
