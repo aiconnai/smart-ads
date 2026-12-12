@@ -22,21 +22,24 @@ from tools.catalog_runtime.backends import ConnectionFactory, LedgerDialect
 SCHEMA_VERSION: Final[str] = "2"
 _CHAIN_DOMAIN: Final[str] = "smart_ads/catalog_ledger_chain/v1"
 
-_DDL: Final[tuple[str, ...]] = (
-    "CREATE TABLE IF NOT EXISTS catalog_schema_meta (meta_key TEXT PRIMARY KEY, meta_value TEXT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS catalog_cell (cell_ref TEXT PRIMARY KEY, genesis_digest TEXT NOT NULL, "
+_META_DDL: Final[str] = (
+    "CREATE TABLE IF NOT EXISTS catalog_schema_meta (meta_key TEXT PRIMARY KEY, meta_value TEXT NOT NULL)"
+)
+# Only run for a fresh database. Existing catalog objects without a version marker must abort installation.
+_INITIAL_DDL: Final[tuple[str, ...]] = (
+    "CREATE TABLE catalog_cell (cell_ref TEXT PRIMARY KEY, genesis_digest TEXT NOT NULL, "
     "head_digest TEXT NOT NULL, head_epoch BIGINT NOT NULL CHECK (head_epoch >= 0), "
     "head_version BIGINT NOT NULL CHECK (head_version >= 0), chain_digest TEXT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS catalog_cut (cut_id TEXT PRIMARY KEY, "
+    "CREATE TABLE catalog_cut (cut_id TEXT PRIMARY KEY, "
     "cell_ref TEXT NOT NULL REFERENCES catalog_cell (cell_ref), linearization_id TEXT NOT NULL UNIQUE, "
     "receipt_digest TEXT NOT NULL UNIQUE, genesis_digest TEXT UNIQUE, old_digest TEXT NOT NULL, "
     "old_epoch BIGINT NOT NULL, new_digest TEXT NOT NULL, new_epoch BIGINT NOT NULL, "
     "generation_digest TEXT NOT NULL, request_digest TEXT NOT NULL, "
     "state TEXT NOT NULL CHECK (state IN ('intent', 'committed', 'abandoned')), chain_digest TEXT)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS catalog_cut_one_open_intent ON catalog_cut (cell_ref) WHERE state = 'intent'",
-    "CREATE UNIQUE INDEX IF NOT EXISTS catalog_cut_one_per_epoch ON catalog_cut (cell_ref, new_epoch) "
+    "CREATE UNIQUE INDEX catalog_cut_one_open_intent ON catalog_cut (cell_ref) WHERE state = 'intent'",
+    "CREATE UNIQUE INDEX catalog_cut_one_per_epoch ON catalog_cut (cell_ref, new_epoch) "
     "WHERE state = 'committed'",
-    "CREATE TABLE IF NOT EXISTS catalog_genesis_consumption (genesis_digest TEXT PRIMARY KEY, "
+    "CREATE TABLE catalog_genesis_consumption (genesis_digest TEXT PRIMARY KEY, "
     "cell_ref TEXT NOT NULL, cut_id TEXT NOT NULL UNIQUE)",
 )
 _CELL_COLS: Final[str] = "cell_ref, genesis_digest, head_digest, head_epoch, head_version, chain_digest"
@@ -95,6 +98,14 @@ class CutRow:
     request_digest: str
     state: str
     chain_digest: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class PublicationRow:
+    """Canonical request and digest of the entire stored object, including integrity."""
+
+    snapshot_json: str
+    object_digest: str
 
 
 def _hash(*parts: str) -> str:
@@ -165,6 +176,10 @@ class LedgerTx:
         rows = self.query(f"SELECT {_CUT_COLS} FROM catalog_cut WHERE cut_id = ?", (cut_id,))
         return _cut(rows[0]) if rows else None
 
+    def schema_version(self) -> str | None:
+        rows = self.query("SELECT meta_value FROM catalog_schema_meta WHERE meta_key = 'schema_version'")
+        return rows[0][0] if rows else None
+
     def require_publication_table(self) -> None:
         """Probe all columns without reading or creating any publication."""
         try:
@@ -174,11 +189,11 @@ class LedgerTx:
                 f"catalog_ledger: catalog_snapshot_publication is unavailable ({type(exc).__name__})"
             ) from None
 
-    def publication(self, cut_id: str) -> tuple[str, str] | None:
+    def publication(self, cut_id: str) -> PublicationRow | None:
         rows = self.query(
             "SELECT snapshot_json, object_digest FROM catalog_snapshot_publication WHERE cut_id = ?", (cut_id,),
         )
-        return (rows[0][0], rows[0][1]) if rows else None
+        return PublicationRow(*rows[0]) if rows else None
 
     def conflicting_cuts(self, cut: CutRow) -> list[CutRow]:
         """Return OTHER cut rows sharing the linearization id, receipt digest or genesis digest."""
@@ -343,10 +358,17 @@ class CatalogLedger:
     def install_schema(self) -> None:
         """Create the schema (idempotent).  Run from ONE installer process: PostgreSQL DDL races are unsafe."""
         with self.transaction(write=True) as tx:
-            for statement in _DDL:
-                tx.execute(statement)
-            rows = tx.query("SELECT meta_value FROM catalog_schema_meta WHERE meta_key = 'schema_version'")
-            if rows == [] or rows == [("1",)]:
+            tx.execute(_META_DDL)
+            version = tx.schema_version()
+            if version is None:
+                try:
+                    for statement in _INITIAL_DDL:
+                        tx.execute(statement)
+                except Exception as exc:  # noqa: BLE001 - abort all DDL on a damaged or unversioned schema
+                    raise LedgerNotInstalled(
+                        f"catalog_ledger: cannot initialize unversioned catalog ({type(exc).__name__}); inspect backup"
+                    ) from None
+            if version in (None, "1"):
                 # One immutable snapshot request per committed cut. Never silently recreate a lost v2 table.
                 tx.execute(
                     "CREATE TABLE catalog_snapshot_publication (cut_id TEXT PRIMARY KEY REFERENCES catalog_cut (cut_id), "
@@ -356,7 +378,7 @@ class CatalogLedger:
                     "INSERT INTO catalog_schema_meta (meta_key, meta_value) VALUES ('schema_version', ?) "
                     "ON CONFLICT (meta_key) DO UPDATE SET meta_value = excluded.meta_value", (SCHEMA_VERSION,),
                 )
-            elif rows != [(SCHEMA_VERSION,)]:
+            elif version != SCHEMA_VERSION:
                 raise LedgerError("catalog_ledger: unsupported schema_version already installed")
             tx.require_publication_table()
 
@@ -364,13 +386,14 @@ class CatalogLedger:
         """True iff the expected schema version and publication table are available."""
         try:
             with self.transaction(write=False) as tx:
-                rows = tx.query("SELECT meta_value FROM catalog_schema_meta WHERE meta_key = 'schema_version'")
+                if tx.schema_version() != SCHEMA_VERSION:
+                    return False
                 tx.require_publication_table()
-            return rows == [(SCHEMA_VERSION,)]
+            return True
         except Exception:  # noqa: BLE001 - fail closed
             return False
 
-    def pin_publication(self, cut: CutRow, snapshot_json: str, object_digest: str) -> None:
+    def pin_publication(self, cut: CutRow, request: PublicationRow) -> None:
         """Commit the exact request before any snapshot write, including its original integrity envelope."""
         with self.transaction(write=True) as tx:
             cell = tx.get_cell(cut.cell_ref, lock=True)
@@ -379,12 +402,12 @@ class CatalogLedger:
             verify_tail(tx, cell)
             tx.execute(
                 "INSERT INTO catalog_snapshot_publication (cut_id, snapshot_json, object_digest) "
-                "VALUES (?, ?, ?) ON CONFLICT (cut_id) DO NOTHING", (cut.cut_id, snapshot_json, object_digest),
+                "VALUES (?, ?, ?) ON CONFLICT (cut_id) DO NOTHING", (cut.cut_id, request.snapshot_json, request.object_digest),
             )
-            if tx.publication(cut.cut_id) != (snapshot_json, object_digest):
+            if tx.publication(cut.cut_id) != request:
                 raise CasConflict("catalog_ledger: different snapshot already pinned for this cut")
 
-    def read_publication(self, cut_id: str) -> tuple[str, str]:
+    def read_publication(self, cut_id: str) -> PublicationRow:
         """Return the original canonical snapshot and expected object digest, never inferred defaults."""
         with self.transaction(write=False) as tx:
             request = tx.publication(cut_id)
@@ -417,6 +440,6 @@ class CatalogLedger:
 
 __all__ = [
     "AmbiguousCutPending", "CasConflict", "CatalogLedger", "CellRow", "CutRow", "LedgerError",
-    "LedgerNotInstalled", "LedgerTamperError", "LedgerTx", "SCHEMA_VERSION", "genesis_chain", "next_chain",
+    "LedgerNotInstalled", "LedgerTamperError", "LedgerTx", "PublicationRow", "SCHEMA_VERSION", "genesis_chain", "next_chain",
     "verify_cell_chain", "verify_tail",
 ]

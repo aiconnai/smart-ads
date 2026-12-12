@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import multiprocessing
+import os
 from pathlib import Path
 from threading import Barrier
 from typing import Any
@@ -25,21 +26,25 @@ from tools.catalog_runtime import (
 from tools.catalog_runtime.service import CutResult
 
 _CUT = "cut:publication"
-_ID = "snapshot:publication"
-_AT = "2026-12-02T03:10:00Z"
-_LATER = "2026-12-02T03:10:01Z"
+_SNAPSHOT_ID = "snapshot:publication"
+_CREATED_AT = "2026-12-02T03:10:00Z"
+_LATER_CREATED_AT = "2026-12-02T03:10:01Z"
 
 
 def _commit(env: DurableEnv) -> CutResult:
     return env.service().commit_partition_cut(**cut_kwargs(env.genesis_args("publication")))
 
 
+def _expected(cut: CutResult) -> DatasetSnapshot:
+    catalog, catalog_ref, _, receipt = cut
+    return DatasetSnapshot(_SNAPSHOT_ID, catalog.catalog_epoch, catalog_ref, receipt, _CREATED_AT, catalog.partition_heads)
+
+
 @pytest.mark.parametrize("after_write", [False, True], ids=["before-write", "lost-ack"])
 def test_restart_reuses_exact_request_without_another_cut(
     env: DurableEnv, monkeypatch: pytest.MonkeyPatch, after_write: bool,
 ) -> None:
-    catalog, catalog_ref, _, receipt_ref = _commit(env)
-    expected = DatasetSnapshot(_ID, catalog.catalog_epoch, catalog_ref, receipt_ref, _AT, catalog.partition_heads)
+    expected = _expected(_commit(env))
     original = FilesystemCellObjectStore.put_json_artifact
     writes = []
 
@@ -54,21 +59,21 @@ def test_restart_reuses_exact_request_without_another_cut(
 
     monkeypatch.setattr(FilesystemCellObjectStore, "put_json_artifact", interrupt)
     with pytest.raises(LedgerError, match="unconfirmed") as exc:
-        env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_ID, created_at=_AT)
+        env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_SNAPSHOT_ID, created_at=_CREATED_AT)
     assert "sensitive" not in str(exc.value)
     assert env.world.store.has_object(expected.locator().object_ref) is after_write
     assert env.service().reconcile().status == "clean"  # this diagnoses cuts, not publication
 
     with pytest.raises(CasConflict):
-        env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_ID, created_at=_LATER)
+        env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_SNAPSHOT_ID, created_at=_LATER_CREATED_AT)
     assert len(writes) == 1
     result = env.service().resume_dataset_snapshot(cut_id=_CUT)
     assert result == (expected, expected.locator())
-    assert env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_ID, created_at=_AT) == result
+    assert env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_SNAPSHOT_ID, created_at=_CREATED_AT) == result
     assert writes == [expected.to_dict()] * (1 if after_write else 2)
     verify_dataset_snapshot(result[0], store=env.world.store, parquet_codec=env.codec)
     assert env.service().verify_ledger() == 1
-    assert env.service().current_head() == (catalog_ref, catalog)
+    assert env.service().current_head()[0] == expected.dataset_catalog_locator
 
 
 def test_publication_requires_a_committed_cut_even_if_the_receipt_exists(env: DurableEnv) -> None:
@@ -80,7 +85,7 @@ def test_publication_requires_a_committed_cut_even_if_the_receipt_exists(env: Du
         env.service(hook=fail_before_commit).commit_partition_cut(**cut_kwargs(env.genesis_args("publication")))
     assert env.service().reconcile().objects_present
     with pytest.raises(LedgerError, match="committed"):
-        env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_ID, created_at=_AT)
+        env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_SNAPSHOT_ID, created_at=_CREATED_AT)
     _commit(env)
     with pytest.raises(LedgerError, match="no pinned"):
         env.service().resume_dataset_snapshot(cut_id=_CUT)
@@ -88,9 +93,9 @@ def test_publication_requires_a_committed_cut_even_if_the_receipt_exists(env: Du
 
 def test_changed_identity_and_corrupt_objects_are_not_silently_replaced(env: DurableEnv) -> None:
     _commit(env)
-    _, loc = env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_ID, created_at=_AT)
+    _, loc = env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_SNAPSHOT_ID, created_at=_CREATED_AT)
     with pytest.raises(CasConflict):
-        env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id="snapshot:other", created_at=_AT)
+        env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id="snapshot:other", created_at=_CREATED_AT)
     path = env.store_root / "sha256" / loc.content_digest.removeprefix("sha256:")
     path.chmod(0o644)
     path.write_bytes(b"{}")
@@ -107,12 +112,12 @@ def test_concurrent_conflicting_requests_pin_one_snapshot(env: DurableEnv) -> No
         service = env.service()
         barrier.wait(timeout=30)
         try:
-            return service.publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_ID, created_at=at)
+            return service.publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_SNAPSHOT_ID, created_at=at)
         except CasConflict:
             return None
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(publish, [_AT, _LATER]))
+        results = list(pool.map(publish, [_CREATED_AT, _LATER_CREATED_AT]))
     assert results.count(None) == 1
     assert env.service().resume_dataset_snapshot(cut_id=_CUT) in results
     assert env.service().verify_ledger() == 1
@@ -120,7 +125,7 @@ def test_concurrent_conflicting_requests_pin_one_snapshot(env: DurableEnv) -> No
 
 def test_recovery_uses_the_pinned_cut_after_the_head_advances(env: DurableEnv) -> None:
     _, cat, _, receipt = _commit(env)
-    expected = env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_ID, created_at=_AT)
+    expected = env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_SNAPSHOT_ID, created_at=_CREATED_AT)
     generation = second_generation(env.world, cat, receipt, tag="next")
     args = incremental_cut_args(cat, 1, generation, "next")
     env.service().commit_partition_cut(**cut_kwargs(args))
@@ -130,7 +135,7 @@ def test_recovery_uses_the_pinned_cut_after_the_head_advances(env: DurableEnv) -
 
 def test_damaged_publication_or_cut_fails_closed(env: DurableEnv) -> None:
     _commit(env)
-    _, loc = env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_ID, created_at=_AT)
+    _, loc = env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_SNAPSHOT_ID, created_at=_CREATED_AT)
     exec_raw(env.spec, "UPDATE catalog_snapshot_publication SET object_digest = ?", ("sha256:" + "f" * 64,))
     with pytest.raises(LedgerTamperError):
         env.service().resume_dataset_snapshot(cut_id=_CUT)
@@ -148,9 +153,9 @@ def test_upgrade_from_v1_preserves_cuts_and_reinstall_preserves_publications(env
     assert not ledger.schema_installed()
     ledger.install_schema()
     assert ledger.schema_installed()
-    result = env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_ID, created_at=_AT)
+    result = env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_SNAPSHOT_ID, created_at=_CREATED_AT)
     assert result == publish_dataset_snapshot(
-        snapshot_id=_ID, created_at=_AT, cut_receipt_locator=receipt, store=env.world.store,
+        snapshot_id=_SNAPSHOT_ID, created_at=_CREATED_AT, cut_receipt_locator=receipt, store=env.world.store,
     )
     ledger.install_schema()
     assert env.service().resume_dataset_snapshot(cut_id=_CUT) == result
@@ -159,12 +164,12 @@ def test_upgrade_from_v1_preserves_cuts_and_reinstall_preserves_publications(env
 
 def _publish_until_crash(spec: BackendSpec, root: Path, genesis: str, point: str) -> None:
     service = make_service(spec, root, genesis, fault_point=point)
-    service.publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_ID, created_at=_AT)
+    service.publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_SNAPSHOT_ID, created_at=_CREATED_AT)
 
 
 @pytest.mark.parametrize("point", ["after_publication_pin", "after_snapshot_put"])
 def test_process_exit_leaves_a_recoverable_publication(env: DurableEnv, point: str) -> None:
-    catalog, catalog_ref, _, receipt = _commit(env)
+    expected = _expected(_commit(env))
     process = multiprocessing.get_context("spawn").Process(
         target=_publish_until_crash, args=(env.spec, env.store_root, env.initial_digest, point),
     )
@@ -175,15 +180,13 @@ def test_process_exit_leaves_a_recoverable_publication(env: DurableEnv, point: s
         process.join()
         pytest.fail("publication worker timed out")
     assert process.exitcode == CRASH_EXIT_CODE
-    expected = DatasetSnapshot(_ID, catalog.catalog_epoch, catalog_ref, receipt, _AT, catalog.partition_heads)
     assert env.world.store.has_object(expected.locator().object_ref) == (point == "after_snapshot_put")
     assert env.service().resume_dataset_snapshot(cut_id=_CUT) == (expected, expected.locator())
     assert env.service().verify_ledger() == 1
 
 
 def test_resume_preserves_the_entire_integrity_envelope(env: DurableEnv) -> None:
-    catalog, catalog_ref, _, receipt = _commit(env)
-    unsigned = DatasetSnapshot(_ID, catalog.catalog_epoch, catalog_ref, receipt, _AT, catalog.partition_heads)
+    unsigned = _expected(_commit(env))
     base = P1Integrity(
         key_id="key:ed25519:" + "9" * 64,
         key_registry_snapshot_locator=ArtifactLocator.from_digest(
@@ -196,12 +199,12 @@ def test_resume_preserves_the_entire_integrity_envelope(env: DurableEnv) -> None
         signature_base64="A" * 86 + "==",  # test envelope only
     )
     result = env.service().publish_dataset_snapshot(
-        cut_id=_CUT, snapshot_id=_ID, created_at=_AT, integrity=integrity,
+        cut_id=_CUT, snapshot_id=_SNAPSHOT_ID, created_at=_CREATED_AT, integrity=integrity,
     )
     assert env.service().resume_dataset_snapshot(cut_id=_CUT) == result
     assert result[0].integrity == integrity and result[1] != unsigned.locator()
     with pytest.raises(CasConflict):
-        env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_ID, created_at=_AT)
+        env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_SNAPSHOT_ID, created_at=_CREATED_AT)
 
 
 def test_reinstall_does_not_recreate_lost_publications_in_v2(env: DurableEnv) -> None:
@@ -213,8 +216,7 @@ def test_reinstall_does_not_recreate_lost_publications_in_v2(env: DurableEnv) ->
 
 
 def test_lost_pin_ack_never_writes_before_confirmation(env: DurableEnv, monkeypatch: pytest.MonkeyPatch) -> None:
-    catalog, catalog_ref, _, receipt = _commit(env)
-    expected = DatasetSnapshot(_ID, catalog.catalog_epoch, catalog_ref, receipt, _AT, catalog.partition_heads)
+    expected = _expected(_commit(env))
     pin = CatalogLedger.pin_publication
 
     def lose_ack(ledger: CatalogLedger, *args: Any) -> None:
@@ -223,7 +225,47 @@ def test_lost_pin_ack_never_writes_before_confirmation(env: DurableEnv, monkeypa
 
     monkeypatch.setattr(CatalogLedger, "pin_publication", lose_ack)
     with pytest.raises(LedgerError, match="pin unconfirmed") as exc:
-        env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_ID, created_at=_AT)
+        env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_SNAPSHOT_ID, created_at=_CREATED_AT)
     assert "private" not in str(exc.value)
     assert not env.world.store.has_object(expected.locator().object_ref)
+    assert env.service().resume_dataset_snapshot(cut_id=_CUT) == (expected, expected.locator())
+
+
+@pytest.mark.parametrize("lose_meta_table", [False, True], ids=["missing-version", "missing-meta"])
+def test_missing_version_and_publication_table_do_not_look_like_a_fresh_install(
+    env: DurableEnv, lose_meta_table: bool,
+) -> None:
+    _commit(env)
+    env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_SNAPSHOT_ID, created_at=_CREATED_AT)
+    exec_raw(env.spec, "DROP TABLE catalog_snapshot_publication")
+    exec_raw(env.spec, "DROP TABLE catalog_schema_meta" if lose_meta_table else "DELETE FROM catalog_schema_meta")
+    ledger = build_ledger(env.spec)
+    with pytest.raises(LedgerNotInstalled, match="unversioned"):
+        ledger.install_schema()
+    assert not ledger.schema_installed()
+    assert env.service().verify_ledger() == 1
+
+
+def test_real_store_error_after_link_is_unconfirmed_and_redacted(
+    env: DurableEnv, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expected = _expected(_commit(env))
+    unlink = os.unlink
+
+    def fail_cleanup(path: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(path).name.startswith(".tmp-cas-"):
+            raise OSError("private storage path")
+        unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", fail_cleanup)
+        with pytest.raises(LedgerError, match="unconfirmed") as exc:
+            env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_SNAPSHOT_ID, created_at=_CREATED_AT)
+    assert "private" not in str(exc.value) and str(env.store_root) not in str(exc.value)
+    assert env.world.store.has_object(expected.locator().object_ref)
+
+    def reject_put(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("a linked snapshot must not be rewritten")
+
+    monkeypatch.setattr(FilesystemCellObjectStore, "put_json_artifact", reject_put)
     assert env.service().resume_dataset_snapshot(cut_id=_CUT) == (expected, expected.locator())

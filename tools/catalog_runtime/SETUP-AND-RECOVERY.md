@@ -49,6 +49,8 @@ Inputs are injected; the runtime reads no environment variable and opens no netw
   For a previously published cut, obtain the original parameters and verify the expected locator before
   adoption. Never mint a new timestamp to reconstruct history.
   A v2 database missing its publication table requires recovery. Reinstalling cannot rebuild its records.
+  If catalog tables survive but the version marker is missing, the installer refuses to treat the
+  database as new. Stop writers and verify the schema and ledger against a trusted backup.
   A rollback to v1 code requires a coordinated restore or compatible reader because v1 checks its version.
 * **Genesis** – once per cell, after the epoch-0 catalog is in the store:
   `DurableCatalogTransactionService(ledger, store, epoch0_locator, parquet_codec=...).install_genesis()`.

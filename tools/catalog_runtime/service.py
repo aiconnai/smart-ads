@@ -31,7 +31,7 @@ from smart_ads.domain.catalog import DatasetCatalog, DatasetCatalogCutReceipt, D
 from smart_ads.ports.storage import CellObjectStorePort, ParquetLandingCodecPort
 from tools.catalog_runtime.ledger import (
     AmbiguousCutPending, CasConflict, CatalogLedger, CellRow, CutRow, LedgerError, LedgerNotInstalled,
-    LedgerTamperError, next_chain, verify_cell_chain, verify_tail,
+    LedgerTamperError, PublicationRow, next_chain, verify_cell_chain, verify_tail,
 )
 from tools.catalog_runtime.staging import StagedPut, StagingCellObjectStore
 
@@ -399,10 +399,9 @@ class DurableCatalogTransactionService:
             integrity=integrity,
         )
         snapshot = DatasetSnapshot.from_dict(snapshot.to_dict(), require_signed=self._require_signed)
+        request = PublicationRow(canonicalize_jcs(snapshot.to_dict()).decode("utf-8"), snapshot.locator().content_digest)
         try:
-            self._ledger.pin_publication(
-                cut, canonicalize_jcs(snapshot.to_dict()).decode("utf-8"), snapshot.locator().content_digest,
-            )
+            self._ledger.pin_publication(cut, request)
         except ClosedValidationError:
             raise
         except Exception as exc:  # noqa: BLE001 - the pin transaction may have lost its commit acknowledgement
@@ -413,10 +412,13 @@ class DurableCatalogTransactionService:
     def resume_dataset_snapshot(self, *, cut_id: str) -> tuple[DatasetSnapshot, ArtifactLocator]:
         """Recover by cut id alone. Never substitute the current head, timestamp or signing material."""
         _, (catalog, catalog_loc, _, receipt_loc) = self._publication_cut(cut_id)
-        raw, digest = self._ledger.read_publication(cut_id)
-        snapshot = DatasetSnapshot.from_dict(loads_strict_json(raw), require_signed=self._require_signed)
+        request = self._ledger.read_publication(cut_id)
+        snapshot = DatasetSnapshot.from_dict(
+            loads_strict_json(request.snapshot_json), require_signed=self._require_signed,
+        )
         if (
-            snapshot.locator().content_digest != digest or canonicalize_jcs(snapshot.to_dict()) != raw.encode("utf-8")
+            snapshot.locator().content_digest != request.object_digest
+            or canonicalize_jcs(snapshot.to_dict()) != request.snapshot_json.encode("utf-8")
             or snapshot.catalog_cut_receipt_locator != receipt_loc or snapshot.dataset_catalog_locator != catalog_loc
             or snapshot.catalog_epoch != catalog.catalog_epoch or snapshot.partition_heads != catalog.partition_heads
         ):
@@ -431,11 +433,14 @@ class DurableCatalogTransactionService:
                     raise LedgerTamperError("catalog_ledger: unexpected snapshot locator on write")
                 self._fault("after_snapshot_put")
             # A previous write may have succeeded even if the client never received its acknowledgement.
-            stored = _load_p1(self._store, loc, DatasetSnapshot, field_name="ledger.snapshot", require_signed=self._require_signed)
-        except ClosedValidationError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - do not expose store errors or retry an uncertain write here
-            raise LedgerError(f"catalog_ledger: publication unconfirmed ({_describe(exc)}); resume by cut_id") from None
+            stored = _load_p1(
+                self._store, loc, DatasetSnapshot, field_name="ledger.snapshot", require_signed=self._require_signed,
+            )
+        except Exception as exc:  # noqa: BLE001 - filesystem errors may be wrapped after an atomic link
+            if isinstance(exc, ClosedValidationError) and not isinstance(exc.__cause__, OSError):
+                raise  # integrity mismatch, not an ambiguous I/O failure
+            error = type(exc.__cause__ if isinstance(exc, ClosedValidationError) else exc).__name__
+            raise LedgerError(f"catalog_ledger: publication unconfirmed ({error}); resume by cut_id") from None
         return stored, loc
 
     # ------------------------------------------------------------------ restart / recovery
