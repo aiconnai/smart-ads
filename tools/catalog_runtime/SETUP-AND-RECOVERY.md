@@ -64,8 +64,11 @@ importable on the test host. Never point the DSN at a production database. Compe
 
 ## Recovery runbook
 
-Always start with `service.reconcile()` (read-only). It replays the hash chain, re-verifies the head and every
-committed receipt against the object store, and reports `clean` or `intent_pending`.
+Always start with `service.reconcile()` (read-only). It replays the hash chain and checks each committed
+transition against its catalogs, generation, and any genesis and consumption records. It verifies the
+receipt lineage and active generations at the head. Replaying a committed request also verifies the
+requested cut before returning its receipt. Without a Parquet codec, checks cover physical hashes and
+sizes. With a codec they also replay the decoded rows.
 
 | Observed | Meaning | Action |
 |---|---|---|
@@ -75,7 +78,7 @@ committed receipt against the object store, and reports `clean` or `intent_pendi
 | commit raised after COMMIT was applied but acknowledgement lost | the service rereads the ledger on a fresh connection | returns success if committed; otherwise `AmbiguousCutPending` |
 | retry of a committed cut | idempotent | returns the stored result |
 | `LedgerTamperError` | rows are inconsistent (hash chain, head, genesis consumption, open intent vs head) | stop writers, do **not** edit rows; restore from a verified backup and re-run `reconcile()`; investigate |
-| `ClosedValidationError` “missing object” / “SHA-256 mismatch” | head or receipt object absent or altered in the store | stop writers; restore the object from a verified copy (objects are content-addressed, so the digest proves correctness) |
+| `ClosedValidationError` “missing object” / “SHA-256 mismatch” | required object absent or altered in the store | Stop writers. Restore the object from a verified copy and run `reconcile()` again before resuming. |
 
 **Abandoning an intent** (`abandon_open_intent(cut_id=..., acknowledge_burn=True)`) is for a cut that must
 never complete. It permanently burns the cut id, linearization id, receipt digest and genesis record. A
@@ -94,7 +97,8 @@ re-enabling writers. Treat the ledger and the object store as one backup/restore
 
 * The hash chain detects accidental or partial tampering, not an actor who can rewrite the whole database
   and recompute it (it is not a MAC); content integrity relies on the object store digests.
-* `verify_ledger()` / `reconcile()` are O(number of committed cuts); per-commit checks only verify the tail.
+* Ledger replay visits each committed cut once. Object verification also reads generation history and
+  Parquet data. Allow time for this during recovery. New commits retain the ledger tail check.
 * `schema_installed()` returns `False` for both an absent schema and an unreachable server.
 * Driver and OS error text is redacted to the exception type in `AmbiguousCutPending`/`LedgerError`
   messages raised by the service; the raw connection is available only through `raw_connection()` (operators).
