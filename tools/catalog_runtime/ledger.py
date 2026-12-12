@@ -19,7 +19,7 @@ from typing import Any, Final
 from smart_ads.contracts.scalars import ClosedValidationError
 from tools.catalog_runtime.backends import ConnectionFactory, LedgerDialect
 
-SCHEMA_VERSION: Final[str] = "1"
+SCHEMA_VERSION: Final[str] = "2"
 _CHAIN_DOMAIN: Final[str] = "smart_ads/catalog_ledger_chain/v1"
 
 _DDL: Final[tuple[str, ...]] = (
@@ -47,11 +47,11 @@ _CUT_COLS: Final[str] = (
 
 
 class LedgerError(ClosedValidationError):
-    """Decisive ledger rejection; nothing was persisted by the rejected operation."""
+    """A ledger rejection or an explicitly unconfirmed publication. Check before retrying."""
 
 
 class CasConflict(LedgerError):
-    """The head moved, or another cut owns the cell's single open intent."""
+    """Another writer moved the head or owns the cut or publication reservation."""
 
 
 class AmbiguousCutPending(LedgerError):
@@ -164,6 +164,21 @@ class LedgerTx:
     def get_cut(self, cut_id: str) -> CutRow | None:
         rows = self.query(f"SELECT {_CUT_COLS} FROM catalog_cut WHERE cut_id = ?", (cut_id,))
         return _cut(rows[0]) if rows else None
+
+    def require_publication_table(self) -> None:
+        """Probe all columns without reading or creating any publication."""
+        try:
+            self.query("SELECT cut_id, snapshot_json, object_digest FROM catalog_snapshot_publication WHERE 1 = 0")
+        except Exception as exc:  # noqa: BLE001 - both database drivers can reject the probe
+            raise LedgerNotInstalled(
+                f"catalog_ledger: catalog_snapshot_publication is unavailable ({type(exc).__name__})"
+            ) from None
+
+    def publication(self, cut_id: str) -> tuple[str, str] | None:
+        rows = self.query(
+            "SELECT snapshot_json, object_digest FROM catalog_snapshot_publication WHERE cut_id = ?", (cut_id,),
+        )
+        return (rows[0][0], rows[0][1]) if rows else None
 
     def conflicting_cuts(self, cut: CutRow) -> list[CutRow]:
         """Return OTHER cut rows sharing the linearization id, receipt digest or genesis digest."""
@@ -330,22 +345,52 @@ class CatalogLedger:
         with self.transaction(write=True) as tx:
             for statement in _DDL:
                 tx.execute(statement)
-            tx.execute(
-                "INSERT INTO catalog_schema_meta (meta_key, meta_value) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                ("schema_version", SCHEMA_VERSION),
-            )
-            rows = tx.query("SELECT meta_value FROM catalog_schema_meta WHERE meta_key = ?", ("schema_version",))
-            if rows != [(SCHEMA_VERSION,)]:
+            rows = tx.query("SELECT meta_value FROM catalog_schema_meta WHERE meta_key = 'schema_version'")
+            if rows == [] or rows == [("1",)]:
+                # One immutable snapshot request per committed cut. Never silently recreate a lost v2 table.
+                tx.execute(
+                    "CREATE TABLE catalog_snapshot_publication (cut_id TEXT PRIMARY KEY REFERENCES catalog_cut (cut_id), "
+                    "snapshot_json TEXT NOT NULL, object_digest TEXT NOT NULL)"
+                )
+                tx.execute(
+                    "INSERT INTO catalog_schema_meta (meta_key, meta_value) VALUES ('schema_version', ?) "
+                    "ON CONFLICT (meta_key) DO UPDATE SET meta_value = excluded.meta_value", (SCHEMA_VERSION,),
+                )
+            elif rows != [(SCHEMA_VERSION,)]:
                 raise LedgerError("catalog_ledger: unsupported schema_version already installed")
+            tx.require_publication_table()
 
     def schema_installed(self) -> bool:
-        """True iff the expected schema version is present; any failure (absent or unreachable) is False."""
+        """True iff the expected schema version and publication table are available."""
         try:
             with self.transaction(write=False) as tx:
-                rows = tx.query("SELECT meta_value FROM catalog_schema_meta WHERE meta_key = ?", ("schema_version",))
+                rows = tx.query("SELECT meta_value FROM catalog_schema_meta WHERE meta_key = 'schema_version'")
+                tx.require_publication_table()
             return rows == [(SCHEMA_VERSION,)]
         except Exception:  # noqa: BLE001 - fail closed
             return False
+
+    def pin_publication(self, cut: CutRow, snapshot_json: str, object_digest: str) -> None:
+        """Commit the exact request before any snapshot write, including its original integrity envelope."""
+        with self.transaction(write=True) as tx:
+            cell = tx.get_cell(cut.cell_ref, lock=True)
+            if cell is None or cut.state != "committed" or tx.get_cut(cut.cut_id) != cut:
+                raise LedgerTamperError("catalog_ledger: committed cut changed before publication")
+            verify_tail(tx, cell)
+            tx.execute(
+                "INSERT INTO catalog_snapshot_publication (cut_id, snapshot_json, object_digest) "
+                "VALUES (?, ?, ?) ON CONFLICT (cut_id) DO NOTHING", (cut.cut_id, snapshot_json, object_digest),
+            )
+            if tx.publication(cut.cut_id) != (snapshot_json, object_digest):
+                raise CasConflict("catalog_ledger: different snapshot already pinned for this cut")
+
+    def read_publication(self, cut_id: str) -> tuple[str, str]:
+        """Return the original canonical snapshot and expected object digest, never inferred defaults."""
+        with self.transaction(write=False) as tx:
+            request = tx.publication(cut_id)
+            if request is None:
+                raise LedgerError("catalog_ledger: no pinned publication for this cut")
+            return request
 
     def read_cell(self, cell_ref: str) -> CellRow | None:
         """Read one cell row after the tail consistency check."""

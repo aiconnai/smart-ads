@@ -10,7 +10,7 @@ This module adds only durability and cross-process linearization:
 4. tx2    - lock again, re-check head and intent, swap the head, consume the genesis, mark the cut committed.
 
 ``effect_authorized`` behaviour of the surrounding system is untouched: this service never authorizes any
-provider effect, it only linearizes catalog heads.
+provider effect. It can publish a snapshot only from a previously committed cut.
 """
 from __future__ import annotations
 
@@ -23,11 +23,11 @@ from smart_ads.application.curation_pipeline import (
     GlobalDatasetCatalogService, _load_p1, _verify_catalog_heads, _verify_cut_receipt_metadata,
     _verify_generation_for_cas, _verify_generation_manifest_memo, _verify_single_cut_step,
 )
-from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs
+from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs, loads_strict_json
 from smart_ads.contracts.operational_evidence import SanitizedCandidateFactSet
 from smart_ads.contracts.scalars import ClosedValidationError
 from smart_ads.contracts.schemas import AnalyticsLandingRow
-from smart_ads.domain.catalog import DatasetCatalog, DatasetCatalogCutReceipt, GenerationManifest
+from smart_ads.domain.catalog import DatasetCatalog, DatasetCatalogCutReceipt, DatasetSnapshot, GenerationManifest
 from smart_ads.ports.storage import CellObjectStorePort, ParquetLandingCodecPort
 from tools.catalog_runtime.ledger import (
     AmbiguousCutPending, CasConflict, CatalogLedger, CellRow, CutRow, LedgerError, LedgerNotInstalled,
@@ -255,6 +255,9 @@ class DurableCatalogTransactionService:
         row = self._ledger.read_cut(request.cut_id)
         if row is None or row.state != "committed" or row.request_digest != digest:
             return None
+        return self._verified_committed_cut(row)
+
+    def _verified_committed_cut(self, row: CutRow) -> CutResult:
         if row.cell_ref != self._cell_ref:
             raise LedgerTamperError("catalog_ledger: committed cut belongs to another cell")
         cell, cuts, consumption, _ = self._ledger.snapshot(self._cell_ref)
@@ -376,6 +379,64 @@ class DurableCatalogTransactionService:
                     "bytes or abandon it after reconcile()"
                 ) from None
         raise LedgerError(f"dataset_catalog_cas: cut {plan.request.cut_id} failed ({_describe(exc)})") from None
+
+    # ------------------------------------------------------------------ snapshot publication
+    def _publication_cut(self, cut_id: str) -> tuple[CutRow, CutResult]:
+        if type(cut_id) is not str or not cut_id:
+            raise ClosedValidationError("publication.cut_id: expected a non-empty string")
+        cut = self._ledger.read_cut(cut_id)
+        if cut is None or cut.state != "committed":
+            raise LedgerError("catalog_ledger: snapshot publication requires a committed cut")
+        return cut, self._verified_committed_cut(cut)
+
+    def publish_dataset_snapshot(
+        self, *, cut_id: str, snapshot_id: str, created_at: str, integrity: P1Integrity | None = None,
+    ) -> tuple[DatasetSnapshot, ArtifactLocator]:
+        """Pin one immutable publication for a committed cut. Identical calls converge after restart."""
+        cut, (catalog, catalog_loc, _, receipt_loc) = self._publication_cut(cut_id)
+        snapshot = DatasetSnapshot(
+            snapshot_id, catalog.catalog_epoch, catalog_loc, receipt_loc, created_at, catalog.partition_heads,
+            integrity=integrity,
+        )
+        snapshot = DatasetSnapshot.from_dict(snapshot.to_dict(), require_signed=self._require_signed)
+        try:
+            self._ledger.pin_publication(
+                cut, canonicalize_jcs(snapshot.to_dict()).decode("utf-8"), snapshot.locator().content_digest,
+            )
+        except ClosedValidationError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the pin transaction may have lost its commit acknowledgement
+            raise LedgerError(f"catalog_ledger: publication pin unconfirmed ({_describe(exc)}); check by cut_id") from None
+        self._fault("after_publication_pin")
+        return self._ensure_snapshot(snapshot)
+
+    def resume_dataset_snapshot(self, *, cut_id: str) -> tuple[DatasetSnapshot, ArtifactLocator]:
+        """Recover by cut id alone. Never substitute the current head, timestamp or signing material."""
+        _, (catalog, catalog_loc, _, receipt_loc) = self._publication_cut(cut_id)
+        raw, digest = self._ledger.read_publication(cut_id)
+        snapshot = DatasetSnapshot.from_dict(loads_strict_json(raw), require_signed=self._require_signed)
+        if (
+            snapshot.locator().content_digest != digest or canonicalize_jcs(snapshot.to_dict()) != raw.encode("utf-8")
+            or snapshot.catalog_cut_receipt_locator != receipt_loc or snapshot.dataset_catalog_locator != catalog_loc
+            or snapshot.catalog_epoch != catalog.catalog_epoch or snapshot.partition_heads != catalog.partition_heads
+        ):
+            raise LedgerTamperError("catalog_ledger: pinned snapshot does not match the verified cut or object digest")
+        return self._ensure_snapshot(snapshot)
+
+    def _ensure_snapshot(self, snapshot: DatasetSnapshot) -> tuple[DatasetSnapshot, ArtifactLocator]:
+        loc = snapshot.locator()
+        try:
+            if not self._store.has_object(loc.object_ref):
+                if self._store.put_json_artifact(DatasetSnapshot.SCHEMA, snapshot.to_dict()) != loc:
+                    raise LedgerTamperError("catalog_ledger: unexpected snapshot locator on write")
+                self._fault("after_snapshot_put")
+            # A previous write may have succeeded even if the client never received its acknowledgement.
+            stored = _load_p1(self._store, loc, DatasetSnapshot, field_name="ledger.snapshot", require_signed=self._require_signed)
+        except ClosedValidationError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - do not expose store errors or retry an uncertain write here
+            raise LedgerError(f"catalog_ledger: publication unconfirmed ({_describe(exc)}); resume by cut_id") from None
+        return stored, loc
 
     # ------------------------------------------------------------------ restart / recovery
     def verify_ledger(self) -> int:
