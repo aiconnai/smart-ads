@@ -627,3 +627,19 @@ def test_cancelled_cleanup_after_dispatch_quarantines_the_owner(tmp_path, monkey
     row = world.ledger.get_by_key(_key(world))
     assert (row.phase, row.state, row.in_doubt_reason) == (phase, "in_doubt", AMB)
     assert world.ledger.get_consumption(row.key) is None and world.transport.fetches == 1
+
+
+def test_cancelled_cleanup_after_failed_second_check_quarantines_the_owner(tmp_path: Path, monkeypatch) -> None:
+    from tests.provider_runtime._fakes import FakeCredential
+
+    def cancel(self):
+        raise asyncio.CancelledError()
+
+    world = build_world(tmp_path / "l.db", clocks=_clocks(RuntimeError()))
+    monkeypatch.setattr(FakeCredential, "zeroize", cancel)
+    with pytest.raises(asyncio.CancelledError):
+        _flow(world)
+    row = world.ledger.get_by_key(_key(world))
+    assert (row.phase, row.state, row.in_doubt_reason, row.failure_code) == (2, "in_doubt", PRE, "clock_unavailable")
+    assert world.ledger.get_consumption(row.key) is None
+    assert world.transport.builds == world.transport.fetches == 0

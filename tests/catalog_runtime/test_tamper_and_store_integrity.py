@@ -151,3 +151,43 @@ def test_tampered_pinned_intent_cannot_be_completed_by_a_retry(env: DurableEnv) 
     with pytest.raises(LedgerError, match="duplicate"):
         service.commit_partition_cut(**cut_kwargs(args))
     assert service.current_head()[1].catalog_epoch == 0
+
+
+def test_recovery_checks_each_incremental_history_once_per_snapshot(env: DurableEnv, monkeypatch) -> None:
+    from smart_ads.application import curation_pipeline as pipeline
+
+    service = env.service()
+    _, head, _, cut = service.commit_partition_cut(**cut_kwargs(env.genesis_args("initial")))
+    parent = env.gen_loc
+    for epoch in (1, 2):
+        tag = f"replace-{epoch}"
+        _, snap = pipeline.publish_dataset_snapshot(
+            snapshot_id=f"snapshot:{tag}", created_at="2026-11-11T03:10:00Z", cut_receipt_locator=cut, store=env.world.store,
+        )
+        _, evidence, _, _ = env.world.store_operational_read(
+            "2026-11-10", tag=tag, obs_ref=f"observation:{tag}",
+        )
+        _, _, parent = env.world.cur_and_gen(
+            tag=tag, mode="incremental", anchor="2026-11-10", days=1, ev_locs=(evidence,),
+            base_cat=head, snap=snap, cut=cut, hist=(parent,), parent=parent,
+        )
+        _, head, _, cut = service.commit_partition_cut(**cut_kwargs(incremental_cut_args(head, epoch, parent, tag)))
+
+    verify_history = pipeline._verify_incremental_curation_history
+    visits = []
+
+    def count_history(curation, *args, **kwargs):
+        visits.append(curation.locator().object_ref)
+        return verify_history(curation, *args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "_verify_incremental_curation_history", count_history)
+    without_codec = DurableCatalogTransactionService(build_ledger(env.spec), env.world.store, env.world.epoch0_loc)
+    for reader in (service, without_codec):
+        visits.clear()
+        assert reader.reconcile().status == "clean"
+        assert len(visits) == len(set(visits)) == 2
+
+    _hex_path(env, env.gen_loc.content_digest).unlink()
+    for reader in (service, without_codec):
+        with pytest.raises(ClosedValidationError, match="missing"):
+            reader.reconcile()

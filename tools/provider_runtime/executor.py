@@ -250,11 +250,15 @@ class LiveProviderExecutor:
             self._fault("executor.after_second_check")
             return handle, bounds
         except BaseException as exc:
-            _zeroize(handle)
             code = exc.code if isinstance(exc, CheckFailure) else "pre_dispatch_unexpected_error"
-            self._ledger.mark_in_doubt(
-                row.key, reason=_IN_DOUBT_PRE_DISPATCH, failure_code=code, phases=(PHASE_CLAIMED, PHASE_DISPATCH_STARTED)
-            )
+            try:
+                _zeroize(handle)
+            finally:
+                # Cancellation during cleanup must not strand the owner's claim.
+                self._ledger.mark_in_doubt(
+                    row.key, reason=_IN_DOUBT_PRE_DISPATCH, failure_code=code,
+                    phases=(PHASE_CLAIMED, PHASE_DISPATCH_STARTED),
+                )
             if isinstance(exc, Exception):
                 raise PreDispatchFreshnessError(code, counters=_io(credentials=credentials)) from None
             raise

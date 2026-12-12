@@ -15,17 +15,19 @@ provider effect, it only linearizes catalog heads.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 import hashlib
 from typing import Any, Final, Literal
 
 from smart_ads.application.curation_pipeline import (
     GlobalDatasetCatalogService, _load_p1, _verify_catalog_heads, _verify_cut_receipt_metadata,
-    _verify_generation_for_cas, _verify_single_cut_step,
+    _verify_generation_for_cas, _verify_generation_manifest_memo, _verify_single_cut_step,
 )
 from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs
+from smart_ads.contracts.operational_evidence import SanitizedCandidateFactSet
 from smart_ads.contracts.scalars import ClosedValidationError
-from smart_ads.domain.catalog import DatasetCatalog, DatasetCatalogCutReceipt
+from smart_ads.contracts.schemas import AnalyticsLandingRow
+from smart_ads.domain.catalog import DatasetCatalog, DatasetCatalogCutReceipt, GenerationManifest
 from smart_ads.ports.storage import CellObjectStorePort, ParquetLandingCodecPort
 from tools.catalog_runtime.ledger import (
     AmbiguousCutPending, CasConflict, CatalogLedger, CellRow, CutRow, LedgerError, LedgerNotInstalled,
@@ -36,6 +38,14 @@ from tools.catalog_runtime.staging import StagedPut, StagingCellObjectStore
 FaultHook = Callable[[str], None]
 CutResult = tuple[DatasetCatalog, ArtifactLocator, DatasetCatalogCutReceipt, ArtifactLocator]
 _ERR_STALE: Final[str] = "dataset_catalog_cas: stale expected_old_catalog_locator or expected_old_catalog_epoch"
+
+
+@dataclass
+class _SnapshotMemo:
+    """Share verified dependencies only within one read of the immutable cut history."""
+
+    curations: dict[str, tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]]] = field(default_factory=dict)
+    rows: dict[str, tuple[AnalyticsLandingRow, ...]] = field(default_factory=dict)
 
 
 class _NotInstalled:
@@ -251,7 +261,7 @@ class DurableCatalogTransactionService:
         verify_cell_chain(self._require_cell(cell), cuts, consumption)
         if row not in cuts:
             raise LedgerTamperError("catalog_ledger: committed cut missing from verified chain")
-        return self._verify_cut_objects(row)
+        return self._verify_cut_objects(row, _SnapshotMemo())
 
     def _plan(self, request: CutRequest, digest: str) -> _CutPlan:
         cell = self._require_cell(self._ledger.read_cell(self._cell_ref))
@@ -378,11 +388,12 @@ class DurableCatalogTransactionService:
         verify_cell_chain(cell, cuts, consumption)
         if not cuts:
             self.current_head()
+        memo = _SnapshotMemo()
         for cut in cuts:
-            self._verify_cut_objects(cut, historical=cut.new_epoch != cell.head_epoch)
+            self._verify_cut_objects(cut, memo, historical=cut.new_epoch != cell.head_epoch)
         return cell, len(cuts), open_cut
 
-    def _verify_cut_objects(self, cut: CutRow, *, historical: bool = False) -> CutResult:
+    def _verify_cut_objects(self, cut: CutRow, memo: _SnapshotMemo, *, historical: bool = False) -> CutResult:
         loc = ArtifactLocator.from_digest(DatasetCatalogCutReceipt.SCHEMA, cut.receipt_digest)
         receipt = _load_p1(self._store, loc, DatasetCatalogCutReceipt, field_name="ledger.receipt", require_signed=self._require_signed)
         got = (
@@ -402,15 +413,23 @@ class DurableCatalogTransactionService:
             _, catalog, generation, _ = _verify_single_cut_step(
                 receipt, store=self._store, require_signed=self._require_signed,
             )
-            _verify_generation_for_cas(
-                generation, store=self._store, parquet_codec=self._codec, require_signed=self._require_signed,
-            )
+            if self._codec is None:
+                _verify_generation_for_cas(
+                    generation, store=self._store, parquet_codec=None, require_signed=self._require_signed,
+                    cur_memo=memo.curations,
+                )
+            else:
+                _verify_generation_manifest_memo(
+                    generation, store=self._store, parquet_codec=self._codec, require_signed=self._require_signed,
+                    memo=memo.rows, visiting=frozenset(), cur_memo=memo.curations,
+                )
         else:
             _, catalog, _ = _verify_cut_receipt_metadata(
                 receipt, store=self._store, require_signed=self._require_signed,
             )
             _verify_catalog_heads(
-                catalog, store=self._store, parquet_codec=self._codec, require_signed=self._require_signed, memo={},
+                catalog, store=self._store, parquet_codec=self._codec, require_signed=self._require_signed,
+                memo=memo.rows, cur_memo=memo.curations,
             )
         return catalog, receipt.new_catalog_locator, receipt, loc
 
