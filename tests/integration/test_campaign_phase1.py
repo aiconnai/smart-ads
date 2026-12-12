@@ -1,14 +1,15 @@
 """Campaign D-1, from an admitted synthetic collection to a verified JSON-RPC response."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from threading import Event
 from unittest.mock import Mock
 
 import pytest
 
 from smart_ads.adapters.storage import FilesystemCellObjectStore
-from smart_ads.contracts import ClosedValidationError, loads_strict_json
+from smart_ads.contracts import ArtifactLocator, ClosedValidationError, loads_strict_json
 from tests._signed_read import METRICS, PINNA_SCOPE, CampaignScope
-from tests.integration._campaign import DAY, Campaign, CampaignWorld, Scenario, query
+from tests.integration._campaign import DAY, QUERY_CLOCK, Campaign, CampaignWorld, Scenario, query
 from tools.catalog_runtime import LedgerError
 
 
@@ -24,6 +25,40 @@ SECONDARY = Scenario(
         Campaign("resource:" + "e" * 51 + "a", "9", "210", "900"),
     ),
 )
+
+
+def _result(outcome):
+    assert outcome.admitted_request is not None
+    return loads_strict_json(outcome.wire_bytes)["result"]
+
+
+def _assert_refresh_order(world, previous, collected, updated=None):
+    """Check the persisted chain, including attempts that never reach curation."""
+    read = world.store.get_json_artifact
+    evidence = read(collected.evidence)
+
+    def artifact(name):
+        return read(ArtifactLocator.from_dict(evidence[name]))
+
+    times = [
+        read(previous.snapshot.catalog_cut_receipt_locator)["committed_at_utc"],
+        artifact("admitted_collection_locator")["admitted_at_utc"],
+        artifact("reservation_locator")["reserved_at_utc"],
+        artifact("collection_result_locator")["retrieval_context"]["retrieved_at_utc"],
+        artifact("execution_locator")["executed_at_utc"],
+        artifact("consumption_locator")["consumed_at_utc"],
+        artifact("effect_proof_locator")["verified_at_utc"],
+    ]
+    if updated is not None:
+        manifest = read(updated.generation)
+        curation = read(ArtifactLocator.from_dict(manifest["curation_execution_locator"]))
+        times.extend((
+            curation["executed_at_utc"], manifest["created_at_utc"],
+            read(updated.snapshot.catalog_cut_receipt_locator)["committed_at_utc"],
+        ))
+    times.append(QUERY_CLOCK)
+    instants = [datetime.fromisoformat(value) for value in times]
+    assert all(a < b for a, b in zip(instants, instants[1:])), times
 
 
 @pytest.mark.parametrize("scenario,campaign,metric,expected", [
@@ -49,7 +84,7 @@ def test_read_signed_publication_after_restart_without_provider_or_store(
     monkeypatch.setattr(FilesystemCellObjectStore, "get_bytes", no_reads)
     after = query(reader, scenario.scope)
     assert after.wire_bytes == before.wire_bytes
-    result = loads_strict_json(after.wire_bytes)["result"]
+    result = _result(after)
     assert result["dataset_snapshot_locator"] == loc.to_dict()
     assert result["dataset_snapshot_digest"] == snapshot.snapshot_digest
     assert (result["tenant_ref"], result["binding_ref"], result["resource_scope_ref"]) == scenario.scope.key
@@ -72,11 +107,11 @@ def test_read_signed_publication_after_restart_without_provider_or_store(
         )
     }
     filtered = query(reader, scenario.scope, resource_refs=[campaign.ref], metric_refs=[metric])
-    only, = loads_strict_json(filtered.wire_bytes)["result"]["rows"]
+    only, = _result(filtered)["rows"]
     assert only["fact_key"]["resource_ref"] == campaign.ref
     assert only["fact_key"]["metric_semantic_ref"] == metric
     assert only["raw_numeric_value"] == expected
-    empty = loads_strict_json(query(reader, scenario.scope, metric_refs=["metric:ctr_v1"]).wire_bytes)["result"]
+    empty = _result(query(reader, scenario.scope, metric_refs=["metric:ctr_v1"]))
     assert empty == {**result, "rows": []}
     no_reads.assert_not_called()
     assert len(world.provider.calls) == 1
@@ -98,7 +133,7 @@ def test_lost_snapshot_ack_resumes_exact_signed_publication_by_cut_id(tmp_path):
     reopened = world.open_service()
     assert reopened.resume_dataset_snapshot(cut_id=cut.cut_id) == (cut.snapshot, loc)
     recovered = query(world.reader(loc, cut.inventory), world.scope)
-    assert loads_strict_json(recovered.wire_bytes)["result"]["dataset_snapshot_locator"] == loc.to_dict()
+    assert _result(recovered)["dataset_snapshot_locator"] == loc.to_dict()
     snapshot, retried = cut.publish(world.open_service())
     assert (snapshot, retried) == (cut.snapshot, loc)
     assert query(world.reader(retried, cut.inventory), world.scope).wire_bytes == recovered.wire_bytes
@@ -151,6 +186,7 @@ def test_bad_refresh_cannot_write_parquet_or_advance_catalog(tmp_path, case, sta
     ledger = world.ledger.snapshot(world.cell_ref)
     collected = world.ingest(case)
     assert collected.status == status
+    _assert_refresh_order(world, cut, collected)
     before = world.store.iter_object_refs()
     with pytest.raises(ClosedValidationError, match=f"completeness status '{status}'"):
         world.commit(collected, previous=cut)
@@ -159,7 +195,7 @@ def test_bad_refresh_cannot_write_parquet_or_advance_catalog(tmp_path, case, sta
     reopened = world.open_service()
     assert reopened.current_head() == head
     assert reopened.resume_dataset_snapshot(cut_id=cut.cut_id) == (snapshot, loc)
-    result = loads_strict_json(query(world.reader(loc, cut.inventory), world.scope).wire_bytes)["result"]
+    result = _result(query(world.reader(loc, cut.inventory), world.scope))
     assert result["dataset_snapshot_digest"] == snapshot.snapshot_digest
     assert len(world.provider.calls) == 2
 
@@ -182,7 +218,7 @@ def test_reader_stays_pinned_across_concurrent_refresh(tmp_path, monkeypatch):
         refresh = worker.submit(world.ingest, "refresh")
         try:
             assert pending.wait(timeout=30)
-            previous = loads_strict_json(query(old_reader, world.scope).wire_bytes)["result"]
+            previous = _result(query(old_reader, world.scope))
             assert previous["dataset_snapshot_digest"] == snapshot.snapshot_digest
             assert world.open_service().current_head()[1].catalog_epoch == 1
         finally:
@@ -191,10 +227,11 @@ def test_reader_stays_pinned_across_concurrent_refresh(tmp_path, monkeypatch):
     assert collected.status == "complete"
     next_cut = world.commit(collected, previous=cut)
     updated, new_loc = next_cut.publish(world.service)
+    _assert_refresh_order(world, cut, collected, next_cut)
     assert world.open_service().resume_dataset_snapshot(cut_id=cut.cut_id) == (snapshot, loc)
-    assert loads_strict_json(query(old_reader, world.scope).wire_bytes)["result"] == previous
+    assert _result(query(old_reader, world.scope)) == previous
     new_reader = world.reader(new_loc, next_cut.inventory)
-    current = loads_strict_json(query(new_reader, world.scope).wire_bytes)["result"]
+    current = _result(query(new_reader, world.scope))
     assert current["dataset_snapshot_digest"] == updated.snapshot_digest != snapshot.snapshot_digest
     assert [row["raw_numeric_value"] for row in current["rows"]
             if row["fact_key"]["resource_ref"] == PINNA.campaigns[0].ref

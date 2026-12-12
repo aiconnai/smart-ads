@@ -19,13 +19,22 @@ from smart_ads.transports.mcp import McpReadHandlerPort, McpWireOutcome, handle_
 from tests._campaign_provider import (
     SpyInventoryPort, SpyProviderPort, full_campaign_observations, ok_transport_outcome, retrieval_context,
 )
-from tests._signed_read import METRICS, CampaignScope, SignedReadWorld, mcp_context
+from tests._signed_read import (
+    CAMPAIGN_CAPABILITY, INITIAL_READ, METRICS, CampaignScope, ReadTimeline, SignedReadWorld, mcp_context,
+)
 from tools.catalog_runtime import (
     SQLITE_DIALECT, CatalogLedger, DurableCatalogTransactionService, sqlite_connection_factory,
 )
 
 METHOD = "smart_ads.queries.get_campaign_performance_v1"
 DAY = "2026-11-10"
+QUERY_CLOCK = "2026-11-11T03:10:00Z"
+FOLLOW_UP = ReadTimeline(
+    admitted="2026-11-11T03:07:01Z", reserved="2026-11-11T03:07:02Z",
+    retrieved="2026-11-11T03:07:03.000000Z", executed="2026-11-11T03:07:04Z",
+    consumed="2026-11-11T03:07:05Z", verified="2026-11-11T03:07:06Z",
+    curated="2026-11-11T03:07:07Z", generated="2026-11-11T03:07:08Z",
+)
 
 
 @dataclass(frozen=True)
@@ -45,6 +54,7 @@ class Scenario:
 @dataclass(frozen=True)
 class Collection:
     status: str
+    timeline: ReadTimeline
     evidence: ArtifactLocator
     inventory: ArtifactLocator
 
@@ -73,8 +83,8 @@ class CampaignWorld(SignedReadWorld):
         self.service = self.open_service()
         self.service.install_genesis()
         self.batch = ProviderObservationBatch(
-            observed_capabilities=("cap:meta_daily_campaign_v1",),
-            retrieval_context=retrieval_context("2026-11-11T03:02:00.000000Z"),
+            observed_capabilities=(CAMPAIGN_CAPABILITY,),
+            retrieval_context=retrieval_context(INITIAL_READ.retrieved),
             transport_outcome=ok_transport_outcome(),
             resource_observations=tuple(
                 full_campaign_observations(
@@ -98,16 +108,14 @@ class CampaignWorld(SignedReadWorld):
 
     def ingest(self, case: str) -> Collection:
         refs = tuple(c.ref for c in self.scenario.campaigns)
-        read = self._reserve_read(DAY, case, refs)
+        timeline = INITIAL_READ if case == "complete" else FOLLOW_UP
+        read = self._reserve_read(DAY, case, refs, timeline=timeline)
         first, *rest = self.batch.resource_observations
-        batch = self.batch
+        batch = replace(self.batch, retrieval_context=retrieval_context(timeline.retrieved))
         if case == "refresh":
             clicks, *other = first.metric_observations
             updated = replace(first, metric_observations=(replace(clicks, raw_numeric_value="18"), *other))
-            batch = replace(
-                batch, resource_observations=(updated, *rest),
-                retrieval_context=retrieval_context("2026-11-11T03:04:00.000000Z"),
-            )
+            batch = replace(batch, resource_observations=(updated, *rest))
         elif case == "unknown-spend":
             missing = SanitizedMetricObservation("metric:spend_v1", "missing", None, None, None, None)
             partial = replace(first, metric_observations=(*first.metric_observations[:2], missing))
@@ -128,7 +136,7 @@ class CampaignWorld(SignedReadWorld):
         evidence = self._record_read(
             read, outcome.result, outcome.result.normalized_fact_set_digest or ("sha256:" + "a" * 64),
         )
-        return Collection(outcome.completeness.status, evidence, read.inventory_locator)
+        return Collection(outcome.completeness.status, timeline, evidence, read.inventory_locator)
 
     def commit(self, collected: Collection, previous: Cut | None = None) -> Cut:
         manifest, generation, _ = self._materialize_gen(
@@ -137,6 +145,7 @@ class CampaignWorld(SignedReadWorld):
             previous.snapshot.locator() if previous else None,
             previous.snapshot.catalog_cut_receipt_locator if previous else None,
             (previous.generation,) if previous else (), previous.generation if previous else None,
+            timeline=collected.timeline,
         )
         cut_id, snapshot = self._commit_signed_cut(self.service, manifest, generation)
         return Cut(cut_id, snapshot, collected.inventory, generation)
@@ -159,7 +168,7 @@ def query(
     reader: McpReadHandlerPort, scope: CampaignScope, *, expired: bool = False,
     profile: str | None = None, **filters: Any,
 ) -> McpWireOutcome:
-    clock = "2026-11-11T03:10:00Z"
+    clock = QUERY_CLOCK
     local_date = datetime.fromisoformat(clock).astimezone(ZoneInfo("America/Sao_Paulo")).date()
     day = (local_date - timedelta(days=1)).isoformat()
     tenant_ref, binding_ref, resource_scope_ref = scope.key
