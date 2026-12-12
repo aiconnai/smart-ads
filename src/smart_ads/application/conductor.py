@@ -536,9 +536,8 @@ def _reduce_snapshot_and_build_context(
     if cut_rec.migration_run_context_locator != fresh_in.migration_run_context_locator:
         raise ClosedValidationError("dataset_snapshot: cross-run DatasetCatalogCutReceipt forbidden")
     lineage = reader.load_lineage(fresh_in.dataset_snapshot_locator)
-    gen_by_key, decoded_by_ref = lineage.generations, lineage.rows_by_ref
     cur_exec = _resolve_snapshot_curation_execution(
-        fresh_in, snapshot, cut_rec, gen_by_key, proxy_store=proxy_store, require_signed=require_signed
+        fresh_in, snapshot, cut_rec, lineage.generations, proxy_store=proxy_store, require_signed=require_signed
     )
     allowed_units = {
         (u.binding_ref, u.account_ref, u.resource_ref, u.resource_level, u.metric_date)
@@ -552,7 +551,7 @@ def _reduce_snapshot_and_build_context(
         ) in allowed_units and inv.date_range.start_date <= r.fact_key.metric_date <= fresh_in.window_end_date
     ])
     lineage_rows = (
-        r for k in sorted(gen_by_key) for r in decoded_by_ref[gen_by_key[k].locator().object_ref]
+        r for k in sorted(lineage.generations) for r in lineage.rows_for(k)
         if r.fact_key.metric_date <= fresh_in.window_end_date
     )
     eval_ctx = EvaluationContext(

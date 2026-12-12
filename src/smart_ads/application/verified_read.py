@@ -95,15 +95,6 @@ class ReadOnlyArtifactStore(CellObjectStorePort):
         )
 
 
-def _decode_manifest_rows(
-    gm: GenerationManifest, *, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort
-) -> tuple[AnalyticsLandingRow, ...]:
-    ordered_rows, part_digest = _decode_manifest_parquet_objects(gm, store=store, parquet_codec=parquet_codec)
-    if part_digest != gm.logical_rows_digest or len(ordered_rows) != gm.row_count:
-        raise ClosedValidationError("generation_manifest: logical_rows_digest or row_count mismatch")
-    return ordered_rows
-
-
 @dataclass(frozen=True, slots=True)
 class VerifiedSnapshot:
     locator: ArtifactLocator
@@ -117,6 +108,10 @@ class SnapshotLineage:
     generations: Mapping[bytes, GenerationManifest]
     active_keys: frozenset[bytes]
     rows_by_ref: Mapping[str, tuple[AnalyticsLandingRow, ...]]
+
+    def rows_for(self, key: bytes) -> tuple[AnalyticsLandingRow, ...]:
+        """Return decoded rows for a canonical generation locator key."""
+        return self.rows_by_ref[self.generations[key].locator().object_ref]
 
 
 class VerifiedSnapshotReader:
@@ -160,6 +155,21 @@ class VerifiedSnapshotReader:
         self._snapshots[key] = entry
         return entry
 
+    def _load_generation(
+        self, locator: ArtifactLocator, *, active_partition: str | None = None,
+    ) -> tuple[GenerationManifest, tuple[AnalyticsLandingRow, ...]]:
+        field = (
+            "snapshot.partition_heads[].generation_manifest_locator"
+            if active_partition is not None else "lineage.generation_manifest_locator"
+        )
+        gm = _load_p1(self.store, locator, GenerationManifest, field_name=field, require_signed=self.require_signed)
+        if active_partition is not None and gm.partition_key != active_partition:
+            raise ClosedValidationError("dataset_snapshot: head partition_key mismatch")
+        rows, digest = _decode_manifest_parquet_objects(gm, store=self.store, parquet_codec=self.parquet_codec)
+        if digest != gm.logical_rows_digest or len(rows) != gm.row_count:
+            raise ClosedValidationError("generation_manifest: logical_rows_digest or row_count mismatch")
+        return gm, rows
+
     def load_rows(
         self, locator: ArtifactLocator, *, expected_tenant_ref: str | None = None,
     ) -> tuple[VerifiedSnapshot, tuple[AnalyticsLandingRow, ...]]:
@@ -167,13 +177,8 @@ class VerifiedSnapshotReader:
         entry = self.snapshot(locator, expected_tenant_ref=expected_tenant_ref)
         all_rows: list[AnalyticsLandingRow] = []
         for head in entry.snapshot.partition_heads:
-            gm = _load_p1(
-                self.store, head.generation_manifest_locator, GenerationManifest,
-                field_name="snapshot.partition_heads[].generation_manifest_locator", require_signed=self.require_signed,
-            )
-            if gm.partition_key != head.partition_key:
-                raise ClosedValidationError("dataset_snapshot: head partition_key mismatch")
-            all_rows.extend(_decode_manifest_rows(gm, store=self.store, parquet_codec=self.parquet_codec))
+            _, rows = self._load_generation(head.generation_manifest_locator, active_partition=head.partition_key)
+            all_rows.extend(rows)
         sorted_rows, _ = compute_logical_rows_digest(all_rows)
         return entry, sorted_rows
 
@@ -194,14 +199,9 @@ class VerifiedSnapshotReader:
                 seen.add(g_key)
                 gm = gen_by_key.get(g_key)
                 if gm is None:
-                    gm = _load_p1(
-                        self.store, cur_loc, GenerationManifest, field_name="lineage.generation_manifest_locator",
-                        require_signed=self.require_signed,
-                    )
+                    gm, rows = self._load_generation(cur_loc)
                     gen_by_key[g_key] = gm
-                    decoded_by_ref[cur_loc.object_ref] = _decode_manifest_rows(
-                        gm, store=self.store, parquet_codec=self.parquet_codec,
-                    )
+                    decoded_by_ref[cur_loc.object_ref] = rows
                 if gm.partition_key != head.partition_key or (seq == 1) != (gm.parent_generation_manifest_locator is None):
                     raise ClosedValidationError("report_execution: lineage GenerationManifest sequence/parent mismatch")
                 cur_loc, seq = gm.parent_generation_manifest_locator, seq - 1

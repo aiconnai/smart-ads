@@ -157,7 +157,7 @@ def _build_verified_eval_context(
     start_ym, end_ym = cur_exec.curation_window.start_date[:7], cur_exec.curation_window.end_date[:7]
     if any(start_ym <= f"{gen_by_key[ak].partition_key[5:9]}-{gen_by_key[ak].partition_key[16:18]}" <= end_ym and ak not in hist_keys for ak in set(gen_by_key) - active_keys):
         raise ClosedValidationError("eval_context: overlapping ancestor generation omitted from restatement_history_generation_locators")
-    pool_rows = (r for k in sorted(active_keys | hist_keys) for r in lineage.rows_by_ref[gen_by_key[k].locator().object_ref])
+    pool_rows = (r for k in sorted(active_keys | hist_keys) for r in lineage.rows_for(k))
     eval_ctx = EvaluationContext(
         policy, EvaluationScope(scope_key[0], scope_key[2], "campaign", binding.ad_platform_ref, binding.currency),
         rep_in.evaluation_instant_utc, rep_in.window_end_date, cur_exec.restatement_lookback_days,

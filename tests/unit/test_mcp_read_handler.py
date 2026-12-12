@@ -848,8 +848,11 @@ def test_verified_reader_separates_active_rows_from_lineage_and_rechecks_cached_
 
     lineage = reader.load_lineage(world.snap2_loc)
     assert lineage.active_keys == {canonicalize_jcs(loc.to_dict()) for loc in (world.gm_oct_loc, world.gm_nov2_loc)}
-    assert set(lineage.generations) - lineage.active_keys == {canonicalize_jcs(world.gm_nov1_loc.to_dict())}
-    assert lineage.rows_by_ref[world.gm_nov1_loc.object_ref] != lineage.rows_by_ref[world.gm_nov2_loc.object_ref]
+    ancestor = canonicalize_jcs(world.gm_nov1_loc.to_dict())
+    replacement = canonicalize_jcs(world.gm_nov2_loc.to_dict())
+    assert set(lineage.generations) - lineage.active_keys == {ancestor}
+    assert lineage.rows_for(ancestor) == lineage.rows_by_ref[world.gm_nov1_loc.object_ref]
+    assert lineage.rows_for(ancestor) != lineage.rows_for(replacement)
     with pytest.raises(ClosedValidationError, match="read-only"):
         reader.store.put_bytes(b"forbidden")
     with pytest.raises(ClosedValidationError, match="read-only"):
