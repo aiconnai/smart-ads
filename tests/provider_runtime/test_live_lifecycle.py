@@ -4,13 +4,17 @@ No real network, credential, wall clock or environment variable is used anywhere
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 
 import pytest
 
+from smart_ads.application.collection import PurposeEntrypointMismatchError
 from smart_ads.contracts.effects import (
     AuthorizationConsumptionRecord,
     EffectProof,
@@ -406,6 +410,83 @@ def test_finalization_clock_regression_settles_in_doubt(tmp_path: Path) -> None:
     assert world.ledger.get_by_key(_key(world)).state == "in_doubt"
 
 
+@pytest.mark.parametrize(("now_us", "uncertainty", "reason"), [
+    (T_RES + 1_000_000, 500, "clock_now_regressed"),
+    (T_EXEC + 100_000, 601, "clock_lower_bound_regressed"),
+])
+def test_finalization_compares_against_dispatch_clock(
+    tmp_path: Path, now_us: int, uncertainty: int, reason: str,
+) -> None:
+    final = make_clock(now_us, uncertainty_ms=uncertainty, att_id="clock:fin-1")
+    world = build_world(tmp_path / "l.db", clocks=_clocks(make_clock(T_EXEC), final))
+    with pytest.raises(FinalizationError) as err:
+        _flow(world)
+    assert err.value.reason_code == reason
+    row = world.ledger.get_by_key(_key(world))
+    assert (row.state, row.in_doubt_reason, row.failure_code) == ("in_doubt", AMB, reason)
+    assert world.ledger.get_consumption(row.key) is None and world.transport.fetches == 1
+
+
+def test_equal_dispatch_and_final_clock_bounds_are_accepted(tmp_path: Path) -> None:
+    world = build_world(tmp_path / "l.db", clocks=_clocks(make_clock(T_EXEC), make_clock(T_EXEC, att_id="clock:fin-1")))
+    loc, (_, finalized) = _flow(world)
+    assert finalized.executed_at_utc == ts6(T_EXEC)
+    assert world.ledger.get(loc).state == "consumed"
+
+
+@pytest.mark.parametrize("point", ["executor.after_dispatch_marked", "executor.after_response_marked"])
+def test_invalid_duplicate_cannot_abandon_active_call(tmp_path: Path, point: str) -> None:
+    paused, resume = Event(), Event()
+
+    def pause(here: str) -> None:
+        if here == point:
+            paused.set()
+            assert resume.wait(timeout=30)
+
+    winner = build_world(tmp_path / "l.db", fault_hook=pause)
+    duplicate = build_world(tmp_path / "l.db")
+    loc = winner.reserve()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            execute_live_call, executor=winner.executor, bundle=winner.bundle, call_side=winner.call_side,
+            reservation_locator=loc, inventory_port=winner.inventory(),
+        )
+        try:
+            assert paused.wait(timeout=30)
+            before = duplicate.ledger.get(loc)
+            with pytest.raises(PurposeEntrypointMismatchError):
+                execute_live_call(
+                    executor=duplicate.executor, bundle=duplicate.bundle, call_side="candidate",
+                    reservation_locator=loc, inventory_port=duplicate.inventory(),
+                )
+            assert duplicate.ledger.get(loc) == before
+        finally:
+            resume.set()
+        outcome, _ = future.result(timeout=30)
+    assert outcome.completeness.status == "complete"
+    row = winner.ledger.get(loc)
+    assert row.state == "consumed" and winner.ledger.get_consumption(row.key) is not None
+    assert (winner.transport.fetches, duplicate.transport.fetches) == (1, 0)
+
+
+@pytest.mark.parametrize(("point", "phase"), [
+    ("ledger.response_received.before_commit", 2),
+    ("ledger.response_received.after_commit", 3),
+])
+def test_response_recording_error_quarantines_only_the_owner(tmp_path: Path, point: str, phase: int) -> None:
+    def fail(here: str) -> None:
+        if here == point:
+            raise OSError("response storage error")
+
+    world = build_world(tmp_path / "l.db", fault_hook=fail)
+    with pytest.raises(OSError, match="response storage error"):
+        _flow(world)
+    row = world.ledger.get_by_key(_key(world))
+    assert (row.phase, row.state, row.failure_code) == (phase, "in_doubt", "response_recording_failed")
+    assert row.dispatch_now_us == (T_EXEC if phase == 3 else None)
+    assert world.ledger.get_consumption(row.key) is None and world.transport.fetches == 1
+
+
 def test_result_production_failure_after_response_settles_in_doubt(tmp_path: Path) -> None:
     class Boom:
         def resolve_expected_inventory(self, **_: object) -> None:
@@ -531,3 +612,18 @@ def test_authority_reader_refreshes_the_atomic_pair_on_each_call() -> None:
     assert isinstance(reader, AuthorityHeadPort)
     assert reader.observe_authority_head() == HEAD0
     assert reader.observe_authority_head() == HEAD1
+
+@pytest.mark.parametrize(("method", "phase"), [("close", 2), ("zeroize", 3)])
+def test_cancelled_cleanup_after_dispatch_quarantines_the_owner(tmp_path, monkeypatch, method, phase):
+    from tests.provider_runtime._fakes import FakeCredential, FakeTransport
+
+    def cancel(self):
+        raise asyncio.CancelledError()
+
+    world = build_world(tmp_path / "l.db")
+    monkeypatch.setattr(FakeTransport if method == "close" else FakeCredential, method, cancel)
+    with pytest.raises(asyncio.CancelledError):
+        _flow(world)
+    row = world.ledger.get_by_key(_key(world))
+    assert (row.phase, row.state, row.in_doubt_reason) == (phase, "in_doubt", AMB)
+    assert world.ledger.get_consumption(row.key) is None and world.transport.fetches == 1
