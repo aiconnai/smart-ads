@@ -1,0 +1,49 @@
+# Execução de referência de chamadas autorizadas
+
+Este módulo fica fora do wheel. Usa SQLite em disco local com WAL e travas
+de arquivo entre processos de um único host. A perda ou restauração do
+banco exige quarentena. Não execute duas réplicas com bancos independentes
+nem use um volume de rede para compartilhar o arquivo.
+
+## Integração
+
+1. O instalador confiável injeta portas de admissão, autorização, seleção,
+   relógio, autoridade, credencial, assinatura e transporte. Verifique
+   assinaturas e proveniência no limite de confiança. Os objetos resolvidos
+   em memória pressupõem essa verificação. Os testes usam dados sintéticos.
+2. Use `LiveReservationService.reserve_admitted_call` antes de consultar a
+   credencial. O serviço valida a autorização e reserva o par digest e nonce.
+3. Use `execute_live_call` com o mesmo ledger e os mesmos resolvedores.
+   Ele mantém a trava compartilhada durante execução e finalização. O
+   método isolado `fetch_observations` não finaliza o consumo.
+4. Depois de obter a credencial, o executor persiste a intenção de despacho.
+   A marca indica que pode haver efeito externo. A checagem final acontece
+   depois dessa escrita, imediatamente antes de construir o transporte.
+   Uma resposta processada permite gravar execução e consumo juntos.
+5. Leia os registros persistidos e verifique os artefatos assinados antes de
+   usar o resultado como evidência. O modo sem assinante serve para ensaios.
+
+## Recuperação
+
+Drene os executores e execute `ReservationLedger.recover(include_unclaimed=True)`
+com a trava exclusiva. Inspecione cada linha em `in_doubt` e reconcilie com
+o registro externo. Nunca apague, reabra ou repita uma reserva terminal.
+O estado local de quarentena não substitui os registros assinados do ADR-0001
+§12.4. Qualquer nova tentativa exige reconciliação assinada, autorização humana
+e nonce novo. Uma cópia restaurada pode ter perdido consumos posteriores ao
+backup. Mantenha a coleta suspensa até reconciliar o intervalo inteiro.
+
+## Validação
+
+Execute `uv run --locked --python 3.12 python -m pytest -q -W error tests/provider_runtime`.
+Os testes injetam falhas, encerram processos filhos e inspecionam contadores
+de despacho. Nenhum teste acessa uma conta de anúncios. O uso operacional
+depende de integração privada e de comprovação do ciclo completo no alvo.
+
+Para integrar com o D4, injete `AuthorityHeadReader(runtime.observe_key_head_identity)`
+de `tools.provider_runtime.ports` depois de confirmar que o registrador de chaves
+é a autoridade configurada para a coleta. Um registro assinado anterior a
+uma reserva recusada não comprova que a transação foi aceita. Após perda
+da confirmação de consumo, releia a linha e os comprovantes antes de classificar
+o resultado. O adaptador PostgreSQL de reservas compartilhadas e a quarentena
+de restauração da seção 3.7 do ADR proposto ainda dependem de implementação.
