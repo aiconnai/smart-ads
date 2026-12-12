@@ -1188,7 +1188,7 @@ src/smart_ads/application/seam_parity.py</bpmn:documentation>
     <bpmn:startEvent id="P13_N0" name="Pedido de leitura">
       <bpmn:outgoing>P13_F1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="P13_N1" name="Validar tipo e referência do snapshot">
+    <bpmn:task id="P13_N1" name="Validar tipo e localizador do snapshot">
       <bpmn:documentation>src/smart_ads/application/verified_read.py
 src/smart_ads/application/curation_pipeline.py
 src/smart_ads/application/duckdb_execution.py
