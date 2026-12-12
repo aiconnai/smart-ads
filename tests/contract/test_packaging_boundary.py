@@ -124,6 +124,7 @@ EXPECTED_PACKAGED_MODULES = frozenset(
         "smart_ads.application.shadow_acceptance_verification",
         "smart_ads.application.shadow_proof_verification",
         "smart_ads.application.stabilization_verification",
+        "smart_ads.application.verified_read",
         "smart_ads.analytics",
         "smart_ads.analytics.cells",
         "smart_ads.analytics.certification",

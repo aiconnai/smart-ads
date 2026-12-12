@@ -88,7 +88,6 @@ from smart_ads.application.legacy_surface_verification import (
 from smart_ads.application.mcp_read_handler import (
     McpVerifiedReadIndex,
     VerifiedStoreMcpReadHandler,
-    load_verified_snapshot_rows,
 )
 from smart_ads.application.migration_completion_verification import (
     VerifiedMigrationCompletion,
@@ -215,6 +214,7 @@ from smart_ads.application.stabilization_verification import (
     verify_stabilization_hour_bucket,
     verify_stabilization_period_completion,
 )
+from smart_ads.application.verified_read import load_verified_snapshot_rows
 
 __all__ = [
     "AdmissionError",

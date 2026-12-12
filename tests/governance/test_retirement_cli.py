@@ -108,8 +108,8 @@ def world(keys: dict[str, fx.Key], tmp_path_factory: pytest.TempPathFactory) -> 
     return fx.seed_s17_world(tmp_path_factory.mktemp("s17_world"), keys)
 
 
-def test_packaged_module_lockstep_is_114_across_wheel_and_7a() -> None:
-    _expect(len(gov1_wheel.EXPECTED_PACKAGED_MODULES) == 114 == len(_EXPECTED_PACKAGED_MODULES), "114 modules")
+def test_packaged_module_lockstep_is_115_across_wheel_and_7a() -> None:
+    _expect(len(gov1_wheel.EXPECTED_PACKAGED_MODULES) == 115 == len(_EXPECTED_PACKAGED_MODULES), "115 modules")
     _expect_eq(set(_EXPECTED_PACKAGED_MODULES), gov1_wheel.EXPECTED_PACKAGED_MODULES, "certification_7a vs gov1_wheel")
     _expect(gov1_wheel_profiles._S17_ONLY_MODULES <= gov1_wheel.EXPECTED_PACKAGED_MODULES, "9 S17 modules included")
     _expect(len(gov1_wheel_profiles._S17_ONLY_MODULES) == 9, "9 S17 modules")

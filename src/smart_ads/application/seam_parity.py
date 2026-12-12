@@ -9,7 +9,6 @@ from typing import Any, Final
 from smart_ads.application.mcp_read_handler import (
     McpVerifiedReadIndex,
     VerifiedStoreMcpReadHandler,
-    _SignatureVerifyingStoreProxy,
 )
 from smart_ads.application.predecessor_validators import (
     _check_store_and_verifier,
@@ -22,6 +21,7 @@ from smart_ads.application.predecessor_validators import (
     verify_stored_legacy_merge_evidence,
     verify_stored_migration_run_context,
 )
+from smart_ads.application.verified_read import ReadOnlyArtifactStore
 from smart_ads.contracts.consumer import IbviAdsDelegationContext
 from smart_ads.contracts.effects import _strict_str, _typed_locator
 from smart_ads.contracts.git_provenance import GitArtifactProvenance, verify_git_provenance_against_bytes
@@ -169,7 +169,7 @@ def _serialize_delegation_context(dc: McpDelegationContext) -> dict[str, Any]:
 
 
 def _serialize_case_descriptor(
-    case: SeamDualProjectionCase, *, proxy_store: _SignatureVerifyingStoreProxy, require_signed: bool
+    case: SeamDualProjectionCase, *, proxy_store: CellObjectStorePort, require_signed: bool
 ) -> dict[str, Any]:
     rt = case.mcp_runtime_context
     if rt is None:
@@ -227,7 +227,7 @@ def _evaluate_single_surface_parity(
     *,
     canonical_handler: VerifiedStoreMcpReadHandler,
     legacy_projector: SeamLegacyProjectorPort,
-    proxy_store: _SignatureVerifyingStoreProxy,
+    proxy_store: CellObjectStorePort,
     require_signed: bool,
 ) -> SurfaceParityComparison:
     if isinstance(cases, (str, bytes)) or not isinstance(cases, Sequence) or len(cases) == 0:
@@ -310,7 +310,7 @@ def _evaluate_seam_dual_projections(
         expected_run_locator=release.migration_run_context_locator, expected_wheel_digest=checked_wdig,
         signature_verifier=checked_ver, require_signed=checked_req,
     )
-    proxy_store = _SignatureVerifyingStoreProxy(checked_store, signature_verifier=checked_ver, require_signed=checked_req)
+    proxy_store = ReadOnlyArtifactStore(checked_store, signature_verifier=checked_ver, require_signed=checked_req)
     _verify_handler_index_in_store(canonical_handler, release.migration_run_context_locator, checked_store=checked_store, checked_ver=checked_ver, checked_req=checked_req)
     expected_surfaces = {s.surface_id for s in contract.compatibility_surfaces}
     if any(type(k) is not str for k in cases_by_surface) or set(cases_by_surface.keys()) != expected_surfaces:

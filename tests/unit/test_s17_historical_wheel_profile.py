@@ -1,4 +1,4 @@
-"""S17 wheel profile (114 modules), historical S16 (105) / S15 (101) replay, and lockstep tests."""
+"""Current S17 schema wheel profile (115 modules), historical S16 (105) / S15 (101) replay, and lockstep tests."""
 from __future__ import annotations
 
 import argparse
@@ -67,7 +67,7 @@ def test_module_hygiene_and_profiles_ast_purity() -> None:
 
 def test_profile_counts_digests_and_cross_module_lockstep() -> None:
     from tools.governance import gov1_wheel, gov1_wheel_profiles as prof
-    _expect(len(prof.EXPECTED_PACKAGED_MODULES) == 114, f"expected 114 S17 modules, got {len(prof.EXPECTED_PACKAGED_MODULES)}")
+    _expect(len(prof.EXPECTED_PACKAGED_MODULES) == 115, f"expected 115 current modules, got {len(prof.EXPECTED_PACKAGED_MODULES)}")
     _expect(len(prof.HISTORICAL_S16_PACKAGED_MODULES) == 105, f"expected 105 S16 modules, got {len(prof.HISTORICAL_S16_PACKAGED_MODULES)}")
     _expect(len(prof.HISTORICAL_S15_PACKAGED_MODULES) == 101, f"expected 101 S15 modules, got {len(prof.HISTORICAL_S15_PACKAGED_MODULES)}")
     _expect(prof.HISTORICAL_S16_SCHEMA_BUNDLE_DIGEST == _EXPECTED_S16_DIGEST, "pinned S16 schema bundle digest")
@@ -80,6 +80,18 @@ def test_profile_counts_digests_and_cross_module_lockstep() -> None:
     _expect(len(pairs) == 3, f"expected 3 inventory digest pairs, got {len(pairs)}")
     _expect((compute_schema_bundle_digest(), compute_profile_inventory_digest()) in pairs, "S17 pair present")
     _expect({p[0] for p in pairs} == {compute_schema_bundle_digest(), prof.HISTORICAL_S16_SCHEMA_BUNDLE_DIGEST, prof.HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST}, "all 3 stage bundle digests covered")
+
+
+def test_previous_wheel_without_verified_read_is_rejected_by_both_current_allowlists() -> None:
+    from tools.governance import gov1_wheel, gov1_wheel_profiles as prof
+    reader = "smart_ads.application.verified_read"
+    _expect(reader in prof.EXPECTED_PACKAGED_MODULES, "verified read is required")
+    _expect(reader not in prof.HISTORICAL_S16_PACKAGED_MODULES | prof.HISTORICAL_S15_PACKAGED_MODULES, "historical sets")
+    previous, _ = _build_wheel_bytes(frozenset({reader}))
+    with pytest.raises(ClosedValidationError, match="115 modules"):
+        cert7a._extract_verified_wheel_members(previous)
+    with pytest.raises(ValueError, match="115 modules"):
+        gov1_wheel._read_and_validate_wheel_archive(previous)
 
 
 def test_profile_lookup_helpers_and_post_cutover_cli_resolution() -> None:
@@ -109,26 +121,26 @@ def test_profile_lookup_helpers_and_post_cutover_cli_resolution() -> None:
             post_cutover_cli.resolve_expected_schema_bundle_digest(args, params, "t", **kw)
 
 
-def test_historical_s16_and_s15_wheel_replay_and_s17_114_enforcement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_historical_s16_and_s15_wheel_replay_and_s17_115_enforcement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from tools.governance import gov1_mcp, gov1_oci_supervisor, gov1_sandbox, gov1_wheel, gov1_wheel_profiles as prof
-    s16_whl, s16_members = _build_wheel_bytes(prof._S17_ONLY_MODULES)
-    s15_whl, s15_members = _build_wheel_bytes(prof._S16_ONLY_MODULES | prof._S17_ONLY_MODULES)
+    s16_whl, s16_members = _build_wheel_bytes(prof._POST_S16_MODULES)
+    s15_whl, s15_members = _build_wheel_bytes(prof._S16_ONLY_MODULES | prof._POST_S16_MODULES)
     _, _, _, mods16 = cert7a._extract_verified_wheel_members(s16_whl, expected_modules=cert7a._expected_packaged_modules_for_schema_bundle(_EXPECTED_S16_DIGEST))
     _, _, _, mods15 = cert7a._extract_verified_wheel_members(s15_whl, expected_modules=cert7a._expected_packaged_modules_for_schema_bundle(prof.HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST))
     _expect(len(mods16) == 105 and len(mods15) == 101, "105 S16 and 101 S15 wheel modules extracted")
     for whl in (s16_whl, s15_whl):
-        with pytest.raises(ClosedValidationError, match="114 modules"):
+        with pytest.raises(ClosedValidationError, match="115 modules"):
             cert7a._extract_verified_wheel_members(whl, expected_modules=cert7a._expected_packaged_modules_for_schema_bundle(compute_schema_bundle_digest()))
-        with pytest.raises(ValueError, match="114 modules"):
+        with pytest.raises(ValueError, match="115 modules"):
             gov1_wheel._read_and_validate_wheel_archive(whl, expected_modules=gov1_wheel.expected_packaged_modules_for_schema_bundle(compute_schema_bundle_digest()))
     _, rec_e, rec_d, gw_mods = gov1_wheel._read_and_validate_wheel_archive(s16_whl, expected_modules=gov1_wheel.expected_packaged_modules_for_schema_bundle(_EXPECTED_S16_DIGEST))
     insp_s16 = {"wheel_digest": gov1_wheel.digest(s16_whl), "schema_bundle_digest": _EXPECTED_S16_DIGEST, "sorted_record_entries": rec_e, "sorted_record_digest": rec_d, "archive_allowlist_passed": True, "ast_boundary_scan_passed": True, "isolated_venv_import_passed": True, "packaged_modules": gw_mods}
     _expect(gov1_wheel._validate_inspection_dict(insp_s16)["packaged_modules"] == gw_mods, "gov1_wheel S16 inspection")
-    with pytest.raises(ValueError, match="114 packaged modules"):
+    with pytest.raises(ValueError, match="115 packaged modules"):
         gov1_wheel._validate_inspection_dict({**insp_s16, "schema_bundle_digest": compute_schema_bundle_digest()})
     _expect(len(gov1_oci_supervisor._stage_verified_wheel_extra_files(s16_whl, frozenset(s16_members), "test", expected_modules=gov1_wheel.HISTORICAL_S16_PACKAGED_MODULES)) == len(s16_members), "oci S16")
     _expect(len(gov1_oci_supervisor._stage_verified_wheel_extra_files(s15_whl, frozenset(s15_members), "test", expected_modules=gov1_wheel.HISTORICAL_S15_PACKAGED_MODULES)) == len(s15_members), "oci S15")
-    with pytest.raises(ValueError, match="114 modules"):
+    with pytest.raises(ValueError, match="115 modules"):
         gov1_oci_supervisor._stage_verified_wheel_extra_files(s16_whl, frozenset(s16_members), "test")
     (whl_p := tmp_path / "hist_s16.whl").write_bytes(s16_whl)
     seen: list[str | None] = []
@@ -142,7 +154,7 @@ def test_historical_s16_and_s15_wheel_replay_and_s17_114_enforcement(tmp_path: P
 
 def test_cli_historical_s16_wheel_and_tampered_digest_rejection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from tools.governance import cli, gov1_mcp, gov1_sandbox, gov1_wheel, gov1_wheel_profiles as prof
-    s16_whl, members = _build_wheel_bytes(prof._S17_ONLY_MODULES)
+    s16_whl, members = _build_wheel_bytes(prof._POST_S16_MODULES)
     _, rec_e, rec_d, gw_mods = gov1_wheel._read_and_validate_wheel_archive(s16_whl, expected_modules=gov1_wheel.expected_packaged_modules_for_schema_bundle(_EXPECTED_S16_DIGEST))
     insp_s16 = {"wheel_digest": gov1_wheel.digest(s16_whl), "schema_bundle_digest": _EXPECTED_S16_DIGEST, "sorted_record_entries": rec_e, "sorted_record_digest": rec_d, "archive_allowlist_passed": True, "ast_boundary_scan_passed": True, "isolated_venv_import_passed": True, "packaged_modules": gw_mods}
     files = {"pyproject.toml": b"[project]\nname='smart-ads'\n", "uv.lock": b"", **{f"src/{k}": v for k, v in members.items() if k.startswith("smart_ads/")}}

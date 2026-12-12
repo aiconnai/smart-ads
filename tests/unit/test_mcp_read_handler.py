@@ -832,3 +832,67 @@ def test_recurrent_summary_daily_weekly_and_missing_entry_rejection(world: McpHa
     )
     assert missing == {"jsonrpc": "2.0", "id": "sum-miss", "error": {"code": -32603, "message": "Internal error"}}
 
+
+def test_verified_reader_separates_active_rows_from_lineage_and_rechecks_cached_tenant(world: McpHandlerWorld) -> None:
+    from smart_ads.application.verified_read import VerifiedSnapshotReader
+
+    reader = VerifiedSnapshotReader(
+        store=world.store, parquet_codec=world.codec, signature_verifier=world.verifier, require_signed=True,
+    )
+    entry, rows = reader.load_rows(world.snap2_loc, expected_tenant_ref="tenant:ibvi")
+    assert (entry.snapshot, entry.run_locator, rows) == (world.snap2, world.run_loc, world.default_index.active_rows)
+    assert reader.run_context_locators == frozenset({world.run_loc})
+    assert reader.snapshot(world.snap2_loc) is entry
+    with pytest.raises(ClosedValidationError, match="tenant_ref"):
+        reader.snapshot(world.snap2_loc, expected_tenant_ref="tenant:other")
+
+    lineage = reader.load_lineage(world.snap2_loc)
+    assert lineage.active_keys == {canonicalize_jcs(loc.to_dict()) for loc in (world.gm_oct_loc, world.gm_nov2_loc)}
+    assert set(lineage.generations) - lineage.active_keys == {canonicalize_jcs(world.gm_nov1_loc.to_dict())}
+    assert lineage.rows_by_ref[world.gm_nov1_loc.object_ref] != lineage.rows_by_ref[world.gm_nov2_loc.object_ref]
+    with pytest.raises(ClosedValidationError, match="read-only"):
+        reader.store.put_bytes(b"forbidden")
+    with pytest.raises(ClosedValidationError, match="read-only"):
+        reader.store.put_json_artifact(world.snap2_loc.artifact_type, world.snap2.to_dict())
+
+
+def test_new_snapshot_read_rejects_tampered_ancestor_after_success(world: McpHandlerWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    def read():
+        return load_verified_snapshot_rows(
+            world.snap2_loc, store=world.store, parquet_codec=world.codec, signature_verifier=world.verifier,
+        )
+
+    assert read() == (world.snap2, world.default_index.active_rows)
+    original = world.store.get_json_artifact
+
+    def tamper(locator: ArtifactLocator):
+        payload = original(locator)
+        if locator == world.gm_nov1_loc:
+            return {**payload, "generation_id": "gen:tampered"}
+        return payload
+
+    monkeypatch.setattr(world.store, "get_json_artifact", tamper)
+    with pytest.raises(ClosedValidationError, match="canonical digest mismatch"):
+        read()
+
+
+def test_mcp_queries_use_only_eager_index_after_verification(world: McpHandlerWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected_io(*args, **kwargs):
+        pytest.fail("queries must not touch storage, codec or verifier")
+
+    for method in ("get_json_artifact", "get_bytes", "has_object", "put_bytes", "put_json_artifact"):
+        monkeypatch.setattr(world.store, method, unexpected_io)
+    monkeypatch.setattr(type(world.codec), "decode_and_verify_landing_rows", unexpected_io)
+    monkeypatch.setattr(world.verifier, "verify_p1_envelope_signature", unexpected_io)
+    scope = {"tenant_ref": "tenant:ibvi", "binding_ref": "binding:meta-primary", "resource_scope_ref": "scope:campaigns-active"}
+    keyed = {**scope, "dataset_snapshot_locator": world.snap2_loc.to_dict()}
+    queries = (
+        ("smart_ads.queries.get_campaign_performance_v1",
+         {**scope, "date_range": {"start_date": "2026-11-10", "end_date": "2026-11-10"}}),
+        ("smart_ads.queries.get_intelligence_findings_v1", keyed),
+        ("smart_ads.reports.generate_recurrent_summary_v1",
+         {**keyed, "cadence": "daily", "period_start_date": "2026-11-10", "period_end_date": "2026-11-10"}),
+    )
+    for method, params in queries:
+        response = _call_wire(world.default_handler, method, params)
+        assert response["result"]["dataset_snapshot_locator"] == world.snap2_loc.to_dict()

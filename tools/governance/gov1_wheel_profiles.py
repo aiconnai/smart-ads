@@ -8,7 +8,10 @@ Each stage adds a delta of modules on top of its predecessor:
 
 * S15 is the baseline (101 modules).
 * S16 adds ``_S16_ONLY_MODULES`` (4 modules, 105 in total).
-* S17 adds ``_S17_ONLY_MODULES`` (9 modules, 114 in total) and is the current profile.
+* S17 added ``_S17_ONLY_MODULES`` (9 modules, 114 in total).
+* The current wheel also ships ``application.verified_read`` (115 in total). The S17 schema
+  bundle is unchanged. Rebuild the wheel and its provenance and boundary evidence before
+  using this profile. A previous 114-module wheel cannot satisfy the current allowlist.
 
 Historical profiles are recovered by cumulative subtraction from the current profile, so the current module
 set is the single literal that has to change when a stage adds modules.
@@ -42,11 +45,14 @@ _S17_ONLY_MODULES: Final[frozenset[str]] = frozenset(
     }
 )
 
+# Packaging change only. Neither historical wheel contains the new reader.
+_POST_S16_MODULES: Final[frozenset[str]] = _S17_ONLY_MODULES | {"smart_ads.application.verified_read"}
+
 # Stage that precedes the first delta, then one (stage, modules added by that stage) entry per later stage.
 _BASELINE_STAGE: Final[str] = "S15"
 _PROFILE_DELTAS: Final[tuple[tuple[str, frozenset[str]], ...]] = (
     ("S16", _S16_ONLY_MODULES),
-    ("S17", _S17_ONLY_MODULES),
+    ("S17", _POST_S16_MODULES),
 )
 
 EXPECTED_PACKAGED_MODULES: Final[frozenset[str]] = frozenset(
@@ -104,6 +110,7 @@ EXPECTED_PACKAGED_MODULES: Final[frozenset[str]] = frozenset(
         "smart_ads.application.shadow_acceptance_verification",
         "smart_ads.application.shadow_proof_verification",
         "smart_ads.application.stabilization_verification",
+        "smart_ads.application.verified_read",
         "smart_ads.contracts",
         "smart_ads.contracts.activation_reconciliation",
         "smart_ads.contracts.consumer",
@@ -168,7 +175,7 @@ EXPECTED_PACKAGED_MODULES: Final[frozenset[str]] = frozenset(
     }
 )
 
-HISTORICAL_S16_PACKAGED_MODULES: Final[frozenset[str]] = EXPECTED_PACKAGED_MODULES - _S17_ONLY_MODULES
+HISTORICAL_S16_PACKAGED_MODULES: Final[frozenset[str]] = EXPECTED_PACKAGED_MODULES - _POST_S16_MODULES
 HISTORICAL_S15_PACKAGED_MODULES: Final[frozenset[str]] = HISTORICAL_S16_PACKAGED_MODULES - _S16_ONLY_MODULES
 
 HISTORICAL_S15_SCHEMA_BUNDLE_DIGEST: Final[str] = "sha256:a0f5b65d9a1ca05a3f82b0fb256dca027d3cc68e0afa3befa544127ae3006e83"

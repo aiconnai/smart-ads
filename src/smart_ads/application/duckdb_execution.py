@@ -17,6 +17,7 @@ from smart_ads.application.curation_pipeline import (
     _load_p1, _require_parquet_codec, _require_store_and_bool, _verify_generation_manifest_memo,
     verify_algorithm_provenance_identity, verify_curation_execution, verify_dataset_snapshot, verify_operational_read_evidence,
 )
+from smart_ads.application.verified_read import ReadOnlyArtifactStore
 from smart_ads.contracts.effects import EffectProof, _strict_id, _typed_locator, sort_artifact_locators
 from smart_ads.contracts.git_provenance import GitArtifactProvenance
 from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity, canonicalize_jcs, p1_content_digest
@@ -30,23 +31,6 @@ from smart_ads.domain.registry import ExpectedResourceInventory
 from smart_ads.contracts.operational_evidence import SanitizedCandidateFactSet
 from smart_ads.ports.consumer import P1SignatureVerifierPort
 from smart_ads.ports.storage import CellObjectStorePort, DuckDbEnginePort, ParquetLandingCodecPort
-
-
-def _make_read_store(
-    checked_store: CellObjectStorePort,
-    signature_verifier: P1SignatureVerifierPort | None,
-    require_signed: bool,
-) -> CellObjectStorePort:
-    from smart_ads.application.mcp_read_handler import _SignatureVerifyingStoreProxy
-
-    if signature_verifier is not None and (
-        not isinstance(signature_verifier, P1SignatureVerifierPort)
-        or not callable(getattr(signature_verifier, "verify_p1_envelope_signature", None))
-    ):
-        raise ClosedValidationError("signature_verifier: expected P1SignatureVerifierPort")
-    return _SignatureVerifyingStoreProxy(
-        checked_store, signature_verifier=signature_verifier, require_signed=require_signed
-    )
 
 
 def _validate_optional_p1_integrity(value: object, *, label: str) -> P1Integrity | None:
@@ -251,7 +235,7 @@ def execute_analysis_replay_bundle(
 ) -> tuple[AnalysisExecution, ArtifactLocator, tuple[tuple[AnalysisResult, ArtifactLocator], ...]]:
     """Verify all pre-DuckDB inputs, execute replay queries, and store `AnalysisExecution`."""
     checked_store = _require_store_and_bool(store, require_signed_inputs, bool_name="require_signed_inputs")
-    read_store = _make_read_store(checked_store, signature_verifier, require_signed_inputs)
+    read_store = ReadOnlyArtifactStore(checked_store, signature_verifier=signature_verifier, require_signed=require_signed_inputs)
     checked_codec = _require_parquet_codec(parquet_codec)
     if not isinstance(duckdb_engine, DuckDbEnginePort):
         raise ClosedValidationError(f"duckdb_engine: expected DuckDbEnginePort, got {type(duckdb_engine).__name__}")
@@ -489,7 +473,7 @@ def execute_certified_report(
     _strict_id(report_id, field_name="report_id")
     validate_envelope_timestamp_utc(executed_at_utc, field_name="executed_at_utc")
     checked_store = _require_store_and_bool(store, require_signed_inputs, bool_name="require_signed_inputs")
-    read_store = _make_read_store(checked_store, signature_verifier, require_signed_inputs)
+    read_store = ReadOnlyArtifactStore(checked_store, signature_verifier=signature_verifier, require_signed=require_signed_inputs)
     checked_codec = _require_parquet_codec(parquet_codec)
     checked_f_ints = _validate_finding_integrities(finding_integrities)
     checked_c_int = _validate_optional_p1_integrity(certification_integrity, label="certification_integrity")
