@@ -49,7 +49,6 @@ from tools.provider_runtime.ports import (
     FinalizationError,
     Gate3SelectionResolverPort,
     LedgerTransitionError,
-    LiveCallError,
     PreDispatchFreshnessError,
     ReservationBindingError,
     ReservationUnavailableError,
@@ -66,6 +65,7 @@ from tools.provider_runtime.reservation_ledger import (
 )
 from tools.provider_runtime.revalidation import (
     CheckFailure,
+    ClockBounds,
     FreshnessInputs,
     check_call_binding,
     check_freshness,
@@ -182,11 +182,18 @@ class LiveProviderExecutor:
                 self._ledger.claim(row.key)
             except LedgerTransitionError:
                 raise ReservationUnavailableError("reservation_already_claimed") from None
-            handle = self._pre_dispatch(bundle, row)
+            handle, bounds = self._pre_dispatch(bundle, row)
             try:
-                return self._dispatch(call, row, handle)
-            finally:
-                _zeroize(handle)
+                try:
+                    return self._dispatch(call, row, handle, bounds)
+                finally:
+                    _zeroize(handle)
+            except BaseException as exc:
+                # Cancellation can interrupt close/zeroize after I/O but before
+                # the caller receives the response. Only the claim owner is here.
+                if not isinstance(exc, Exception):
+                    self.abandon_after_dispatch(row.reservation_locator, failure_code="dispatch_interrupted")
+                raise
 
     def _bind(self, call: object) -> tuple[AdmittedCollectionBundle, ReservationRow]:
         if type(call) is not AdmittedProviderCall:
@@ -216,7 +223,9 @@ class LiveProviderExecutor:
 
     # ------------------------------------------------------- credential + second check
 
-    def _pre_dispatch(self, bundle: AdmittedCollectionBundle, row: ReservationRow) -> CredentialHandle:
+    def _pre_dispatch(
+        self, bundle: AdmittedCollectionBundle, row: ReservationRow
+    ) -> tuple[CredentialHandle, ClockBounds]:
         handle: CredentialHandle | None = None
         credentials = False
         canonical = bundle.admitted.canonical_query_contract
@@ -237,20 +246,24 @@ class LiveProviderExecutor:
             self._fault("executor.after_credential")
             self._ledger.mark_dispatch_started(row.key)
             self._fault("executor.after_dispatch_marked")
-            self._second_check(bundle, row)
+            bounds = self._second_check(bundle, row)
             self._fault("executor.after_second_check")
-            return handle
+            return handle, bounds
         except BaseException as exc:
-            _zeroize(handle)
             code = exc.code if isinstance(exc, CheckFailure) else "pre_dispatch_unexpected_error"
-            self._ledger.mark_in_doubt(
-                row.key, reason=_IN_DOUBT_PRE_DISPATCH, failure_code=code, phases=(PHASE_CLAIMED, PHASE_DISPATCH_STARTED)
-            )
+            try:
+                _zeroize(handle)
+            finally:
+                # Cancellation during cleanup must not strand the owner's claim.
+                self._ledger.mark_in_doubt(
+                    row.key, reason=_IN_DOUBT_PRE_DISPATCH, failure_code=code,
+                    phases=(PHASE_CLAIMED, PHASE_DISPATCH_STARTED),
+                )
             if isinstance(exc, Exception):
                 raise PreDispatchFreshnessError(code, counters=_io(credentials=credentials)) from None
             raise
 
-    def _second_check(self, bundle: AdmittedCollectionBundle, row: ReservationRow) -> None:
+    def _second_check(self, bundle: AdmittedCollectionBundle, row: ReservationRow) -> ClockBounds:
         head = _port("authority_head_unavailable", self._authority.observe_authority_head)
         if type(head) is not AuthorityHead:
             raise CheckFailure("invalid_authority_head")
@@ -265,7 +278,7 @@ class LiveProviderExecutor:
             selection_locator=locator, expected_role=role, recheck_keys=moved,
         ))
         clock_state = _port("clock_unavailable", self._clock.get_authenticated_clock)
-        check_freshness(FreshnessInputs(
+        return check_freshness(FreshnessInputs(
             clock_state=clock_state,  # type: ignore[arg-type]
             selection=selection,  # type: ignore[arg-type]
             authorization=row.authorization,
@@ -280,7 +293,7 @@ class LiveProviderExecutor:
     # ------------------------------------------------------------------ dispatch
 
     def _dispatch(
-        self, call: AdmittedProviderCall, row: ReservationRow, handle: CredentialHandle
+        self, call: AdmittedProviderCall, row: ReservationRow, handle: CredentialHandle, bounds: ClockBounds
     ) -> ProviderObservationBatch:
         transport = None
         stage = "transport_build"
@@ -302,8 +315,15 @@ class LiveProviderExecutor:
                 raise AmbiguousExternalEffectError(code, counters=_io()) from None
             raise
         _close(transport)
-        self._ledger.mark_response_received(row.key, response_digest=jcs_sha256(batch.to_dict()))
-        self._fault("executor.after_response_marked")
+        try:
+            self._ledger.mark_response_received(
+                row.key, response_digest=jcs_sha256(batch.to_dict()),
+                dispatch_now_us=bounds.now_us, dispatch_lower_us=bounds.lower_us,
+            )
+            self._fault("executor.after_response_marked")
+        except BaseException:
+            self.abandon_after_dispatch(row.reservation_locator, failure_code="response_recording_failed")
+            raise
         return batch
 
     # ---------------------------------------------------------------- finalization
@@ -311,7 +331,7 @@ class LiveProviderExecutor:
     def abandon_after_dispatch(self, reservation_locator: ArtifactLocator, *, failure_code: str) -> None:
         """Result production failed after a response: terminal ``in_doubt`` (no-op if not dispatched)."""
         row = self._ledger.get(reservation_locator)
-        if row is None:
+        if row is None or row.state != "reserved":
             return
         try:
             self._ledger.mark_in_doubt(
@@ -345,10 +365,12 @@ class LiveProviderExecutor:
         return FinalizedConsumption(execution[1], consumption[1], executed_at)
 
     def _executed_at(self, row: ReservationRow) -> str:
+        if row.dispatch_now_us is None or row.dispatch_lower_us is None:
+            raise CheckFailure("dispatch_clock_missing")
         clock_state = _port("clock_unavailable", self._clock.get_authenticated_clock)
         try:
             attestation = clock_state.attestation  # type: ignore[attr-defined]
-            attestation.verify_freshness(
+            lower_us, _ = attestation.verify_freshness(
                 configured_max_uncertainty_ms=min(
                     clock_state.configured_max_uncertainty_ms,  # type: ignore[attr-defined]
                     MAXIMUM_CLOCK_UNCERTAINTY_MS,
@@ -361,8 +383,10 @@ class LiveProviderExecutor:
             row.authorization.valid_until_utc, field_name="authorization.valid_until_utc",
             allow_whole_seconds=True,
         )
-        if now_us < row.facts.clock_now_us:
+        if now_us < row.dispatch_now_us:
             raise CheckFailure("clock_now_regressed")
+        if lower_us < row.dispatch_lower_us:
+            raise CheckFailure("clock_lower_bound_regressed")
         if now_us >= valid_until:
             raise CheckFailure("authorization_expired_before_finalization")
         return str(attestation.now_utc)
@@ -421,6 +445,19 @@ def _close(transport: object) -> None:
         pass
 
 
+@dataclass(slots=True)
+class _CallAttempt:
+    """Track only a response returned to this invocation, even on a shared executor."""
+
+    executor: LiveProviderExecutor
+    received: bool = False
+
+    def fetch_observations(self, call: AdmittedProviderCall) -> ProviderObservationBatch:
+        batch = self.executor.fetch_observations(call)
+        self.received = True
+        return batch
+
+
 def execute_live_call(
     *,
     executor: LiveProviderExecutor,
@@ -436,19 +473,19 @@ def execute_live_call(
     ``in_doubt``; storage failures require exclusive recovery before resuming.
     """
     with executor.lease():
+        attempt = _CallAttempt(executor)
         try:
             outcome = execute_admitted_call(
                 bundle=bundle,
                 call_side=call_side,  # type: ignore[arg-type]
                 reservation_locator=reservation_locator,
-                provider_port=executor,
+                provider_port=attempt,
                 inventory_port=inventory_port,
                 signer_port=signer_port,
             )
-        except LiveCallError:
-            raise
         except BaseException:
-            executor.abandon_after_dispatch(reservation_locator, failure_code="result_production_failed")
+            if attempt.received:
+                executor.abandon_after_dispatch(reservation_locator, failure_code="result_production_failed")
             raise
         finalized = executor.finalize_consumption(
             reservation_locator=reservation_locator, result_locator=outcome.result_locator

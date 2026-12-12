@@ -3,22 +3,27 @@ from __future__ import annotations
 
 import multiprocessing
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from smart_ads.contracts.jcs import ArtifactLocator
 from smart_ads.contracts.scalars import ClosedValidationError
 
-from tests.provider_runtime._world import HEAD0, build_world, make_authorization, make_clock, T_RES
+from tests.provider_runtime._world import HEAD0, build_world, make_authorization, make_clock, ts6, T_EXEC, T_RES
 from tests.provider_runtime import _workers
 from tools.provider_runtime.ports import (
+    FinalizationError,
     LedgerIntegrityError,
     LedgerTransitionError,
     RecoveryBlockedError,
     ReservationConflictError,
 )
 from tools.provider_runtime.reservation_ledger import (
+    _SCHEMA,
     PHASE_CLAIMED,
     PHASE_DISPATCH_STARTED,
     PHASE_RESERVED,
@@ -92,7 +97,9 @@ def test_phase_machine_only_moves_forward_and_terminal_rows_are_frozen(tmp_path:
     for action in (
         lambda: ledger.claim(key),
         lambda: ledger.mark_dispatch_started(key),
-        lambda: ledger.mark_response_received(key, response_digest="sha256:" + "0" * 64),
+        lambda: ledger.mark_response_received(
+            key, response_digest="sha256:" + "0" * 64, dispatch_now_us=T_RES, dispatch_lower_us=T_RES - 500_000,
+        ),
         lambda: ledger.mark_in_doubt(key, reason=AMB, failure_code="again", phases=(0, 1, 2, 3)),
         lambda: ledger.finalize_consumed(key, execution_json=b"{}", consumption_json=b"{}"),
     ):
@@ -132,7 +139,9 @@ def test_consumed_requires_phase_three_and_an_appended_consumption_row(tmp_path:
     with pytest.raises(LedgerTransitionError):  # phase 2 cannot be consumed; txn rolls back the append
         ledger.finalize_consumed(key, execution_json=b'{"e":1}', consumption_json=b'{"c":1}')
     assert ledger.get_consumption(key) is None
-    ledger.mark_response_received(key, response_digest="sha256:" + "1" * 64)
+    ledger.mark_response_received(
+        key, response_digest="sha256:" + "1" * 64, dispatch_now_us=T_RES, dispatch_lower_us=T_RES - 500_000,
+    )
     cx = _raw(world)
     with pytest.raises(sqlite3.IntegrityError):  # no consumption row yet
         cx.execute("UPDATE reservation SET state = 'consumed'")
@@ -140,7 +149,6 @@ def test_consumed_requires_phase_three_and_an_appended_consumption_row(tmp_path:
     with pytest.raises(LedgerTransitionError, match="invalid_consumption_chain"):
         ledger.finalize_consumed(key, execution_json=b'{"e":1}', consumption_json=b'{"c":1}')
     assert ledger.get_consumption(key) is None
-    from smart_ads.contracts.jcs import ArtifactLocator
     result = ArtifactLocator.from_digest("smart_ads/collection_result/v1", "sha256:" + "2" * 64)
     world.executor.finalize_consumption(reservation_locator=locator, result_locator=result)
     final = ledger.get(locator)
@@ -164,6 +172,114 @@ def test_tampered_row_bytes_fail_closed_on_read(tmp_path: Path) -> None:
     cx.close()
     with pytest.raises(LedgerIntegrityError):
         world.ledger.get(locator)
+
+
+def test_dispatch_sample_survives_reopen_and_cannot_be_changed(tmp_path: Path) -> None:
+    world, loc, row = _reserved(tmp_path)
+    world.executor.fetch_observations(world.call_for(loc))
+    restarted = build_world(tmp_path / "ledger.db", clocks=(make_clock(T_EXEC - 1),))
+    stored = restarted.ledger.get(loc)
+    assert (stored.dispatch_now_us, stored.dispatch_lower_us) == (T_EXEC, T_EXEC - 500_000)
+    cx = _raw(world)
+    try:
+        for column in ("dispatch_now_us", "dispatch_lower_us"):
+            with pytest.raises(sqlite3.IntegrityError, match="dispatch_clock_immutable"):
+                cx.execute(f"UPDATE reservation SET {column} = NULL")
+    finally:
+        cx.close()
+    result = ArtifactLocator.from_digest("smart_ads/collection_result/v1", "sha256:" + "2" * 64)
+    with pytest.raises(FinalizationError, match="clock_now_regressed"):
+        restarted.executor.finalize_consumption(reservation_locator=loc, result_locator=result)
+    assert restarted.ledger.get(loc).state == "in_doubt"
+    assert restarted.ledger.get_consumption(row.key) is None
+
+
+def test_ledger_rejects_backdated_execution_even_for_an_otherwise_valid_chain(tmp_path: Path) -> None:
+    world, loc, row = _reserved(tmp_path)
+    world.executor.fetch_observations(world.call_for(loc))
+    result = ArtifactLocator.from_digest("smart_ads/collection_result/v1", "sha256:" + "2" * 64)
+    execution, consumption = world.executor._build_records(row, result, ts6(T_EXEC - 1))
+    with pytest.raises(LedgerTransitionError, match="invalid_consumption_chain"):
+        world.ledger.finalize_consumed(row.key, execution_json=execution[2], consumption_json=consumption[2])
+    assert world.ledger.get_consumption(row.key) is None
+
+
+def test_dispatch_committed_just_before_finalize_is_checked_in_the_write_transaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world, _, row = _reserved(tmp_path)
+    ledger = world.ledger
+    ledger.claim(row.key)
+    ledger.mark_dispatch_started(row.key)
+    writer = ReservationLedger(tmp_path / "ledger.db")
+    original = ledger._txn
+
+    @contextmanager
+    def interleave(name):
+        if name == "finalize":
+            writer.mark_response_received(
+                row.key, response_digest="sha256:" + "1" * 64,
+                dispatch_now_us=T_EXEC, dispatch_lower_us=T_EXEC - 500_000,
+            )
+        with original(name) as cx:
+            yield cx
+
+    monkeypatch.setattr(ledger, "_txn", interleave)
+    result = ArtifactLocator.from_digest("smart_ads/collection_result/v1", "sha256:" + "2" * 64)
+    execution, consumption = world.executor._build_records(row, result, ts6(T_EXEC - 1))
+    with pytest.raises(LedgerTransitionError, match="invalid_consumption_chain"):
+        ledger.finalize_consumed(row.key, execution_json=execution[2], consumption_json=consumption[2])
+    stored = writer.get_by_key(row.key)
+    assert (stored.state, stored.phase, stored.dispatch_now_us) == ("reserved", PHASE_RESPONSE_RECEIVED, T_EXEC)
+    assert writer.get_consumption(row.key) is None
+
+
+def _legacy_copy(tmp_path: Path) -> Path:
+    legacy = tmp_path / "legacy.db"
+    cx = sqlite3.connect(legacy)
+    try:
+        cx.executescript(_SCHEMA)
+        cx.execute("PRAGMA user_version=20260101")
+        cx.execute("ATTACH DATABASE ? AS sample", (str(tmp_path / "ledger.db"),))
+        columns = ", ".join(r[1] for r in cx.execute("PRAGMA main.table_info(reservation)"))
+        cx.execute(f"INSERT INTO main.reservation SELECT {columns} FROM sample.reservation")
+        cx.execute("INSERT INTO main.consumption SELECT * FROM sample.consumption")
+        cx.commit()
+    finally:
+        cx.close()
+    return legacy
+
+
+def test_concurrent_legacy_upgrade_preserves_terminal_consumption(tmp_path: Path) -> None:
+    world, loc, row = _reserved(tmp_path)
+    world.executor.fetch_observations(world.call_for(loc))
+    result = ArtifactLocator.from_digest("smart_ads/collection_result/v1", "sha256:" + "2" * 64)
+    world.executor.finalize_consumption(reservation_locator=loc, result_locator=result)
+    before = world.ledger.get_consumption(row.key)
+    assert before is not None
+    legacy = _legacy_copy(tmp_path)
+
+    def reopen(_):
+        ledger = ReservationLedger(legacy)
+        stored = ledger.get(loc)
+        assert (stored.state, stored.dispatch_now_us, stored.dispatch_lower_us) == ("consumed", None, None)
+        return ledger.get_consumption(row.key)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(reopen, range(8))) == [before] * 8
+
+
+def test_legacy_response_without_dispatch_clock_cannot_be_consumed(tmp_path: Path) -> None:
+    world, loc, row = _reserved(tmp_path)
+    world.executor.fetch_observations(world.call_for(loc))
+    legacy = _legacy_copy(tmp_path)
+    restarted = build_world(legacy)
+    assert restarted.ledger.get(loc).record == row.record
+    result = ArtifactLocator.from_digest("smart_ads/collection_result/v1", "sha256:" + "2" * 64)
+    with pytest.raises(FinalizationError, match="dispatch_clock_missing"):
+        restarted.executor.finalize_consumption(reservation_locator=loc, result_locator=result)
+    assert ReservationLedger(legacy).get(loc).state == "in_doubt"
+    assert restarted.ledger.get_consumption(row.key) is None
 
 
 def test_tampered_schema_fails_closed_when_the_ledger_is_opened(tmp_path: Path) -> None:
@@ -209,7 +325,9 @@ def test_phase_three_rows_are_recovered_too(tmp_path: Path) -> None:
     world, _, row = _reserved(tmp_path)
     for step in (world.ledger.claim, world.ledger.mark_dispatch_started):
         step(row.key)
-    world.ledger.mark_response_received(row.key, response_digest="sha256:" + "2" * 64)
+    world.ledger.mark_response_received(
+        row.key, response_digest="sha256:" + "2" * 64, dispatch_now_us=T_RES, dispatch_lower_us=T_RES - 500_000,
+    )
     assert world.ledger.get_by_key(row.key).phase == PHASE_RESPONSE_RECEIVED
     assert world.ledger.recover() == (row.key,)
 

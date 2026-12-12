@@ -776,8 +776,10 @@ def _verify_catalog_heads(
     catalog: DatasetCatalog, *, store: CellObjectStorePort,
     parquet_codec: ParquetLandingCodecPort | None, require_signed: bool,
     memo: dict[str, tuple[AnalyticsLandingRow, ...]],
+    cur_memo: dict[str, tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]]] | None = None,
 ) -> None:
-    cur_memo: dict[str, tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]]] = {}
+    if cur_memo is None:
+        cur_memo = {}
     for head in catalog.partition_heads:
         head_gen = _load_p1(store, head.generation_manifest_locator, GenerationManifest, field_name="catalog.partition_heads[].generation_manifest_locator", require_signed=require_signed)
         if head_gen.partition_key != head.partition_key or (head.head_sequence_number == 1) != (head_gen.parent_generation_manifest_locator is None):

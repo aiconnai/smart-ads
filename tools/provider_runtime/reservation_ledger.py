@@ -31,7 +31,7 @@ from smart_ads.contracts.effects import (
     AuthorizationConsumptionRecord, EffectProof, verify_four_record_effect_proof,
 )
 from smart_ads.contracts.jcs import ArtifactLocator, canonicalize_jcs
-from smart_ads.contracts.scalars import ClosedValidationError
+from smart_ads.contracts.scalars import ClosedValidationError, parse_timestamp_utc_micros
 
 from tools.provider_runtime.ports import (
     LedgerIntegrityError,
@@ -46,7 +46,8 @@ PHASE_CLAIMED: Final[int] = 1
 PHASE_DISPATCH_STARTED: Final[int] = 2
 PHASE_RESPONSE_RECEIVED: Final[int] = 3
 _BUSY_TIMEOUT_S: Final[float] = 30.0
-_USER_VERSION: Final[int] = 20260101
+_LEGACY_VERSION: Final[int] = 20260101
+_USER_VERSION: Final[int] = 20261212
 
 _SCHEMA: Final[str] = """
 CREATE TABLE IF NOT EXISTS reservation (
@@ -107,6 +108,24 @@ CREATE TRIGGER IF NOT EXISTS consumption_no_delete BEFORE DELETE ON consumption
 BEGIN SELECT RAISE(ABORT, 'consumption_is_append_only'); END;
 """
 
+# Keep existing rows and their original reservation clock. A legacy phase-3
+# response has no dispatch sample and must be reconciled, never backfilled.
+_CLOCK_DDL = (
+    "ALTER TABLE reservation ADD COLUMN dispatch_now_us INTEGER",
+    "ALTER TABLE reservation ADD COLUMN dispatch_lower_us INTEGER",
+    """CREATE TRIGGER dispatch_clock_guard BEFORE UPDATE ON reservation
+    BEGIN
+      SELECT RAISE(ABORT, 'dispatch_clock_immutable') WHERE
+        (NEW.dispatch_now_us IS NOT OLD.dispatch_now_us OR NEW.dispatch_lower_us IS NOT OLD.dispatch_lower_us)
+        AND NOT (OLD.phase = 2 AND NEW.phase = 3);
+      SELECT RAISE(ABORT, 'invalid_dispatch_clock') WHERE
+        ((OLD.phase = 2 AND NEW.phase = 3) OR NEW.state = 'consumed') AND
+        (typeof(NEW.dispatch_now_us) <> 'integer' OR typeof(NEW.dispatch_lower_us) <> 'integer'
+         OR NEW.dispatch_now_us < OLD.clock_now_us OR NEW.dispatch_lower_us < OLD.clock_lower_us
+         OR NEW.dispatch_lower_us > NEW.dispatch_now_us);
+    END""",
+)
+
 
 def _sha(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
@@ -117,12 +136,15 @@ def _schema_fingerprint(cx: sqlite3.Connection) -> frozenset[tuple[str, str]]:
     return frozenset((r["name"], r["sql"]) for r in rows)
 
 
-def _expected_fingerprint() -> frozenset[tuple[str, str]]:
+def _expected_fingerprint(*, legacy: bool = False) -> frozenset[tuple[str, str]]:
     """Schema as SQLite itself normalizes it, built once in a throwaway in-memory database."""
     cx = sqlite3.connect(":memory:", isolation_level=None)
     cx.row_factory = sqlite3.Row
     try:
         cx.executescript(_SCHEMA)
+        if not legacy:
+            for statement in _CLOCK_DDL:
+                cx.execute(statement)
         return _schema_fingerprint(cx)
     finally:
         cx.close()
@@ -161,6 +183,8 @@ class ReservationRow:
     in_doubt_reason: str | None
     failure_code: str | None
     facts: ReservationFacts
+    dispatch_now_us: int | None
+    dispatch_lower_us: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,16 +224,21 @@ class ReservationLedger:
     def _initialize(self) -> None:
         cx = self._connect()
         try:
-            cx.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + "\nCOMMIT;")
+            if not _schema_fingerprint(cx) and cx.execute("PRAGMA user_version").fetchone()[0] == 0:
+                cx.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
+            else:
+                cx.execute("BEGIN IMMEDIATE")
             version = cx.execute("PRAGMA user_version").fetchone()[0]
-            if version == 0:
+            if version in (0, _LEGACY_VERSION) and _schema_fingerprint(cx) == _expected_fingerprint(legacy=True):
+                for statement in _CLOCK_DDL:
+                    cx.execute(statement)
                 cx.execute(f"PRAGMA user_version={_USER_VERSION}")
                 version = _USER_VERSION
-            actual = _schema_fingerprint(cx)
+            if version != _USER_VERSION or _schema_fingerprint(cx) != _expected_fingerprint():
+                raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
+            cx.execute("COMMIT")
         finally:
             cx.close()
-        if version != _USER_VERSION or actual != _expected_fingerprint():
-            raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
 
     @contextmanager
     def _txn(self, name: str) -> Iterator[sqlite3.Connection]:
@@ -308,13 +337,16 @@ class ReservationLedger:
         """Phase 1 -> 2, durably, BEFORE any transport is constructed."""
         self._advance("dispatch_started", key, PHASE_CLAIMED, PHASE_DISPATCH_STARTED)
 
-    def mark_response_received(self, key: ReservationKey, *, response_digest: str) -> None:
-        """Phase 2 -> 3, recording the digest of the sanitized batch."""
+    def mark_response_received(
+        self, key: ReservationKey, *, response_digest: str, dispatch_now_us: int, dispatch_lower_us: int,
+    ) -> None:
+        """Persist the dispatch sample with phase 3, never between the second check and I/O."""
         self._cas(
             "response_received",
-            "UPDATE reservation SET phase = 3, response_digest = ? WHERE authorization_digest = ?"
+            "UPDATE reservation SET phase = 3, response_digest = ?, dispatch_now_us = ?, dispatch_lower_us = ?"
+            " WHERE authorization_digest = ?"
             " AND nonce = ? AND state = 'reserved' AND phase = 2",
-            (response_digest, key.authorization_digest, key.nonce),
+            (response_digest, dispatch_now_us, dispatch_lower_us, key.authorization_digest, key.nonce),
         )
 
     def _advance(self, name: str, key: ReservationKey, source: int, target: int) -> None:
@@ -338,15 +370,16 @@ class ReservationLedger:
             (reason, failure_code, key.authorization_digest, key.nonce, *phases),
         )
 
-    def _verify_records(self, key: ReservationKey, ex: bytes, co: bytes) -> None:
-        row = self.get_by_key(key)
-        if row is None:
-            raise LedgerTransitionError("missing_reservation")
+    @staticmethod
+    def _verify_records(row: ReservationRow, ex: bytes, co: bytes) -> None:
         try:
             execution = ExecutionReceipt.from_dict(json.loads(ex))
             consumption = AuthorizationConsumptionRecord.from_dict(json.loads(co))
             if canonicalize_jcs(execution.to_dict()) != ex or canonicalize_jcs(consumption.to_dict()) != co:
                 raise ValueError("noncanonical")
+            executed_us = parse_timestamp_utc_micros(execution.executed_at_utc, allow_whole_seconds=True)
+            if row.dispatch_now_us is not None and executed_us < row.dispatch_now_us:
+                raise ValueError("execution precedes dispatch")
             auth = row.authorization
             # A transient projection for the existing chain validator only. Never
             # sign, publish or persist this as evidence of an authorized effect.
@@ -369,9 +402,21 @@ class ReservationLedger:
         self, key: ReservationKey, *, execution_json: bytes, consumption_json: bytes
     ) -> None:
         """One transaction: append consumption row, then ``reserved(phase 3) -> consumed``."""
-        self._verify_records(key, execution_json, consumption_json)
         try:
             with self._txn("finalize") as cx:
+                # A concurrent response may commit a newer clock right up to BEGIN IMMEDIATE.
+                stored = cx.execute(
+                    "SELECT * FROM reservation WHERE authorization_digest = ? AND nonce = ?",
+                    (key.authorization_digest, key.nonce),
+                ).fetchone()
+                if stored is None:
+                    raise LedgerTransitionError("missing_reservation")
+                row = _hydrate(stored)
+                if row.state != "reserved" or row.phase != PHASE_RESPONSE_RECEIVED:
+                    raise LedgerTransitionError("reservation_ledger.finalize: row not in expected state")
+                if row.dispatch_now_us is None or row.dispatch_lower_us is None:
+                    raise LedgerTransitionError("dispatch_clock_missing")
+                self._verify_records(row, execution_json, consumption_json)
                 cx.execute(
                     "INSERT INTO consumption (authorization_digest, nonce, execution_digest,"
                     " execution_json, consumption_digest, consumption_json) VALUES (?,?,?,?,?,?)",
@@ -403,7 +448,11 @@ class ReservationLedger:
         ex, co = bytes(row["execution_json"]), bytes(row["consumption_json"])
         if _sha(ex) != row["execution_digest"] or _sha(co) != row["consumption_digest"]:
             raise LedgerIntegrityError("reservation_ledger: consumption bytes do not verify")
-        self._verify_records(key, ex, co)
+        reservation = self.get_by_key(key)
+        if reservation is None or reservation.state != "consumed" or reservation.phase != PHASE_RESPONSE_RECEIVED:
+            raise LedgerIntegrityError("reservation_ledger: consumption without a finalized reservation")
+        # Terminal records from before the migration have no dispatch clock.
+        self._verify_records(reservation, ex, co)
         return StoredConsumption(ex, co, row["execution_digest"], row["consumption_digest"])
 
     def recover(self, *, include_unclaimed: bool = False) -> tuple[ReservationKey, ...]:
@@ -472,6 +521,8 @@ def _hydrate(row: sqlite3.Row) -> ReservationRow:
         in_doubt_reason=row["in_doubt_reason"],
         failure_code=row["failure_code"],
         facts=facts,
+        dispatch_now_us=row["dispatch_now_us"],
+        dispatch_lower_us=row["dispatch_lower_us"],
     )
 
 

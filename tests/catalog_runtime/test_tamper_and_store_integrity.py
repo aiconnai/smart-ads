@@ -6,10 +6,12 @@ from pathlib import Path
 import pytest
 
 from smart_ads.contracts import ClosedValidationError
-from tests.catalog_runtime._support import CRASH_EXIT_CODE, cut_kwargs, exec_raw
+from tests.catalog_runtime._support import (
+    CRASH_EXIT_CODE, build_ledger, cut_kwargs, exec_raw, incremental_cut_args, second_generation,
+)
 from tests.catalog_runtime._workers import run_workers
 from tests.catalog_runtime.conftest import DurableEnv
-from tools.catalog_runtime import LedgerError, LedgerTamperError
+from tools.catalog_runtime import DurableCatalogTransactionService, LedgerError, LedgerTamperError
 
 _BOGUS = "sha256:" + "f" * 64
 _ROW_TAMPERS = [
@@ -95,6 +97,48 @@ def test_head_resolves_to_digest_verified_objects_or_fails_closed(env: DurableEn
     assert service.current_head() == (cat_loc, catalog) and receipt.cut_id == "cut:objects"
 
 
+@pytest.mark.parametrize("artifact", ["consumption", "generation"])
+@pytest.mark.parametrize("damage", ["missing", "corrupt"])
+def test_recovery_and_retry_require_intact_cut_objects(env: DurableEnv, artifact: str, damage: str) -> None:
+    kwargs = cut_kwargs(env.genesis_args("recovery"))
+    result = env.service().commit_partition_cut(**kwargs)
+    target = result[2].genesis_consumption_locator if artifact == "consumption" else env.gen_loc
+    path = _hex_path(env, target.content_digest)
+    original = path.read_bytes()
+    path.unlink()
+    if damage == "corrupt":
+        path.write_bytes(b"{}")
+
+    without_codec = DurableCatalogTransactionService(build_ledger(env.spec), env.world.store, env.world.epoch0_loc)
+    for service in (env.service(), without_codec):
+        for operation in (service.reconcile, service.verify_ledger):
+            with pytest.raises(ClosedValidationError, match="missing|SHA-256 mismatch"):
+                operation()
+        with pytest.raises(ClosedValidationError, match="missing|SHA-256 mismatch"):
+            service.commit_partition_cut(**kwargs)
+
+    path.write_bytes(original)
+    path.chmod(0o444)
+    restored = env.service()
+    assert restored.reconcile().status == "clean"
+    assert restored.commit_partition_cut(**kwargs) == result
+    assert restored.verify_ledger() == 1
+
+
+def test_incremental_retry_and_recovery_require_genesis_consumption(env: DurableEnv) -> None:
+    service = env.service()
+    _, first, receipt, cut = service.commit_partition_cut(**cut_kwargs(env.genesis_args("first")))
+    generation = second_generation(env.world, first, cut)
+    kwargs = cut_kwargs(incremental_cut_args(first, 1, generation, "next"))
+    service.commit_partition_cut(**kwargs)
+    _hex_path(env, receipt.genesis_consumption_locator.content_digest).unlink()
+    restarted = env.service()
+    with pytest.raises(ClosedValidationError, match="missing"):
+        restarted.reconcile()
+    with pytest.raises(ClosedValidationError, match="missing"):
+        restarted.commit_partition_cut(**kwargs)
+
+
 def test_tampered_pinned_intent_cannot_be_completed_by_a_retry(env: DurableEnv) -> None:
     args = env.genesis_args("pinned")
     _, codes = run_workers(env.spec, env.store_root, env.initial_digest, [args], fault_point="after_intent", expect_crash=True)
@@ -107,3 +151,43 @@ def test_tampered_pinned_intent_cannot_be_completed_by_a_retry(env: DurableEnv) 
     with pytest.raises(LedgerError, match="duplicate"):
         service.commit_partition_cut(**cut_kwargs(args))
     assert service.current_head()[1].catalog_epoch == 0
+
+
+def test_recovery_checks_each_incremental_history_once_per_snapshot(env: DurableEnv, monkeypatch) -> None:
+    from smart_ads.application import curation_pipeline as pipeline
+
+    service = env.service()
+    _, head, _, cut = service.commit_partition_cut(**cut_kwargs(env.genesis_args("initial")))
+    parent = env.gen_loc
+    for epoch in (1, 2):
+        tag = f"replace-{epoch}"
+        _, snap = pipeline.publish_dataset_snapshot(
+            snapshot_id=f"snapshot:{tag}", created_at="2026-11-11T03:10:00Z", cut_receipt_locator=cut, store=env.world.store,
+        )
+        _, evidence, _, _ = env.world.store_operational_read(
+            "2026-11-10", tag=tag, obs_ref=f"observation:{tag}",
+        )
+        _, _, parent = env.world.cur_and_gen(
+            tag=tag, mode="incremental", anchor="2026-11-10", days=1, ev_locs=(evidence,),
+            base_cat=head, snap=snap, cut=cut, hist=(parent,), parent=parent,
+        )
+        _, head, _, cut = service.commit_partition_cut(**cut_kwargs(incremental_cut_args(head, epoch, parent, tag)))
+
+    verify_history = pipeline._verify_incremental_curation_history
+    visits = []
+
+    def count_history(curation, *args, **kwargs):
+        visits.append(curation.locator().object_ref)
+        return verify_history(curation, *args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "_verify_incremental_curation_history", count_history)
+    without_codec = DurableCatalogTransactionService(build_ledger(env.spec), env.world.store, env.world.epoch0_loc)
+    for reader in (service, without_codec):
+        visits.clear()
+        assert reader.reconcile().status == "clean"
+        assert len(visits) == len(set(visits)) == 2
+
+    _hex_path(env, env.gen_loc.content_digest).unlink()
+    for reader in (service, without_codec):
+        with pytest.raises(ClosedValidationError, match="missing"):
+            reader.reconcile()

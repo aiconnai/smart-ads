@@ -19,11 +19,26 @@ nem use um volume de rede para compartilhar o arquivo.
 4. Depois de obter a credencial, o executor persiste a intenção de despacho.
    A marca indica que pode haver efeito externo. A checagem final acontece
    depois dessa escrita, imediatamente antes de construir o transporte.
-   Uma resposta processada permite gravar execução e consumo juntos.
+   Ao receber a resposta, o executor grava na mesma transação o digest
+   da resposta, o instante e o limite inferior do relógio da segunda
+   checagem. A finalização recusa o recuo de qualquer um desses valores
+   temporais e coloca a reserva em `in_doubt`. Uma chamada concorrente
+   recusada antes de obter a reserva não altera o estado da vencedora.
+   A transação de consumo lê e valida a reserva sob a mesma trava de
+   escrita que protege a gravação. Se o executor for interrompido durante
+   a limpeza após o envio, a reserva passa a `in_doubt` e o erro se propaga.
 5. Leia os registros persistidos e verifique os artefatos assinados antes de
    usar o resultado como evidência. O modo sem assinante serve para ensaios.
 
 ## Recuperação
+
+Antes de atualizar, drene os executores e faça um backup consistente do
+SQLite. Ao abrir um ledger da versão `20260101`, o runtime verifica o
+esquema e acrescenta os campos de relógio na versão `20261212`, em uma
+transação. Os registros existentes são preservados. Respostas antigas
+pendentes na fase 3 não têm a segunda amostra e exigem reconciliação.
+Não preencha esses campos manualmente nem misture versões do executor.
+O executor anterior recusa o esquema atualizado.
 
 Drene os executores e execute `ReservationLedger.recover(include_unclaimed=True)`
 com a trava exclusiva. Inspecione cada linha em `in_doubt` e reconcilie com
