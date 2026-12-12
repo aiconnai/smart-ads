@@ -104,7 +104,7 @@ src/smart_ads/application/collection.py</bpmn:documentation>
     <bpmn:documentation>O teste simula a perda da confirmação depois de gravar o objeto. A retomada usa apenas o identificador do corte.
 A publicação registra o pedido assinado no catálogo antes da gravação do objeto. O teste também cobre a reabertura após uma confirmação normal.
 A falha injetada em after_snapshot_put deixa o objeto gravado. Ao retomar pelo cut_id, o serviço recupera os parâmetros originais e verifica os bytes armazenados.
-A referência e a resposta MCP precisam ser idênticas após a retomada. Uma nova tentativa de publicação preserva o único corte e a contagem de chamadas ao provedor.
+A retomada preserva o localizador e a resposta MCP. Uma nova tentativa de publicação preserva o único corte e a contagem de chamadas ao provedor.
 Código de referência · 9c1306b
 tests/integration/test_campaign_phase1.py
 tests/_signed_read.py
@@ -171,7 +171,7 @@ tools/catalog_runtime/service.py</bpmn:documentation>
       <bpmn:incoming>C02_F10</bpmn:incoming>
       <bpmn:outgoing>C02_F11</bpmn:outgoing>
     </bpmn:task>
-    <bpmn:exclusiveGateway id="C02_Same" name="Mesma referência?" gatewayDirection="Diverging">
+    <bpmn:exclusiveGateway id="C02_Same" name="Mesmo localizador?" gatewayDirection="Diverging">
       <bpmn:incoming>C02_F11</bpmn:incoming>
       <bpmn:outgoing>C02_F12</bpmn:outgoing>
       <bpmn:outgoing>C02_F13</bpmn:outgoing>
@@ -252,7 +252,7 @@ src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
       <bpmn:incoming>C03_F7</bpmn:incoming>
       <bpmn:outgoing>C03_F9</bpmn:outgoing>
     </bpmn:task>
-    <bpmn:task id="C03_N7" name="Projetar valores e referência do snapshot">
+    <bpmn:task id="C03_N7" name="Projetar valores e localizador do snapshot">
       <bpmn:documentation>tests/integration/test_campaign_phase1.py
 tests/integration/_campaign.py
 src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
