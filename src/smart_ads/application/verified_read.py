@@ -7,7 +7,8 @@ from types import MappingProxyType
 from typing import Any
 
 from smart_ads.application.curation_pipeline import (
-    _decode_manifest_parquet_objects, _load_p1, _require_parquet_codec, _require_store_and_bool, verify_dataset_snapshot,
+    _ParquetDecodeCache, _decode_manifest_parquet_objects, _load_p1, _require_parquet_codec, _require_store_and_bool,
+    _verify_dataset_snapshot_with_cache, verify_dataset_snapshot as verify_dataset_snapshot,
 )
 from smart_ads.application.predecessor_validators import (
     PREDECESSOR_P1_DOMAIN_PREFIXES, _invoke_sig_verifier, verify_stored_migration_run_context,
@@ -127,6 +128,7 @@ class VerifiedSnapshotReader:
             raise ClosedValidationError("signature_verifier: P1SignatureVerifierPort required when require_signed=True")
         self.require_signed = require_signed
         self._snapshots: dict[bytes, VerifiedSnapshot] = {}
+        self._decoded_parquet = _ParquetDecodeCache()
 
     @property
     def run_context_locators(self) -> frozenset[ArtifactLocator]:
@@ -141,8 +143,9 @@ class VerifiedSnapshotReader:
         entry = self._snapshots.get(key)
         if entry is None:
             raw = _load_p1(self.store, checked, DatasetSnapshot, field_name=label, require_signed=self.require_signed)
-            snapshot = verify_dataset_snapshot(
+            snapshot = _verify_dataset_snapshot_with_cache(
                 raw, store=self.store, parquet_codec=self.parquet_codec, require_signed=self.require_signed,
+                decode_cache=self._decoded_parquet,
             )
             cut = _load_p1(
                 self.store, snapshot.catalog_cut_receipt_locator, DatasetCatalogCutReceipt,
@@ -165,7 +168,9 @@ class VerifiedSnapshotReader:
         gm = _load_p1(self.store, locator, GenerationManifest, field_name=field, require_signed=self.require_signed)
         if active_partition is not None and gm.partition_key != active_partition:
             raise ClosedValidationError("dataset_snapshot: head partition_key mismatch")
-        rows, digest = _decode_manifest_parquet_objects(gm, store=self.store, parquet_codec=self.parquet_codec)
+        rows, digest = _decode_manifest_parquet_objects(
+            gm, store=self.store, parquet_codec=self.parquet_codec, decode_cache=self._decoded_parquet,
+        )
         if digest != gm.logical_rows_digest or len(rows) != gm.row_count:
             raise ClosedValidationError("generation_manifest: logical_rows_digest or row_count mismatch")
         return gm, rows

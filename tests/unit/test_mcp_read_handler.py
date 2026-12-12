@@ -833,12 +833,16 @@ def test_recurrent_summary_daily_weekly_and_missing_entry_rejection(world: McpHa
     assert missing == {"jsonrpc": "2.0", "id": "sum-miss", "error": {"code": -32603, "message": "Internal error"}}
 
 
-def test_verified_reader_separates_active_rows_from_lineage_and_rechecks_cached_tenant(world: McpHandlerWorld) -> None:
+def _new_reader(world: McpHandlerWorld):
     from smart_ads.application.verified_read import VerifiedSnapshotReader
 
-    reader = VerifiedSnapshotReader(
+    return VerifiedSnapshotReader(
         store=world.store, parquet_codec=world.codec, signature_verifier=world.verifier, require_signed=True,
     )
+
+
+def test_verified_reader_separates_active_rows_from_lineage_and_rechecks_cached_tenant(world: McpHandlerWorld) -> None:
+    reader = _new_reader(world)
     entry, rows = reader.load_rows(world.snap2_loc, expected_tenant_ref="tenant:ibvi")
     assert (entry.snapshot, entry.run_locator, rows) == (world.snap2, world.run_loc, world.default_index.active_rows)
     assert reader.run_context_locators == frozenset({world.run_loc})
@@ -899,3 +903,112 @@ def test_mcp_queries_use_only_eager_index_after_verification(world: McpHandlerWo
     for method, params in queries:
         response = _call_wire(world.default_handler, method, params)
         assert response["result"]["dataset_snapshot_locator"] == world.snap2_loc.to_dict()
+
+
+def _record_decodes(world: McpHandlerWorld, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    from hashlib import sha256
+
+    original = type(world.codec).decode_and_verify_landing_rows
+    calls: list[tuple[str, str]] = []
+
+    def recording(self, raw_bytes, *, expected_partition_key):
+        calls.append(("sha256:" + sha256(raw_bytes).hexdigest(), expected_partition_key))
+        return original(self, raw_bytes, expected_partition_key=expected_partition_key)
+
+    monkeypatch.setattr(type(world.codec), "decode_and_verify_landing_rows", recording)
+    return calls
+
+
+def _lineage_decode_keys(world: McpHandlerWorld) -> list[tuple[str, str]]:
+    return sorted(
+        (pq.physical_parquet_digest, pq.partition_key)
+        for gm in (world.gm_oct, world.gm_nov1, world.gm_nov2) for pq in gm.parquet_object_locators
+    )
+
+
+def test_reader_decodes_each_distinct_parquet_object_once_per_operation(world: McpHandlerWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _record_decodes(world, monkeypatch)
+    reader = _new_reader(world)
+    entry, rows = reader.load_rows(world.snap2_loc, expected_tenant_ref="tenant:ibvi")
+    lineage = reader.load_lineage(world.snap2_loc)
+    again_entry, again_rows = reader.load_rows(world.snap2_loc, expected_tenant_ref="tenant:ibvi")
+    again_lineage = reader.load_lineage(world.snap2_loc)
+    assert again_entry is entry and again_rows == rows == world.default_index.active_rows
+    assert dict(again_lineage.rows_by_ref) == dict(lineage.rows_by_ref)
+    assert sorted(calls) == _lineage_decode_keys(world)
+
+
+def test_fresh_readers_and_index_builds_redecode_without_cache_leakage(world: McpHandlerWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _record_decodes(world, monkeypatch)
+    expected = _lineage_decode_keys(world)
+    for _ in range(2):
+        calls.clear()
+        _, rows = _new_reader(world).load_rows(world.snap2_loc)
+        assert rows == world.default_index.active_rows
+        assert sorted(calls) == expected
+    for _ in range(2):
+        calls.clear()
+        index = world.build_index()
+        assert index.active_rows == world.default_index.active_rows
+        assert sorted(calls) == expected
+
+
+@pytest.mark.parametrize("limit", ["_MAX_OBJECTS", "_MAX_ROWS"])
+def test_decode_budget_overflow_preserves_results(
+    world: McpHandlerWorld, monkeypatch: pytest.MonkeyPatch, limit: str,
+) -> None:
+    from smart_ads.application.curation_pipeline import _ParquetDecodeCache
+
+    monkeypatch.setattr(_ParquetDecodeCache, limit, 1)
+    calls = _record_decodes(world, monkeypatch)
+    index = world.build_index()
+    assert index.active_rows == world.default_index.active_rows
+    assert index.active_dataset_snapshot_locator == world.snap2_loc
+    assert len(calls) > len(set(calls)), "overflow must fall back to decoding"
+
+
+@pytest.mark.parametrize("corruption", ["digest", "size", "mutable", "mutable_digest"])
+def test_warmed_reader_still_rechecks_bytes(
+    world: McpHandlerWorld, monkeypatch: pytest.MonkeyPatch, corruption: str,
+) -> None:
+    reader = _new_reader(world)
+    _, rows = reader.load_rows(world.snap2_loc)
+    target = world.gm_oct.parquet_object_locators[0]
+    original_get = world.store.get_bytes
+
+    def corrupt(object_ref: str, *, expected_size_bytes: int | None = None) -> bytes | bytearray:
+        raw = original_get(object_ref, expected_size_bytes=expected_size_bytes)
+        if object_ref != target.object_ref:
+            return raw
+        if corruption == "mutable":
+            return bytearray(raw)
+        if corruption == "mutable_digest":
+            return bytearray(b"X" * len(raw))
+        return raw[:-1] if corruption == "size" else b"X" * len(raw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(world.store, "get_bytes", corrupt)
+        message = "invalid or oversized raw_bytes" if corruption == "mutable" else "SHA-256 or size mismatch"
+        with pytest.raises(ClosedValidationError, match=message):
+            reader.load_rows(world.snap2_loc)
+    assert reader.load_rows(world.snap2_loc)[1] == rows
+
+
+def test_reader_retries_a_failed_decode(world: McpHandlerWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = world.default_index.active_rows
+    codec_cls = type(world.codec)
+    original = codec_cls.decode_and_verify_landing_rows
+    failures: list[str] = []
+
+    def flaky(self, raw_bytes, *, expected_partition_key):
+        if not failures:
+            failures.append(expected_partition_key)
+            raise ClosedValidationError("transient decode failure")
+        return original(self, raw_bytes, expected_partition_key=expected_partition_key)
+
+    monkeypatch.setattr(codec_cls, "decode_and_verify_landing_rows", flaky)
+    retry_reader = _new_reader(world)
+    with pytest.raises(ClosedValidationError, match="transient decode failure"):
+        retry_reader.load_rows(world.snap2_loc)
+    assert retry_reader.load_rows(world.snap2_loc)[1] == rows
+    assert _new_reader(world).load_rows(world.snap2_loc)[1] == rows

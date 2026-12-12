@@ -25,6 +25,26 @@ _T = TypeVar("_T")
 _RUN_CONTEXT_SCHEMA: Final[str] = "smart_ads/migration_run_context/v1"
 _REGISTRY_SNAPSHOT_SCHEMA: Final[str] = "smart_ads/private_registry_snapshot/v1"
 _PARQUET_COMPRESSIONS: Final[frozenset[str]] = frozenset({"uncompressed", "gzip"})
+_ParquetKey = tuple[str, int, str]
+
+
+class _ParquetDecodeCache:
+    """Retain successful decodes for one reader. Overflow changes only the hit rate."""
+
+    _MAX_OBJECTS = 256
+    _MAX_ROWS = 65_536
+
+    def __init__(self) -> None:
+        self._parts: dict[_ParquetKey, tuple[AnalyticsLandingRow, ...]] = {}
+        self._row_count = 0
+
+    def get(self, key: _ParquetKey) -> tuple[AnalyticsLandingRow, ...] | None:
+        return self._parts.get(key)
+
+    def remember(self, key: _ParquetKey, rows: tuple[AnalyticsLandingRow, ...]) -> None:
+        if len(self._parts) < self._MAX_OBJECTS and self._row_count + len(rows) <= self._MAX_ROWS:
+            self._parts[key] = rows
+            self._row_count += len(rows)
 
 
 def _require_store_and_bool(
@@ -534,18 +554,28 @@ def _verify_manifest_curation_and_parent(
 
 
 def _decode_manifest_parquet_objects(
-    manifest: GenerationManifest, *, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort
+    manifest: GenerationManifest, *, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort,
+    decode_cache: _ParquetDecodeCache | None = None,
 ) -> tuple[tuple[AnalyticsLandingRow, ...], str]:
     decoded_all: list[AnalyticsLandingRow] = []
     for pq_loc in manifest.parquet_object_locators:
         if pq_loc.partition_key != manifest.partition_key:
             raise ClosedValidationError("generation_manifest: Parquet locator partition_key mismatch")
         raw_pq = store.get_bytes(pq_loc.object_ref, expected_size_bytes=pq_loc.size_bytes)
+        # A hit can save decoding only. Always re-read and validate the exact bytes first.
         if len(raw_pq) != pq_loc.size_bytes or "sha256:" + hashlib.sha256(raw_pq).hexdigest() != pq_loc.physical_parquet_digest:
             raise ClosedValidationError("generation_manifest: Parquet SHA-256 or size mismatch")
-        part_rows = parquet_codec.decode_and_verify_landing_rows(raw_pq, expected_partition_key=manifest.partition_key)
+        cache_key = (pq_loc.physical_parquet_digest, pq_loc.size_bytes, manifest.partition_key)
+        # Leave invalid buffer types to the codec, even when their contents match.
+        cache = decode_cache if type(raw_pq) is bytes else None
+        cached = cache.get(cache_key) if cache is not None else None
+        part_rows = cached if cached is not None else parquet_codec.decode_and_verify_landing_rows(
+            raw_pq, expected_partition_key=manifest.partition_key,
+        )
         if any(partition_key_for_metric_date(r.fact_key.metric_date) != manifest.partition_key for r in part_rows):
             raise ClosedValidationError("generation_manifest: decoded row partition_key mismatch")
+        if cached is None and cache is not None:
+            cache.remember(cache_key, tuple(part_rows))
         decoded_all.extend(part_rows)
     return compute_logical_rows_digest(decoded_all)
 
@@ -554,6 +584,7 @@ def _verify_generation_manifest_memo(
     manifest: GenerationManifest, *, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort,
     require_signed: bool, memo: dict[str, tuple[AnalyticsLandingRow, ...]], visiting: frozenset[str],
     cur_memo: dict[str, tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]]] | None = None,
+    decode_cache: _ParquetDecodeCache | None = None,
 ) -> tuple[AnalyticsLandingRow, ...]:
     fresh_man = _reparse_exact(manifest, GenerationManifest, label="manifest", require_signed=require_signed)
     man_ref = fresh_man.locator().object_ref
@@ -564,9 +595,17 @@ def _verify_generation_manifest_memo(
     shared_cur_memo = {} if cur_memo is None else cur_memo
     curation, candidate_set, hist_manifests = _verify_manifest_curation_and_parent(fresh_man, store=store, require_signed=require_signed, cur_memo=shared_cur_memo, visiting_cur=frozenset())
     next_visiting = visiting | {man_ref}
-    hist_pairs = tuple((hm, _verify_generation_manifest_memo(hm, store=store, parquet_codec=parquet_codec, require_signed=require_signed, memo=memo, visiting=next_visiting, cur_memo=shared_cur_memo)) for hm in hist_manifests)
+    hist_pairs = tuple(
+        (hm, _verify_generation_manifest_memo(
+            hm, store=store, parquet_codec=parquet_codec, require_signed=require_signed, memo=memo,
+            visiting=next_visiting, cur_memo=shared_cur_memo, decode_cache=decode_cache,
+        ))
+        for hm in hist_manifests
+    )
     exp_pk, exp_rows = replay_curated_partition_rows(curation=curation, candidate_set=candidate_set, historical_generations=hist_pairs)
-    decoded_rows, decoded_digest = _decode_manifest_parquet_objects(fresh_man, store=store, parquet_codec=parquet_codec)
+    decoded_rows, decoded_digest = _decode_manifest_parquet_objects(
+        fresh_man, store=store, parquet_codec=parquet_codec, decode_cache=decode_cache,
+    )
     if (fresh_man.partition_key, fresh_man.row_count, fresh_man.logical_rows_digest, decoded_rows) != (exp_pk, len(exp_rows), decoded_digest, exp_rows) or [canonicalize_jcs(r.to_dict()) for r in decoded_rows] != [canonicalize_jcs(r.to_dict()) for r in exp_rows]:
         raise ClosedValidationError("generation_manifest: decoded Parquet rows mismatch curation replay")
     memo[man_ref] = decoded_rows
@@ -777,6 +816,7 @@ def _verify_catalog_heads(
     parquet_codec: ParquetLandingCodecPort | None, require_signed: bool,
     memo: dict[str, tuple[AnalyticsLandingRow, ...]],
     cur_memo: dict[str, tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]]] | None = None,
+    decode_cache: _ParquetDecodeCache | None = None,
 ) -> None:
     if cur_memo is None:
         cur_memo = {}
@@ -787,7 +827,10 @@ def _verify_catalog_heads(
         if parquet_codec is None:
             _verify_generation_for_cas(head_gen, store=store, parquet_codec=None, require_signed=require_signed, cur_memo=cur_memo)
         else:
-            rows = _verify_generation_manifest_memo(head_gen, store=store, parquet_codec=parquet_codec, require_signed=require_signed, memo=memo, visiting=frozenset(), cur_memo=cur_memo)
+            rows = _verify_generation_manifest_memo(
+                head_gen, store=store, parquet_codec=parquet_codec, require_signed=require_signed,
+                memo=memo, visiting=frozenset(), cur_memo=cur_memo, decode_cache=decode_cache,
+            )
             if any(partition_key_for_metric_date(r.fact_key.metric_date) != head.partition_key for r in rows):
                 raise ClosedValidationError("dataset_catalog: decoded row partition_key mismatch")
 
@@ -826,6 +869,15 @@ def verify_dataset_snapshot(
     snapshot: DatasetSnapshot, *, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort, require_signed: bool = False
 ) -> DatasetSnapshot:
     """Verify `DatasetSnapshot`, cut receipt, catalog byte-for-byte equality, and all generations."""
+    return _verify_dataset_snapshot_with_cache(
+        snapshot, store=store, parquet_codec=parquet_codec, require_signed=require_signed, decode_cache=None,
+    )
+
+
+def _verify_dataset_snapshot_with_cache(
+    snapshot: DatasetSnapshot, *, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort,
+    require_signed: bool, decode_cache: _ParquetDecodeCache | None,
+) -> DatasetSnapshot:
     checked_store, checked_codec = _require_store_and_bool(store, require_signed), _require_parquet_codec(parquet_codec)
     fresh_snap = _reparse_exact(snapshot, DatasetSnapshot, label="snapshot", require_signed=require_signed)
     cut_receipt = _load_p1(checked_store, fresh_snap.catalog_cut_receipt_locator, DatasetCatalogCutReceipt, field_name="snapshot.catalog_cut_receipt_locator", require_signed=require_signed)
@@ -835,8 +887,14 @@ def verify_dataset_snapshot(
     if (fresh_snap.catalog_epoch, fresh_snap.partition_heads) != (new_catalog.catalog_epoch, new_catalog.partition_heads) or canonicalize_jcs([h.to_dict() for h in fresh_snap.partition_heads]) != canonicalize_jcs([h.to_dict() for h in new_catalog.partition_heads]):
         raise ClosedValidationError("dataset_snapshot: catalog_epoch or partition_heads differ from resolved DatasetCatalog")
     memo: dict[str, tuple[AnalyticsLandingRow, ...]] = {}
-    _verify_generation_manifest_memo(new_gen, store=checked_store, parquet_codec=checked_codec, require_signed=require_signed, memo=memo, visiting=frozenset())
-    _verify_catalog_heads(new_catalog, store=checked_store, parquet_codec=checked_codec, require_signed=require_signed, memo=memo)
+    _verify_generation_manifest_memo(
+        new_gen, store=checked_store, parquet_codec=checked_codec, require_signed=require_signed,
+        memo=memo, visiting=frozenset(), decode_cache=decode_cache,
+    )
+    _verify_catalog_heads(
+        new_catalog, store=checked_store, parquet_codec=checked_codec, require_signed=require_signed,
+        memo=memo, decode_cache=decode_cache,
+    )
     return fresh_snap
 
 
