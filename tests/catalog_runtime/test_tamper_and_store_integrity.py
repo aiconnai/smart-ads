@@ -6,10 +6,12 @@ from pathlib import Path
 import pytest
 
 from smart_ads.contracts import ClosedValidationError
-from tests.catalog_runtime._support import CRASH_EXIT_CODE, cut_kwargs, exec_raw
+from tests.catalog_runtime._support import (
+    CRASH_EXIT_CODE, build_ledger, cut_kwargs, exec_raw, incremental_cut_args, second_generation,
+)
 from tests.catalog_runtime._workers import run_workers
 from tests.catalog_runtime.conftest import DurableEnv
-from tools.catalog_runtime import LedgerError, LedgerTamperError
+from tools.catalog_runtime import DurableCatalogTransactionService, LedgerError, LedgerTamperError
 
 _BOGUS = "sha256:" + "f" * 64
 _ROW_TAMPERS = [
@@ -93,6 +95,48 @@ def test_head_resolves_to_digest_verified_objects_or_fails_closed(env: DurableEn
     head_file.write_bytes(original)
     head_file.chmod(0o444)
     assert service.current_head() == (cat_loc, catalog) and receipt.cut_id == "cut:objects"
+
+
+@pytest.mark.parametrize("artifact", ["consumption", "generation"])
+@pytest.mark.parametrize("damage", ["missing", "corrupt"])
+def test_recovery_and_retry_require_intact_cut_objects(env: DurableEnv, artifact: str, damage: str) -> None:
+    kwargs = cut_kwargs(env.genesis_args("recovery"))
+    result = env.service().commit_partition_cut(**kwargs)
+    target = result[2].genesis_consumption_locator if artifact == "consumption" else env.gen_loc
+    path = _hex_path(env, target.content_digest)
+    original = path.read_bytes()
+    path.unlink()
+    if damage == "corrupt":
+        path.write_bytes(b"{}")
+
+    without_codec = DurableCatalogTransactionService(build_ledger(env.spec), env.world.store, env.world.epoch0_loc)
+    for service in (env.service(), without_codec):
+        for operation in (service.reconcile, service.verify_ledger):
+            with pytest.raises(ClosedValidationError, match="missing|SHA-256 mismatch"):
+                operation()
+        with pytest.raises(ClosedValidationError, match="missing|SHA-256 mismatch"):
+            service.commit_partition_cut(**kwargs)
+
+    path.write_bytes(original)
+    path.chmod(0o444)
+    restored = env.service()
+    assert restored.reconcile().status == "clean"
+    assert restored.commit_partition_cut(**kwargs) == result
+    assert restored.verify_ledger() == 1
+
+
+def test_incremental_retry_and_recovery_require_genesis_consumption(env: DurableEnv) -> None:
+    service = env.service()
+    _, first, receipt, cut = service.commit_partition_cut(**cut_kwargs(env.genesis_args("first")))
+    generation = second_generation(env.world, first, cut)
+    kwargs = cut_kwargs(incremental_cut_args(first, 1, generation, "next"))
+    service.commit_partition_cut(**kwargs)
+    _hex_path(env, receipt.genesis_consumption_locator.content_digest).unlink()
+    restarted = env.service()
+    with pytest.raises(ClosedValidationError, match="missing"):
+        restarted.reconcile()
+    with pytest.raises(ClosedValidationError, match="missing"):
+        restarted.commit_partition_cut(**kwargs)
 
 
 def test_tampered_pinned_intent_cannot_be_completed_by_a_retry(env: DurableEnv) -> None:
