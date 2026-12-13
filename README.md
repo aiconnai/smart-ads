@@ -6,6 +6,8 @@ Proposta de infraestrutura de runtime (topologia transacional PostgreSQL, com Fl
 
 O [mapa de processos em PDF](docs/bpmn/smart-ads.pdf) e o [BPMN editável](docs/bpmn/smart-ads.bpmn) mostram os fluxos do projeto. O fluxo 03 detalha a [publicação e a retomada do snapshot](tools/catalog_runtime/SETUP-AND-RECOVERY.md#publish-and-resume-a-snapshot).
 
+O ensaio de campanhas acompanha a coleta simulada até a consulta MCP, incluindo a retomada após perda de confirmação. Veja o [PDF do ensaio](docs/bpmn/campanhas.pdf), o [BPMN editável](docs/bpmn/campanhas.bpmn) e as [instruções dos testes](tests/integration/README.md).
+
 ## Rodar localmente
 
 Use CPython 3.12 para reproduzir o CI e os seletores AST da decomposição. O ambiente de desenvolvimento é definido pelo [uv.lock](uv.lock).
