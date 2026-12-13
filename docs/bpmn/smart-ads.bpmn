@@ -1024,7 +1024,7 @@ tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
     <bpmn:endEvent id="P10_Xerr" name="Erro de integridade">
       <bpmn:incoming>P10_F12</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="P10_RereadIntent" name="Reler o corte pelo identificador">
+    <bpmn:task id="P10_RereadCut" name="Reler o corte pelo identificador">
       <bpmn:documentation>tools/catalog_runtime/service.py
 tools/catalog_runtime/ledger.py
 tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
@@ -1074,12 +1074,12 @@ tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
     <bpmn:sequenceFlow id="P10_F10" sourceRef="P10_R" targetRef="P10_V" />
     <bpmn:sequenceFlow id="P10_F11" sourceRef="P10_V" targetRef="P10_E" name="Sim" />
     <bpmn:sequenceFlow id="P10_F12" sourceRef="P10_V" targetRef="P10_Xerr" name="Não" />
-    <bpmn:sequenceFlow id="P10_F13" sourceRef="P10_N4" targetRef="P10_RereadIntent" name="Validação falhou" />
+    <bpmn:sequenceFlow id="P10_F13" sourceRef="P10_N4" targetRef="P10_RereadCut" name="Validação falhou" />
     <bpmn:sequenceFlow id="P10_F14" sourceRef="P10_N4" targetRef="P10_XPlan" name="Outro erro" />
-    <bpmn:sequenceFlow id="P10_F15" sourceRef="P10_RereadIntent" targetRef="P10_Same" />
+    <bpmn:sequenceFlow id="P10_F15" sourceRef="P10_RereadCut" targetRef="P10_Same" />
     <bpmn:sequenceFlow id="P10_F16" sourceRef="P10_Same" targetRef="P10_R" name="Sim" />
     <bpmn:sequenceFlow id="P10_F17" sourceRef="P10_Same" targetRef="P10_X4" name="Não" />
-    <bpmn:sequenceFlow id="P10_F25" sourceRef="P10_IntentMatches" targetRef="P10_RereadIntent" name="Não" />
+    <bpmn:sequenceFlow id="P10_F25" sourceRef="P10_IntentMatches" targetRef="P10_RereadCut" name="Não" />
     <bpmn:sequenceFlow id="P10_F24" sourceRef="P10_IntentMatches" targetRef="P10_N5" name="Sim" />
     <bpmn:sequenceFlow id="P10_F22" sourceRef="P10_N4" targetRef="P10_ReadIntent" name="TX1 incerta" />
     <bpmn:sequenceFlow id="P10_F18" sourceRef="P10_N7" targetRef="P10_B" name="Não" />
@@ -2856,7 +2856,7 @@ src/smart_ads/application/seam_parity.py</bpmn:documentation>
           <dc:Bounds x="246" y="3865" width="136" height="34" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P10_RereadIntent_di" bpmnElement="P10_RereadIntent" bioc:stroke="#185676" bioc:fill="#eef7fd">
+      <bpmndi:BPMNShape id="P10_RereadCut_di" bpmnElement="P10_RereadCut" bioc:stroke="#185676" bioc:fill="#eef7fd">
         <dc:Bounds x="579" y="3763" width="122" height="78" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P10_Same_di" bpmnElement="P10_Same" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">

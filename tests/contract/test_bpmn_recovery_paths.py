@@ -81,9 +81,9 @@ def ending(g: Process, end: str) -> list[tuple[str, ...]]:
         ("P10_N2", {"Sim": "P10_R", "Não": "P10_N3"}),
         ("P10_N4", {
             "Sucesso": "P10_N5", "TX1 incerta": "P10_ReadIntent",
-            "Validação falhou": "P10_RereadIntent", "Outro erro": "P10_XPlan",
+            "Validação falhou": "P10_RereadCut", "Outro erro": "P10_XPlan",
         }),
-        ("P10_IntentMatches", {"Sim": "P10_N5", "Não": "P10_RereadIntent"}),
+        ("P10_IntentMatches", {"Sim": "P10_N5", "Não": "P10_RereadCut"}),
         ("P10_Same", {"Sim": "P10_R", "Não": "P10_X4"}),
         ("P10_V", {"Sim": "P10_E", "Não": "P10_Xerr"}),
         ("P10_N7", {"Sim": "P10_N8", "Não": "P10_B"}),
@@ -103,7 +103,7 @@ def test_decision_labels_lead_to_the_correct_destinations(source: str, branches:
     assert sorted(e.text for e in gateway.findall("{*}outgoing")) == sorted(f.attrib["id"] for f in flows)
 
 
-def test_credential_gate_and_batch_recording_cannot_be_bypassed() -> None:
+def test_credential_gate_cannot_be_bypassed() -> None:
     p2 = graph("P02")
     assert "preparo" in p2.nodes["P02_N9"].attrib["name"].lower()
     assert set(p2.incoming["P02_N10"]) == {"P02_N9"}
@@ -112,6 +112,8 @@ def test_credential_gate_and_batch_recording_cannot_be_bypassed() -> None:
         ordered(route, "P02_N8", "P02_N9")
     assert set(p2.incoming["P02_X9"]) == {"P02_N9"}
 
+
+def test_batch_recording_cannot_be_bypassed() -> None:
     p9 = graph("P09")
     assert set(p9.incoming["P09_N4"]) == {"P09_Recorded"}
     assert set(p9.incoming["P09_Recorded"]) == {"P09_N3"}
@@ -164,32 +166,32 @@ def test_uncertain_tx1_can_continue_only_with_a_matching_intent() -> None:
         if "P10_N5" in route:
             ordered(route, "P10_ReadIntent", "P10_IntentMatches", "P10_N5", "P10_N6", "P10_N7")
         else:
-            ordered(route, "P10_ReadIntent", "P10_IntentMatches", "P10_RereadIntent", "P10_Same")
+            ordered(route, "P10_ReadIntent", "P10_IntentMatches", "P10_RereadCut", "P10_Same")
 
 
 def test_committed_cut_race_rereads_without_writes_or_cas() -> None:
     g = graph("P10")
     for route in ending(g, "P10_XPlan"):
-        assert route[-2] == "P10_N4" and "P10_RereadIntent" not in route
-    assert g.outgoing["P10_RereadIntent"] == ["P10_Same"]
+        assert route[-2] == "P10_N4" and "P10_RereadCut" not in route
+    assert g.outgoing["P10_RereadCut"] == ["P10_Same"]
     assert set(g.outgoing["P10_Same"]) == {"P10_R", "P10_X4"}
     assert set(g.incoming["P10_X4"]) == {"P10_Same"}
     assert set(g.incoming["P10_R"]) == {"P10_N2", "P10_Same"}
     assert set(g.incoming["P10_B"]) == {"P10_N7"}
     assert set(g.outgoing["P10_N7"]) == {"P10_N8", "P10_B"}
     forbidden = {"P10_N5", "P10_N6", "P10_N7", "P10_N8", "P10_B", "P10_K", "P10_J"}
-    reread = [route for route in routes(g) if "P10_RereadIntent" in route]
+    reread = [route for route in routes(g) if "P10_RereadCut" in route]
     assert {r[-1] for r in reread} == {"P10_E", "P10_Xerr", "P10_X4"}
     for route in reread:
-        ordered(route, "P10_N3", "P10_N4", "P10_RereadIntent", "P10_Same")
+        ordered(route, "P10_N3", "P10_N4", "P10_RereadCut", "P10_Same")
         assert not forbidden & set(route)
         if route[-1] in {"P10_E", "P10_Xerr"}:
             ordered(route, "P10_Same", "P10_R", "P10_V", route[-1])
     for route in routes(g):
         if "P10_B" in route:
-            assert "P10_RereadIntent" not in route and "P10_N2" in route and "P10_N7" in route
+            assert "P10_RereadCut" not in route and "P10_N2" in route and "P10_N7" in route
         if route[-1] == "P10_N8":
-            assert "P10_RereadIntent" not in route
+            assert "P10_RereadCut" not in route
 
 
 def test_invalid_reduction_cannot_lead_to_findings() -> None:
