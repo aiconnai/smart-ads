@@ -381,6 +381,14 @@ def _run_pos_7a_case(task_spec: Mapping[str, Any]) -> None:
     if len(matches) != 1:
         raise RuntimeError(f"unknown or duplicate 7A case_id: {task_spec.get(\'case_id\')!r}")
     c = matches[0]
+    if reg_state.snapshot.snapshot_id == "registry-snapshot:7a-run-v1":
+        if "started_at_utc" not in task_spec:
+            raise RuntimeError("7A run clock requires the supervisor dispatch time")
+        cert = importlib.import_module("smart_ads.reconciliation.certification_7a")
+        if getattr(cert, "RUN_SNAPSHOT_ID", None) != reg_state.snapshot.snapshot_id:
+            raise RuntimeError("installed wheel does not support this 7A clock profile")
+        raw = (Path(_FIXTURES_ROOT) / "pipeboard_7a_corpus_v1.json").read_bytes()
+        c = cert.replay_case(c, reg_state.snapshot.to_dict(), task_spec["started_at_utc"], "sha256:" + hashlib.sha256(raw).hexdigest())
     ArtifactLocator, canon_jcs = mods["jcs"].ArtifactLocator, mods["jcs"].canonicalize_jcs
     sbx_loc = ArtifactLocator.from_dict(task_spec["sealed_sandbox_profile_locator"])
     reg_fix = mods["lat"].RegressionFixtureV1.canonical(reg_state.locator.content_digest)
