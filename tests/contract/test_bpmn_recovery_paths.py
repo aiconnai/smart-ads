@@ -252,3 +252,17 @@ def test_snapshot_and_identity_checks_precede_row_loading() -> None:
     for route in ending(p13, "P13_X3"):
         ordered(route, "P13_N2", "P13_Verified", "P13_Context", "P13_N3")
         assert "P13_N4" not in route
+
+
+@pytest.mark.parametrize(
+    "pid,branches",
+    [("P08", {"P08_A", "P08_D"}), ("P12", {f"P12_Shard{i}" for i in range(4)})],
+)
+def test_hosted_ci_requires_the_full_matrix_and_duckdb(pid: str, branches: set[str]) -> None:
+    flow = graph(pid)
+    split, join = f"{pid}_G", f"{pid}_J"
+    assert flow.kind(split) == flow.kind(join) == "parallelGateway"
+    assert set(flow.outgoing[split]) == set(flow.incoming[join]) == branches
+    for route in routes(flow):
+        ordered(route, split, join)
+        assert len(branches.intersection(route)) == 1
