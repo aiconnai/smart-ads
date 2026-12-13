@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields, replace
+from enum import Enum
 import hashlib
 from typing import Any, Final, Literal
 
@@ -31,7 +32,7 @@ from smart_ads.domain.catalog import DatasetCatalog, DatasetCatalogCutReceipt, D
 from smart_ads.ports.storage import CellObjectStorePort, ParquetLandingCodecPort
 from tools.catalog_runtime.ledger import (
     AmbiguousCutPending, CasConflict, CatalogLedger, CellRow, CutRow, LedgerError, LedgerNotInstalled,
-    LedgerTamperError, PublicationRow, next_chain, verify_cell_chain, verify_tail,
+    LedgerTamperError, PublicationPending, PublicationRow, next_chain, verify_cell_chain, verify_tail,
 )
 from tools.catalog_runtime.staging import StagedPut, StagingCellObjectStore
 
@@ -150,6 +151,23 @@ class ReconcileReport:
     open_cut_id: str | None = None
     objects_present: bool | None = None
     guidance: str = ""
+
+
+class PublicationState(Enum):
+    """Durable state of one cut's snapshot publication, as seen by ``observe_publication()``."""
+
+    NOT_PINNED = "not_pinned"
+    PINNED_OBJECT_ABSENT = "pinned_object_absent"
+    PUBLISHED_VERIFIED = "published_verified"
+
+
+@dataclass(frozen=True, slots=True)
+class PublicationObservation:
+    """Outcome of ``observe_publication()``; it never writes to the ledger or the store."""
+
+    cut_id: str
+    state: PublicationState
+    snapshot_locator: ArtifactLocator | None = None
 
 
 def _describe(exc: BaseException) -> str:
@@ -405,14 +423,33 @@ class DurableCatalogTransactionService:
         except ClosedValidationError:
             raise
         except Exception as exc:  # noqa: BLE001 - the pin transaction may have lost its commit acknowledgement
-            raise LedgerError(f"catalog_ledger: publication pin unconfirmed ({_describe(exc)}); check by cut_id") from None
+            raise PublicationPending(
+                f"catalog_ledger: publication pin unconfirmed ({_describe(exc)}); check by cut_id",
+                cut_id=cut.cut_id, stage="pin",
+            ) from None
         self._fault("after_publication_pin")
-        return self._ensure_snapshot(snapshot)
+        return self._ensure_snapshot(cut.cut_id, snapshot)
 
     def resume_dataset_snapshot(self, *, cut_id: str) -> tuple[DatasetSnapshot, ArtifactLocator]:
         """Recover by cut id alone. Never substitute the current head, timestamp or signing material."""
-        _, (catalog, catalog_loc, _, receipt_loc) = self._publication_cut(cut_id)
-        request = self._ledger.read_publication(cut_id)
+        verified = self._publication_cut(cut_id)[1]
+        snapshot = self._pinned_snapshot(self._ledger.read_publication(cut_id), verified)
+        return self._ensure_snapshot(cut_id, snapshot)
+
+    def observe_publication(self, *, cut_id: str) -> PublicationObservation:
+        """Classify a committed cut's publication. Read-only: no pin, write, CAS or abandonment."""
+        verified = self._publication_cut(cut_id)[1]
+        request = self._ledger.find_publication(cut_id)
+        if request is None:
+            return PublicationObservation(cut_id, PublicationState.NOT_PINNED)
+        loc = self._pinned_snapshot(request, verified).locator()
+        if not self._store.has_object(loc.object_ref):
+            return PublicationObservation(cut_id, PublicationState.PINNED_OBJECT_ABSENT, loc)
+        self._stored_snapshot(loc)
+        return PublicationObservation(cut_id, PublicationState.PUBLISHED_VERIFIED, loc)
+
+    def _pinned_snapshot(self, request: PublicationRow, verified: CutResult) -> DatasetSnapshot:
+        catalog, catalog_loc, _, receipt_loc = verified
         snapshot = DatasetSnapshot.from_dict(
             loads_strict_json(request.snapshot_json), require_signed=self._require_signed,
         )
@@ -423,9 +460,12 @@ class DurableCatalogTransactionService:
             or snapshot.catalog_epoch != catalog.catalog_epoch or snapshot.partition_heads != catalog.partition_heads
         ):
             raise LedgerTamperError("catalog_ledger: pinned snapshot does not match the verified cut or object digest")
-        return self._ensure_snapshot(snapshot)
+        return snapshot
 
-    def _ensure_snapshot(self, snapshot: DatasetSnapshot) -> tuple[DatasetSnapshot, ArtifactLocator]:
+    def _stored_snapshot(self, loc: ArtifactLocator) -> DatasetSnapshot:
+        return _load_p1(self._store, loc, DatasetSnapshot, field_name="ledger.snapshot", require_signed=self._require_signed)
+
+    def _ensure_snapshot(self, cut_id: str, snapshot: DatasetSnapshot) -> tuple[DatasetSnapshot, ArtifactLocator]:
         loc = snapshot.locator()
         try:
             if not self._store.has_object(loc.object_ref):
@@ -433,14 +473,14 @@ class DurableCatalogTransactionService:
                     raise LedgerTamperError("catalog_ledger: unexpected snapshot locator on write")
                 self._fault("after_snapshot_put")
             # A previous write may have succeeded even if the client never received its acknowledgement.
-            stored = _load_p1(
-                self._store, loc, DatasetSnapshot, field_name="ledger.snapshot", require_signed=self._require_signed,
-            )
+            stored = self._stored_snapshot(loc)
         except Exception as exc:  # noqa: BLE001 - filesystem errors may be wrapped after an atomic link
             if isinstance(exc, ClosedValidationError) and not isinstance(exc.__cause__, OSError):
                 raise  # integrity mismatch, not an ambiguous I/O failure
             error = type(exc.__cause__ if isinstance(exc, ClosedValidationError) else exc).__name__
-            raise LedgerError(f"catalog_ledger: publication unconfirmed ({error}); resume by cut_id") from None
+            raise PublicationPending(
+                f"catalog_ledger: publication unconfirmed ({error}); resume by cut_id", cut_id=cut_id, stage="object",
+            ) from None
         return stored, loc
 
     # ------------------------------------------------------------------ restart / recovery
@@ -554,6 +594,6 @@ def build_durable_catalog_service(
 
 
 __all__ = [
-    "CutRequest", "DurableCatalogTransactionService", "NOT_INSTALLED", "ReconcileReport",
-    "build_durable_catalog_service",
+    "CutRequest", "DurableCatalogTransactionService", "NOT_INSTALLED", "PublicationObservation", "PublicationState",
+    "ReconcileReport", "build_durable_catalog_service",
 ]
