@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree
 
+import pytest
+
 ROOT = ElementTree.parse(Path(__file__).resolve().parents[2] / "docs/bpmn/smart-ads.bpmn")
 
 
@@ -53,10 +55,52 @@ def ending(g: Process, end: str) -> list[tuple[str, ...]]:
     return found
 
 
-def branch_label(source: str, target: str) -> str:
-    flow = ROOT.find(f".//{{*}}sequenceFlow[@sourceRef='{source}'][@targetRef='{target}']")
-    assert flow is not None
-    return flow.attrib["name"]
+@pytest.mark.parametrize(
+    ("source", "branches"),
+    [
+        ("P02_N3", {"Sim": "P02_N4", "Não": "P02_X3"}),
+        ("P02_N5", {"Sim": "P02_N6", "Não": "P02_X5"}),
+        ("P02_N7", {"Sim": "P02_N8", "Não": "P02_X7"}),
+        ("P02_N9", {"Sim": "P02_N10", "Não": "P02_X9"}),
+        ("P03_Complete", {"Sim": "P03_Cut", "Não": "P03_XPartial"}),
+        ("P03_Committed", {"Sim": "P03_Pin", "Não": "P03_XCut"}),
+        ("P03_Pinned", {"Sim": "P03_Merge", "Recusado": "P03_XPin", "Incerto": "P03_XPinUnknown"}),
+        ("P03_Valid", {"Sim": "P03_Merge", "Não": "P03_XInvalid"}),
+        ("P03_Verified", {"Íntegro": "P03_Published", "Incerto": "P03_XUncertain", "Inválido": "P03_XIntegrity"}),
+        ("P05_Read", {"Sim": "P05_N3", "Não": "P05_XRead"}),
+        ("P05_N5", {"Sim": "P05_N6", "Não": "P05_X5"}),
+        ("P05_Reduced", {"Sim": "P05_N7", "Não": "P05_XReduce"}),
+        ("P05_N9", {"Sim": "P05_N10", "Não": "P05_X9"}),
+        ("P06_N4", {"Sim": "P06_N5", "Não": "P06_X4"}),
+        ("P06_N8", {"Sim": "P06_N9", "Não": "P06_X8"}),
+        ("P09_N2", {"Sim": "P09_N3", "Não": "P09_X2"}),
+        ("P09_Recorded", {"Sim": "P09_N4", "Não": "P09_XRecord"}),
+        ("P09_N5", {"Sim": "P09_N6", "Não": "P09_X5"}),
+        ("P09_N7", {"Sim": "P09_N8", "Não": "P09_X7"}),
+        ("P09_N9", {"Sim": "P09_N10", "Não": "P09_X9"}),
+        ("P10_N2", {"Sim": "P10_R", "Não": "P10_N3"}),
+        ("P10_N4", {
+            "Sucesso": "P10_N5", "TX1 incerta": "P10_ReadIntent",
+            "Validação falhou": "P10_RereadIntent", "Outro erro": "P10_XPlan",
+        }),
+        ("P10_IntentMatches", {"Sim": "P10_N5", "Não": "P10_RereadIntent"}),
+        ("P10_Same", {"Sim": "P10_R", "Não": "P10_X4"}),
+        ("P10_V", {"Sim": "P10_E", "Não": "P10_Xerr"}),
+        ("P10_N7", {"Sim": "P10_N8", "Não": "P10_B"}),
+        ("P10_K", {"Sim": "P10_J", "Não": "P10_Xk"}),
+        ("P13_Verified", {"Sim": "P13_Context", "Não": "P13_XSnapshot"}),
+        ("P13_N3", {"Sim": "P13_N4", "Não": "P13_X3"}),
+        ("P13_N8", {"Sim": "P13_N9", "Não": "P13_X8"}),
+    ],
+)
+def test_decision_labels_lead_to_the_correct_destinations(source: str, branches: dict[str, str]) -> None:
+    process = ROOT.find(f"{{*}}process[@id='{source.split('_')[0]}']")
+    assert process is not None
+    gateway = process.find(f"{{*}}exclusiveGateway[@id='{source}']")
+    assert gateway is not None and gateway.get("gatewayDirection") == "Diverging"
+    flows = process.findall(f"{{*}}sequenceFlow[@sourceRef='{source}']")
+    assert sorted((f.attrib["name"], f.attrib["targetRef"]) for f in flows) == sorted(branches.items())
+    assert sorted(e.text for e in gateway.findall("{*}outgoing")) == sorted(f.attrib["id"] for f in flows)
 
 
 def test_credential_gate_and_batch_recording_cannot_be_bypassed() -> None:
@@ -72,7 +116,6 @@ def test_credential_gate_and_batch_recording_cannot_be_bypassed() -> None:
     assert set(p9.incoming["P09_N4"]) == {"P09_Recorded"}
     assert set(p9.incoming["P09_Recorded"]) == {"P09_N3"}
     assert set(p9.outgoing["P09_Recorded"]) == {"P09_N4", "P09_XRecord"}
-    assert branch_label("P09_Recorded", "P09_XRecord") == "Não"
     for route in ending(p9, "P09_N10"):
         ordered(route, "P09_N3", "P09_Recorded", "P09_N4", "P09_N8")
     for route in ending(p9, "P09_XRecord"):
@@ -87,7 +130,6 @@ def test_lost_pin_acknowledgement_is_terminal_and_never_reaches_ensure() -> None
     assert {n for n in g.nodes if g.kind(n) == "startEvent"} == {"P03_Evidence", "P03_Resume"}
     assert sorted(g.outgoing["P03_Pinned"]) == ["P03_Merge", "P03_XPin", "P03_XPinUnknown"]
     assert set(g.incoming["P03_Merge"]) == {"P03_Pinned", "P03_Valid"}
-    assert branch_label("P03_Pinned", "P03_XPinUnknown") == "Incerto"
     for end in ("P03_XPin", "P03_XPinUnknown"):
         for route in ending(g, end):
             assert route[-2:] == ("P03_Pinned", end) and "P03_Pin" in route
@@ -101,11 +143,32 @@ def test_lost_pin_acknowledgement_is_terminal_and_never_reaches_ensure() -> None
     assert set(g.incoming["P03_XUncertain"]) == {"P03_Verified"}
 
 
+def test_invalid_snapshot_stops_both_publication_and_recovery() -> None:
+    g = graph("P03")
+    for end in ("P03_XIntegrity", "P03_XUncertain", "P03_Published"):
+        paths = ending(g, end)
+        assert {path[0] for path in paths} == {"P03_Evidence", "P03_Resume"}
+        for path in paths:
+            assert path[-3:] == ("P03_Ensure", "P03_Verified", end)
+    assert "investigar" in g.nodes["P03_XIntegrity"].attrib["name"].lower()
+    assert "retomar" in g.nodes["P03_XUncertain"].attrib["name"].lower()
+
+
+def test_uncertain_tx1_can_continue_only_with_a_matching_intent() -> None:
+    g = graph("P10")
+    assert g.incoming["P10_ReadIntent"] == ["P10_N4"]
+    assert g.outgoing["P10_ReadIntent"] == ["P10_IntentMatches"]
+    assert g.incoming["P10_IntentMatches"] == ["P10_ReadIntent"]
+    assert set(g.incoming["P10_N5"]) == {"P10_N4", "P10_IntentMatches"}
+    for route in routes(g, "P10_ReadIntent"):
+        if "P10_N5" in route:
+            ordered(route, "P10_ReadIntent", "P10_IntentMatches", "P10_N5", "P10_N6", "P10_N7")
+        else:
+            ordered(route, "P10_ReadIntent", "P10_IntentMatches", "P10_RereadIntent", "P10_Same")
+
+
 def test_committed_cut_race_rereads_without_writes_or_cas() -> None:
     g = graph("P10")
-    assert set(g.outgoing["P10_N4"]) == {"P10_N5", "P10_RereadIntent", "P10_XPlan"}
-    assert branch_label("P10_N4", "P10_RereadIntent") == "Validação falhou"
-    assert branch_label("P10_Same", "P10_R") == "Sim"
     for route in ending(g, "P10_XPlan"):
         assert route[-2] == "P10_N4" and "P10_RereadIntent" not in route
     assert g.outgoing["P10_RereadIntent"] == ["P10_Same"]
