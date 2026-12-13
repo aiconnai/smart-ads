@@ -17,6 +17,8 @@ from typing import Any
 
 import pytest
 
+from tests._workflow import workflow_block
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_SMART_ADS = REPO_ROOT / "src" / "smart_ads"
 PYPROJECT_PATH = REPO_ROOT / "pyproject.toml"
@@ -693,31 +695,24 @@ def test_pyproject_uv_lock_and_ci_workflow_hash_pinning(tmp_path: Path) -> None:
 
     workflow_text = PYTEST_WORKFLOW_PATH.read_text(encoding="utf-8")
     uses_actions = re.findall(r"^\s*-\s*uses:\s*(\S+)", workflow_text, flags=re.MULTILINE)
-    # The hosted shards, DuckDB integration, and hosted rerun use the same pinned actions.
-    assert uses_actions == ["actions/checkout@v4", "actions/setup-python@v5"] * 3
-    assert workflow_text.count("run: *pytest_locked_requirements") == 2
-    assert workflow_text.count("run: *pytest_locked_install") == 2
+    # The hosted shards and DuckDB integration use the same pinned actions.
+    assert uses_actions == ["actions/checkout@v4", "actions/setup-python@v5"] * 2
+    assert workflow_text.count("run: *pytest_locked_requirements") == 1
+    assert workflow_text.count("run: *pytest_locked_install") == 1
     assert "permissions:\n  contents: read" in workflow_text
     assert "uv.lock" in workflow_text
     assert "--require-hashes" in workflow_text
     assert "--no-deps" in workflow_text
     assert "pip install --upgrade pip" not in workflow_text
 
-    local_workflow = (PYTEST_WORKFLOW_PATH.parent / "local-pytest.yml").read_text(encoding="utf-8")
-    for text in (workflow_text, local_workflow):
-        assert "python3 - <<'PY'" not in text
-        assert "tools/ci/lock_requirements.py" in text
-    assert "ref: ${{ github.workflow_sha }}" in local_workflow
-    assert workflow_text.index("Summarize pytest routing") < workflow_text.index("Verify DuckDB integration")
-    assert "TOTAL_SHARDS: ${{ strategy.job-total }}" in workflow_text
-    assert '--total-shards "$TOTAL_SHARDS"' in workflow_text
-
-    duckdb_job = workflow_text.split("\n  duckdb-integration:", 1)[1].split("\n  pytest:", 1)[0]
+    assert "python3 - <<'PY'" not in workflow_text
+    assert "tools/ci/lock_requirements.py" in workflow_text
+    assert workflow_text.count("persist-credentials: false") == 2
+    duckdb_job = workflow_block(workflow_text, "  duckdb-integration:")
     assert "SMART_ADS_REQUIRE_DUCKDB: '1'" in duckdb_job
     assert re.search(r"DUCKDB_SHA256: [0-9a-f]{64}\n", duckdb_job)
     assert "sha256sum --check --strict" in duckdb_job
     assert "test_execute_analysis_replay_with_live_duckdb_binary" in duckdb_job
-    assert "needs: [try-local, pytest-shard, duckdb-integration]" in workflow_text
 
     out_req = tmp_path / "ci-locked-dev.txt"
     subprocess.run(

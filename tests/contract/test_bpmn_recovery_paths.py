@@ -78,6 +78,7 @@ def ending(g: Process, end: str) -> list[tuple[str, ...]]:
         ("P05_N9", {"Sim": "P05_N10", "Não": "P05_X9"}),
         ("P06_N4", {"Sim": "P06_N5", "Não": "P06_X4"}),
         ("P06_N8", {"Sim": "P06_N9", "Não": "P06_X8"}),
+        ("P08_R", {"Sim": "P08_F", "Não": "P08_X"}),
         ("P09_N2", {"Sim": "P09_N3", "Não": "P09_X2"}),
         ("P09_Recorded", {"Sim": "P09_N4", "Não": "P09_XRecord"}),
         ("P09_N5", {"Sim": "P09_N6", "Não": "P09_X5"}),
@@ -252,3 +253,17 @@ def test_snapshot_and_identity_checks_precede_row_loading() -> None:
     for route in ending(p13, "P13_X3"):
         ordered(route, "P13_N2", "P13_Verified", "P13_Context", "P13_N3")
         assert "P13_N4" not in route
+
+
+@pytest.mark.parametrize(
+    "pid,branches",
+    [("P08", {"P08_A", "P08_D"}), ("P12", {f"P12_Shard{i}" for i in range(4)})],
+)
+def test_hosted_ci_requires_the_full_matrix_and_duckdb(pid: str, branches: set[str]) -> None:
+    flow = graph(pid)
+    split, join = f"{pid}_G", f"{pid}_J"
+    assert flow.kind(split) == flow.kind(join) == "parallelGateway"
+    assert set(flow.outgoing[split]) == set(flow.incoming[join]) == branches
+    for route in routes(flow):
+        ordered(route, split, join)
+        assert len(branches.intersection(route)) == 1

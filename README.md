@@ -18,18 +18,22 @@ uv run --locked --python 3.12 python -m tools.governance.cli --help
 uv run --locked --python 3.12 python -m tools.ci.run_parallel_pytest --workers 4
 ```
 
-O check obrigatório `pytest` tenta o runner `macbook-ci-1` quando elegível. Se o runner não ficar disponível na janela local de 75 segundos, os shards do Ubuntu executam a suíte. O resumo do job indica o runner, a espera observada e o motivo do fallback. O check `oci-governance` valida o resultado OCI em PRs no escopo. A suíte OCI completa também roda nos pushes para `main`. [Pytest](.github/workflows/pytest.yml) · [OCI](.github/workflows/gov1-etapa11-oci.yml)
+Em cada PR para `main` e push nessa branch, o GitHub Actions executa o CI
+em runners Ubuntu hospedados pelo GitHub. O check obrigatório
+[`pytest`](.github/workflows/pytest.yml) exige sucesso em dois ramos paralelos.
 
-O mesmo check exige um job de integração no Ubuntu com DuckDB CLI fixado por
-versão e SHA-256 para verificar replay de dados e interoperabilidade com Parquet.
-Na suíte geral, testes que dependem do DuckDB registram skip quando ele estiver
-indisponível.
+- A suíte geral divide os arquivos entre quatro jobs (shards), cada um com
+  até quatro processos. Uma falha em um shard deixa os outros terminarem.
+- A integração usa DuckDB CLI com versão e SHA-256 fixados para verificar
+  o replay dos dados e a interoperabilidade com Parquet. Esse job exige o
+  binário mesmo quando a suíte geral pula testes por falta do DuckDB.
 
-Se o job de integração falhar, use **Re-run failed jobs** para repeti-lo
-junto com a checagem agregadora. Reexecutar só o agregador reaproveita o
-resultado anterior da integração.
+Para repetir um teste que falhou, selecione **Re-run failed jobs**.
+Reexecutar apenas o agregador reutiliza os resultados das dependências.
 
-No resumo, `queue-timeout` indica que o coordenador não observou o início do job a tempo. Abra o link do worker para conferir a atribuição e o estado da fila. `worker-infrastructure` indica que o worker terminou sem um resultado válido da suíte. Uma falha registrada pelo pytest reprova o check.
+O [PostgreSQL descartável](.github/workflows/runtime-postgres.yml) roda em
+workflow separado. O check obrigatório [`oci-governance`](.github/workflows/gov1-etapa11-oci.yml)
+avalia o escopo do PR e exige a suíte OCI completa em cada push para `main`.
 
 ## Estado da governança
 

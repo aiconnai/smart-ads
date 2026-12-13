@@ -120,6 +120,7 @@ _PROHIBITED_ASSIGNMENT_PROBES = (
     b"const api\\u005fkey " + _EQ + b' "' + _VAL + b'";',
     b"const api\\u004bey " + _EQ + b' "' + _VAL + b'";',
     b"args:\n  - --api-key\n  - " + _VAL,
+    b"    Args:\n      - --api-key\n      - " + _VAL,
     b"args: [--api-key, " + _VAL + b"]",
     b"command:\n  - tool\n  - --client-secret\n  - " + _VAL,
     b"[first, [, apiKey], last] " + _EQ + b' [1, [0, "' + _VAL + b'"], 2]',
@@ -272,6 +273,15 @@ def test_cli_usage_and_invalid_inputs(tmp_path: Path) -> None:
     ],
 )
 def test_rejects_prohibited_secret_material_without_echoing(tmp_path: Path, probe: bytes) -> None:
+    from tooling.governance.codex_scan.patterns import PROHIBITED_MATERIAL_PATTERNS, PROHIBITED_MATERIAL_SCAN
+
+    # Compare the combined search to the individual rules across delimiters and case.
+    for prefix in (b"", b"x", b"_", b" ", b"\n- "):
+        for value in (probe, probe.swapcase(), probe[:-1]):
+            sample = prefix + value
+            expected = any(rule.search(sample) for rule in PROHIBITED_MATERIAL_PATTERNS)
+            assert bool(PROHIBITED_MATERIAL_SCAN.search(sample)) == expected
+
     res = _run_scanner(tmp_path, probe)
     assert res.returncode == 1
     assert res.stderr.strip() == "SECRET_MATERIAL"
