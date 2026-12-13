@@ -19,14 +19,14 @@ from tools.governance.gov1_d4_helpers import (
     build_gov1_convergence_record_candidate, verify_gov1_convergence_candidate,
 )
 from tools.governance.gov1_oci_readback import probe_7a_oci_host
+from tools.governance.gov1_fixture_time import RUN_SNAPSHOT_ID, TEMPLATE_SHA256, fixture_day
 from tools.governance.gov1_oci_supervisor import LinuxRuncSealedOciSupervisor, OciIsolatedWheelProbeRunner, RuncSubrunHooks
 from tools.governance.jcs import canonicalize, loads_strict
 from tools.governance.locator import Store, digest, json_digest, timestamp
 
 OCI_CLI_COMMANDS: Final[frozenset[str]] = frozenset({"probe-7a-oci-host", "run-etapa11-oci-candidates"})
 
-_VALID_FROM_UTC, _MIN_VALID_UNTIL_UTC = "2026-01-01T00:00:00Z", "2028-01-01T00:00:00Z"
-_SBX_ISSUED_AT_UTC, _GIT_RESOLVED_AT_UTC, _PROV_BUILT_AT_UTC = "2026-09-07T10:00:00Z", "2026-09-07T10:00:04Z", "2026-09-07T10:00:05Z"
+_MIN_VALID_UNTIL_UTC = "2028-01-01T00:00:00Z"
 _EPHEMERAL_ANCHOR_ID, _EPHEMERAL_CELL_ID = "ephemeral-etapa11-trust-anchor", "ephemeral-etapa11-cell"
 _EPHEMERAL_TENANT, _EPHEMERAL_INSTALL_AUTH = "ephemeral-etapa11-tenant", "ephemeral-etapa11-installation"
 _EPHEMERAL_HEAD_REG, _EPHEMERAL_CHK_REG = "head:ephemeral-etapa11", "checkpoint:ephemeral-etapa11"
@@ -68,12 +68,11 @@ def _print_canonical_json(obj: Mapping[str, Any]) -> None:
     sys.stdout.flush()
 
 
-def _clamp_now_utc(*floors: str) -> str:
-    best = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
-    for floor_s in floors:
-        if (floor_dt := timestamp(floor_s)) > best:
-            best = floor_dt
-    return best.strftime("%Y-%m-%dT%H:%M:%SZ")
+def _observed_utc(*floors: str) -> str:
+    now = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
+    if any(timestamp(floor) > now for floor in floors):
+        raise ValueError("7A execution clock moved backwards")
+    return now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _compute_valid_until_utc(now_utc: datetime.datetime | None = None) -> str:
@@ -98,7 +97,7 @@ def _d4_role_specs() -> list[tuple[str, list[dict[str, str]]]]:
 
 @contextlib.contextmanager
 def _ephemeral_d4_keyring(valid_until_utc: str, *, key_root_parent: Path | None = None) -> Iterator[tuple[Path, dict[str, tuple[Path, bytes, str]]]]:
-    if timestamp(_VALID_FROM_UTC) >= timestamp(valid_until_utc):
+    if timestamp(_observed_utc()) >= timestamp(valid_until_utc):
         raise ValueError("gov1: invalid ephemeral D4 validity window")
     key_dir = Path(tempfile.mkdtemp(prefix="gov1-ephem-d4-keys-", dir=str(key_root_parent) if key_root_parent is not None else None))
     os.chmod(key_dir, 0o700)
@@ -127,7 +126,7 @@ def _ephemeral_d4_keyring(valid_until_utc: str, *, key_root_parent: Path | None 
 def _mint_ephemeral_registry_and_config(
     store: Store, profiles: Mapping[str, Any], keys: Mapping[str, tuple[Path, bytes, str]], valid_until_utc: str
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    val_w = {"from": _VALID_FROM_UTC, "until": valid_until_utc}
+    val_w = {"from": _observed_utc(), "until": valid_until_utc}
     _, anchor_raw, anchor_kid = keys["trust_anchor"]
     config = {
         "$schema": "smart_ads/cell_trust_anchor_config/v1", "trust_anchor_id": _EPHEMERAL_ANCHOR_ID,
@@ -147,7 +146,7 @@ def _mint_ephemeral_registry_and_config(
         }
         for r, acts in _d4_role_specs()
     ]
-    reg_u = {"$schema": REGISTRY, "trust_anchor_id": _EPHEMERAL_ANCHOR_ID, "epoch": 1, "issued_at_utc": _SBX_ISSUED_AT_UTC, "entries": entries, "integrity": {"key_id": anchor_kid, "key_registry_snapshot_locator": None}}
+    reg_u = {"$schema": REGISTRY, "trust_anchor_id": _EPHEMERAL_ANCHOR_ID, "epoch": 1, "issued_at_utc": val_w["from"], "entries": entries, "integrity": {"key_id": anchor_kid, "key_registry_snapshot_locator": None}}
     reg_s = p1.sign_envelope(reg_u, profiles[REGISTRY]["domain_prefix"], keys["trust_anchor"][0])
     return config, reg_s, store.put(reg_s)
 
@@ -169,20 +168,20 @@ def _mint_ephemeral_bootstrap_chain(
 
 def _seed_7a_git_provenances(
     store: Store, profiles: Mapping[str, Any], keys: Mapping[str, tuple[Path, bytes, str]], reg_loc: Mapping[str, Any],
-    *, source_commit_sha: str, git_blobs: Mapping[str, bytes], d26_blobs: Mapping[str, bytes],
+    *, resolved_at: str, source_commit_sha: str, git_blobs: Mapping[str, bytes], d26_blobs: Mapping[str, bytes],
 ) -> tuple[list[dict[str, Any]], dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]]]:
     git_pem, _, git_kid = keys["git_provenance_verifier"]
     git_dom = profiles[runner7a.GIT_ARTIFACT_PROVENANCE_SCHEMA]["domain_prefix"]
     prov_map: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]] = {}
     d26_members: list[dict[str, Any]] = []
     for role, rel_path, oid, sha in runner7a.PINNED_PIPEBOARD_D26_SPECS:
-        u_env = runner7a.build_git_artifact_provenance_envelope(repository=runner7a.PINNED_LEGACY_REPO, commit_sha=runner7a.PINNED_LEGACY_COMMIT, path=rel_path, raw_bytes=d26_blobs[rel_path], resolved_at_utc=_SBX_ISSUED_AT_UTC, registry_locator=reg_loc, signer_key_id=git_kid)
+        u_env = runner7a.build_git_artifact_provenance_envelope(repository=runner7a.PINNED_LEGACY_REPO, commit_sha=runner7a.PINNED_LEGACY_COMMIT, path=rel_path, raw_bytes=d26_blobs[rel_path], resolved_at_utc=resolved_at, registry_locator=reg_loc, signer_key_id=git_kid)
         s_env = p1.sign_envelope(u_env, git_dom, git_pem)
         loc = store.put(s_env)
         prov_map[(runner7a.PINNED_LEGACY_REPO, rel_path)] = (loc, s_env)
         d26_members.append({"role": role, "repository": runner7a.PINNED_LEGACY_REPO, "commit_sha": runner7a.PINNED_LEGACY_COMMIT, "path": rel_path, "git_blob_oid": oid, "file_content_sha256": sha, "git_artifact_provenance_locator": loc})
     for rel_path, raw in sorted(git_blobs.items()):
-        u_env = runner7a.build_git_artifact_provenance_envelope(repository=gov1_wheel.DEFAULT_REPOSITORY, commit_sha=source_commit_sha, path=rel_path, raw_bytes=raw, resolved_at_utc=_GIT_RESOLVED_AT_UTC, registry_locator=reg_loc, signer_key_id=git_kid)
+        u_env = runner7a.build_git_artifact_provenance_envelope(repository=gov1_wheel.DEFAULT_REPOSITORY, commit_sha=source_commit_sha, path=rel_path, raw_bytes=raw, resolved_at_utc=resolved_at, registry_locator=reg_loc, signer_key_id=git_kid)
         s_env = p1.sign_envelope(u_env, git_dom, git_pem)
         prov_map[(gov1_wheel.DEFAULT_REPOSITORY, rel_path)] = (store.put(s_env), s_env)
     return d26_members, prov_map
@@ -190,18 +189,20 @@ def _seed_7a_git_provenances(
 
 def _seed_7a_contract_snapshot_and_inventory(
     store: Store, profiles: Mapping[str, Any], keys: Mapping[str, tuple[Path, bytes, str]], reg_loc: Mapping[str, Any],
-    *, d26_members: Sequence[Mapping[str, Any]], corpus_doc: Mapping[str, Any], valid_until_utc: str,
+    *, resolved_at: str, d26_members: Sequence[Mapping[str, Any]], corpus_doc: Mapping[str, Any], valid_until_utc: str,
 ) -> dict[str, Any]:
     pkt_core = {"repository": runner7a.PINNED_LEGACY_REPO, "commit_sha": runner7a.PINNED_LEGACY_COMMIT, "members": [dict(m) for m in d26_members]}
     drv_u = {"$schema": cert7a.PIPEBOARD_CONTRACT_SCHEMA, "contract_id": "driver-contract:pipeboard-phase1-v1", "driver_id": "pipeboard_hosted", "legacy_source_packet": {**pkt_core, "packet_digest": json_digest(pkt_core)}, "upstream_reference": copy.deepcopy(_UPSTREAM_REF), "transport_limits": copy.deepcopy(dict(replay7a.DEFAULT_PIPEBOARD_TRANSPORT_LIMITS)), "metric_source_mappings": dict(replay7a.PIPEBOARD_PHASE1_METRIC_SOURCE_MAPPINGS), "integrity": {"key_id": keys["provider_port_policy_owner"][2], "key_registry_snapshot_locator": copy.deepcopy(dict(reg_loc))}}
     drv_s = p1.sign_envelope(drv_u, profiles[cert7a.PIPEBOARD_CONTRACT_SCHEMA]["domain_prefix"], keys["provider_port_policy_owner"][0])
     drv_loc = store.put(drv_s)
     rmc_pre = b"SMART-ADS:RESOURCE-MAPPING-CONTRACT:V1\n\x00" + canonicalize({"domain_separator": "0x00", "key_identity": "key:7a-fixture-hmac-v1", "resource_ref_mapping_version": "hmac-sha256-b32-v1", "tenant_ref": "tenant:ibvi"})
-    snap_u = {"$schema": runner7a.PRIVATE_REGISTRY_SNAPSHOT_SCHEMA, "snapshot_id": "registry-snapshot:2026-09-07-001", "tenant_ref": "tenant:ibvi", "issued_at_utc": _SBX_ISSUED_AT_UTC, "valid_until_utc": valid_until_utc, "resource_ref_mapping_version": "hmac-sha256-b32-v1", "key_identity": "key:7a-fixture-hmac-v1", "domain_separator": "0x00", "resource_mapping_contract_digest": digest(rmc_pre), "bindings": [{"binding_ref": "binding:meta-primary", "account_ref": "account:ibvi-01", "transport_provider_ref": "provider:pipeboard", "ad_platform_ref": "meta", "currency": "BRL", "driver_id": "pipeboard_hosted"}], "authorized_scopes": [{"front_ref": "front:ibvi", "profile_ref": "profile:reader", "binding_ref": "binding:meta-primary", "resource_scope_ref": "scope:campaigns-active"}], "capabilities": [{"capability_ref": "cap:campaign-basic-v1", "capability_semantic_version": "1.0.0", "driver_id": "pipeboard_hosted", "driver_contract_locator": drv_loc, "driver_contract_digest": drv_loc["content_digest"], "resource_scope_ref": "scope:campaigns-active", "state": "declared", "required_metrics": ["metric:clicks_v1", "metric:impressions_v1", "metric:spend_v1"]}], "integrity": {"key_id": keys["registry_publisher"][2], "key_registry_snapshot_locator": copy.deepcopy(dict(reg_loc))}}
+    issued_at = _observed_utc(resolved_at)
+    day = fixture_day(issued_at)
+    snap_u = {"$schema": runner7a.PRIVATE_REGISTRY_SNAPSHOT_SCHEMA, "snapshot_id": RUN_SNAPSHOT_ID, "tenant_ref": "tenant:ibvi", "issued_at_utc": issued_at, "valid_until_utc": valid_until_utc, "resource_ref_mapping_version": "hmac-sha256-b32-v1", "key_identity": "key:7a-fixture-hmac-v1", "domain_separator": "0x00", "resource_mapping_contract_digest": digest(rmc_pre), "bindings": [{"binding_ref": "binding:meta-primary", "account_ref": "account:ibvi-01", "transport_provider_ref": "provider:pipeboard", "ad_platform_ref": "meta", "currency": "BRL", "driver_id": "pipeboard_hosted"}], "authorized_scopes": [{"front_ref": "front:ibvi", "profile_ref": "profile:reader", "binding_ref": "binding:meta-primary", "resource_scope_ref": "scope:campaigns-active"}], "capabilities": [{"capability_ref": "cap:campaign-basic-v1", "capability_semantic_version": "1.0.0", "driver_id": "pipeboard_hosted", "driver_contract_locator": drv_loc, "driver_contract_digest": drv_loc["content_digest"], "resource_scope_ref": "scope:campaigns-active", "state": "declared", "required_metrics": ["metric:clicks_v1", "metric:impressions_v1", "metric:spend_v1"]}], "integrity": {"key_id": keys["registry_publisher"][2], "key_registry_snapshot_locator": copy.deepcopy(dict(reg_loc))}}
     snap_s = runner7a.verify_private_registry_snapshot_envelope(p1.sign_envelope(snap_u, profiles[runner7a.PRIVATE_REGISTRY_SNAPSHOT_SCHEMA]["domain_prefix"], keys["registry_publisher"][0]), require_signed=True)
     snap_loc = store.put(snap_s)
-    exp_res = [{"binding_ref": "binding:meta-primary", "account_ref": "account:ibvi-01", "resource_ref": r, "resource_level": "campaign", "metric_date": "2026-09-06", "attribution_ref": "attribution:not_applicable", "breakdown_signature": "breakdown:none"} for r in sorted(p["resource_ref"] for p in corpus_doc["verified_campaign_pairs"])]
-    inv_u = runner7a.build_expected_resource_inventory_envelope(inventory_id="inventory:7a-2026-09-06", registry_snapshot_locator=snap_loc, tenant_ref="tenant:ibvi", binding_ref="binding:meta-primary", account_ref="account:ibvi-01", resource_scope_ref="scope:campaigns-active", date_range={"start_date": "2026-09-06", "end_date": "2026-09-06", "inclusive": True}, expected_resources=exp_res, registry_locator=reg_loc, signer_key_id=keys["private_registry_publisher"][2])
+    exp_res = [{"binding_ref": "binding:meta-primary", "account_ref": "account:ibvi-01", "resource_ref": r, "resource_level": "campaign", "metric_date": day, "attribution_ref": "attribution:not_applicable", "breakdown_signature": "breakdown:none"} for r in sorted(p["resource_ref"] for p in corpus_doc["verified_campaign_pairs"])]
+    inv_u = runner7a.build_expected_resource_inventory_envelope(inventory_id=f"inventory:7a-{day}", registry_snapshot_locator=snap_loc, tenant_ref="tenant:ibvi", binding_ref="binding:meta-primary", account_ref="account:ibvi-01", resource_scope_ref="scope:campaigns-active", date_range={"start_date": day, "end_date": day, "inclusive": True}, expected_resources=exp_res, registry_locator=reg_loc, signer_key_id=keys["private_registry_publisher"][2])
     inv_s = p1.sign_envelope(inv_u, profiles[runner7a.EXPECTED_RESOURCE_INVENTORY_SCHEMA]["domain_prefix"], keys["private_registry_publisher"][0])
     return {"snapshot": snap_s, "snapshot_locator": snap_loc, "driver_contract": drv_s, "driver_contract_locator": drv_loc, "expected_inventory": inv_s, "expected_inventory_locator": store.put(inv_s)}
 
@@ -235,7 +236,7 @@ def _build_cert7a_common_kwargs(
 def _build_and_persist_seven_candidates(candidates_dir: Path, run_ctx: dict[str, Any], build_run_id: str, st: Mapping[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     sbx_cand, snap, insp, times = st["sbx_cand"], st["snapshot"], st["inspection"], st["times"]
     sbx_ref = gov1_sandbox.build_local_candidate_ref(sbx_cand)
-    prov_cand = gov1_wheel.build_wheel_build_provenance_candidate(migration_run_context_locator=run_ctx, build_run_id=build_run_id, built_at_utc=_PROV_BUILT_AT_UTC, snapshot=snap, source_date_epoch=gov1_wheel.DEFAULT_SOURCE_DATE_EPOCH, schema_bundle_digest=insp["schema_bundle_digest"], wheel_bytes=st["wheel_bytes"])
+    prov_cand = gov1_wheel.build_wheel_build_provenance_candidate(migration_run_context_locator=run_ctx, build_run_id=build_run_id, built_at_utc=times["built"], snapshot=snap, source_date_epoch=gov1_wheel.DEFAULT_SOURCE_DATE_EPOCH, schema_bundle_digest=insp["schema_bundle_digest"], wheel_bytes=st["wheel_bytes"])
     prov_ref = gov1_sandbox.build_local_candidate_ref(prov_cand)
     bound_cand = gov1_wheel.build_wheel_boundary_report_candidate(migration_run_context_locator=run_ctx, build_run_id=build_run_id, verified_at_utc=times["bound"], source_commit_sha=snap.commit_sha, build_backend_digest=snap.build_backend_digest, wheel_build_provenance_candidate_ref=prov_ref, inspection=insp)
     bound_ref = gov1_sandbox.build_local_candidate_ref(bound_cand)
@@ -293,7 +294,7 @@ def _verify_ephemeral_d4_admission(
     build_run_id: str, st: Mapping[str, Any], adr_bytes: bytes, repo_dir: Path, leg_repo: Path | None, leg_blobs: Path | None,
 ) -> int:
     snap, insp, times, sbx_loc = st["snapshot"], st["inspection"], st["times"], st["sbx_loc"]
-    prov_u = gov1_wheel.build_wheel_build_provenance_envelope(migration_run_context_locator=run_ctx, build_run_id=build_run_id, built_at_utc=_PROV_BUILT_AT_UTC, snapshot=snap, source_date_epoch=gov1_wheel.DEFAULT_SOURCE_DATE_EPOCH, schema_bundle_digest=insp["schema_bundle_digest"], wheel_bytes=st["wheel_bytes"], registry_locator=reg_loc, signer_key_id=keys["build_provenance_verifier"][2])
+    prov_u = gov1_wheel.build_wheel_build_provenance_envelope(migration_run_context_locator=run_ctx, build_run_id=build_run_id, built_at_utc=times["built"], snapshot=snap, source_date_epoch=gov1_wheel.DEFAULT_SOURCE_DATE_EPOCH, schema_bundle_digest=insp["schema_bundle_digest"], wheel_bytes=st["wheel_bytes"], registry_locator=reg_loc, signer_key_id=keys["build_provenance_verifier"][2])
     prov_env = p1.sign_envelope(prov_u, profiles[gov1_wheel.WHEEL_BUILD_PROVENANCE_SCHEMA]["domain_prefix"], keys["build_provenance_verifier"][0])
     prov_loc = store.put(prov_env)
     bound_u = gov1_wheel.build_wheel_boundary_report_envelope(migration_run_context_locator=run_ctx, build_run_id=build_run_id, verified_at_utc=times["bound"], source_commit_sha=snap.commit_sha, build_backend_digest=snap.build_backend_digest, wheel_build_provenance_locator=prov_loc, inspection=insp, registry_locator=reg_loc, signer_key_id=keys["build_boundary_verifier"][2])
@@ -355,33 +356,39 @@ def _execute_oci_stages(
     seccomp_profile = gov1_sandbox.build_default_7a_seccomp_profile()
     probe_runner = OciIsolatedWheelProbeRunner(base_oci_dir=base_dir, work_dir=work_root / "stage7", seccomp_profile=seccomp_profile, cgroup_root=cgroup_root, runc_binary=runc_binary, hooks=subrun_hooks, **exp_kw)
     built_whl, snapshot = gov1_wheel.build_reproducible_wheel(repo_dir, work_root / "built_wheel", probe_runner=probe_runner)
+    t_built = _observed_utc(store.get(reg_loc, REGISTRY)["issued_at_utc"])
     wheel_bytes, out_wheel_path, seccomp_out_path = built_whl.read_bytes(), out_path / "wheel" / gov1_wheel.EXPECTED_WHEEL_FILENAME, out_path / "seccomp_profile.json"
     _write_bytes_atomic(out_wheel_path, wheel_bytes)
     _write_json_atomic(seccomp_out_path, seccomp_profile)
     inspection = gov1_wheel.inspect_wheel_boundary(out_wheel_path, probe_runner=probe_runner)
-    t_bound = _clamp_now_utc(_PROV_BUILT_AT_UTC)
+    t_bound = _observed_utc(t_built)
     mcp_exec = gov1_mcp.execute_mcp_rejection_matrix_on_wheel(out_wheel_path, probe_runner=probe_runner)
-    t_mcp = _clamp_now_utc(t_bound)
+    t_mcp = _observed_utc(t_bound)
     git_blobs = cert7a.resolve_7a_smart_ads_git_blobs(repo_dir, snapshot.commit_sha)
     d26_blobs = runner7a.resolve_pinned_pipeboard_d26_blobs(legacy_repo=leg_repo, legacy_blobs_dir=leg_blobs)
     corpus_path, corpus_bytes = repo_dir / cert7a.CORPUS_GIT_PATH[1], git_blobs[cert7a.CORPUS_GIT_PATH[1]]
+    if digest(corpus_bytes) != TEMPLATE_SHA256:
+        raise ValueError("7A run clock requires the pinned v1 template")
     corpus_doc = loads_strict(corpus_bytes.decode("utf-8"))
-    d26_members, prov_map = _seed_7a_git_provenances(store, profiles, keys, reg_loc, source_commit_sha=snapshot.commit_sha, git_blobs=git_blobs, d26_blobs=d26_blobs)
-    rctx = _seed_7a_contract_snapshot_and_inventory(store, profiles, keys, reg_loc, d26_members=d26_members, corpus_doc=corpus_doc, valid_until_utc=valid_until_utc)
+    resolved_at = _observed_utc(t_mcp)
+    d26_members, prov_map = _seed_7a_git_provenances(store, profiles, keys, reg_loc, resolved_at=resolved_at, source_commit_sha=snapshot.commit_sha, git_blobs=git_blobs, d26_blobs=d26_blobs)
+    rctx = _seed_7a_contract_snapshot_and_inventory(store, profiles, keys, reg_loc, resolved_at=resolved_at, d26_members=d26_members, corpus_doc=corpus_doc, valid_until_utc=valid_until_utc)
     comp_spec = oci_img.build_composite_7a_oci_layout(base_oci_dir=base_dir, output_layout_dir=work_root / "comp_oci", wheel_bytes=wheel_bytes, corpus_bytes=corpus_bytes, replay_context_obj=rctx, resolved_d26_blobs=d26_blobs, seccomp_profile=seccomp_profile, runner_py_bytes=crun.CONTAINER_RUNNER_SOURCE.encode("utf-8"), venv_probe_bootstrap_bytes=crun.VENV_PROBE_BOOTSTRAP_SOURCE.encode("utf-8"), **exp_kw)
-    sbx_cand = gov1_sandbox.build_sealed_sandbox_profile_candidate(migration_run_context_locator=run_ctx, oci_image_digest=comp_spec.oci_image_digest, runner_binary_digest=comp_spec.runner_binary_digest, seccomp_profile=seccomp_profile, issued_at_utc=_SBX_ISSUED_AT_UTC, valid_from_utc=_VALID_FROM_UTC, valid_until_utc=valid_until_utc)
-    sbx_u = gov1_sandbox.build_sealed_sandbox_profile_envelope(migration_run_context_locator=run_ctx, oci_image_digest=comp_spec.oci_image_digest, runner_binary_digest=comp_spec.runner_binary_digest, seccomp_profile=seccomp_profile, issued_at_utc=_SBX_ISSUED_AT_UTC, valid_from_utc=_VALID_FROM_UTC, valid_until_utc=valid_until_utc, registry_locator=reg_loc, signer_key_id=keys["security_owner"][2])
+    t_sandbox = _observed_utc(rctx["snapshot"]["issued_at_utc"])
+    # The validity interval also covers the MCP matrix executed after the build.
+    sbx_cand = gov1_sandbox.build_sealed_sandbox_profile_candidate(migration_run_context_locator=run_ctx, oci_image_digest=comp_spec.oci_image_digest, runner_binary_digest=comp_spec.runner_binary_digest, seccomp_profile=seccomp_profile, issued_at_utc=t_sandbox, valid_from_utc=t_built, valid_until_utc=valid_until_utc)
+    sbx_u = gov1_sandbox.build_sealed_sandbox_profile_envelope(migration_run_context_locator=run_ctx, oci_image_digest=comp_spec.oci_image_digest, runner_binary_digest=comp_spec.runner_binary_digest, seccomp_profile=seccomp_profile, issued_at_utc=t_sandbox, valid_from_utc=t_built, valid_until_utc=valid_until_utc, registry_locator=reg_loc, signer_key_id=keys["security_owner"][2])
     sbx_env = p1.sign_envelope(sbx_u, profiles[gov1_sandbox.SANDBOX_PROFILE_SCHEMA]["domain_prefix"], keys["security_owner"][0])
     sbx_loc = store.put(sbx_env)
     sup = LinuxRuncSealedOciSupervisor(composite_spec=comp_spec, work_dir=work_root / "supervisor", build_run_id=eff_run_id, seccomp_profile=seccomp_profile, sealed_sandbox_profile_locator=sbx_loc, cgroup_root=cgroup_root, runc_binary=runc_binary, hooks=subrun_hooks)
     neg_cases = sup.execute_negative_security_suite(wheel_digest=inspection["wheel_digest"], sandbox_profile_payload=sbx_cand["payload"])
-    t_neg = _clamp_now_utc(t_mcp, *(r["ended_at_utc"] for c in neg_cases for r in c["runs"]))
+    t_neg = _observed_utc(t_sandbox, *(r["ended_at_utc"] for c in neg_cases for r in c["runs"]))
     pos_res = runner7a.run_7a_hermetic_execution(wheel_bytes=wheel_bytes, corpus_bytes=corpus_bytes, sandbox_profile=sbx_env, seccomp_profile=seccomp_profile, resolved_d26_blobs=d26_blobs, sandbox_pubkey_raw32=keys["security_owner"][1], supervisor=sup)
     if pos_res.get("status") != "EXECUTED":
         raise ValueError(f"gov1: 7A hermetic execution failed: {pos_res!r}")
     pos_cases = pos_res["execution"]["cases"]
-    t_cert = _clamp_now_utc(t_neg, *(c["ended_at_utc"] for c in pos_cases))
-    times = {"bound": t_bound, "mcp": t_mcp, "neg": t_neg, "cert": t_cert, "conv": _clamp_now_utc(t_bound, t_mcp, t_neg, t_cert)}
+    t_cert = _observed_utc(t_neg, *(c["ended_at_utc"] for c in pos_cases))
+    times = {"built": t_built, "bound": t_bound, "mcp": t_mcp, "neg": t_neg, "cert": t_cert, "conv": _observed_utc(t_cert)}
     cert_common = _build_cert7a_common_kwargs(run_ctx=run_ctx, build_run_id=eff_run_id, certified_at_utc=t_cert, snapshot=snapshot, inspection=inspection, rctx=rctx, prov_map=prov_map, corpus_bytes=corpus_bytes, pos_cases=pos_cases)
     return {"seccomp_profile": seccomp_profile, "seccomp_out_path": seccomp_out_path, "probe_runner": probe_runner, "snapshot": snapshot, "wheel_bytes": wheel_bytes, "out_wheel_path": out_wheel_path, "inspection": inspection, "mcp_exec": mcp_exec, "git_blobs": git_blobs, "d26_blobs": d26_blobs, "corpus_path": corpus_path, "corpus_bytes": corpus_bytes, "comp_spec": comp_spec, "sbx_cand": sbx_cand, "sbx_loc": sbx_loc, "neg_cases": neg_cases, "cert_common": cert_common, "times": times}
 

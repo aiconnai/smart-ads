@@ -11,6 +11,7 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from tools.governance.decomposition_scope import run_git_offline
+from tools.governance.gov1_fixture_time import replay_case, verify_run_order
 from tools.governance.gov1_7a_negative import (
     MANDATORY_7A_NEGATIVE_CASES, NEGATIVE_SECURITY_REPORT_SCHEMA, _KEY_REGISTRY_SCHEMA, _RUN_CONTEXT_SCHEMA,
     _SHARED_RUNTIME_16_FIELDS, _SPEC_17_FIELDS, _exact_str, _hex40_str, _key_id_str, _opaque_ref_str,
@@ -541,7 +542,6 @@ def _load_verified_inventories(store: Store, snap: Mapping[str, Any], known_refs
         seen_inv_by_scope_key[sk] = lb
     return inv_map
 
-
 def _replay_all_7a_cases(
     checked_common: Mapping[str, Any], corpus_doc: Mapping[str, Any], snap: Mapping[str, Any], drv: Mapping[str, Any],
     priv_map: Mapping[tuple[str, str], str], cmap: Mapping[str, str], inv_map: Mapping[bytes, dict[str, Any]], ctx: Mapping[str, Any],
@@ -552,6 +552,7 @@ def _replay_all_7a_cases(
     for cc_raw, rc in zip(c_cases, r_cases, strict=True):
         cc = dict(cc_raw) if isinstance(cc_raw, Mapping) else {}
         exact_fields(cc, {"case_id", "admission_id", "clock_reading", "collection_request", "retrieval_context", "http_response", "expected_completeness_status", "expected_reasons", "expected_error_code"}, "corpus.case")
+        cc = replay_case(cc, snap, rc["started_at_utc"], checked_common["fixture_evidence"]["corpus_digest"])
         cr = dict(cc["clock_reading"]) if isinstance(cc["clock_reading"], Mapping) else {}
         hr = dict(cc["http_response"]) if isinstance(cc["http_response"], Mapping) else {}
         exact_fields(cr, {"attestation", "configured_max_uncertainty_ms"}, "clock_reading")
@@ -644,14 +645,14 @@ def verify_certification_7a_replay_bytes(
     cert_us = _utc_sec_micros(checked_common["certified_at_utc"], "certified_at_utc")
     git_locs_13 = _verify_all_13_git_provenances(store, checked_common, drv, wheel_members=wheel_members, corpus_bytes=corpus_bytes, git_blobs=resolved_git_blobs, d26_blobs=d26_blobs, certified_us=cert_us)
     corpus_doc, priv_map, cmap, inv_map = _parse_corpus_and_inventories(corpus_bytes, store, snap, checked_common["fixture_evidence"]["cases"])
-    ctx = {
-        "sbx_p": sbx_p, "sbx_limits": sbx_p["resource_limits"], "sbx_digest": sbx_digest, "sbx_loc": sbx_loc,
+    ctx = {"sbx_p": sbx_p, "sbx_limits": sbx_p["resource_limits"], "sbx_digest": sbx_digest, "sbx_loc": sbx_loc,
         "sbx_issued_us": _utc_sec_micros(sbx_p["issued_at_utc"], "sbx.i"), "sbx_from_us": _utc_sec_micros(sbx_p["validity"]["from"], "sbx.f"),
         "sbx_until_us": _utc_sec_micros(sbx_p["validity"]["until"], "sbx.u"), "prov_built_us": _utc_sec_micros(prov_p["built_at_utc"], "prov.b"),
         "snap_issued_us": _utc_sec_micros(snap["issued_at_utc"], "snap.i"), "snap_until_us": _utc_sec_micros(snap["valid_until_utc"], "snap.u"),
         "cert_us": cert_us, "reg_fix_loc": make_locator("smart_ads/regression_fixture/v1", canonicalize(checked_common["fixture_evidence"]["regression_fixture"])),
         "neg_refs": {r["sandbox_instance_ref"] for c in neg_p["cases"] for r in c["runs"]},
     }
+    verify_run_order(snap, neg_p, checked_common["fixture_evidence"]["cases"])
     _replay_all_7a_cases(checked_common, corpus_doc, snap, drv, priv_map, cmap, inv_map, ctx)
     dedup_invs = [d for _, d in sorted({canonicalize(c["expected_resource_inventory_locator"]): copy.deepcopy(c["expected_resource_inventory_locator"]) for c in checked_common["fixture_evidence"]["cases"]}.items(), key=lambda p: p[0])]
     return {
