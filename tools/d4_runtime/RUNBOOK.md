@@ -164,11 +164,41 @@ to compare the live head and floor together with authenticated time. If the cloc
 has regressed, the checkpoint remains readable while admission is suspended.
 Restore the trusted clock before continuing.
 
-Compare the version, epoch and head digest with the saved state and signed head.
-The floor alone cannot prove which release was verified or that the final checks
-passed. If observations fail, disagree or indicate an unexpected writer, keep
-admission suspended and reconcile with the operator. After reconciliation, any
-new attempt must repeat full verification of the independently pinned pair.
+A lost `COMMIT` acknowledgement of the CAS raises `CommitOutcomeUnknownError`, a
+subclass of `RuntimeUnavailableError` with the same fixed message. Every runtime
+transaction raises it on a lost acknowledgement, reads included, so the type alone
+does not prove that a CAS was in flight. Any other
+`RuntimeUnavailableError` does not say whether the CAS ran. In both cases classify
+the floor with the read-only helper instead of comparing fields by hand. Pass the
+floor recorded before admission and the floor that was proposed:
+
+```python
+from tools.d4_runtime.readback import CasOutcome, classify_cas_outcome
+
+result = classify_cas_outcome(runtime, pins.checkpoint_register, expected_old, proposed)
+```
+
+| `result.outcome` | Observed floor (`result.observed`) | Action |
+| --- | --- | --- |
+| `CasOutcome.NOT_APPLIED` | Equal to `expected_old` in epoch, head digest and version | The CAS did not commit. Do not resend it. A new attempt repeats full verification. |
+| `CasOutcome.APPLIED` | Epoch and head digest of `proposed`, version exactly one step after `expected_old` | The floor advanced. No receipt exists and none is derived from this result. |
+| `CasOutcome.DIVERGENT` | Anything else | Unexpected writer or state. Keep admission suspended and reconcile with the operator. |
+
+The helper only informs. It performs one `read_checkpoint`, never calls
+`compare_and_swap`, writes nothing, issues no receipt and authorizes no effect.
+A failed read raises the same redacted error as any other read and yields no
+outcome; a lost acknowledgement of the read itself also surfaces as
+`CommitOutcomeUnknownError`. Keep admission suspended and read again later. The result is a
+point-in-time observation. Never repeat the CAS automatically on any outcome.
+
+Also compare the live head with the signed head. The floor alone cannot prove
+which release was verified or that the final checks passed, and `APPLIED` cannot
+tell the CAS from any other one-step advance to the same epoch and digest: an
+administrative `publish_key_state`, or, in the local runtime, a head CAS or a
+key-state advance. If observations
+fail, disagree or indicate an unexpected writer, keep admission suspended and
+reconcile with the operator. After reconciliation, any new attempt must repeat
+full verification of the independently pinned pair.
 
 ## 5. Failure modes
 
@@ -176,7 +206,7 @@ new attempt must repeat full verification of the independently pinned pair.
 | --- | --- | --- |
 | `NOT_INSTALLED` / `NotInstalledError` | Missing port, pins mismatch, config bytes changed, installation row absent | Fix provisioning or pins; **never** point at the local adapter |
 | `RuntimeUnavailableError … sqlstate=55P03` | `lock_timeout` while a clock callback or another writer held the row | Check for a slow clock callback. If the timeout occurred after CAS or the phase is uncertain, read back and reconcile the floor and head as in §4 before any new verification. For a confirmed pre-CAS failure, restart full verification. |
-| `RuntimeUnavailableError … commit outcome unknown` | Connection lost around `COMMIT` of a CAS | Read back and reconcile the floor and head before any new verification (see §4) |
+| `CommitOutcomeUnknownError … commit outcome unknown` (a `RuntimeUnavailableError`) | Connection lost around `COMMIT` of a CAS | Classify with `classify_cas_outcome` and reconcile the floor and head before any new verification (see §4). Never repeat the CAS automatically. |
 | `… floor rollback rejected` (`SAD01`) / `… same-epoch fork` (`SAD02`) | Caller tried to lower or fork the floor | Treat as an incident; do not retry |
 | `CAS returned False` | Live head or floor changed since verification | Re-run full verification from the start |
 | `clock precedes persisted floor` / `moved backwards` | Clock source regressed | Restore the trusted clock and preserve the watermark. If the floor may have advanced, reconcile as in §4. |

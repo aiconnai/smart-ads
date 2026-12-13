@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Protocol, TypeVar
 
 from tools.d4_runtime.errors import (
+    CommitOutcomeUnknownError,
     NotInstalledError,
     ProtectedRuntimeError,
     RuntimeUnavailableError,
@@ -170,7 +171,7 @@ class PostgresRegisters:
             try:
                 conn.commit()
             except Exception:  # noqa: BLE001
-                raise RuntimeUnavailableError("runtime: commit outcome unknown") from None
+                raise CommitOutcomeUnknownError("runtime: commit outcome unknown") from None
             return result
         except BaseException as exc:
             _quiet(conn.rollback)
