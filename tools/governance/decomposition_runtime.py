@@ -148,7 +148,8 @@ class InstallationPins:
 
 def load_object(store, locator: dict, schema: str) -> dict:
     validate_locator(locator, expected_type=schema)
-    value = store.get(locator)
+    # Keep the validated selector intact even if a store rewrites its input.
+    value = store.get(dict(locator))
     require(isinstance(value, dict) and value.get('$schema') == schema, 'typed locator schema mismatch')
     require(
         canonicalize(make_locator(schema, canonicalize(value))) == canonicalize(locator),
