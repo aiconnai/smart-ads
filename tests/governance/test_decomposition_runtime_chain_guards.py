@@ -33,7 +33,16 @@ import copy
 import pytest
 
 from tools.governance import p1
-from tools.governance.decomposition_runtime import CHECKPOINT, HEAD, INVENTORY, REGISTRY, STATE, Floor
+from tools.governance.decomposition_runtime import (
+    CHECKPOINT,
+    HEAD,
+    INVENTORY,
+    REGISTRY,
+    STATE,
+    AdmissionVerifier,
+    ClockInterval,
+    Floor,
+)
 
 from tests.governance.test_decomposition_runtime import World, synthetic_keys  # noqa: F401
 
@@ -196,3 +205,101 @@ def test_checkpoint_may_not_exceed_the_protected_floor(world):
     with pytest.raises(ValueError, match='protected floor below signed bootstrap checkpoint'):
         world.verify()
     assert world.runtime.cas_calls == 0
+
+
+def _verifier(world):
+    return AdmissionVerifier(world.runtime, world.pins, world.store, world.adr)
+
+
+def _spy_cas(world):
+    """Record every protected CAS attempt while keeping the real transition."""
+    calls, real = [], world.runtime.compare_and_swap
+
+    def compare_and_swap(*args):
+        calls.append(args)
+        return real(*args)
+    world.runtime.compare_and_swap = compare_and_swap
+    return calls
+
+
+def _with_checkpoint_rows(world, verifier, count):
+    """Hand `verify` an inventory whose table carries `count` checkpoint rows.
+
+    `_inventory` already pins the table to the exact closed profile list, so no
+    signed inventory reaches `verify` with another row count. The row-count guard
+    is therefore exercised in isolation, behind that first guard: only the
+    returned table is altered; history, signatures and every other step are real.
+    """
+    real = verifier._inventory
+
+    def inventory(locator, config, clock):
+        value, history = real(locator, config, clock)
+        others = [p for p in value['profiles'] if p['schema'] != CHECKPOINT]
+        row = next(p for p in value['profiles'] if p['schema'] == CHECKPOINT)
+        return dict(value, profiles=others + [copy.deepcopy(row) for _ in range(count)]), history
+    verifier._inventory = inventory
+
+
+@pytest.mark.parametrize('count', [0, 2])
+def test_inventory_without_exactly_one_checkpoint_row_refuses_before_CAS(world, count):
+    verifier, calls = _verifier(world), _spy_cas(world)
+    _with_checkpoint_rows(world, verifier, count)
+    with pytest.raises(ValueError, match='inventory must carry exactly one checkpoint row'):
+        verifier.verify(world.source, world.inventory_loc, world.manifest_loc)
+    assert calls == [] and world.runtime.floor == Floor(0, None, 'v0')
+
+
+def test_single_checkpoint_row_passed_through_the_same_seam_still_verifies(world):
+    """Control: the seam itself does not cause the refusal above."""
+    verifier, calls = _verifier(world), _spy_cas(world)
+    _with_checkpoint_rows(world, verifier, 1)
+    result = verifier.verify(world.source, world.inventory_loc, world.manifest_loc)
+    assert result['verification_status'] == 'VERIFIED' and len(calls) == 1
+
+
+def _two_inventory_history(world):
+    """Chain a genuine epoch-2 inventory onto an epoch-1 one signed under an older registry.
+
+    Both are signed by the single configured anchor key, but each resolves its
+    signer through its own historical registry, so the two anchor entries differ
+    (here in `validity`) while naming the same key.
+    """
+    older_registry = _registry_at(world, 3, lambda reg: reg['entries'][0].update(
+        validity={'from': '2026-01-01T00:00:00Z', 'until': '2026-12-31T00:00:00Z'}))
+    old = copy.deepcopy(world.objects['inventory'])
+    old['integrity']['key_registry_snapshot_locator'] = older_registry
+    old_loc = world.store.put(_sign(world, old, INVENTORY))
+    new = copy.deepcopy(world.objects['inventory'])
+    new.update(epoch=2, predecessor_inventory_locator=old_loc)
+    world.inventory_loc = world.store.put(_sign(world, new, INVENTORY))
+    return [world.store.get(loc)['entries'][0]
+            for loc in (new['integrity']['key_registry_snapshot_locator'], older_registry)]
+
+
+def _spy_anchor_checks(world, verifier):
+    """Record each anchor currency check with the CAS count and clock it ran under."""
+    seen, real = [], verifier._current
+
+    def current(entry, reg, clock, required_actions):
+        if entry['role'] == 'trust_anchor':
+            seen.append((world.runtime.cas_calls, copy.deepcopy(entry), clock, list(required_actions)))
+        return real(entry, reg, clock, required_actions)
+    verifier._current = current
+    return seen
+
+
+def test_every_inventory_anchor_is_rechecked_against_the_final_clock_after_CAS(world):
+    """The post-CAS anchor set is exactly the pre-CAS one, not only the oldest link."""
+    expected = _two_inventory_history(world)
+    assert expected[0] != expected[1]
+    final_clock = ClockInterval('2026-09-07T10:00:02Z', '2026-09-07T10:00:02Z')
+    world.runtime.after_cas_clock = final_clock
+    verifier = _verifier(world)
+    seen = _spy_anchor_checks(world, verifier)
+    result = verifier.verify(world.source, world.inventory_loc, world.manifest_loc)
+    assert result['verification_status'] == 'VERIFIED' and result['effect_authorized'] is False
+    before = [(entry, actions) for cas, entry, _, actions in seen if cas == 0]
+    after = [(entry, actions) for cas, entry, _, actions in seen if cas == 1]
+    assert [entry for entry, _ in before] == expected
+    assert after == before
+    assert [clock for cas, _, clock, _ in seen if cas == 1] == [final_clock, final_clock]

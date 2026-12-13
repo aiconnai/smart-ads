@@ -482,10 +482,17 @@ class AdmissionVerifier:
         inventory, inventory_history = self._inventory(inventory_locator, config, clock)
         checkpoint, floor = self._checkpoint(config, clock)
         # Explicit equality at the transition out of provisional admission.
-        row = next(p for p in inventory['profiles'] if p['schema'] == CHECKPOINT)
-        require(canonicalize(row) == canonicalize(config['anti_rollback_checkpoint_profile']), 'checkpoint row differs')
+        rows = [p for p in inventory['profiles'] if p['schema'] == CHECKPOINT]
+        require(len(rows) == 1, 'inventory must carry exactly one checkpoint row')
+        require(canonicalize(rows[0]) == canonicalize(config['anti_rollback_checkpoint_profile']), 'checkpoint row differs')
         head_locator = self.runtime.read_head(config['head_register'])
         head, state, reg = self._chain(head_locator, config, checkpoint, floor, clock)
+        anchor_actions = (
+            (INVENTORY, 'contract_inventory_issue'),
+            (HEAD, 'current_key_state_head_issue'),
+            (STATE, 'current_key_state_issue'),
+        )
+        collected = []
         for historic_inventory in inventory_history:
             anchor, historical_reg = historical(
                 self.store, historic_inventory, config, self.profiles,
@@ -494,14 +501,10 @@ class AdmissionVerifier:
             require(historical_reg['epoch'] <= reg['epoch'], 'inventory registry newer than current authority')
             if historical_reg['epoch'] == reg['epoch']:
                 require(canonicalize(historical_reg) == canonicalize(reg), 'inventory registry fork')
-            self._current(
-                anchor, reg, clock,
-                [
-                    (INVENTORY, 'contract_inventory_issue'),
-                    (HEAD, 'current_key_state_head_issue'),
-                    (STATE, 'current_key_state_issue'),
-                ],
-            )
+            self._current(anchor, reg, clock, anchor_actions)
+            collected.append(anchor)
+        # Frozen before the CAS: the post-CAS pass rechecks exactly this set.
+        anchors = tuple(collected)
         manifest, owner = self._manifest(manifest_locator, source, config, reg, clock)
         # No CAS occurs on a failed dependent artifact. This single atomic operation
         # joins the step-3 floor check to the authoritative head checked in step 4.
@@ -523,14 +526,8 @@ class AdmissionVerifier:
         validity(config['validity'], final_clock.upper_utc)
         for proof in (inventory, checkpoint, head, state):
             fresh(proof, final_clock)
-        self._current(
-            anchor, reg, final_clock,
-            [
-                (INVENTORY, 'contract_inventory_issue'),
-                (HEAD, 'current_key_state_head_issue'),
-                (STATE, 'current_key_state_issue'),
-            ],
-        )
+        for anchor in anchors:
+            self._current(anchor, reg, final_clock, anchor_actions)
         self._current(owner, reg, final_clock, [(MANIFEST, 'decomposition_manifest_issue')])
         require(
             canonicalize(final_head) == canonicalize(head_locator),
