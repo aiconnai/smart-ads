@@ -27,12 +27,25 @@ PROHIBITED_MATERIAL_PATTERNS = (
         re.IGNORECASE,
     ),
 )
-PROHIBITED_MATERIAL_SCAN = re.compile(
-    b"|".join(
-        rb"(?i:" + pattern.pattern + rb")" if (pattern.flags & re.IGNORECASE) else pattern.pattern
-        for pattern in PROHIBITED_MATERIAL_PATTERNS
-    )
-)
+
+
+def _compile_material_scan() -> re.Pattern[bytes]:
+    """Check the common word boundary once per position across all token rules."""
+    tokens = []
+    other = []
+    for pattern in PROHIBITED_MATERIAL_PATTERNS:
+        source = pattern.pattern
+        starts_word = source.startswith(rb"\b")
+        source = source.removeprefix(rb"\b")
+        if pattern.flags & re.IGNORECASE:
+            source = rb"(?i:" + source + rb")"
+        (tokens if starts_word else other).append(source)
+    if tokens:
+        other.append(rb"\b(?:" + b"|".join(tokens) + rb")")
+    return re.compile(b"|".join(other))
+
+
+PROHIBITED_MATERIAL_SCAN = _compile_material_scan()
 HAS_ASCII_DIGIT = re.compile(rb"[0-9]")
 EMAIL = re.compile(
     rb"(?<![A-Za-z0-9.!#$%&'*+/=?^_`{|}~-])[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,254}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}\b"

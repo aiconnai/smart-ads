@@ -19,7 +19,7 @@ else:
 AssignmentMatch = _syntax.AssignmentMatch
 _YAML_MAPPING_LINE = re.compile(rb"[\"']?([A-Za-z_][A-Za-z0-9_.-]*)[\"']?[ \t]*:[ \t]*(.*)$", re.IGNORECASE)
 _YAML_LIST_ITEM = re.compile(rb"^([ \t]*)-[ \t]*(.*)$")
-_YAML_ARGS_HEADER = re.compile(rb"^([ \t]*)(?:args|command)[ \t]*:[ \t]*(.*)$", re.IGNORECASE)
+_YAML_ARGS_HEADER = re.compile(rb"^([ \t]*+)(?:args|command)[ \t]*:[ \t]*(.*)$", re.IGNORECASE)
 _YAML_SEQ_ITEM = re.compile(rb"^[ \t]*-[ \t]+(.+?)[ \t]*$")
 _YAML_FLAG_ITEM = re.compile(rb"-{1,2}(" + _patterns.ASSIGNMENT_FIELD + rb")", re.IGNORECASE)
 
