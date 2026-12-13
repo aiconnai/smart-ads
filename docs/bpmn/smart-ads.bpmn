@@ -764,7 +764,7 @@ src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
   </bpmn:process>
   <bpmn:process id="P08" name="Consolidar o check pytest" isExecutable="false">
     <bpmn:documentation>O GitHub Actions executa a suíte geral e a integração com DuckDB em paralelo no Ubuntu.
-Cada PR para a main e cada push nessa branch inicia quatro shards da suíte e um job de integração. O job de integração verifica a versão e o SHA-256 do DuckDB CLI.
+Cada PR para a main e cada push nessa branch inicia quatro shards da suíte e um job de integração. O job de integração baixa a versão fixada do DuckDB CLI e verifica o SHA-256 do arquivo.
 O check pytest exige sucesso nos quatro shards e na integração. Repetir apenas o agregador reutiliza os resultados. Para repetir os testes que falharam, use Re-run failed jobs.
 O PostgreSQL descartável e a governança OCI têm workflows próprios. A suíte OCI roda nos PRs dentro do escopo e em todos os pushes para a main.
 Código de referência · d620244

@@ -78,6 +78,7 @@ def ending(g: Process, end: str) -> list[tuple[str, ...]]:
         ("P05_N9", {"Sim": "P05_N10", "Não": "P05_X9"}),
         ("P06_N4", {"Sim": "P06_N5", "Não": "P06_X4"}),
         ("P06_N8", {"Sim": "P06_N9", "Não": "P06_X8"}),
+        ("P08_R", {"Sim": "P08_F", "Não": "P08_X"}),
         ("P09_N2", {"Sim": "P09_N3", "Não": "P09_X2"}),
         ("P09_Recorded", {"Sim": "P09_N4", "Não": "P09_XRecord"}),
         ("P09_N5", {"Sim": "P09_N6", "Não": "P09_X5"}),
