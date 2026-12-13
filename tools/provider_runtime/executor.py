@@ -60,8 +60,10 @@ from tools.provider_runtime.reservation_ledger import (
     PHASE_RESERVED,
     PHASE_RESPONSE_RECEIVED,
     FaultHook,
+    ReservationKey,
     ReservationLedger,
     ReservationRow,
+    StoredConsumption,
 )
 from tools.provider_runtime.revalidation import (
     CheckFailure,
@@ -344,13 +346,19 @@ class LiveProviderExecutor:
     def finalize_consumption(
         self, *, reservation_locator: ArtifactLocator, result_locator: ArtifactLocator
     ) -> FinalizedConsumption:
-        """Append execution + consumption and move ``reserved(phase 3) -> consumed`` atomically."""
+        """Append execution + consumption and move ``reserved(phase 3) -> consumed`` atomically.
+
+        If the ledger write fails ambiguously, the stored chain is read back exactly once. Only a
+        verified, byte-identical chain counts as this call's commit; the write is never repeated.
+        """
         row = self._ledger.get(reservation_locator)
         if row is None or row.state != "reserved" or row.phase != PHASE_RESPONSE_RECEIVED:
             raise FinalizationError("reservation_not_finalizable", counters=_io())
+        submitted: tuple[bytes, bytes] | None = None
         try:
             executed_at = self._executed_at(row)
             execution, consumption = self._build_records(row, result_locator, executed_at)
+            submitted = (execution[2], consumption[2])
             self._ledger.finalize_consumed(
                 row.key,
                 execution_json=execution[2],
@@ -360,9 +368,32 @@ class LiveProviderExecutor:
             self.abandon_after_dispatch(reservation_locator, failure_code=failure.code)
             raise FinalizationError(failure.code, counters=_io()) from None
         except Exception:
-            self.abandon_after_dispatch(reservation_locator, failure_code="finalization_failed")
-            raise FinalizationError("finalization_failed", counters=_io()) from None
+            if not self._confirm_or_abandon(row.key, reservation_locator, submitted):
+                raise FinalizationError("finalization_failed", counters=_io()) from None
         return FinalizedConsumption(execution[1], consumption[1], executed_at)
+
+    def _confirm_or_abandon(
+        self, key: ReservationKey, reservation_locator: ArtifactLocator, submitted: tuple[bytes, bytes] | None
+    ) -> bool:
+        """Read-only check after an ambiguous write; anything but an exact match is abandoned as before."""
+        confirmed = False
+        try:
+            confirmed = submitted is not None and self._stored_chain_matches(key, *submitted)
+        finally:
+            if not confirmed:
+                self.abandon_after_dispatch(reservation_locator, failure_code="finalization_failed")
+        return confirmed
+
+    def _stored_chain_matches(self, key: ReservationKey, execution_json: bytes, consumption_json: bytes) -> bool:
+        try:
+            stored = self._ledger.get_consumption(key)
+        except Exception:
+            return False
+        return (
+            type(stored) is StoredConsumption
+            and stored.execution_json == execution_json
+            and stored.consumption_json == consumption_json
+        )
 
     def _executed_at(self, row: ReservationRow) -> str:
         if row.dispatch_now_us is None or row.dispatch_lower_us is None:
@@ -470,7 +501,8 @@ def execute_live_call(
     """``execute_admitted_call`` + durable consumption under one shared lease.
 
     A failure after the provider answered (reduction/signing) settles the reservation as
-    ``in_doubt``; storage failures require exclusive recovery before resuming.
+    ``in_doubt``. A lost finalization acknowledgement gets one read-only check of the stored
+    chain; any other storage failure requires exclusive recovery before resuming.
     """
     with executor.lease():
         attempt = _CallAttempt(executor)

@@ -27,6 +27,18 @@ nem use um volume de rede para compartilhar o arquivo.
    A transação de consumo lê e valida a reserva sob a mesma trava de
    escrita que protege a gravação. Se o executor for interrompido durante
    a limpeza após o envio, a reserva passa a `in_doubt` e o erro se propaga.
+   Se a gravação do consumo falhar sem resposta clara, o executor faz uma
+   única leitura do consumo gravado daquela reserva, sem escrever nada.
+   Só devolve sucesso se a cadeia verificada tiver os mesmos bytes canônicos
+   que ele montou. Nos demais casos, devolve `finalization_failed`. Sem
+   consumo gravado ou com falha na leitura, a reserva passa a `in_doubt`.
+   Com consumo divergente, a linha continua terminal em `consumed`. O
+   executor nunca repete a gravação nem o envio. Consumo divergente não se
+   resolve pela recuperação exclusiva, que só trata linhas `reserved`: trate
+   esse caso pela reconciliação descrita abaixo. A linha só fica `reserved`
+   se a própria marcação `in_doubt` falhar; nesse caso o erro de
+   armazenamento se propaga e a recuperação exclusiva é obrigatória antes
+   de retomar.
 5. Leia os registros persistidos e verifique os artefatos assinados antes de
    usar o resultado como evidência. O modo sem assinante serve para ensaios.
 
