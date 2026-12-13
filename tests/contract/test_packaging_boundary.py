@@ -17,6 +17,8 @@ from typing import Any
 
 import pytest
 
+from tests._workflow import workflow_block
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_SMART_ADS = REPO_ROOT / "src" / "smart_ads"
 PYPROJECT_PATH = REPO_ROOT / "pyproject.toml"
@@ -706,7 +708,7 @@ def test_pyproject_uv_lock_and_ci_workflow_hash_pinning(tmp_path: Path) -> None:
     assert "python3 - <<'PY'" not in workflow_text
     assert "tools/ci/lock_requirements.py" in workflow_text
     assert workflow_text.count("persist-credentials: false") == 2
-    duckdb_job = workflow_text.split("\n  duckdb-integration:", 1)[1].split("\n  pytest:", 1)[0]
+    duckdb_job = workflow_block(workflow_text, "  duckdb-integration:")
     assert "SMART_ADS_REQUIRE_DUCKDB: '1'" in duckdb_job
     assert re.search(r"DUCKDB_SHA256: [0-9a-f]{64}\n", duckdb_job)
     assert "sha256sum --check --strict" in duckdb_job
