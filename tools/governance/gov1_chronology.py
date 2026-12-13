@@ -10,10 +10,10 @@ from tools.governance import decomposition_governance as governance
 from tools.governance.decomposition_scope import run_git_offline
 from tools.governance.gov1_fixture_time import RUN_SNAPSHOT_ID, TEMPLATE_SHA256, fixture_day, replay_case
 from tools.governance.gov1_7a_certification import (
-    CORPUS_GIT_PATH, PIPEBOARD_7A_CORPUS_SCHEMA, resolve_7a_smart_ads_git_blobs,
+    CORPUS_GIT_PATH, PIPEBOARD_7A_CORPUS_SCHEMA, PIPEBOARD_CONTRACT_SCHEMA, resolve_7a_smart_ads_git_blobs,
 )
 from tools.governance.gov1_7a_replay_helpers import _verify_clock_and_compute_day, parse_utc6_micros
-from tools.governance.gov1_7a_runner import PRIVATE_REGISTRY_SNAPSHOT_SCHEMA
+from tools.governance.gov1_7a_runner import EXPECTED_RESOURCE_INVENTORY_SCHEMA, PRIVATE_REGISTRY_SNAPSHOT_SCHEMA
 from tools.governance.gov1_d4_helpers import _D4_SCHEMA_ROLE_ACTION_SPECS
 from tools.governance.gov1_sandbox import SANDBOX_PROFILE_SCHEMA
 from tools.governance.gov1_wheel import WHEEL_BUILD_PROVENANCE_SCHEMA
@@ -35,10 +35,15 @@ def _deadlines(corpus: dict[str, Any]) -> dict[str, int]:
         retrievals.append(parse_utc6_micros(case["retrieval_context"]["retrieved_at_utc"], "retrieval"))
     # The registry must cover admission. Build and sandbox must precede
     # the start of every case, which in turn cannot be later than retrieval.
+    # D4 also verifies the contract and inventory at the earliest case start
+    # using each leaf, including the inventory of the first retrieved case.
+    first_retrieval = min(retrievals) // 1_000_000
     return {
         PRIVATE_REGISTRY_SNAPSHOT_SCHEMA: min(lower_bounds) // 1_000_000,
-        WHEEL_BUILD_PROVENANCE_SCHEMA: min(retrievals) // 1_000_000,
-        SANDBOX_PROFILE_SCHEMA: min(retrievals) // 1_000_000,
+        WHEEL_BUILD_PROVENANCE_SCHEMA: first_retrieval,
+        SANDBOX_PROFILE_SCHEMA: first_retrieval,
+        PIPEBOARD_CONTRACT_SCHEMA: first_retrieval,
+        EXPECTED_RESOURCE_INVENTORY_SCHEMA: first_retrieval,
     }
 
 

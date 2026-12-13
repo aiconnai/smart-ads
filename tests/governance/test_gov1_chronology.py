@@ -28,7 +28,8 @@ def test_epoch5_cannot_authorize_september_corpus():
     corpus = loads_strict((ROOT / CORPUS_GIT_PATH[1]).read_text())
     deadlines = _deadlines(corpus)
     assert _blocked_roles(registry, "mbras", deadlines) == [
-        "build_provenance_verifier", "registry_publisher", "security_owner",
+        "build_provenance_verifier", "private_registry_publisher", "provider_port_policy_owner",
+        "registry_publisher", "security_owner",
     ]
     assert deadlines[PRIVATE_REGISTRY_SNAPSHOT_SCHEMA] < deadlines[WHEEL_BUILD_PROVENANCE_SCHEMA]
     corpus["cases"].reverse()

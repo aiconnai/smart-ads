@@ -64,9 +64,10 @@ Os dois resultados mantêm `authority=none` e `effect_authorized=false`.
   emitir parecer de compatibilidade.
 - Para reproduzir a restrição original, acrescente `--historical`. Commits
   anteriores ao novo perfil usam esse modo automaticamente. A admissão de
-  7 de setembro e a recuperação simulada limitam a emissão do registro,
-  do build e do perfil de sandbox. O Epoch 5 só permite esses três papéis
-  a partir de 8 de dezembro de 2026.
+  7 de setembro e a recuperação simulada limitam a emissão do snapshot,
+  do build e do perfil de sandbox. D4 também verifica os responsáveis pelo
+  contrato e pelo inventário no início dos casos que os utilizam. O Epoch 5
+  só permite esses cinco papéis a partir de 8 de dezembro de 2026.
 
 ### Como reproduzir o tempo nos casos 7A
 
@@ -78,8 +79,9 @@ conhecido. Para os outros IDs, o replay preserva os valores originais.
    casos preservam os deslocamentos de fração de segundo e a incerteza
    de 100 ms. O inventário e as respostas sintéticas usam o dia anterior
    em São Paulo segundo a regra UTC−03 do corpus.
-2. O supervisor registra início e fim pelo relógio UTC local, com resolução de um segundo. O segundo do sinal
-   de início fixa a recuperação simulada e deve seguir o segundo de admissão.
+2. O supervisor registra início e fim pelo relógio UTC local, com resolução
+   de um segundo. O sinal de início fixa a recuperação simulada e deve
+   ocorrer em um segundo posterior ao da admissão.
    O build, a resolução dos blobs e a emissão do perfil usam o relógio da
    execução. Uma regressão de relógio interrompe a verificação.
 3. O verificador do wheel e o de governança recalculam os casos com o
