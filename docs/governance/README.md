@@ -57,9 +57,10 @@ selecionado. A saída `BLOCKED` retorna código 1. A saída
 Os dois resultados mantêm `authority=none` e `effect_authorized=false`.
 
 - Para uma nova execução, o perfil `run-v1` verifica os 11 papéis do tenant
-  desde o instante consultado até o primeiro fim possível da suíte, após
-  os 300 segundos obrigatórios do teste de limite de tempo. A vigência inclui
-  o início e exclui o fim. A execução e a admissão podem demorar mais.
+  desde o instante consultado até 300 segundos depois. Esse intervalo
+  cobre apenas o teste de limite de tempo (watchdog). A vigência inclui
+  o início e exclui o fim. Reserve tempo adicional para o teste de CPU,
+  os demais casos e a admissão.
   Para simular um instante, acrescente `--run-at-utc 2026-12-12T13:00:00Z`.
   Essa opção existe apenas no diagnóstico. Ela não ajusta o relógio do executor.
   Um erro de assinatura, de leitura ou de revisão interrompe o diagnóstico sem
@@ -70,6 +71,19 @@ Os dois resultados mantêm `authority=none` e `effect_authorized=false`.
   do build e do perfil de sandbox. D4 também verifica os responsáveis pelo
   contrato e pelo inventário no início dos casos que os utilizam. O Epoch 5
   só permite esses cinco papéis a partir de 8 de dezembro de 2026.
+
+```mermaid
+flowchart TD
+    A["Conferir registro assinado e corpus do commit"] --> B{"Perfil do diagnóstico"}
+    B -->|Histórico| C["Usar as datas originais do corpus"]
+    B -->|run-v1| D["Validar o modelo e projetar os quatro casos"]
+    C --> E["Comparar os limites históricos com a vigência dos papéis"]
+    D --> F["Conferir os 11 papéis durante os 300 s do watchdog"]
+    E --> G{"Há conflito de vigência?"}
+    F --> G
+    G -->|Sim| H["BLOCKED"]
+    G -->|Não| I["NO_TIME_CONFLICT_DETECTED"]
+```
 
 ### Como reproduzir o tempo nos casos 7A
 
