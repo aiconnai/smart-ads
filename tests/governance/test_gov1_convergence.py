@@ -945,6 +945,7 @@ def test_zero_ast_assert_across_all_gov1_modules() -> None:
         "gov1_oci_readback.py",
         "gov1_oci_seccomp_bpf.py",
         "gov1_oci_supervisor.py",
+        "gov1_postgres.py",
         "gov1_sandbox.py",
         "gov1_wheel.py",
         "gov1_wheel_profiles.py",

@@ -131,16 +131,55 @@ Connection pooling is the factory's business (a pool checkout whose `close()` re
 connection is fine). Each adapter operation uses one fresh connection and one transaction and
 always ends with exactly one `COMMIT` or `ROLLBACK`.
 
+### Admit a signed GOV1 release in the test installation
+
+The private installer calls [admit_gov1_release](../governance/gov1_postgres.py)
+with a provisioned PostgreSQL runtime and an authenticated clock. Supply the
+immutable store, ADR bytes, current D4 inventory locator, exact checkout, wheel,
+7A corpus, seccomp profile, isolated wheel probe runner and the pinned Pipeboard
+d26 blobs (via `legacy_repo` or `legacy_blobs_dir`).
+
+* Load `installation_pins` as `Gov1InstallationPins` from the trusted installation
+  record. The admission check compares the configuration digest, authority, cell,
+  registers, owner principal and tenant, run context and pre-head registry lineage
+  with the runtime pins. Synthetic dispositions and the ephemeral OCI installation
+  are rejected.
+* Obtain `Gov1Release` from an independent release record. Pin the full commit SHA,
+  build run ID, SHA-256 digest of the wheel and exact locators of the signed 7A and
+  GOV1 envelopes. Never derive expectations from a candidate, a received envelope
+  or the runtime being checked. The installer controls the origin of these inputs.
+* Record the checkpoint and floor, including its version, before admission.
+  The verifier authenticates the pair and replays the evidence before CAS. A
+  successful receipt remains `postgres_protected_runtime_non_production` with
+  `effect_authorized: false`. The tests use synthetic signing keys and a probe
+  double, including when PostgreSQL is real.
+
+#### Recover after an ambiguous or post-CAS error
+
+A missing receipt can coexist with a committed floor. Do not reissue, retry
+automatically or roll the floor back. Reconnect to the same installation with
+the independent pins. Use `runtime.read_checkpoint(pins.checkpoint_register)`
+to check the checkpoint and full floor. Use `runtime.observe_coherent_state_and_clock()`
+to compare the live head and floor together with authenticated time. If the clock
+has regressed, the checkpoint remains readable while admission is suspended.
+Restore the trusted clock before continuing.
+
+Compare the version, epoch and head digest with the saved state and signed head.
+The floor alone cannot prove which release was verified or that the final checks
+passed. If observations fail, disagree or indicate an unexpected writer, keep
+admission suspended and reconcile with the operator. After reconciliation, any
+new attempt must repeat full verification of the independently pinned pair.
+
 ## 5. Failure modes
 
 | Symptom | Meaning | Action |
 | --- | --- | --- |
 | `NOT_INSTALLED` / `NotInstalledError` | Missing port, pins mismatch, config bytes changed, installation row absent | Fix provisioning or pins; **never** point at the local adapter |
-| `RuntimeUnavailableError … sqlstate=55P03` | `lock_timeout` while a clock callback or another writer held the row | Retry the whole verification; check for a slow clock callback |
-| `RuntimeUnavailableError … commit outcome unknown` | Connection lost around `COMMIT` of a CAS | Re-run full verification. The floor is monotonic, so an applied CAS is safe |
+| `RuntimeUnavailableError … sqlstate=55P03` | `lock_timeout` while a clock callback or another writer held the row | Check for a slow clock callback. If the timeout occurred after CAS or the phase is uncertain, read back and reconcile the floor and head as in §4 before any new verification. For a confirmed pre-CAS failure, restart full verification. |
+| `RuntimeUnavailableError … commit outcome unknown` | Connection lost around `COMMIT` of a CAS | Read back and reconcile the floor and head before any new verification (see §4) |
 | `… floor rollback rejected` (`SAD01`) / `… same-epoch fork` (`SAD02`) | Caller tried to lower or fork the floor | Treat as an incident; do not retry |
 | `CAS returned False` | Live head or floor changed since verification | Re-run full verification from the start |
-| `clock precedes persisted floor` / `moved backwards` | Clock source regressed | Fix the clock source; do not lower the watermark |
+| `clock precedes persisted floor` / `moved backwards` | Clock source regressed | Restore the trusted clock and preserve the watermark. If the floor may have advanced, reconcile as in §4. |
 
 ## 6. Backup, restore and rollback risk
 
@@ -174,6 +213,11 @@ Use an isolated disposable cluster. Create a dedicated database prefixed with `s
 The DSN role must be a superuser (or equivalent: can create roles and `SET ROLE` to the three
 `smart_ads_d4_*` roles). Without the variable or without psycopg, every `pg-real` test is skipped.
 The DSN is never printed.
+
+With these same disposable database variables exported, run
+`python -m pytest -q -W error -rs tests/d4_runtime/test_gov1_postgres.py`
+for the signed-pair admission and lost-COMMIT cases. The Runtime PostgreSQL
+workflow includes this file through the full D4 suite.
 
 ## 8. Known limits (acceptance gaps)
 

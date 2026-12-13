@@ -58,6 +58,11 @@ def ending(g: Process, end: str) -> list[tuple[str, ...]]:
 @pytest.mark.parametrize(
     ("source", "branches"),
     [
+        ("P01_N1", {"Sim": "P01_N2", "Não": "P01_X1"}),
+        ("P01_Pinned", {"Sim": "P01_N2", "Não": "P01_X4"}),
+        ("P01_N4", {"Sim": "P01_N5", "Não": "P01_X4"}),
+        ("P01_N6", {"Sim": "P01_N7", "Não": "P01_X6", "Incerto": "P01_XReadback"}),
+        ("P01_N9", {"Sim": "P01_N10", "Não": "P01_X9"}),
         ("P02_N3", {"Sim": "P02_N4", "Não": "P02_X3"}),
         ("P02_N5", {"Sim": "P02_N6", "Não": "P02_X5"}),
         ("P02_N7", {"Sim": "P02_N8", "Não": "P02_X7"}),
@@ -101,6 +106,26 @@ def test_decision_labels_lead_to_the_correct_destinations(source: str, branches:
     flows = process.findall(f"{{*}}sequenceFlow[@sourceRef='{source}']")
     assert sorted((f.attrib["name"], f.attrib["targetRef"]) for f in flows) == sorted(branches.items())
     assert sorted(e.text for e in gateway.findall("{*}outgoing")) == sorted(f.attrib["id"] for f in flows)
+
+
+def test_gov1_requires_independent_pins_before_cas_and_final_verification_afterwards() -> None:
+    g = graph("P01")
+    paths = routes(g, "P01_Release")
+    assert {path[-1] for path in paths} == {"P01_X4", "P01_X6", "P01_XReadback", "P01_X9", "P01_N10"}
+    for path in paths:
+        ordered(path, "P01_Release", "P01_CheckPins", "P01_Pinned")
+        if path[-1] == "P01_X4":
+            assert "P01_N5" not in path
+            continue
+        ordered(path, "P01_N2", "P01_N3", "P01_N4", "P01_N5", "P01_N6")
+        if path[-1] in {"P01_X9", "P01_N10"}:
+            ordered(path, "P01_N6", "P01_N7", "P01_N8", "P01_N9", path[-1])
+        if path[-1] in {"P01_X6", "P01_XReadback"}:
+            assert path[-2] == "P01_N6"
+    assert "reler" in g.nodes["P01_XReadback"].attrib["name"].lower()
+    for path in routes(g, "P01_N0"):
+        assert "P01_CheckPins" not in path
+    assert "sem autorização" in g.nodes["P01_N10"].attrib["name"].lower()
 
 
 def test_credential_gate_cannot_be_bypassed() -> None:
