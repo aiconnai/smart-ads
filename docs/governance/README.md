@@ -57,8 +57,10 @@ selecionado. A saída `BLOCKED` retorna código 1. A saída
 Os dois resultados mantêm `authority=none` e `effect_authorized=false`.
 
 - Para uma nova execução, o perfil `run-v1` verifica os 11 papéis do tenant
-  no instante consultado. A vigência inclui o início e exclui o fim. Para
-  simular um instante, acrescente `--run-at-utc 2026-12-12T13:00:00Z`.
+  desde o instante consultado até o primeiro fim possível da suíte, após
+  os 300 segundos obrigatórios do teste de limite de tempo. A vigência inclui
+  o início e exclui o fim. A execução e a admissão podem demorar mais.
+  Para simular um instante, acrescente `--run-at-utc 2026-12-12T13:00:00Z`.
   Essa opção existe apenas no diagnóstico. Ela não ajusta o relógio do executor.
   Um erro de assinatura, de leitura ou de revisão interrompe o diagnóstico sem
   emitir parecer de compatibilidade.
@@ -83,7 +85,8 @@ conhecido. Para os outros IDs, o replay preserva os valores originais.
    de um segundo. O sinal de início fixa a recuperação simulada e deve
    ocorrer em um segundo posterior ao da admissão.
    O build, a resolução dos blobs e a emissão do perfil usam o relógio da
-   execução. Uma regressão de relógio interrompe a verificação.
+   execução. Os verificadores interrompem o replay se os horários retrocederem
+   ou se a janela UTC não cobrir os segundos inteiros do temporizador monotônico.
 3. O verificador do wheel e o de governança recalculam os casos com o
    snapshot, o corpus original e os horários vinculados às evidências.
    Os resultados esperados continuam `complete`, `failed`, `partial` e `partial`.
@@ -103,6 +106,6 @@ Para testar o diagnóstico e o replay em modo portátil, com o perfil OCI ao viv
 desativado, execute no checkout da revisão escolhida
 
 ```shell
-uv run --locked --python 3.12 python -m pytest -q -W error \
+SMART_ADS_LIVE_OCI_TESTS=0 uv run --locked --python 3.12 python -m pytest -q -W error \
   tests/governance/test_gov1_chronology.py tests/governance/test_gov1_oci_runtime.py
 ```

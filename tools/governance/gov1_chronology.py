@@ -12,6 +12,7 @@ from tools.governance.gov1_fixture_time import RUN_SNAPSHOT_ID, TEMPLATE_SHA256,
 from tools.governance.gov1_7a_certification import (
     CORPUS_GIT_PATH, PIPEBOARD_7A_CORPUS_SCHEMA, PIPEBOARD_CONTRACT_SCHEMA, resolve_7a_smart_ads_git_blobs,
 )
+from tools.governance.gov1_7a_negative import _PINNED_INT_LIMITS
 from tools.governance.gov1_7a_replay_helpers import _verify_clock_and_compute_day, parse_utc6_micros
 from tools.governance.gov1_7a_runner import EXPECTED_RESOURCE_INVENTORY_SCHEMA, PRIVATE_REGISTRY_SNAPSHOT_SCHEMA
 from tools.governance.gov1_d4_helpers import _D4_SCHEMA_ROLE_ACTION_SPECS
@@ -19,6 +20,11 @@ from tools.governance.gov1_sandbox import SANDBOX_PROFILE_SCHEMA
 from tools.governance.gov1_wheel import WHEEL_BUILD_PROVENANCE_SCHEMA
 from tools.governance.jcs import canonicalize, loads_strict
 from tools.governance.locator import Store, digest, timestamp
+
+
+# Even an otherwise instantaneous run must exercise the wall-clock ceiling
+# before the positive cases. Actual execution and D4 admission may take longer.
+_MINIMUM_RUN = timedelta(seconds=dict(_PINNED_INT_LIMITS)["wall_clock_timeout_seconds"])
 
 
 def _deadlines(corpus: dict[str, Any]) -> dict[str, int]:
@@ -60,7 +66,7 @@ def _blocked_roles(
                 continue
             start = max(issued, timestamp(entry["validity"]["from"]))
             end = timestamp(entry["validity"]["until"])
-            if start < end and start.timestamp() <= deadline and (at is None or start <= at < end):
+            if start < end and start.timestamp() <= deadline and (at is None or start <= at and at + _MINIMUM_RUN < end):
                 break
         else:
             blocked.append(role)
@@ -72,7 +78,7 @@ def _run_deadlines(raw: bytes, at: datetime) -> dict[str, int]:
     if digest(raw) != TEMPLATE_SHA256:
         raise ValueError("unrecognized 7A time template")
     snap = {"snapshot_id": RUN_SNAPSHOT_ID, "issued_at_utc": at.strftime("%Y-%m-%dT%H:%M:%SZ")}
-    start = (at + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    start = (at + _MINIMUM_RUN).strftime("%Y-%m-%dT%H:%M:%SZ")
     corpus = loads_strict(raw.decode("utf-8"))
     corpus["cases"] = [replay_case(c, snap, start, TEMPLATE_SHA256) for c in corpus["cases"]]
     return {**dict.fromkeys(_D4_SCHEMA_ROLE_ACTION_SPECS, int(at.timestamp())), **_deadlines(corpus)}
@@ -85,6 +91,7 @@ def _has_run_clock(root: Path, sha: str) -> bool:
         return False
     support = (
         rel, "tools/governance/gov1_chronology.py", "tools/governance/gov1_7a_replay_helpers.py",
+        "tools/governance/gov1_7a_negative.py",
         "tools/governance/gov1_d4_helpers.py", "tools/governance/gov1_cli_oci.py", "tools/governance/gov1_oci_supervisor.py",
         "tools/governance/gov1_oci_container_runner.py", "tools/governance/gov1_7a_certification.py",
         "src/smart_ads/reconciliation/certification_7a.py",

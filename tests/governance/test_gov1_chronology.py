@@ -3,8 +3,6 @@ import base64
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
-import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -61,6 +59,9 @@ def test_missing_signed_registry_cannot_return_a_time_report():
     ("2026-12-08T02:15:50Z", 11),
     ("2026-12-08T02:15:51Z", 0),
     ("2026-12-12T13:00:00Z", 0),
+    ("2027-09-02T23:54:59Z", 0),
+    ("2027-09-02T23:55:00Z", 11),
+    ("2027-09-02T23:59:59Z", 11),
     ("2027-09-03T00:00:00Z", 11),
 ])
 def test_run_clock_checks_all_epoch5_roles_at_issue(instant, count):
@@ -111,46 +112,6 @@ def test_run_projection_matches_wheel_and_preserves_historical_cases(issued, pre
     assert corpus == loads_strict(raw.decode())
 
 
-def run_portable_case(bundle: Path, frame: bytes) -> subprocess.CompletedProcess:
-    # A fresh interpreter prevents sys.modules or the checkout from masking
-    # a missing projection helper in the wheel built from committed sources.
-    script = """
-import sys
-from pathlib import Path
-bundle = Path(sys.argv[1])
-site = bundle / "app/venv/lib/python3.12/site-packages"
-sys.path[:0] = [str(site), sys.argv[2]]
-from tests.governance.test_gov1_oci_seccomp_and_bundle import _run_embedded_source
-source = (bundle / "app/runner.py").read_text(encoding="utf-8")
-data, status, _ = _run_embedded_source(source, sys.stdin.buffer.read(), root_dir=bundle)
-cert = sys.modules["smart_ads.reconciliation.certification_7a"]
-if not Path(cert.__file__).is_relative_to(site):
-    raise RuntimeError("portable runner did not use the installed wheel")
-sys.stdout.buffer.write(data)
-sys.exit(status)
-"""
-    return subprocess.run(
-        [sys.executable, "-I", "-B", "-c", script, str(bundle), str(ROOT)],
-        input=frame, capture_output=True, timeout=30,
-    )
-
-
-def verify_portable_wheel_replay(out_dir: Path, d26_blobs):
-    """Recheck the actual portable pipeline envelopes with the independent wheel verifier."""
-    from smart_ads.reconciliation import certification_7a as wheel
-    from tools.governance.gov1_7a_certification import resolve_7a_smart_ads_git_blobs
-
-    store = Store(out_dir / "ephemeral-store")
-    docs = (loads_strict(p.read_text()) for p in (out_dir / "ephemeral-store/sha256").glob("*.json"))
-    record, = (wheel.Certification7ARecord.from_dict(d) for d in docs if d.get("$schema") == wheel.Certification7ARecord.SCHEMA)
-    git_blobs = resolve_7a_smart_ads_git_blobs(ROOT, record.source_commit_sha)
-    wheel.verify_certification_7a_record(
-        record, object_resolver=lambda loc: store.get(loc.to_dict()),
-        wheel_bytes=next((out_dir / "wheel").glob("*.whl")).read_bytes(),
-        corpus_bytes=git_blobs[CORPUS_GIT_PATH[1]], resolved_git_blobs=git_blobs, resolved_d26_blobs=d26_blobs,
-    )
-
-
 def test_execution_clock_cannot_be_advanced_to_meet_an_evidence_floor():
     from tools.governance.gov1_cli_oci import _observed_utc
 
@@ -185,13 +146,19 @@ def test_committed_chronology_preserves_history_and_never_grants_authority():
         assert report["registry_digest"] == REGISTRY["content_digest"] and report["registry_epoch"] == 5
 
 
-@pytest.mark.parametrize("regression", ["negative", "between_suites", "positive", None])
+@pytest.mark.parametrize("regression", ["negative", "between_suites", "positive", "short_negative", "short_positive", None])
 def test_cross_run_regression_is_rejected_only_for_run_v1(regression):
     from smart_ads.reconciliation import certification_7a as wheel
     from tools.governance import gov1_fixture_time as host
 
     def window(start, end):
-        return {"started_at_utc": f"2026-12-12T13:00:0{start}Z", "ended_at_utc": f"2026-12-12T13:00:0{end}Z"}
+        return {
+            "started_at_utc": f"2026-12-12T13:00:0{start}Z", "ended_at_utc": f"2026-12-12T13:00:0{end}Z",
+            "termination": {"watchdog_elapsed_ms": 1_999},
+        }
+
+    def typed(run):
+        return SimpleNamespace(**{**run, "termination": SimpleNamespace(**run["termination"])})
 
     snap = {"snapshot_id": host.RUN_SNAPSHOT_ID, "issued_at_utc": "2026-12-12T13:00:00Z"}
     neg = {"executed_at_utc": "2026-12-12T13:00:04Z", "cases": [
@@ -199,11 +166,16 @@ def test_cross_run_regression_is_rejected_only_for_run_v1(regression):
     ]}
     cases = [window(3 if regression == "between_suites" else 4, 5), window(4 if regression == "positive" else 5, 6)]
 
+    if regression == "short_negative":
+        neg["cases"][0]["runs"][0]["termination"]["watchdog_elapsed_ms"] = 300_000
+    if regression == "short_positive":
+        cases[0]["termination"]["watchdog_elapsed_ms"] = 2_000
+
     def check_wheel():
-        runs = [SimpleNamespace(**r) for r in neg["cases"][0]["runs"]]
+        runs = [typed(r) for r in neg["cases"][0]["runs"]]
         wheel._verify_run_order(
             SimpleNamespace(**snap), SimpleNamespace(executed_at_utc=neg["executed_at_utc"], cases=[SimpleNamespace(runs=runs)]),
-            SimpleNamespace(cases=[SimpleNamespace(**c) for c in cases]),
+            SimpleNamespace(cases=[typed(c) for c in cases]),
         )
 
     for verify in (lambda: host.verify_run_order(snap, neg, cases), check_wheel):

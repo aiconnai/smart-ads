@@ -45,6 +45,16 @@ def replay_case(case: Mapping[str, Any], snapshot: Mapping[str, Any], started_at
         "http_response": {**response, "body_utf8": body},
     }
 
+
+def _checked_end(run: Mapping[str, Any], floor: str) -> str:
+    # Whole-second UTC loses less than one second of the elapsed duration.
+    start, end = run["started_at_utc"], run["ended_at_utc"]
+    minimum = datetime.timedelta(seconds=run["termination"]["watchdog_elapsed_ms"] // 1000)
+    if start < floor or timestamp(end) - timestamp(start) < minimum:
+        raise ValueError("7A subrun clock moved backwards")
+    return end
+
+
 def verify_run_order(
     snapshot: Mapping[str, Any], negative: Mapping[str, Any], cases: Sequence[Mapping[str, Any]],
 ) -> None:
@@ -54,11 +64,7 @@ def verify_run_order(
     floor = snapshot["issued_at_utc"]
     for group in negative["cases"]:
         for run in group["runs"]:
-            if run["started_at_utc"] < floor:
-                raise ValueError("7A negative subrun clock moved backwards")
-            floor = run["ended_at_utc"]
+            floor = _checked_end(run, floor)
     floor = negative["executed_at_utc"]
     for case in cases:
-        if case["started_at_utc"] < floor:
-            raise ValueError("7A case clock moved backwards")
-        floor = case["ended_at_utc"]
+        floor = _checked_end(case, floor)

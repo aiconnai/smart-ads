@@ -10,7 +10,7 @@ from _pytest.outcomes import Failed
 import pytest
 
 from tests.governance.test_gov1_7a_verifiers import _stage_leaf_envelopes_in_store
-from tests.governance.test_gov1_chronology import run_portable_case, verify_portable_wheel_replay
+from tests.governance._gov1_oci_replay import mirror_watchdog_time, run_portable_case, verify_portable_wheel_replay
 from tests.governance.test_gov1_convergence import ADR_PATH, Gov1InstallationPins, MemoryProtectedRuntime, RUN_CONTEXT_LOCATOR
 from tests.governance.test_gov1_oci_seccomp_and_bundle import _build_synthetic_live_proc_and_bundle, _fd_is_open, _make_tar_gz_layer, _write_synthetic_oci_layout
 from tools.governance import (
@@ -361,10 +361,11 @@ def _verify_conv_cli_argv(out_dir: Path, blobs_dir: Path) -> list[str]:
         "--certification-7a-record", str(c_dir / "certification_7a_record.candidate.json"),
     ]
 
-def _make_pipeline_sim_hooks(fx: dict[str, Any], *, crash_on_neg: bool = False) -> gov1_oci_supervisor.RuncSubrunHooks:
+def _make_pipeline_sim_hooks(fx: dict[str, Any], monkeypatch: pytest.MonkeyPatch, *, crash_on_neg: bool = False) -> gov1_oci_supervisor.RuncSubrunHooks:
     neg_handler, usage_fn, active_case = _sim_neg_and_7a_container(fx)
     events_ref: list[list[Any]] = [[]]
     clk = [1_000_000_000]
+    mirror_watchdog_time(monkeypatch, clk)
 
     def _handler(spec: dict[str, Any], out_fd: int, err_fd: int, stop_ev: threading.Event) -> int:
         if spec["kind"] == "pep517_build":
@@ -414,7 +415,7 @@ def test_cli_probe_7a_oci_host_and_blocked_pipeline_fail_closed(tmp_path: Path, 
     assert cli.main(["run-etapa11-oci-candidates", "--repo", str(REPO_ROOT), "--base-oci-dir", str(tmp_path), "--out-dir", str(tmp_path / "bad"), "--legacy-repo", str(tmp_path), "--legacy-blobs-dir", str(blobs_dir)]) == 1
     capsys.readouterr()
 
-def test_pipeline_ephemeral_d4_pem_cleanup_even_on_failure(tmp_path: Path, portable_oci_fixture: dict[str, Any]) -> None:
+def test_pipeline_ephemeral_d4_pem_cleanup_even_on_failure(tmp_path: Path, portable_oci_fixture: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     from tools.governance import gov1_cli_oci
 
     seen_key_dirs: list[Path] = []
@@ -429,7 +430,7 @@ def test_pipeline_ephemeral_d4_pem_cleanup_even_on_failure(tmp_path: Path, porta
     cg_root.mkdir()
     (cg_root / "cgroup.controllers").write_text("cpu memory pids\n", encoding="utf-8")
     blobs_dir = _stage_d26_blobs_dir(tmp_path / "blobs", portable_oci_fixture["d26"])
-    crash_hooks = _make_pipeline_sim_hooks(portable_oci_fixture, crash_on_neg=True)
+    crash_hooks = _make_pipeline_sim_hooks(portable_oci_fixture, monkeypatch, crash_on_neg=True)
     with pytest.raises(ValueError, match="exited non-zero"):
         gov1_cli_oci.run_etapa11_oci_candidates_pipeline(repo_root=REPO_ROOT, base_oci_dir=portable_oci_fixture["base_dir"], out_dir=tmp_path / "fail_out", legacy_blobs_dir=blobs_dir, build_run_id="fail-run", verify_ephemeral_d4=True, cgroup_root=cg_root, host_probe_fn=lambda **_kw: {"status": "ELIGIBLE", "eligible": True, "reasons": []}, subrun_hooks=crash_hooks, base_oci_expectations=portable_oci_fixture["base_meta"], work_root_parent=tmp_path, key_root_parent=tmp_path)
     assert list(tmp_path.rglob("*.pem")) == [] and list(tmp_path.glob("smart-ads-etapa11-oci-*")) == []
@@ -457,14 +458,14 @@ def test_pipeline_portable_end_to_end_candidates_d4_and_cli_verify(tmp_path: Pat
     cg_root.mkdir()
     (cg_root / "cgroup.controllers").write_text("cpu memory pids\n", encoding="utf-8")
     blobs_dir = _stage_d26_blobs_dir(tmp_path / "blobs", portable_oci_fixture["d26"])
-    summary = gov1_cli_oci.run_etapa11_oci_candidates_pipeline(repo_root=REPO_ROOT, base_oci_dir=portable_oci_fixture["base_dir"], out_dir=out_dir, legacy_blobs_dir=blobs_dir, build_run_id="portable-e11", verify_ephemeral_d4=True, cgroup_root=cg_root, host_probe_fn=lambda **_kw: {"status": "ELIGIBLE", "eligible": True, "reasons": []}, subrun_hooks=_make_pipeline_sim_hooks(portable_oci_fixture), base_oci_expectations=portable_oci_fixture["base_meta"], work_root_parent=tmp_path, key_root_parent=tmp_path)
+    summary = gov1_cli_oci.run_etapa11_oci_candidates_pipeline(repo_root=REPO_ROOT, base_oci_dir=portable_oci_fixture["base_dir"], out_dir=out_dir, legacy_blobs_dir=blobs_dir, build_run_id="portable-e11", verify_ephemeral_d4=True, cgroup_root=cg_root, host_probe_fn=lambda **_kw: {"status": "ELIGIBLE", "eligible": True, "reasons": []}, subrun_hooks=_make_pipeline_sim_hooks(portable_oci_fixture, monkeypatch), base_oci_expectations=portable_oci_fixture["base_meta"], work_root_parent=tmp_path, key_root_parent=tmp_path)
     assert summary["status"] == "PASS" and summary["ephemeral_d4_verified"] is True and summary["ephemeral_d4_cas_calls"] == 1
     assert list(tmp_path.rglob("*.pem")) == [] and (out_dir / "etapa11_oci_summary.json").is_file()
     assert len([p for p in (out_dir / "ephemeral-store/sha256").glob("*.json") if loads_strict(p.read_text(encoding="utf-8")).get("$schema") == gov1_sandbox.SANDBOX_PROFILE_SCHEMA]) == 1
     names = ("sealed_sandbox_profile", "wheel_build_provenance", "wheel_boundary_report", "mcp_rejection_matrix_report", "negative_security_test_report", "certification_7a_record", "gov1_convergence_record")
     cands = {n: loads_strict((out_dir / "candidates" / f"{n}.candidate.json").read_text(encoding="utf-8")) for n in names}
     assert all(c["artifact_kind"] == gov1_sandbox.LOCAL_CANDIDATE_KIND and c["signable"] is False and c["authority"] == "none" and "$schema" not in c and "integrity" not in c for c in cands.values())
-    verify_portable_wheel_replay(out_dir, portable_oci_fixture["d26"])
+    verify_portable_wheel_replay(out_dir)
     cases = cands["certification_7a_record"]["payload"]["fixture_evidence"]["cases"]
     assert [c["observed_completeness_status"] for c in cases] == ["complete", "failed", "partial", "partial"]
     for case in cases:
@@ -476,7 +477,7 @@ def test_pipeline_portable_end_to_end_candidates_d4_and_cli_verify(tmp_path: Pat
     out_nod4, cg_root2 = tmp_path / "etapa11_nod4", tmp_path / "cg2"
     cg_root2.mkdir()
     (cg_root2 / "cgroup.controllers").write_text("cpu memory pids\n", encoding="utf-8")
-    sum_nod4 = gov1_cli_oci.run_etapa11_oci_candidates_pipeline(repo_root=REPO_ROOT, base_oci_dir=portable_oci_fixture["base_dir"], out_dir=out_nod4, legacy_blobs_dir=blobs_dir, verify_ephemeral_d4=False, cgroup_root=cg_root2, host_probe_fn=lambda **_kw: {"status": "ELIGIBLE", "eligible": True, "reasons": []}, subrun_hooks=_make_pipeline_sim_hooks(portable_oci_fixture), base_oci_expectations=portable_oci_fixture["base_meta"], work_root_parent=tmp_path, key_root_parent=tmp_path)
+    sum_nod4 = gov1_cli_oci.run_etapa11_oci_candidates_pipeline(repo_root=REPO_ROOT, base_oci_dir=portable_oci_fixture["base_dir"], out_dir=out_nod4, legacy_blobs_dir=blobs_dir, verify_ephemeral_d4=False, cgroup_root=cg_root2, host_probe_fn=lambda **_kw: {"status": "ELIGIBLE", "eligible": True, "reasons": []}, subrun_hooks=_make_pipeline_sim_hooks(portable_oci_fixture, monkeypatch), base_oci_expectations=portable_oci_fixture["base_meta"], work_root_parent=tmp_path, key_root_parent=tmp_path)
     assert sum_nod4["ephemeral_d4_verified"] is False and sum_nod4["ephemeral_d4_cas_calls"] == 0 and list(tmp_path.rglob("*.pem")) == [] and cli.main(_verify_conv_cli_argv(out_nod4, blobs_dir)) == 0
     capsys.readouterr()
     monkeypatch.setattr(gov1_cli_oci, "run_etapa11_oci_candidates_pipeline", lambda **_kw: summary)

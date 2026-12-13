@@ -16,7 +16,7 @@ from smart_ads.application.admission import AdmittedCollectionBundle, admit_coll
 from smart_ads.application.collection import evaluate_fixture_collection
 from smart_ads.contracts.git_provenance import GitArtifactProvenance, sort_git_provenance_locators, verify_git_provenance_against_bytes
 from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, MAX_JCS_SAFE_INT, ArtifactLocator, P1Integrity, canonicalize_jcs, domain_jcs_sha256, jcs_sha256, loads_strict_json, p1_content_digest, sort_utf8_strings
-from smart_ads.contracts.negative_security import _RUN_CONTEXT_SCHEMA, _SANDBOX_PROFILE_SCHEMA, _SHARED_RUNTIME_16_FIELDS, _SPEC_17_FIELDS, _WHEEL_PROVENANCE_SCHEMA, NegativeSecurityTestReport, SandboxResourceLimits, SandboxRuntimeReadback, SandboxTermination, SandboxUsageCounters, _exact_str, _reparse, _require_typed_locator, _strict_bool, _strict_str, _utc_sec_micros, evaluate_breach_predicates, verify_negative_security_report_against_profile
+from smart_ads.contracts.negative_security import _RUN_CONTEXT_SCHEMA, _SANDBOX_PROFILE_SCHEMA, _SHARED_RUNTIME_16_FIELDS, _SPEC_17_FIELDS, _WHEEL_PROVENANCE_SCHEMA, NegativeSecurityRun, NegativeSecurityTestReport, SandboxResourceLimits, SandboxRuntimeReadback, SandboxTermination, SandboxUsageCounters, _exact_str, _reparse, _require_typed_locator, _strict_bool, _strict_str, _utc_sec_micros, evaluate_breach_predicates, verify_negative_security_report_against_profile
 from smart_ads.contracts.scalars import ClosedValidationError, parse_timestamp_utc_micros, require_exact_keys, require_mapping, validate_hex40, validate_opaque_ref, validate_sha256_prefixed
 from smart_ads.contracts.schemas import CORE_SCHEMA_DESCRIPTORS, SUPPLEMENTAL_DOMAIN_PREFIXES, CollectionRequest, PurposePrerequisiteLocators, RetrievalContext, validate_source_metric_ref
 from smart_ads.domain.pipeboard_contract import PINNED_LEGACY_COMMIT, PINNED_LEGACY_REPO, PINNED_PIPEBOARD_D26_SPECS, PipeboardPhase1Contract
@@ -587,20 +587,24 @@ def replay_case(case: Mapping[str, Any], snapshot: Mapping[str, Any], started_at
     }
 
 
+def _checked_end(run: NegativeSecurityRun | Certification7AFixtureCase, floor: str) -> str:
+    start = _utc_sec_micros(run.started_at_utc, label="start")
+    end = _utc_sec_micros(run.ended_at_utc, label="end")
+    if run.started_at_utc < floor or end - start < (run.termination.watchdog_elapsed_ms // 1000) * 1_000_000:
+        raise ClosedValidationError("7A subrun clock moved backwards")
+    return run.ended_at_utc
+
+
 def _verify_run_order(snapshot: PrivateRegistrySnapshot, negative: NegativeSecurityTestReport, evidence: Certification7AFixtureEvidence) -> None:
     if snapshot.snapshot_id != RUN_SNAPSHOT_ID:
         return
     floor = snapshot.issued_at_utc
     for group in negative.cases:
         for run in group.runs:
-            if run.started_at_utc < floor:
-                raise ClosedValidationError("7A negative subrun clock moved backwards")
-            floor = run.ended_at_utc
+            floor = _checked_end(run, floor)
     floor = negative.executed_at_utc
     for case in evidence.cases:
-        if case.started_at_utc < floor:
-            raise ClosedValidationError("7A case clock moved backwards")
-        floor = case.ended_at_utc
+        floor = _checked_end(case, floor)
 
 
 def _parse_pipeboard_7a_corpus(
