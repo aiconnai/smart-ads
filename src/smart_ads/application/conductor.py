@@ -20,13 +20,10 @@ from smart_ads.application.curation_pipeline import _load_p1
 from smart_ads.application.duckdb_execution import (
     _resolve_query_schemas, _validate_optional_p1_integrity, _verify_replay_bundle_inputs_and_binaries,
 )
-from smart_ads.application.mcp_read_handler import (
-    _SignatureVerifyingStoreProxy, _load_snapshot_lineage_generations,
-    _prepare_read_ports, load_verified_snapshot_rows,
-)
 from smart_ads.application.predecessor_validators import (
     _invoke_sig_verifier, _verify_algorithm_with_sig, verify_stored_migration_run_context,
 )
+from smart_ads.application.verified_read import VerifiedSnapshotReader
 from smart_ads.contracts import (
     AlgorithmProvenanceIdentity, AnalyticsLandingRow, ArtifactLocator, ClosedValidationError,
     P1Integrity, canonicalize_jcs, jcs_sha256, parse_iso_date, require_exact_keys, require_mapping,
@@ -154,7 +151,7 @@ class ConductorRunInput:
         object.__setattr__(self, "certification_integrity", cert_int)
         if self.certification_signer is not None and not callable(self.certification_signer):
             raise ClosedValidationError(f"{label}.certification_signer: expected callable or None")
-        _prepare_read_ports(
+        VerifiedSnapshotReader(
             store=self.store, parquet_codec=self.parquet_codec,
             signature_verifier=self.signature_verifier, require_signed=self.require_signed,
         )
@@ -302,7 +299,7 @@ class ConductorRunOutcome:
 
 def _load_verified_scope_and_policy(
     fresh_in: ConductorRunInput, run_ctx: dict[str, Any], *,
-    proxy_store: _SignatureVerifyingStoreProxy, require_signed: bool,
+    proxy_store: CellObjectStorePort, require_signed: bool,
 ) -> tuple[ExpectedResourceInventory, AnalysisPolicy, EvaluationScope]:
     inv = _load_p1(
         proxy_store, fresh_in.expected_resource_inventory_locator, ExpectedResourceInventory,
@@ -337,7 +334,7 @@ def _load_verified_scope_and_policy(
 
 def _verify_single_result_entry(
     res: AnalysisResult, raw_exec: AnalysisExecution, fresh_in: ConductorRunInput, inv_res: set[str], *,
-    proxy_store: _SignatureVerifyingStoreProxy, require_signed: bool, label: str,
+    proxy_store: CellObjectStorePort, require_signed: bool, label: str,
 ) -> None:
     fresh_r = _load_p1(
         proxy_store, res.locator(), AnalysisResult,
@@ -374,7 +371,7 @@ def _verify_single_result_entry(
 def _verify_execution_and_results(
     exec_loc: ArtifactLocator, results_in: tuple[AnalysisResult, ...],
     schemas_in: tuple[AnalysisResultSchema, ...] | None, fresh_in: ConductorRunInput,
-    inv: ExpectedResourceInventory, *, proxy_store: _SignatureVerifyingStoreProxy,
+    inv: ExpectedResourceInventory, *, proxy_store: CellObjectStorePort,
     require_signed: bool, label: str,
 ) -> tuple[AnalysisExecution, tuple[AnalysisResult, ...], tuple[AnalysisResultSchema, ...]]:
     raw_exec = _load_p1(
@@ -420,7 +417,7 @@ def _verify_execution_and_results(
 def _canonicalize_evidence_set(
     fresh_in: ConductorRunInput, inv: ExpectedResourceInventory, primary_exec: AnalysisExecution,
     sorted_results: tuple[AnalysisResult, ...], sorted_schemas: tuple[AnalysisResultSchema, ...], *,
-    proxy_store: _SignatureVerifyingStoreProxy, require_signed: bool,
+    proxy_store: CellObjectStorePort, require_signed: bool,
 ) -> tuple[AnalysisEvidence, ...]:
     if not fresh_in.analysis_evidence:
         return (
@@ -492,7 +489,7 @@ def _check_policy_rule_windows(ctx: EvaluationContext) -> None:
 
 def _resolve_snapshot_curation_execution(
     fresh_in: ConductorRunInput, snapshot: DatasetSnapshot, cut_rec: DatasetCatalogCutReceipt,
-    gen_by_key: Mapping[bytes, Any], *, proxy_store: _SignatureVerifyingStoreProxy, require_signed: bool,
+    gen_by_key: Mapping[bytes, Any], *, proxy_store: CellObjectStorePort, require_signed: bool,
 ) -> CurationExecution:
     head_by_pk = {h.partition_key: h.generation_manifest_locator for h in snapshot.partition_heads}
     target_pk = partition_key_for_metric_date(fresh_in.window_end_date)
@@ -529,19 +526,18 @@ def _reduce_snapshot_and_build_context(
     fresh_in: ConductorRunInput, snapshot: DatasetSnapshot, snapshot_rows: tuple[AnalyticsLandingRow, ...],
     inv: ExpectedResourceInventory, pol: AnalysisPolicy, scope: EvaluationScope,
     analysis_exec: AnalysisExecution, ordered_evidence: tuple[AnalysisEvidence, ...], *,
-    proxy_store: _SignatureVerifyingStoreProxy, require_signed: bool,
+    reader: VerifiedSnapshotReader,
 ) -> tuple[int, str, EvaluationContext]:
+    proxy_store, require_signed = reader.store, reader.require_signed
     cut_rec = _load_p1(
         proxy_store, snapshot.catalog_cut_receipt_locator, DatasetCatalogCutReceipt,
         field_name="snapshot.catalog_cut_receipt_locator", require_signed=require_signed,
     )
     if cut_rec.migration_run_context_locator != fresh_in.migration_run_context_locator:
         raise ClosedValidationError("dataset_snapshot: cross-run DatasetCatalogCutReceipt forbidden")
-    gen_by_key, _, decoded_by_ref = _load_snapshot_lineage_generations(
-        snapshot, proxy_store=proxy_store, parquet_codec=fresh_in.parquet_codec, require_signed=require_signed
-    )
+    lineage = reader.load_lineage(fresh_in.dataset_snapshot_locator)
     cur_exec = _resolve_snapshot_curation_execution(
-        fresh_in, snapshot, cut_rec, gen_by_key, proxy_store=proxy_store, require_signed=require_signed
+        fresh_in, snapshot, cut_rec, lineage.generations, proxy_store=proxy_store, require_signed=require_signed
     )
     allowed_units = {
         (u.binding_ref, u.account_ref, u.resource_ref, u.resource_level, u.metric_date)
@@ -555,7 +551,7 @@ def _reduce_snapshot_and_build_context(
         ) in allowed_units and inv.date_range.start_date <= r.fact_key.metric_date <= fresh_in.window_end_date
     ])
     lineage_rows = (
-        r for k in sorted(gen_by_key) for r in decoded_by_ref[gen_by_key[k].locator().object_ref]
+        r for k in sorted(lineage.generations) for r in lineage.rows_for(k)
         if r.fact_key.metric_date <= fresh_in.window_end_date
     )
     eval_ctx = EvaluationContext(
@@ -726,10 +722,11 @@ def conduct_offline_run(
 ) -> ConductorRunOutcome:
     """Execute offline verification, snapshot reduction, injected intelligence, and certification."""
     fresh_in = _reconstruct_run_input(run_input, intelligence)
-    proxy_store, checked_codec, checked_req = _prepare_read_ports(
+    reader = VerifiedSnapshotReader(
         store=fresh_in.store, parquet_codec=fresh_in.parquet_codec,
         signature_verifier=fresh_in.signature_verifier, require_signed=fresh_in.require_signed,
     )
+    proxy_store, checked_req = reader.store, reader.require_signed
     checked_alg = _verify_algorithm_with_sig(
         intelligence.algorithm_identity, expected_schema_id=Finding.SCHEMA, store=fresh_in.store,
         signature_verifier=fresh_in.signature_verifier, require_signed=checked_req,
@@ -739,10 +736,8 @@ def conduct_offline_run(
         fresh_in.store, fresh_in.migration_run_context_locator,
         signature_verifier=fresh_in.signature_verifier, require_signed=checked_req,
     )
-    snapshot, snapshot_rows = load_verified_snapshot_rows(
-        fresh_in.dataset_snapshot_locator, store=fresh_in.store, parquet_codec=checked_codec,
-        signature_verifier=fresh_in.signature_verifier, require_signed=checked_req,
-    )
+    verified, snapshot_rows = reader.load_rows(fresh_in.dataset_snapshot_locator)
+    snapshot = verified.snapshot
     inv, pol, scope = _load_verified_scope_and_policy(
         fresh_in, run_ctx, proxy_store=proxy_store, require_signed=checked_req
     )
@@ -755,8 +750,7 @@ def conduct_offline_run(
         proxy_store=proxy_store, require_signed=checked_req,
     )
     row_count, ev_digest, eval_ctx = _reduce_snapshot_and_build_context(
-        fresh_in, snapshot, snapshot_rows, inv, pol, scope, analysis_exec, ordered_ev,
-        proxy_store=proxy_store, require_signed=checked_req,
+        fresh_in, snapshot, snapshot_rows, inv, pol, scope, analysis_exec, ordered_ev, reader=reader,
     )
     raw_findings = intelligence.evaluate_offline(context=eval_ctx, evidence=ordered_ev)
     sorted_findings, finding_digests, cert_rec = _validate_findings_and_certify(

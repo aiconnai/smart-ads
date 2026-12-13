@@ -1,9 +1,8 @@
-"""Verified snapshot row loader, pre-verified read index, and read-only MCP handler (ADR-0001 §3.3)."""
+"""Pre-verified read index and read-only MCP handler (ADR-0001 §3.3)."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-import hashlib
 from types import MappingProxyType
 from typing import Any, Final, TypeAlias
 
@@ -14,17 +13,19 @@ from smart_ads.analytics.policy import AnalysisPolicy, EvaluationScope
 from smart_ads.analytics.replay_bundle import AnalysisReplayInputBundle
 from smart_ads.analytics.reporting import CanonicalReportInput, CanonicalReportResult, ReportExecution, derive_snapshot_restatement_history, verify_report_execution
 from smart_ads.analytics.results import AnalysisExecution, AnalysisResult
-from smart_ads.application.curation_pipeline import _load_p1, _require_parquet_codec, _require_store_and_bool, verify_curation_execution, verify_dataset_snapshot, verify_operational_read_evidence
+from smart_ads.application.curation_pipeline import _load_p1, verify_curation_execution, verify_operational_read_evidence
 from smart_ads.application.duckdb_execution import _resolve_verified_execution_and_results, _verify_replay_bundle_inputs_and_binaries
-from smart_ads.application.predecessor_validators import PREDECESSOR_P1_DOMAIN_PREFIXES, verify_stored_migration_run_context
+from smart_ads.application.verified_read import (
+    SnapshotLineage, VerifiedSnapshot, VerifiedSnapshotReader, load_verified_snapshot_rows,
+)
 from smart_ads.contracts.effects import _typed_locator, sort_artifact_locators
 from smart_ads.contracts.git_provenance import GitArtifactProvenance
-from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, P1Integrity, canonicalize_jcs
+from smart_ads.contracts.jcs import ArtifactLocator, canonicalize_jcs
 from smart_ads.contracts.operational_evidence import OperationalReadEvidence
-from smart_ads.contracts.scalars import ClosedValidationError, parse_timestamp_utc_micros, require_mapping, validate_opaque_ref
+from smart_ads.contracts.scalars import ClosedValidationError, parse_timestamp_utc_micros, validate_opaque_ref
 from smart_ads.contracts.schemas import AnalyticsLandingRow
-from smart_ads.domain.catalog import DatasetCatalogCutReceipt, DatasetSnapshot, GenerationManifest, compute_logical_rows_digest
-from smart_ads.domain.curation import CurationExecution, partition_key_for_metric_date
+from smart_ads.domain.catalog import DatasetSnapshot
+from smart_ads.domain.curation import CurationExecution
 from smart_ads.domain.registry import AuthorizedScopeRelation, ExpectedResourceInventory, PrivateRegistrySnapshot, RegistryBinding
 from smart_ads.ports.consumer import P1SignatureVerifierPort
 from smart_ads.ports.storage import CellObjectStorePort, ParquetLandingCodecPort
@@ -40,7 +41,6 @@ _FindingsInputTuple: TypeAlias = tuple[
     Sequence[ArtifactLocator], CanonicalReportInput | ArtifactLocator,
 ]
 _SummaryInputTuple: TypeAlias = tuple[ArtifactLocator, str, str, str, str, str, str, ArtifactLocator]
-_SnapMemoEntry: TypeAlias = tuple[DatasetSnapshot, ArtifactLocator, dict[str, Any]]
 
 _INDEX_BUILD_GUARD: Final[object] = object()
 _DEFERRED_PERF_METHODS: Final[frozenset[str]] = frozenset(
@@ -49,148 +49,6 @@ _DEFERRED_PERF_METHODS: Final[frozenset[str]] = frozenset(
 _CAMPAIGN_PERF_METHOD: Final[str] = "smart_ads.queries.get_campaign_performance_v1"
 _FINDINGS_METHOD: Final[str] = "smart_ads.queries.get_intelligence_findings_v1"
 _SUMMARY_METHOD: Final[str] = "smart_ads.reports.generate_recurrent_summary_v1"
-
-
-class _SignatureVerifyingStoreProxy(CellObjectStorePort):
-    """Read-only `CellObjectStorePort` proxy enforcing Layer-3 JCS and P1 signature checks."""
-
-    def __init__(
-        self, store: CellObjectStorePort, *, signature_verifier: P1SignatureVerifierPort | None, require_signed: bool = True
-    ) -> None:
-        self._store = store
-        self._signature_verifier = signature_verifier
-        self._require_signed = require_signed
-        self._verified_p1: set[tuple[str, str]] = set()
-
-    def put_bytes(self, raw: bytes) -> str:
-        raise ClosedValidationError("read-only MCP verification store forbids put_bytes")
-
-    def get_bytes(self, object_ref: str, *, expected_size_bytes: int | None = None) -> bytes:
-        try:
-            return self._store.get_bytes(object_ref, expected_size_bytes=expected_size_bytes)
-        except ClosedValidationError:
-            raise
-        except Exception as exc:
-            raise ClosedValidationError(f"store.get_bytes failed: {exc}") from exc
-
-    def has_object(self, object_ref: str) -> bool:
-        return self._store.has_object(object_ref)
-
-    def put_json_artifact(self, schema_id: str, payload: Mapping[str, Any]) -> ArtifactLocator:
-        raise ClosedValidationError("read-only MCP verification store forbids put_json_artifact")
-
-    def get_json_artifact(self, locator: ArtifactLocator) -> dict[str, Any]:
-        if type(locator) is not ArtifactLocator:
-            raise ClosedValidationError("locator: expected ArtifactLocator")
-        checked_loc = ArtifactLocator.from_dict(locator.to_dict())
-        try:
-            raw_obj = self._store.get_json_artifact(checked_loc)
-        except ClosedValidationError:
-            raise
-        except Exception as exc:
-            raise ClosedValidationError(f"store.get_json_artifact failed: {exc}") from exc
-        raw_dict = dict(require_mapping(raw_obj, label="store.get_json_artifact"))
-        if ArtifactLocator.for_canonical_bytes(checked_loc.artifact_type, canonicalize_jcs(raw_dict)) != checked_loc:
-            raise ClosedValidationError("store.get_json_artifact: Layer-3 canonical digest mismatch")
-        domain_prefix = ADR_P1_DOMAIN_PREFIXES.get(checked_loc.artifact_type) or PREDECESSOR_P1_DOMAIN_PREFIXES.get(checked_loc.artifact_type)
-        if self._signature_verifier is not None and domain_prefix is not None:
-            should_verify = self._require_signed or ("integrity" in raw_dict and P1Integrity.from_dict(raw_dict["integrity"]).is_signed)
-            memo_key = (checked_loc.artifact_type, checked_loc.content_digest)
-            if should_verify and memo_key not in self._verified_p1:
-                try:
-                    self._signature_verifier.verify_p1_envelope_signature(
-                        envelope=raw_dict, domain_prefix=domain_prefix, store=self._store
-                    )
-                except ClosedValidationError:
-                    raise
-                except Exception as exc:
-                    raise ClosedValidationError(f"P1 signature verification failed: {exc}") from exc
-                self._verified_p1.add(memo_key)
-        return raw_dict
-
-
-def _prepare_read_ports(
-    *, store: object, parquet_codec: object, signature_verifier: object, require_signed: object
-) -> tuple[_SignatureVerifyingStoreProxy, ParquetLandingCodecPort, bool]:
-    checked_store = _require_store_and_bool(store, require_signed)
-    checked_codec = _require_parquet_codec(parquet_codec)
-    checked_req = bool(require_signed)
-    if checked_req and signature_verifier is None:
-        raise ClosedValidationError("signature_verifier: P1SignatureVerifierPort required when require_signed=True")
-    if signature_verifier is not None and (
-        not isinstance(signature_verifier, P1SignatureVerifierPort)
-        or not callable(getattr(signature_verifier, "verify_p1_envelope_signature", None))
-    ):
-        raise ClosedValidationError("signature_verifier: expected P1SignatureVerifierPort")
-    return _SignatureVerifyingStoreProxy(checked_store, signature_verifier=signature_verifier, require_signed=checked_req), checked_codec, checked_req
-
-
-def _decode_manifest_rows(
-    gm: GenerationManifest, *, store: CellObjectStorePort, parquet_codec: ParquetLandingCodecPort
-) -> tuple[AnalyticsLandingRow, ...]:
-    decoded_rows: list[AnalyticsLandingRow] = []
-    for pq in gm.parquet_object_locators:
-        if pq.partition_key != gm.partition_key:
-            raise ClosedValidationError("generation_manifest: Parquet locator partition_key mismatch")
-        raw_pq = store.get_bytes(pq.object_ref, expected_size_bytes=pq.size_bytes)
-        if len(raw_pq) != pq.size_bytes or "sha256:" + hashlib.sha256(raw_pq).hexdigest() != pq.physical_parquet_digest:
-            raise ClosedValidationError("generation_manifest: Parquet SHA-256 or size mismatch")
-        part_rows = parquet_codec.decode_and_verify_landing_rows(raw_pq, expected_partition_key=pq.partition_key)
-        if any(partition_key_for_metric_date(r.fact_key.metric_date) != pq.partition_key for r in part_rows):
-            raise ClosedValidationError("generation_manifest: decoded row partition_key mismatch")
-        decoded_rows.extend(part_rows)
-    ordered_rows, part_digest = compute_logical_rows_digest(decoded_rows)
-    if part_digest != gm.logical_rows_digest or len(ordered_rows) != gm.row_count:
-        raise ClosedValidationError("generation_manifest: logical_rows_digest or row_count mismatch")
-    return ordered_rows
-
-
-def _verify_snapshot_run_context(
-    snapshot: DatasetSnapshot, *, proxy_store: _SignatureVerifyingStoreProxy, require_signed: bool
-) -> tuple[ArtifactLocator, dict[str, Any]]:
-    cut = _load_p1(proxy_store, snapshot.catalog_cut_receipt_locator, DatasetCatalogCutReceipt, field_name="snapshot.catalog_cut_receipt_locator", require_signed=require_signed)
-    proxy_store.get_json_artifact(cut.migration_run_context_locator)
-    run_ctx = verify_stored_migration_run_context(proxy_store._store, cut.migration_run_context_locator, signature_verifier=proxy_store._signature_verifier, require_signed=require_signed)
-    return cut.migration_run_context_locator, run_ctx
-
-
-def _load_snapshot_rows_from_proxy(
-    snapshot_locator: ArtifactLocator, *, proxy_store: _SignatureVerifyingStoreProxy,
-    parquet_codec: ParquetLandingCodecPort, require_signed: bool,
-) -> tuple[ArtifactLocator, DatasetSnapshot, tuple[AnalyticsLandingRow, ...], ArtifactLocator, dict[str, Any]]:
-    checked_loc = _typed_locator(snapshot_locator, field_name="snapshot_locator", expected_type=DatasetSnapshot.SCHEMA)
-    snap = _load_p1(proxy_store, checked_loc, DatasetSnapshot, field_name="snapshot_locator", require_signed=require_signed)
-    verified_snap = verify_dataset_snapshot(snap, store=proxy_store, parquet_codec=parquet_codec, require_signed=require_signed)
-    run_loc, run_ctx = _verify_snapshot_run_context(verified_snap, proxy_store=proxy_store, require_signed=require_signed)
-    all_rows: list[AnalyticsLandingRow] = []
-    for head in verified_snap.partition_heads:
-        gm = _load_p1(
-            proxy_store, head.generation_manifest_locator, GenerationManifest,
-            field_name="snapshot.partition_heads[].generation_manifest_locator", require_signed=require_signed,
-        )
-        if gm.partition_key != head.partition_key:
-            raise ClosedValidationError("dataset_snapshot: head partition_key mismatch")
-        all_rows.extend(_decode_manifest_rows(gm, store=proxy_store, parquet_codec=parquet_codec))
-    sorted_rows, _ = compute_logical_rows_digest(all_rows)
-    return checked_loc, verified_snap, sorted_rows, run_loc, run_ctx
-
-
-def load_verified_snapshot_rows(
-    snapshot_locator: ArtifactLocator,
-    *,
-    store: CellObjectStorePort,
-    parquet_codec: ParquetLandingCodecPort,
-    signature_verifier: P1SignatureVerifierPort | None = None,
-    require_signed: bool = True,
-) -> tuple[DatasetSnapshot, tuple[AnalyticsLandingRow, ...]]:
-    """Verify `DatasetSnapshot`, `migration_run_context/v1`, active `GenerationManifest`s, and Parquet v1 rows."""
-    proxy_store, checked_codec, checked_req = _prepare_read_ports(
-        store=store, parquet_codec=parquet_codec, signature_verifier=signature_verifier, require_signed=require_signed
-    )
-    _, verified_snap, sorted_rows, _, _ = _load_snapshot_rows_from_proxy(
-        snapshot_locator, proxy_store=proxy_store, parquet_codec=checked_codec, require_signed=checked_req
-    )
-    return verified_snap, sorted_rows
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,7 +81,7 @@ def _validate_scope_against_registry(
 
 
 def _load_verified_inventory(
-    proxy_store: _SignatureVerifyingStoreProxy, inv_locator: ArtifactLocator, *, registry_locator: ArtifactLocator,
+    proxy_store: CellObjectStorePort, inv_locator: ArtifactLocator, *, registry_locator: ArtifactLocator,
     scope_key: _ScopeKey, expected_account_ref: str, require_signed: bool, label: str,
 ) -> ExpectedResourceInventory:
     inv = _load_p1(proxy_store, inv_locator, ExpectedResourceInventory, field_name=label, require_signed=require_signed)
@@ -234,29 +92,9 @@ def _load_verified_inventory(
     return inv
 
 
-def _get_or_verify_snapshot(
-    snap_locator: ArtifactLocator, *, expected_tenant_ref: str, proxy_store: _SignatureVerifyingStoreProxy,
-    parquet_codec: ParquetLandingCodecPort, require_signed: bool, snap_memo: dict[bytes, _SnapMemoEntry], label: str,
-) -> tuple[ArtifactLocator, DatasetSnapshot, ArtifactLocator]:
-    checked_loc = _typed_locator(snap_locator, field_name=label, expected_type=DatasetSnapshot.SCHEMA)
-    memo_key = canonicalize_jcs(checked_loc.to_dict())
-    cached = snap_memo.get(memo_key)
-    if cached is not None:
-        if cached[2]["tenant_ref"] != expected_tenant_ref:
-            raise ClosedValidationError(f"{label}: migration_run_context.tenant_ref mismatch")
-        return checked_loc, cached[0], cached[1]
-    raw_snap = _load_p1(proxy_store, checked_loc, DatasetSnapshot, field_name=label, require_signed=require_signed)
-    verified = verify_dataset_snapshot(raw_snap, store=proxy_store, parquet_codec=parquet_codec, require_signed=require_signed)
-    run_loc, run_ctx = _verify_snapshot_run_context(verified, proxy_store=proxy_store, require_signed=require_signed)
-    if run_ctx["tenant_ref"] != expected_tenant_ref:
-        raise ClosedValidationError(f"{label}: migration_run_context.tenant_ref != registry.tenant_ref")
-    snap_memo[memo_key] = (verified, run_loc, run_ctx)
-    return checked_loc, verified, run_loc
-
-
 def _load_execution_bundle_and_policy(
     exec_locator: ArtifactLocator, expected_snap_loc: ArtifactLocator, expected_run_loc: ArtifactLocator, *,
-    proxy_store: _SignatureVerifyingStoreProxy, require_signed: bool,
+    proxy_store: CellObjectStorePort, require_signed: bool,
 ) -> tuple[ArtifactLocator, AnalysisExecution, AnalysisReplayInputBundle, tuple[AnalysisResult, ...], tuple[AnalysisResultSchema, ...], AnalysisPolicy]:
     checked_exec_loc = _typed_locator(exec_locator, field_name="analysis_execution_locator", expected_type=AnalysisExecution.SCHEMA)
     raw_exec = _load_p1(proxy_store, checked_exec_loc, AnalysisExecution, field_name="analysis_execution_locator", require_signed=require_signed)
@@ -275,7 +113,7 @@ def _load_execution_bundle_and_policy(
 def _resolve_findings_eval_input(
     eval_spec: object, *, checked_snap_loc: ArtifactLocator, snap_run_loc: ArtifactLocator,
     checked_exec_loc: ArtifactLocator, cert_loc: ArtifactLocator,
-    proxy_store: _SignatureVerifyingStoreProxy, require_signed: bool, label: str,
+    proxy_store: CellObjectStorePort, require_signed: bool, label: str,
 ) -> CanonicalReportInput:
     if type(eval_spec) is CanonicalReportInput:
         fresh = CanonicalReportInput.from_dict(eval_spec.to_dict())
@@ -294,11 +132,12 @@ def _resolve_findings_eval_input(
 
 
 def _build_verified_eval_context(
-    rep_in: CanonicalReportInput, snapshot: DatasetSnapshot, snap_run_loc: ArtifactLocator, *,
+    rep_in: CanonicalReportInput, verified: VerifiedSnapshot, *,
     registry_locator: ArtifactLocator, scope_key: _ScopeKey, binding: RegistryBinding, policy: AnalysisPolicy,
-    proxy_store: _SignatureVerifyingStoreProxy, parquet_codec: ParquetLandingCodecPort, require_signed: bool,
-) -> tuple[ExpectedResourceInventory, CurationExecution, dict[bytes, GenerationManifest], dict[str, tuple[AnalyticsLandingRow, ...]], EvaluationContext]:
-    if rep_in.dataset_snapshot_digest != snapshot.snapshot_digest:
+    reader: VerifiedSnapshotReader,
+) -> tuple[ExpectedResourceInventory, CurationExecution, SnapshotLineage, EvaluationContext]:
+    proxy_store, require_signed = reader.store, reader.require_signed
+    if rep_in.dataset_snapshot_digest != verified.snapshot.snapshot_digest:
         raise ClosedValidationError("canonical_report_input: dataset_snapshot_digest mismatch")
     inv = _load_verified_inventory(
         proxy_store, rep_in.expected_resource_inventory_locator, registry_locator=registry_locator,
@@ -306,10 +145,9 @@ def _build_verified_eval_context(
     )
     cur_exec = _load_p1(proxy_store, rep_in.curation_execution_locator, CurationExecution, field_name="eval.curation", require_signed=require_signed)
     verify_curation_execution(cur_exec, store=proxy_store, require_signed=require_signed)
-    gen_by_key, active_keys, decoded_by_ref = _load_snapshot_lineage_generations(
-        snapshot, proxy_store=proxy_store, parquet_codec=parquet_codec, require_signed=require_signed
-    )
-    if cur_exec.migration_run_context_locator != snap_run_loc or any(gm.migration_run_context_locator != snap_run_loc for gm in gen_by_key.values()):
+    lineage = reader.load_lineage(verified.locator)
+    gen_by_key, active_keys = lineage.generations, lineage.active_keys
+    if cur_exec.migration_run_context_locator != verified.run_locator or any(gm.migration_run_context_locator != verified.run_locator for gm in gen_by_key.values()):
         raise ClosedValidationError("eval_context: cross-run CurationExecution or GenerationManifest forbidden")
     if canonicalize_jcs(rep_in.curation_execution_locator.to_dict()) not in {canonicalize_jcs(gen_by_key[k].curation_execution_locator.to_dict()) for k in active_keys}:
         raise ClosedValidationError("eval_context: curation_execution_locator absent from active snapshot generations")
@@ -319,19 +157,19 @@ def _build_verified_eval_context(
     start_ym, end_ym = cur_exec.curation_window.start_date[:7], cur_exec.curation_window.end_date[:7]
     if any(start_ym <= f"{gen_by_key[ak].partition_key[5:9]}-{gen_by_key[ak].partition_key[16:18]}" <= end_ym and ak not in hist_keys for ak in set(gen_by_key) - active_keys):
         raise ClosedValidationError("eval_context: overlapping ancestor generation omitted from restatement_history_generation_locators")
-    pool_rows = (r for k in sorted(active_keys | hist_keys) for r in decoded_by_ref[gen_by_key[k].locator().object_ref])
+    pool_rows = (r for k in sorted(active_keys | hist_keys) for r in lineage.rows_for(k))
     eval_ctx = EvaluationContext(
         policy, EvaluationScope(scope_key[0], scope_key[2], "campaign", binding.ad_platform_ref, binding.currency),
         rep_in.evaluation_instant_utc, rep_in.window_end_date, cur_exec.restatement_lookback_days,
         cur_exec.curation_anchor_date, inv, rep_in.metrics_result_key, derive_snapshot_restatement_history(inv, pool_rows),
     )
-    return inv, cur_exec, gen_by_key, decoded_by_ref, eval_ctx
+    return inv, cur_exec, lineage, eval_ctx
 
 
 def _load_and_replay_certified_findings(
     *, finding_locators: Sequence[ArtifactLocator], cert_locator: ArtifactLocator,
     rep_in: CanonicalReportInput, eval_ctx: EvaluationContext, evidence: AnalysisEvidence,
-    proxy_store: _SignatureVerifyingStoreProxy, require_signed: bool,
+    proxy_store: CellObjectStorePort, require_signed: bool,
 ) -> tuple[AnalyticalCertificationRecord, tuple[Finding, ...]]:
     if isinstance(finding_locators, (str, bytes)) or not isinstance(finding_locators, Sequence):
         raise ClosedValidationError("finding_locators: expected Sequence of ArtifactLocator")
@@ -357,7 +195,7 @@ def _load_and_replay_certified_findings(
 def _index_scope_inventories(
     scope_inventory_locators: Mapping[_ScopeKey, Sequence[ArtifactLocator]], *,
     registry: PrivateRegistrySnapshot, registry_locator: ArtifactLocator,
-    proxy_store: _SignatureVerifyingStoreProxy, require_signed: bool,
+    proxy_store: CellObjectStorePort, require_signed: bool,
 ) -> Mapping[_ScopeKey, tuple[ExpectedResourceInventory, ...]]:
     if not isinstance(scope_inventory_locators, Mapping):
         raise ClosedValidationError("scope_inventory_locators: expected Mapping")
@@ -383,9 +221,9 @@ def _index_scope_inventories(
 
 def _index_findings_entries(
     findings_entries: Sequence[Any], *, registry: PrivateRegistrySnapshot, registry_locator: ArtifactLocator,
-    proxy_store: _SignatureVerifyingStoreProxy, parquet_codec: ParquetLandingCodecPort,
-    require_signed: bool, snap_memo: dict[bytes, _SnapMemoEntry],
+    reader: VerifiedSnapshotReader,
 ) -> Mapping[tuple[str, str, str, str], _VerifiedFindingsEntry]:
+    proxy_store, require_signed = reader.store, reader.require_signed
     if isinstance(findings_entries, (str, bytes)) or not isinstance(findings_entries, Sequence):
         raise ClosedValidationError("findings_entries: expected Sequence")
     out: dict[tuple[str, str, str, str], _VerifiedFindingsEntry] = {}
@@ -394,24 +232,24 @@ def _index_findings_entries(
             raise ClosedValidationError(f"findings_entries[{idx}]: expected 8-tuple")
         snap_loc, t_ref, b_ref, s_ref, exec_loc, cert_loc, f_locs, eval_spec = entry
         scope_key, binding = _validate_scope_against_registry(t_ref, b_ref, s_ref, registry=registry, label=f"findings_entries[{idx}]")
-        checked_snap_loc, snapshot, snap_run_loc = _get_or_verify_snapshot(
-            snap_loc, expected_tenant_ref=registry.tenant_ref, proxy_store=proxy_store, parquet_codec=parquet_codec,
-            require_signed=require_signed, snap_memo=snap_memo, label=f"findings_entries[{idx}].snapshot",
+        verified = reader.snapshot(
+            snap_loc, expected_tenant_ref=registry.tenant_ref, label=f"findings_entries[{idx}].snapshot",
         )
+        checked_snap_loc = verified.locator
         idx_key = (checked_snap_loc.content_digest, *scope_key)
         if idx_key in out:
             raise ClosedValidationError(f"findings_entries[{idx}]: duplicate index key")
         checked_exec_loc, v_exec, bundle, results, schemas, policy = _load_execution_bundle_and_policy(
-            exec_loc, checked_snap_loc, snap_run_loc, proxy_store=proxy_store, require_signed=require_signed
+            exec_loc, checked_snap_loc, verified.run_locator, proxy_store=proxy_store, require_signed=require_signed
         )
         checked_cert_loc = _typed_locator(cert_loc, field_name="certification_record_locator", expected_type=AnalyticalCertificationRecord.SCHEMA)
         rep_in = _resolve_findings_eval_input(
-            eval_spec, checked_snap_loc=checked_snap_loc, snap_run_loc=snap_run_loc, checked_exec_loc=checked_exec_loc,
+            eval_spec, checked_snap_loc=checked_snap_loc, snap_run_loc=verified.run_locator, checked_exec_loc=checked_exec_loc,
             cert_loc=checked_cert_loc, proxy_store=proxy_store, require_signed=require_signed, label=f"findings_entries[{idx}].eval_spec",
         )
-        _, _, _, _, eval_ctx = _build_verified_eval_context(
-            rep_in, snapshot, snap_run_loc, registry_locator=registry_locator, scope_key=scope_key,
-            binding=binding, policy=policy, proxy_store=proxy_store, parquet_codec=parquet_codec, require_signed=require_signed,
+        _, _, _, eval_ctx = _build_verified_eval_context(
+            rep_in, verified, registry_locator=registry_locator, scope_key=scope_key,
+            binding=binding, policy=policy, reader=reader,
         )
         evidence = AnalysisEvidence(v_exec, results, schemas, checked_snap_loc, bundle.analysis_policy_locator, require_signed, bundle.migration_run_context_locator)
         cert_rec, ordered = _load_and_replay_certified_findings(
@@ -422,47 +260,19 @@ def _index_findings_entries(
     return MappingProxyType(out)
 
 
-def _load_snapshot_lineage_generations(
-    snapshot: DatasetSnapshot, *, proxy_store: _SignatureVerifyingStoreProxy,
-    parquet_codec: ParquetLandingCodecPort, require_signed: bool,
-) -> tuple[dict[bytes, GenerationManifest], set[bytes], dict[str, tuple[AnalyticsLandingRow, ...]]]:
-    gen_by_key: dict[bytes, GenerationManifest] = {}
-    active_keys: set[bytes] = set()
-    decoded_by_ref: dict[str, tuple[AnalyticsLandingRow, ...]] = {}
-    for head in snapshot.partition_heads:
-        cur_loc: ArtifactLocator | None = head.generation_manifest_locator
-        seq, seen = head.head_sequence_number, set()
-        active_keys.add(canonicalize_jcs(head.generation_manifest_locator.to_dict()))
-        while cur_loc is not None:
-            g_key = canonicalize_jcs(cur_loc.to_dict())
-            if g_key in seen:
-                raise ClosedValidationError("report_execution: cycle in GenerationManifest lineage")
-            seen.add(g_key)
-            gm = gen_by_key.get(g_key)
-            if gm is None:
-                gm = _load_p1(proxy_store, cur_loc, GenerationManifest, field_name="lineage.generation_manifest_locator", require_signed=require_signed)
-                gen_by_key[g_key] = gm
-                decoded_by_ref[cur_loc.object_ref] = _decode_manifest_rows(gm, store=proxy_store, parquet_codec=parquet_codec)
-            if gm.partition_key != head.partition_key or (seq == 1) != (gm.parent_generation_manifest_locator is None):
-                raise ClosedValidationError("report_execution: lineage GenerationManifest sequence/parent mismatch")
-            cur_loc, seq = gm.parent_generation_manifest_locator, seq - 1
-    return gen_by_key, active_keys, decoded_by_ref
-
-
 def _verify_report_transitive_graph(
-    report: ReportExecution, snapshot: DatasetSnapshot, snap_loc: ArtifactLocator, snap_run_loc: ArtifactLocator, *,
-    registry_locator: ArtifactLocator, scope_key: _ScopeKey, binding: RegistryBinding,
-    proxy_store: _SignatureVerifyingStoreProxy, parquet_codec: ParquetLandingCodecPort, require_signed: bool,
+    report: ReportExecution, verified: VerifiedSnapshot, *,
+    registry_locator: ArtifactLocator, scope_key: _ScopeKey, binding: RegistryBinding, reader: VerifiedSnapshotReader,
 ) -> ExpectedResourceInventory:
-    if report.migration_run_context_locator != snap_run_loc:
+    proxy_store, require_signed = reader.store, reader.require_signed
+    if report.migration_run_context_locator != verified.run_locator:
         raise ClosedValidationError("report_execution: migration_run_context_locator mismatch against snapshot")
     _, execution, bundle, results, schemas, policy = _load_execution_bundle_and_policy(
-        report.analysis_execution_locator, snap_loc, snap_run_loc, proxy_store=proxy_store, require_signed=require_signed
+        report.analysis_execution_locator, verified.locator, verified.run_locator, proxy_store=proxy_store, require_signed=require_signed
     )
-    inv, cur_exec, gen_by_key, decoded_by_ref, eval_ctx = _build_verified_eval_context(
-        report.canonical_report_input, snapshot, snap_run_loc, registry_locator=registry_locator,
-        scope_key=scope_key, binding=binding, policy=policy, proxy_store=proxy_store,
-        parquet_codec=parquet_codec, require_signed=require_signed,
+    inv, cur_exec, lineage, eval_ctx = _build_verified_eval_context(
+        report.canonical_report_input, verified, registry_locator=registry_locator,
+        scope_key=scope_key, binding=binding, policy=policy, reader=reader,
     )
     op_evs = tuple(_load_p1(proxy_store, loc, OperationalReadEvidence, field_name="report.evidences[]", require_signed=require_signed) for loc in report.operational_read_evidence_locators)
     for ev in op_evs:
@@ -472,9 +282,9 @@ def _verify_report_transitive_graph(
     tmpl_prov = _load_p1(proxy_store, report.report_template_provenance_locator, GitArtifactProvenance, field_name="report.template", require_signed=require_signed)
     rnd_prov = _load_p1(proxy_store, report.render_algorithm_identity.git_artifact_provenance_locator, GitArtifactProvenance, field_name="report.render", require_signed=require_signed)
     verify_report_execution(
-        report, snapshot=snapshot, curation_execution=cur_exec,
-        generation_manifests=tuple(gen_by_key[k] for k in sorted(gen_by_key)),
-        decoded_generation_rows=decoded_by_ref, operational_evidences=op_evs, replay_bundle=bundle,
+        report, snapshot=verified.snapshot, curation_execution=cur_exec,
+        generation_manifests=tuple(lineage.generations[k] for k in sorted(lineage.generations)),
+        decoded_generation_rows=lineage.rows_by_ref, operational_evidences=op_evs, replay_bundle=bundle,
         execution=execution, results=results, result_schemas=schemas, policy_obj=policy,
         findings=findings, certifications=certs, evaluation_context=eval_ctx,
         attested_inputs=report.canonical_report_input.attested_certification_inputs, template_provenance=tmpl_prov,
@@ -485,9 +295,9 @@ def _verify_report_transitive_graph(
 
 def _index_summary_report_entries(
     summary_report_entries: Sequence[Any], *, registry: PrivateRegistrySnapshot, registry_locator: ArtifactLocator,
-    proxy_store: _SignatureVerifyingStoreProxy, parquet_codec: ParquetLandingCodecPort,
-    require_signed: bool, snap_memo: dict[bytes, _SnapMemoEntry],
+    reader: VerifiedSnapshotReader,
 ) -> Mapping[tuple[str, str, str, str, str, str, str], _VerifiedSummaryReportEntry]:
+    proxy_store, require_signed = reader.store, reader.require_signed
     if isinstance(summary_report_entries, (str, bytes)) or not isinstance(summary_report_entries, Sequence):
         raise ClosedValidationError("summary_report_entries: expected Sequence")
     out: dict[tuple[str, str, str, str, str, str, str], _VerifiedSummaryReportEntry] = {}
@@ -497,10 +307,10 @@ def _index_summary_report_entries(
         snap_loc, t_ref, b_ref, s_ref, cadence, p_start, p_end, rep_loc = entry
         scope_key, binding = _validate_scope_against_registry(t_ref, b_ref, s_ref, registry=registry, label=f"summary_report_entries[{idx}]")
         c_cadence, c_start, c_end = validate_summary_cadence_window(cadence, p_start, p_end, label=f"summary_report_entries[{idx}]")
-        checked_snap_loc, snapshot, snap_run_loc = _get_or_verify_snapshot(
-            snap_loc, expected_tenant_ref=registry.tenant_ref, proxy_store=proxy_store, parquet_codec=parquet_codec,
-            require_signed=require_signed, snap_memo=snap_memo, label=f"summary_report_entries[{idx}].snapshot",
+        verified = reader.snapshot(
+            snap_loc, expected_tenant_ref=registry.tenant_ref, label=f"summary_report_entries[{idx}].snapshot",
         )
+        checked_snap_loc = verified.locator
         idx_key = (checked_snap_loc.content_digest, *scope_key, c_cadence, c_start, c_end)
         if idx_key in out:
             raise ClosedValidationError(f"summary_report_entries[{idx}]: duplicate index key")
@@ -509,8 +319,7 @@ def _index_summary_report_entries(
         if report.dataset_snapshot_locator != checked_snap_loc or report.canonical_report_input.window_end_date != c_end:
             raise ClosedValidationError(f"summary_report_entries[{idx}]: report snapshot or window_end_date mismatch")
         inv = _verify_report_transitive_graph(
-            report, snapshot, checked_snap_loc, snap_run_loc, registry_locator=registry_locator, scope_key=scope_key,
-            binding=binding, proxy_store=proxy_store, parquet_codec=parquet_codec, require_signed=require_signed,
+            report, verified, registry_locator=registry_locator, scope_key=scope_key, binding=binding, reader=reader,
         )
         if not (inv.date_range.start_date <= c_start and c_end <= inv.date_range.end_date):
             raise ClosedValidationError(f"summary_report_entries[{idx}]: inventory date_range does not cover [{c_start!r}, {c_end!r}]")
@@ -557,23 +366,25 @@ class McpVerifiedReadIndex:
         require_signed: bool = True,
     ) -> McpVerifiedReadIndex:
         """Eagerly verify and cache registry, snapshot rows, inventories, findings, and reports."""
-        proxy_store, checked_codec, checked_req = _prepare_read_ports(store=store, parquet_codec=parquet_codec, signature_verifier=signature_verifier, require_signed=require_signed)
+        reader = VerifiedSnapshotReader(
+            store=store, parquet_codec=parquet_codec, signature_verifier=signature_verifier, require_signed=require_signed,
+        )
         checked_reg_loc = _typed_locator(registry_snapshot_locator, field_name="registry_snapshot_locator", expected_type=PrivateRegistrySnapshot.SCHEMA)
-        registry = _load_p1(proxy_store, checked_reg_loc, PrivateRegistrySnapshot, field_name="registry_snapshot_locator", require_signed=checked_req)
-        checked_act_loc, active_snap, active_rows, act_run_loc, act_run_ctx = _load_snapshot_rows_from_proxy(active_dataset_snapshot_locator, proxy_store=proxy_store, parquet_codec=checked_codec, require_signed=checked_req)
-        if act_run_ctx["tenant_ref"] != registry.tenant_ref:
-            raise ClosedValidationError("active_dataset_snapshot: migration_run_context.tenant_ref != registry.tenant_ref")
-        snap_memo: dict[bytes, _SnapMemoEntry] = {canonicalize_jcs(checked_act_loc.to_dict()): (active_snap, act_run_loc, act_run_ctx)}
-        scope_invs = _index_scope_inventories(scope_inventory_locators, registry=registry, registry_locator=checked_reg_loc, proxy_store=proxy_store, require_signed=checked_req)
-        findings_idx = _index_findings_entries(findings_entries, registry=registry, registry_locator=checked_reg_loc, proxy_store=proxy_store, parquet_codec=checked_codec, require_signed=checked_req, snap_memo=snap_memo)
-        reports_idx = _index_summary_report_entries(summary_report_entries, registry=registry, registry_locator=checked_reg_loc, proxy_store=proxy_store, parquet_codec=checked_codec, require_signed=checked_req, snap_memo=snap_memo)
+        registry = _load_p1(reader.store, checked_reg_loc, PrivateRegistrySnapshot, field_name="registry_snapshot_locator", require_signed=require_signed)
+        active, active_rows = reader.load_rows(active_dataset_snapshot_locator, expected_tenant_ref=registry.tenant_ref)
+        scope_invs = _index_scope_inventories(
+            scope_inventory_locators, registry=registry, registry_locator=checked_reg_loc,
+            proxy_store=reader.store, require_signed=require_signed,
+        )
+        findings_idx = _index_findings_entries(findings_entries, registry=registry, registry_locator=checked_reg_loc, reader=reader)
+        reports_idx = _index_summary_report_entries(summary_report_entries, registry=registry, registry_locator=checked_reg_loc, reader=reader)
         frozen_invs = MappingProxyType({k: tuple(v) for k, v in scope_inventory_locators.items()})
         frozen_f = tuple((*e[:6], tuple(e[6]), e[7]) for e in findings_entries)
         frozen_s = tuple(tuple(e) for e in summary_report_entries)  # type: ignore[misc]
-        run_locs = frozenset(entry[1] for entry in snap_memo.values())
         return cls(
-            checked_reg_loc, registry, checked_act_loc, active_snap, active_rows, scope_invs, findings_idx,
-            reports_idx, checked_req, run_locs, checked_codec, frozen_invs, frozen_f, frozen_s, _INDEX_BUILD_GUARD,  # type: ignore[arg-type]
+            checked_reg_loc, registry, active.locator, active.snapshot, active_rows, scope_invs, findings_idx,
+            reports_idx, require_signed, reader.run_context_locators, reader.parquet_codec, frozen_invs,
+            frozen_f, frozen_s, _INDEX_BUILD_GUARD,  # type: ignore[arg-type]
         )
 
 

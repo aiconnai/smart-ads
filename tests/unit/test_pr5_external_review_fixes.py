@@ -26,6 +26,7 @@ from smart_ads.application import (
     verify_stored_decomposition_tip, verify_stored_legacy_merge_evidence, verify_tripartite_target,
 )
 import smart_ads.application.conductor as conductor_mod
+from smart_ads.application.verified_read import VerifiedSnapshotReader
 from smart_ads.contracts import (
     ArtifactLocator, ClosedValidationError, DateRange, P1Integrity, TripartiteCanonicalSide,
     TripartiteConsumerSide, TripartiteLegacySide, TripartiteTarget, canonicalize_jcs,
@@ -222,9 +223,10 @@ def test_fable_3_conductor_enforces_signed_findings_and_certification_in_signed_
 def test_fable_4_conductor_snapshot_curation_resolution_and_anchor_coverage() -> None:
     cond_w = ConductorTestWorld()
     intel = PolicyRuleOfflineIntelligence(cond_w.intel_alg_1)
-    proxy = conductor_mod._SignatureVerifyingStoreProxy(
-        cond_w.store, signature_verifier=cond_w.verifier, require_signed=True
+    reader = VerifiedSnapshotReader(
+        store=cond_w.store, parquet_codec=cond_w.codec, signature_verifier=cond_w.verifier, require_signed=True,
     )
+    proxy = reader.store
     cut_rec = conductor_mod._load_p1(
         proxy, cond_w.snap3.catalog_cut_receipt_locator, DatasetCatalogCutReceipt,
         field_name="cut", require_signed=True,
@@ -257,9 +259,7 @@ def test_fable_4_conductor_snapshot_curation_resolution_and_anchor_coverage() ->
             intelligence=intel,
         )
 
-    gen_by_key, _, _ = conductor_mod._load_snapshot_lineage_generations(
-        cond_w.snap3, proxy_store=proxy, parquet_codec=cond_w.codec, require_signed=True
-    )
+    gen_by_key = reader.load_lineage(cond_w.snap3_loc).generations
     with pytest.raises(ClosedValidationError, match="not covered"):
         conductor_mod._resolve_snapshot_curation_execution(
             cond_w.make_run_input(window_end_date="2026-09-15"),
