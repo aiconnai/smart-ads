@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+import datetime
 import hashlib
 import re
 from typing import Any, ClassVar, Final
@@ -15,7 +16,7 @@ from smart_ads.application.admission import AdmittedCollectionBundle, admit_coll
 from smart_ads.application.collection import evaluate_fixture_collection
 from smart_ads.contracts.git_provenance import GitArtifactProvenance, sort_git_provenance_locators, verify_git_provenance_against_bytes
 from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, MAX_JCS_SAFE_INT, ArtifactLocator, P1Integrity, canonicalize_jcs, domain_jcs_sha256, jcs_sha256, loads_strict_json, p1_content_digest, sort_utf8_strings
-from smart_ads.contracts.negative_security import _RUN_CONTEXT_SCHEMA, _SANDBOX_PROFILE_SCHEMA, _SHARED_RUNTIME_16_FIELDS, _SPEC_17_FIELDS, _WHEEL_PROVENANCE_SCHEMA, NegativeSecurityTestReport, SandboxResourceLimits, SandboxRuntimeReadback, SandboxTermination, SandboxUsageCounters, _exact_str, _reparse, _require_typed_locator, _strict_bool, _strict_str, _utc_sec_micros, evaluate_breach_predicates, verify_negative_security_report_against_profile
+from smart_ads.contracts.negative_security import _RUN_CONTEXT_SCHEMA, _SANDBOX_PROFILE_SCHEMA, _SHARED_RUNTIME_16_FIELDS, _SPEC_17_FIELDS, _WHEEL_PROVENANCE_SCHEMA, NegativeSecurityRun, NegativeSecurityTestReport, SandboxResourceLimits, SandboxRuntimeReadback, SandboxTermination, SandboxUsageCounters, _exact_str, _reparse, _require_typed_locator, _strict_bool, _strict_str, _utc_sec_micros, evaluate_breach_predicates, verify_negative_security_report_against_profile
 from smart_ads.contracts.scalars import ClosedValidationError, parse_timestamp_utc_micros, require_exact_keys, require_mapping, validate_hex40, validate_opaque_ref, validate_sha256_prefixed
 from smart_ads.contracts.schemas import CORE_SCHEMA_DESCRIPTORS, SUPPLEMENTAL_DOMAIN_PREFIXES, CollectionRequest, PurposePrerequisiteLocators, RetrievalContext, validate_source_metric_ref
 from smart_ads.domain.pipeboard_contract import PINNED_LEGACY_COMMIT, PINNED_LEGACY_REPO, PINNED_PIPEBOARD_D26_SPECS, PipeboardPhase1Contract
@@ -547,7 +548,69 @@ def _parse_corpus_case(raw_case: object, *, idx: int) -> dict[str, Any]:
         _strict_str(m["expected_error_code"], label=f"{lbl}.expected_error_code")
     return {"case_id": cid, "admission_id": adm_id, "clock_attestation": att, "configured_max_uncertainty_ms": max_unc, "collection_request": req, "retrieval_context": rctx, "network_ok": net_ok, "http_status": st, "headers": tuple((h[0], h[1]) for h in hr["headers"]), "body_chunks": (hr["body_utf8"].encode("utf-8"),), "expected_completeness_status": m["expected_completeness_status"], "expected_reasons": tuple(m["expected_reasons"]), "expected_error_code": m["expected_error_code"]}
 
-def _parse_pipeboard_7a_corpus(corpus_bytes: bytes) -> dict[str, Any]:
+# The historical corpus is immutable. Only this signed snapshot profile opts
+# into run-relative simulation. Any change to the template needs explicit review.
+RUN_SNAPSHOT_ID = "registry-snapshot:7a-run-v1"
+TEMPLATE_SHA256 = "sha256:9a958c40bb6ccbe7ad2d65fabf812f307ffe88c153912ade14ef7361e55674d0"
+
+
+def fixture_day(issued_at: str) -> str:
+    # The pinned template has a single Sao Paulo transition (UTC-03).
+    local = datetime.datetime.fromisoformat(issued_at) - datetime.timedelta(hours=3)
+    return (local.date() - datetime.timedelta(days=1)).isoformat()
+
+
+def replay_case(case: Mapping[str, Any], snapshot: Mapping[str, Any], started_at: str, corpus_digest: str) -> dict[str, Any]:
+    """Render only synthetic clock and date fields. The GO second is bound by the case digest."""
+    if snapshot["snapshot_id"] != RUN_SNAPSHOT_ID:
+        return dict(case)
+    if corpus_digest != TEMPLATE_SHA256:
+        raise ClosedValidationError("7A run clock requires the pinned v1 template")
+    issued = snapshot["issued_at_utc"]
+    if _utc_sec_micros(started_at, label="dispatch") <= _utc_sec_micros(issued, label="snapshot"):
+        raise ClosedValidationError("7A dispatch must follow the simulated admission interval")
+    clock = case["clock_reading"]
+    att = clock["attestation"]
+    # Preserve the four subsecond positions and uncertainty. Each interval
+    # fits entirely in the snapshot's first second, including at midnight.
+    until = datetime.datetime.fromisoformat(issued) + datetime.timedelta(seconds=20)
+    shifted = {
+        **att, "issued_at_utc": issued, "now_utc": issued[:-1] + att["now_utc"][19:],
+        "valid_until_utc": until.isoformat().replace("+00:00", "Z"),
+    }
+    response = case["http_response"]
+    body = response["body_utf8"].replace("2026-09-06", fixture_day(issued))
+    retrieval = {**case["retrieval_context"], "retrieved_at_utc": started_at[:-1] + ".000000Z"}
+    return {
+        **case, "clock_reading": {**clock, "attestation": shifted}, "retrieval_context": retrieval,
+        "http_response": {**response, "body_utf8": body},
+    }
+
+
+def _checked_end(run: NegativeSecurityRun | Certification7AFixtureCase, floor: str) -> str:
+    start = _utc_sec_micros(run.started_at_utc, label="start")
+    end = _utc_sec_micros(run.ended_at_utc, label="end")
+    if run.started_at_utc < floor or end - start < (run.termination.watchdog_elapsed_ms // 1000) * 1_000_000:
+        raise ClosedValidationError("7A subrun clock moved backwards")
+    return run.ended_at_utc
+
+
+def _verify_run_order(snapshot: PrivateRegistrySnapshot, negative: NegativeSecurityTestReport, evidence: Certification7AFixtureEvidence) -> None:
+    if snapshot.snapshot_id != RUN_SNAPSHOT_ID:
+        return
+    floor = snapshot.issued_at_utc
+    for group in negative.cases:
+        for run in group.runs:
+            floor = _checked_end(run, floor)
+    floor = negative.executed_at_utc
+    for case in evidence.cases:
+        floor = _checked_end(case, floor)
+
+
+def _parse_pipeboard_7a_corpus(
+    corpus_bytes: bytes, *, snapshot: PrivateRegistrySnapshot | None = None,
+    evidence: Certification7AFixtureEvidence | None = None,
+) -> dict[str, Any]:
     m = require_exact_keys(loads_strict_json(corpus_bytes), CORPUS_TOP_LEVEL_KEYS, label="corpus")
     _exact_str(m["$schema"], PIPEBOARD_7A_CORPUS_SCHEMA, label="corpus.$schema")
     validate_opaque_ref(_strict_str(m["corpus_id"], label="corpus.id"), field_name="corpus.id", expected_prefix="corpus")
@@ -565,7 +628,15 @@ def _parse_pipeboard_7a_corpus(corpus_bytes: bytes) -> dict[str, Any]:
     pairs = tuple((_strict_str(pm["raw_campaign_id"], label="cid"), _strict_str(pm["resource_ref"], label="rref")) for i, raw_p in enumerate(m["verified_campaign_pairs"]) for pm in (require_exact_keys(raw_p, CORPUS_CAMPAIGN_PAIR_KEYS, label=f"corpus.pairs[{i}]"),))
     if type(m["cases"]) is not list or len(m["cases"]) == 0:
         raise ClosedValidationError("corpus.cases: expected non-empty JSON list")
-    parsed_cases = tuple(_parse_corpus_case(c, idx=i) for i, c in enumerate(m["cases"]))
+    raw_cases = m["cases"]
+    if snapshot is not None and snapshot.snapshot_id == RUN_SNAPSHOT_ID:
+        if evidence is None or len(evidence.cases) != len(raw_cases):
+            raise ClosedValidationError("7A run clock requires matching evidence")
+        raw_cases = [
+            replay_case(c, snapshot.to_dict(), recorded.started_at_utc, evidence.corpus_digest)
+            for c, recorded in zip(raw_cases, evidence.cases, strict=True)
+        ]
+    parsed_cases = tuple(_parse_corpus_case(c, idx=i) for i, c in enumerate(raw_cases))
     if len({c["admission_id"] for c in parsed_cases}) != len(parsed_cases):
         raise ClosedValidationError("corpus.cases: duplicate admission_id")
     return {"tenant_ref": tenant_ref, "key_identity": key_identity, "secret_bytes": bytes.fromhex(m["tenant_hmac_key_hex"]), "private_bindings": bindings, "campaign_pairs": pairs, "timezone_snapshot": TimezoneRuleSnapshot.from_dict(m["timezone_snapshot"]), "cases": parsed_cases}
@@ -792,7 +863,8 @@ def verify_certification_7a_record(record: Certification7ARecord, *, object_reso
     resolved_registry = _verify_registry_and_contract(checked, object_resolver)
     _verify_all_13_git_provenances(checked, driver_contract=resolved_registry.driver_contract, resolver=object_resolver, wheel_members=stage7.wheel_members, corpus_bytes=corpus_bytes, git_blobs=git_blobs, d26_blobs=d26_blobs, certified_us=certified_us)
     expected_reg_loc = ArtifactLocator.for_canonical_bytes(RegressionFixtureV1.SCHEMA, canonicalize_jcs(checked.fixture_evidence.regression_fixture.to_dict()))
-    corpus = _parse_pipeboard_7a_corpus(corpus_bytes)
+    _verify_run_order(resolved_registry.snapshot, stage7.negative_report, checked.fixture_evidence)
+    corpus = _parse_pipeboard_7a_corpus(corpus_bytes, snapshot=resolved_registry.snapshot, evidence=checked.fixture_evidence)
     if [c["case_id"] for c in corpus["cases"]] != [c.case_id for c in checked.fixture_evidence.cases]:
         raise ClosedValidationError("fixture_evidence.cases: case_id list diverges from corpus")
     boundary, inv_map = _build_verified_boundary_and_inventories(checked, corpus, resolved_registry, object_resolver)

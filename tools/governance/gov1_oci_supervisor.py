@@ -10,7 +10,7 @@ from typing import Any, Final
 
 from tools.governance import (
     gov1_7a_certification as cert7a, gov1_7a_negative as neg7a, gov1_7a_replay_helpers as replay7a,
-    gov1_7a_runner as runner7a, gov1_mcp, gov1_oci_container_runner as crun,
+    gov1_7a_runner as runner7a, gov1_fixture_time, gov1_mcp, gov1_oci_container_runner as crun,
     gov1_oci_image as oci_img, gov1_oci_readback as oci_rb, gov1_oci_seccomp_bpf as sec_bpf, gov1_sandbox, gov1_wheel,
 )
 from tools.governance.gov1_7a_runner import SealedOciSupervisorPort
@@ -233,16 +233,17 @@ def _finalize_post_go_subrun(*, proc: Any, lease: CgroupV2Lease, tmp_fd: int, st
     hooks.terminate_cgroup(lease)
     if cause is not None:
         _wait_or_kill_proc(proc)
-        ended_dt = max(started_dt, datetime.datetime.now(datetime.UTC).replace(microsecond=0))
         usage = hooks.harvest_usage(lease=lease, tmp_fd=tmp_fd, stdout_bytes=len(stdout_buf), stderr_bytes=len(stderr_buf))
         term = {"cause": cause, "supervisor_terminated_cgroup": True, "exit_code": None, "signal": "SIGKILL", "watchdog_elapsed_ms": watchdog_ms, "grace_elapsed_ms": 0, "whole_cgroup_empty": True, "force_kill_used": True}
     else:
-        ended_dt = max(started_dt, datetime.datetime.now(datetime.UTC).replace(microsecond=0))
         if rc != 0:
             raise ValueError(f"container {instance_id!r} exited non-zero without ceiling breach (rc={rc}): {bytes(stderr_buf[:512]).decode('utf-8', errors='replace').strip()}")
         term = {"cause": "clean_exit", "supervisor_terminated_cgroup": False, "exit_code": 0, "signal": None, "watchdog_elapsed_ms": watchdog_ms, "grace_elapsed_ms": 0, "whole_cgroup_empty": True, "force_kill_used": False}
         if any(neg7a.evaluate_breach_predicates(usage, term).values()):
             raise ValueError(f"container {instance_id!r} breached resource predicate on clean exit")
+    ended_dt = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
+    if ended_dt < started_dt:
+        raise ValueError("7A subrun clock moved backwards")
     checked_u, checked_t = neg7a._validate_usage_and_termination(usage, term, f"subrun[{instance_id}]")
     return SubrunExecutionResult(instance_id, started_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), ended_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), live_rb.runtime_readback, live_rb.effective_resource_limits, checked_u, checked_t, bytes(stdout_buf), bytes(stderr_buf))
 
@@ -295,6 +296,8 @@ def _execute_runc_subrun(*, instance_id: str, composite_spec: CompositeOciBundle
         if task_spec is None:
             raise ValueError("task_spec is required when ready_only is False")
         started_dt, go_ns = datetime.datetime.now(datetime.UTC).replace(microsecond=0), hooks.monotonic_ns()
+        if task_spec.get("kind") == "pos_7a_case":
+            task_spec = {**task_spec, "started_at_utc": started_dt.strftime("%Y-%m-%dT%H:%M:%SZ")}
         _write_all_fd(int(fds["stdin_w"]), crun.encode_go_task_frame(task_spec))  # type: ignore[arg-type]
         _close_tracked_fd(fds, "stdin_w")
         cause, watchdog_ms, out_b, err_b = _poll_post_go_execution(proc=proc, stdout_r=int(fds["stdout_r"]), stderr_r=int(fds["stderr_r"]), lease=lease, tmp_fd=live_rb.tmp_fd, go_ns=go_ns, hooks=hooks)  # type: ignore[arg-type]
@@ -452,6 +455,7 @@ class LinuxRuncSealedOciSupervisor(SealedOciSupervisorPort):
         if not isinstance(cont_out := loads_strict(res.stdout_data.decode("utf-8")), dict):
             raise ValueError("pos_7a_case: container stdout must decode to JSON object")
         exact_fields(cont_out, {"case_id", "admitted_collection_digest", "observation_batch", "observed_completeness_status", "normalized_fact_set_digest"}, "pos_7a_case")
+        cc = gov1_fixture_time.replay_case(cc, snap_d, res.started_at_utc, corpus_digest)
         reg_fix_loc = make_locator("smart_ads/regression_fixture/v1", canonicalize(replay7a.build_canonical_regression_fixture(snap_loc["content_digest"])))
         adm, adm_loc = replay7a.recompute_fixture_7a_admission(collection_request=cc["collection_request"], admission_id=cc["admission_id"], clock_attestation=cc["clock_reading"]["attestation"], configured_max_uncertainty_ms=cc["clock_reading"]["configured_max_uncertainty_ms"], timezone_snapshot=corpus_doc["timezone_snapshot"], registry_snapshot_locator=snap_loc, registry_snapshot=snap_d, driver_contract_locator=drv_loc, driver_contract=drv_d, sealed_sandbox_profile_locator=sbx_loc, regression_fixture_locator=reg_fix_loc)
         inv_matches = [(l_d, i_d) for l_d, i_d in inv_pairs if (i_d["tenant_ref"], i_d["binding_ref"], i_d["account_ref"], i_d["resource_scope_ref"], i_d["date_range"]) == (adm["tenant_ref"], adm["binding_ref"], adm["account_ref"], adm["resource_scope_ref"], adm["computed_date_range"])]
@@ -463,7 +467,9 @@ class LinuxRuncSealedOciSupervisor(SealedOciSupervisorPort):
         host_comp = replay7a.recompute_collection_completeness_dict(expected_resources=inv_d["expected_resources"], required_metrics=adm["canonical_query_contract"]["metric_semantic_refs"], metric_source_mappings=drv_d["metric_source_mappings"], batch_dict=host_batch, admitted_dict=adm)
         if cont_out["case_id"] != cc["case_id"] or cont_out["admitted_collection_digest"] != adm_loc["content_digest"] or canonicalize(cont_out["observation_batch"]) != canonicalize(host_batch) or cont_out["observed_completeness_status"] != host_comp["status"] or host_comp["status"] != cc["expected_completeness_status"] or cont_out["normalized_fact_set_digest"] != host_comp["normalized_fact_set_digest"]:
             raise ValueError(f"pos_7a_case[{cc['case_id']}]: container/host reducer parity mismatch")
-        s_utc, e_utc = _anchor_7a_case_window(cc["retrieval_context"]["retrieved_at_utc"], res.termination["watchdog_elapsed_ms"])
+        s_utc, e_utc = res.started_at_utc, res.ended_at_utc
+        if snap_d["snapshot_id"] != gov1_fixture_time.RUN_SNAPSHOT_ID:
+            s_utc, e_utc = _anchor_7a_case_window(cc["retrieval_context"]["retrieved_at_utc"], res.termination["watchdog_elapsed_ms"])
         draft = {"case_id": cc["case_id"], "admitted_collection_digest": cont_out["admitted_collection_digest"], "expected_resource_inventory_locator": inv_loc, "source_contract_ref": f"opaque-driver-contract:{drv_loc['content_digest']}", "sandbox_instance_ref": f"sandbox:oci-pos-7a-{self.build_run_id}-{idx:02d}", "execution_binding_digest": _ZERO_SHA256, "started_at_utc": s_utc, "ended_at_utc": e_utc, "runtime_readback": res.runtime_readback, "effective_resource_limits": res.effective_resource_limits, "usage": res.usage, "termination": res.termination, "observation_batch": cont_out["observation_batch"], "expected_completeness_status": cc["expected_completeness_status"], "observed_completeness_status": cont_out["observed_completeness_status"], "normalized_fact_set_digest": cont_out["normalized_fact_set_digest"]}
         draft["execution_binding_digest"] = cert7a.compute_7a_case_execution_binding_digest(case=draft, wheel_digest=whl_digest, corpus_digest=corpus_digest, sealed_sandbox_profile_digest=sbx_spec_digest)
         return cert7a._validate_7a_case_dict(draft, f"pos_7a[{idx}]")
