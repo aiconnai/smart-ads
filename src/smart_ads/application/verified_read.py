@@ -7,8 +7,8 @@ from types import MappingProxyType
 from typing import Any
 
 from smart_ads.application.curation_pipeline import (
-    _ParquetDecodeCache, _decode_manifest_parquet_objects, _load_p1, _require_parquet_codec, _require_store_and_bool,
-    _verify_dataset_snapshot_with_cache, verify_dataset_snapshot as verify_dataset_snapshot,
+    _ParquetDecodeCache, _VerifiedModelCache, _decode_manifest_parquet_objects, _load_p1, _require_parquet_codec,
+    _require_store_and_bool, _verify_dataset_snapshot_with_cache, verify_dataset_snapshot as verify_dataset_snapshot,
 )
 from smart_ads.application.predecessor_validators import (
     PREDECESSOR_P1_DOMAIN_PREFIXES, _invoke_sig_verifier, verify_stored_migration_run_context,
@@ -23,12 +23,12 @@ from smart_ads.ports.storage import CellObjectStorePort, ParquetLandingCodecPort
 
 
 class ReadOnlyArtifactStore(CellObjectStorePort):
-    """Recheck JCS digests on every read. Memoize successful P1 checks for one operation.
+    """Recheck JCS digests on every read. Memoize successful P1 checks and ``_load_p1`` models for one operation.
 
     DuckDB can require signed *inputs* via its typed parsers without a verifier.
     With a verifier, check every profiled envelope in strict mode and every signed
-    envelope in optional mode. Snapshot reads additionally require a verifier in
-    strict mode, as does seam parity.
+    envelope in optional mode. A verifier must preserve the canonical envelope.
+    Snapshot reads additionally require a verifier in strict mode, as does seam parity.
     """
 
     def __init__(
@@ -43,6 +43,7 @@ class ReadOnlyArtifactStore(CellObjectStorePort):
         self._signature_verifier = signature_verifier
         self._require_signed = require_signed
         self._verified_p1: set[tuple[str, str]] = set()
+        self._model_cache = _VerifiedModelCache()
 
     def put_bytes(self, raw: bytes) -> str:
         raise ClosedValidationError("read-only verification store forbids put_bytes")
@@ -62,6 +63,19 @@ class ReadOnlyArtifactStore(CellObjectStorePort):
         raise ClosedValidationError("read-only verification store forbids put_json_artifact")
 
     def get_json_artifact(self, locator: ArtifactLocator) -> dict[str, Any]:
+        return self._read_json_artifact(locator)[0]
+
+    # Retain the original method so custom public reads always take precedence.
+    _default_json_reader = get_json_artifact
+
+    def _uses_default_json_reader(self) -> bool:
+        return (
+            "get_json_artifact" not in vars(self)
+            and type(self).get_json_artifact is ReadOnlyArtifactStore._default_json_reader
+        )
+
+    def _read_json_artifact(self, locator: ArtifactLocator) -> tuple[dict[str, Any], bytes]:
+        """Return the fresh envelope and the canonical bytes verified on this read."""
         if type(locator) is not ArtifactLocator:
             raise ClosedValidationError("locator: expected ArtifactLocator")
         checked_loc = ArtifactLocator.from_dict(locator.to_dict())
@@ -72,7 +86,8 @@ class ReadOnlyArtifactStore(CellObjectStorePort):
         except Exception as exc:
             raise ClosedValidationError(f"store.get_json_artifact failed: {exc}") from exc
         raw_dict = dict(require_mapping(raw_obj, label="store.get_json_artifact"))
-        if ArtifactLocator.for_canonical_bytes(checked_loc.artifact_type, canonicalize_jcs(raw_dict)) != checked_loc:
+        canonical = canonicalize_jcs(raw_dict)
+        if ArtifactLocator.for_canonical_bytes(checked_loc.artifact_type, canonical) != checked_loc:
             raise ClosedValidationError("store.get_json_artifact: Layer-3 canonical digest mismatch")
         domain_prefix = ADR_P1_DOMAIN_PREFIXES.get(checked_loc.artifact_type) or PREDECESSOR_P1_DOMAIN_PREFIXES.get(
             checked_loc.artifact_type
@@ -86,8 +101,11 @@ class ReadOnlyArtifactStore(CellObjectStorePort):
                 _invoke_sig_verifier(
                     self._signature_verifier, envelope=raw_dict, domain_prefix=domain_prefix, store=self._store,
                 )
+                # A callback sees the mutable envelope. Recheck it before memoizing success.
+                if canonicalize_jcs(raw_dict) != canonical:
+                    raise ClosedValidationError("store.get_json_artifact: resolved JSON digest mismatch after verification")
                 self._verified_p1.add(memo_key)
-        return raw_dict
+        return raw_dict, canonical
 
     def verify_run_context(self, locator: ArtifactLocator) -> dict[str, Any]:
         self.get_json_artifact(locator)

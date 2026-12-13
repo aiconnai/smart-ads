@@ -1012,3 +1012,204 @@ def test_reader_retries_a_failed_decode(world: McpHandlerWorld, monkeypatch: pyt
         retry_reader.load_rows(world.snap2_loc)
     assert retry_reader.load_rows(world.snap2_loc)[1] == rows
     assert _new_reader(world).load_rows(world.snap2_loc)[1] == rows
+
+
+def _count_generation_parses(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    original = GenerationManifest.from_dict
+    calls: list[int] = []
+
+    def counting(cls, *args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(GenerationManifest, "from_dict", classmethod(counting))
+    return calls
+
+
+def _load_generation_p1(
+    store: CellObjectStorePort, locator: ArtifactLocator, *, require_signed: bool = True,
+) -> GenerationManifest:
+    from smart_ads.application.curation_pipeline import _load_p1
+
+    return _load_p1(store, locator, GenerationManifest, field_name="gm", require_signed=require_signed)
+
+
+def test_verified_p1_model_reused_with_fresh_reads_and_shared_jcs(world: McpHandlerWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    from smart_ads.application import curation_pipeline, verified_read
+
+    parses = _count_generation_parses(monkeypatch)
+    reads: list[ArtifactLocator] = []
+    original_get = world.store.get_json_artifact
+
+    def counting_get(locator: ArtifactLocator):
+        reads.append(locator)
+        return original_get(locator)
+
+    monkeypatch.setattr(world.store, "get_json_artifact", counting_get)
+    reader = _new_reader(world)
+    first = _load_generation_p1(reader.store, world.gm_nov2_loc)
+    second = _load_generation_p1(reader.store, world.gm_nov2_loc)
+    assert first == second == world.gm_nov2
+    assert len(parses) == 1, "second lookup must reuse the verified model"
+    # Only the first signature verification reads the key registry.
+    registry = world.gm_nov2.integrity.key_registry_snapshot_locator
+    assert reads == [world.gm_nov2_loc, registry, world.gm_nov2_loc]
+
+    jcs_calls: list[int] = []
+    original_jcs = curation_pipeline.canonicalize_jcs
+
+    def counting_jcs(value):
+        jcs_calls.append(1)
+        return original_jcs(value)
+
+    monkeypatch.setattr(curation_pipeline, "canonicalize_jcs", counting_jcs)
+    monkeypatch.setattr(verified_read, "canonicalize_jcs", counting_jcs)
+    assert _load_generation_p1(reader.store, world.gm_nov2_loc) == first
+    assert reads == [world.gm_nov2_loc, registry, world.gm_nov2_loc, world.gm_nov2_loc]
+    assert len(jcs_calls) == 1, "store and _load_p1 must share one fresh canonicalization"
+    assert len(parses) == 1
+
+
+def test_verified_p1_models_are_local_to_one_reader(world: McpHandlerWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    parses = _count_generation_parses(monkeypatch)
+    reader_a, reader_b = _new_reader(world), _new_reader(world)
+    _load_generation_p1(reader_a.store, world.gm_nov2_loc)
+    _load_generation_p1(reader_a.store, world.gm_nov2_loc)
+    assert len(parses) == 1
+    _load_generation_p1(reader_b.store, world.gm_nov2_loc)
+    assert len(parses) == 2, "a new reader must not see another reader's models"
+    parses.clear()
+    for _ in range(2):
+        assert _load_generation_p1(world.store, world.gm_nov2_loc, require_signed=False) == world.gm_nov2
+    assert len(parses) == 2, "general stores must not cache parsed models"
+
+
+@pytest.mark.parametrize("override", ["subclass", "instance", "class"])
+def test_p1_load_respects_a_custom_store_override(
+    world: McpHandlerWorld, monkeypatch: pytest.MonkeyPatch, override: str,
+) -> None:
+    from smart_ads.application.verified_read import ReadOnlyArtifactStore
+
+    class RestrictedStore(ReadOnlyArtifactStore):
+        def get_json_artifact(self, locator: ArtifactLocator) -> dict[str, Any]:
+            raise ClosedValidationError("restricted reader")
+
+    restricted = RestrictedStore(world.store, signature_verifier=world.verifier, require_signed=True)
+    reader = restricted if override == "subclass" else _new_reader(world).store
+    if reader is not restricted:
+        assert _load_generation_p1(reader, world.gm_oct_loc) == world.gm_oct
+        if override == "class":
+            monkeypatch.setattr(ReadOnlyArtifactStore, "get_json_artifact", RestrictedStore.get_json_artifact)
+        else:
+            monkeypatch.setattr(reader, "get_json_artifact", restricted.get_json_artifact)
+    with pytest.raises(ClosedValidationError, match="restricted reader"):
+        _load_generation_p1(reader, world.gm_oct_loc)
+
+
+def test_full_index_round_trips_all_cacheable_p1_types(world: McpHandlerWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    from smart_ads.application.curation_pipeline import _VerifiedModelCache
+
+    seen: set[type] = set()
+    remember = _VerifiedModelCache.remember
+
+    def record(self, key, raw_bytes, model):
+        remember(self, key, raw_bytes, model)
+        copy = self.get(key, raw_bytes)
+        assert copy == model and copy is not model
+        seen.add(type(model))
+
+    monkeypatch.setattr(_VerifiedModelCache, "remember", record)
+    assert world.build_index().active_rows == world.default_index.active_rows
+    assert seen == _VerifiedModelCache._MODEL_TYPES
+
+
+@pytest.mark.parametrize("limit", ["_MAX_OBJECTS", "_MAX_BYTES"])
+def test_verified_p1_model_cache_saturation_bypasses_without_changing_results(
+    world: McpHandlerWorld, monkeypatch: pytest.MonkeyPatch, limit: str,
+) -> None:
+    from smart_ads.application.curation_pipeline import _VerifiedModelCache
+
+    budget = 1 if limit == "_MAX_OBJECTS" else len(canonicalize_jcs(world.gm_oct.to_dict()))
+    monkeypatch.setattr(_VerifiedModelCache, limit, budget)
+    parses = _count_generation_parses(monkeypatch)
+    reader = _new_reader(world)
+    assert _load_generation_p1(reader.store, world.gm_oct_loc) == world.gm_oct
+    results = [_load_generation_p1(reader.store, world.gm_nov2_loc) for _ in range(2)]
+    assert _load_generation_p1(reader.store, world.gm_oct_loc) == world.gm_oct
+    assert results == [world.gm_nov2, world.gm_nov2]
+    assert len(parses) == 3, "keep the first entry and reparse overflow on each read"
+
+
+def test_p1_model_cache_isolates_mutated_returns(world: McpHandlerWorld) -> None:
+    reader = _new_reader(world)
+    first = _load_generation_p1(reader.store, world.gm_oct_loc)
+    assert first == world.gm_oct
+    object.__setattr__(first, "generation_id", "gen:changed")
+    second = _load_generation_p1(reader.store, world.gm_oct_loc)
+    object.__setattr__(second, "generation_id", "gen:other")
+    object.__setattr__(second.registry_snapshot_locator, "content_digest", "sha256:" + "c" * 64)
+    third = _load_generation_p1(reader.store, world.gm_oct_loc)
+    assert third == world.gm_oct
+    assert first is not second and second is not third
+    assert third.registry_snapshot_locator is not second.registry_snapshot_locator
+
+
+def test_warm_p1_cache_still_rejects_tampered_and_alias_bytes(world: McpHandlerWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    reader = _new_reader(world)
+    assert _load_generation_p1(reader.store, world.gm_oct_loc) == world.gm_oct
+    original = world.store.get_json_artifact
+
+    def tampered(locator: ArtifactLocator):
+        raw = original(locator)
+        if locator == world.gm_oct_loc:
+            raw["generation_id"] = "gen:tampered"
+        return raw
+
+    def tuple_alias(locator: ArtifactLocator):
+        raw = original(locator)
+        if locator == world.gm_oct_loc:
+            raw["parquet_object_locators"] = tuple(raw["parquet_object_locators"])
+        return raw
+
+    with monkeypatch.context() as mp:
+        mp.setattr(world.store, "get_json_artifact", tampered)
+        with pytest.raises(ClosedValidationError, match="canonical digest mismatch"):
+            _load_generation_p1(reader.store, world.gm_oct_loc)
+    with monkeypatch.context() as mp:
+        mp.setattr(world.store, "get_json_artifact", tuple_alias)
+        with pytest.raises(ClosedValidationError, match="parquet_object_locators"):
+            _load_generation_p1(reader.store, world.gm_oct_loc)
+    assert _load_generation_p1(reader.store, world.gm_oct_loc) == world.gm_oct
+
+
+def test_p1_cache_does_not_hide_verifier_mutation(world: McpHandlerWorld) -> None:
+    from smart_ads.application.verified_read import VerifiedSnapshotReader
+
+    class MutatingVerifier:
+        def verify_p1_envelope_signature(self, **kwargs) -> None:
+            world.verifier.verify_p1_envelope_signature(**kwargs)
+            kwargs["envelope"]["generation_id"] = "gen:modified"
+
+    bad = VerifiedSnapshotReader(
+        store=world.store, parquet_codec=world.codec, signature_verifier=MutatingVerifier(), require_signed=True,
+    )
+    for _ in range(2):  # A mutated envelope must not warm the signature memo either.
+        with pytest.raises(ClosedValidationError, match="resolved JSON digest mismatch"):
+            _load_generation_p1(bad.store, world.gm_oct_loc)
+    assert _load_generation_p1(_new_reader(world).store, world.gm_oct_loc) == world.gm_oct
+
+
+def test_p1_cache_separates_optional_and_required_signatures(world: McpHandlerWorld) -> None:
+    from dataclasses import replace
+
+    from smart_ads.adapters.storage import InMemoryCellObjectStore
+    from smart_ads.application.verified_read import ReadOnlyArtifactStore
+
+    unsigned = replace(world.gm_oct, integrity=None)
+    store = InMemoryCellObjectStore()
+    loc = store.put_json_artifact(GenerationManifest.SCHEMA, unsigned.to_dict())
+    optional = ReadOnlyArtifactStore(store, signature_verifier=None, require_signed=False)
+    assert _load_generation_p1(optional, loc, require_signed=False) == unsigned
+    with pytest.raises(ClosedValidationError):
+        _load_generation_p1(optional, loc, require_signed=True)
+    assert _load_generation_p1(optional, loc, require_signed=False) == unsigned

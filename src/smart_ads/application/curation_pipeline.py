@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from collections.abc import MutableSet, Sequence
+from copy import deepcopy
 import hashlib
 from itertools import pairwise
-from typing import Final, Literal, TypeVar
+from typing import Final, Literal, TypeVar, cast
 
 from smart_ads.analytics.lattice import order_candidates, select_winner
 from smart_ads.application.completeness import recompute_collection_completeness
@@ -47,6 +48,61 @@ class _ParquetDecodeCache:
             self._row_count += len(rows)
 
 
+_ModelKey = tuple[ArtifactLocator, type, bool]
+
+
+class _VerifiedModelCache:
+    """Retain verified P1 models for one exact ``ReadOnlyArtifactStore``. Overflow changes only the hit rate.
+
+    A hit still needs a fresh read whose plain-JSON envelope has the cached JCS bytes. Models are deep-copied
+    on store and on hit, so callers never share mutable state.
+    """
+
+    _MAX_OBJECTS = 128
+    _MAX_BYTES = 1 << 20
+    # Models that deep-copy cleanly. PipeboardPhase1Contract holds a MappingProxyType, so it stays out.
+    _MODEL_TYPES: Final[frozenset[type]] = frozenset({
+        AdmittedCollection, AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord,
+        CollectionResult, CurationExecution, DatasetCatalog, DatasetCatalogCutReceipt,
+        DatasetCatalogGenesisConsumptionRecord, DatasetCatalogGenesisRecord, DatasetSnapshot, EffectProof,
+        ExecutionReceipt, ExpectedResourceInventory, GenerationManifest, GitArtifactProvenance,
+        OperationalReadEvidence, SanitizedCandidateFactSet,
+    })
+
+    def __init__(self) -> None:
+        self._models: dict[_ModelKey, tuple[bytes, object]] = {}
+        self._byte_count = 0
+
+    @classmethod
+    def accepts(cls, model_cls: type, require_signed: object, raw_dict: object) -> bool:
+        return type(require_signed) is bool and model_cls in cls._MODEL_TYPES and _is_plain_json(raw_dict)
+
+    def get(self, key: _ModelKey, raw_bytes: bytes) -> object | None:
+        entry = self._models.get(key)
+        if entry is None or entry[0] != raw_bytes:
+            return None
+        return deepcopy(entry[1])
+
+    def remember(self, key: _ModelKey, raw_bytes: bytes, model: object) -> None:
+        if (
+            key not in self._models and len(self._models) < self._MAX_OBJECTS
+            and self._byte_count + len(raw_bytes) <= self._MAX_BYTES
+        ):
+            self._models[key] = (raw_bytes, deepcopy(model))
+            self._byte_count += len(raw_bytes)
+
+
+def _is_plain_json(value: object) -> bool:
+    """Accept exact JSON types only. A tuple or a ``str`` subclass can share JCS bytes yet fail strict parsing."""
+    if value is None or type(value) is str or type(value) is int or type(value) is bool:
+        return True
+    if type(value) is list:
+        return all(_is_plain_json(item) for item in value)
+    if type(value) is dict:
+        return all(type(key) is str and _is_plain_json(item) for key, item in value.items())
+    return False
+
+
 def _require_store_and_bool(
     store: object, require_signed: object = False, *, bool_name: str = "require_signed"
 ) -> CellObjectStorePort:
@@ -74,13 +130,28 @@ def _load_p1(
     store: CellObjectStorePort, locator: ArtifactLocator, cls: type[_T], *, field_name: str, require_signed: bool = False
 ) -> _T:
     checked_loc = _typed_locator(locator, field_name=field_name, expected_type=cls.SCHEMA)  # type: ignore[attr-defined]
-    raw_dict = store.get_json_artifact(checked_loc)
-    raw_bytes = canonicalize_jcs(raw_dict)
+    # Local import: verified_read imports this module at load time.
+    from smart_ads.application.verified_read import ReadOnlyArtifactStore
+
+    cache: _VerifiedModelCache | None = None
+    if type(store) is ReadOnlyArtifactStore and store._uses_default_json_reader():
+        raw_dict, raw_bytes = store._read_json_artifact(checked_loc)
+        if _VerifiedModelCache.accepts(cls, require_signed, raw_dict):
+            cache = store._model_cache
+    else:
+        raw_dict = store.get_json_artifact(checked_loc)
+        raw_bytes = canonicalize_jcs(raw_dict)
+    cache_key = (checked_loc, cls, require_signed)
+    if cache is not None and (hit := cache.get(cache_key, raw_bytes)) is not None:
+        # The cached bytes passed this locator's digest check, so equal bytes need no second one.
+        return cast(_T, hit)
     if ArtifactLocator.for_canonical_bytes(cls.SCHEMA, raw_bytes) != checked_loc:  # type: ignore[attr-defined]
         raise ClosedValidationError(f"{field_name}: resolved JSON digest mismatch")
     parsed: _T = cls.from_dict(raw_dict, require_signed=require_signed)  # type: ignore[attr-defined]
     if canonicalize_jcs(parsed.to_dict()) != raw_bytes:  # type: ignore[attr-defined]
         raise ClosedValidationError(f"{field_name}: parsed canonical bytes diverged")
+    if cache is not None:
+        cache.remember(cache_key, raw_bytes, parsed)
     return parsed
 
 
