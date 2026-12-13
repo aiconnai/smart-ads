@@ -29,7 +29,7 @@ from tools.governance.locator import Store, digest, validate_locator
 
 @dataclass(frozen=True)
 class Gov1Release:
-    """Out-of-band pins for one build and its exact pair of signed records."""
+    """Out-of-band pins for one build and its exact pair of signed envelopes."""
 
     source_commit_sha: str
     build_run_id: str

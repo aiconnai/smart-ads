@@ -146,7 +146,7 @@ d26 blobs (via `legacy_repo` or `legacy_blobs_dir`).
   are rejected.
 * Obtain `Gov1Release` from an independent release record. Pin the full commit SHA,
   build run ID, SHA-256 digest of the wheel and exact locators of the signed 7A and
-  GOV1 records. Never derive expectations from a candidate, a received envelope
+  GOV1 envelopes. Never derive expectations from a candidate, a received envelope
   or the runtime being checked. The installer controls the origin of these inputs.
 * Record the checkpoint and floor, including its version, before admission.
   The verifier authenticates the pair and replays the evidence before CAS. A
@@ -175,11 +175,11 @@ new attempt must repeat full verification of the independently pinned pair.
 | Symptom | Meaning | Action |
 | --- | --- | --- |
 | `NOT_INSTALLED` / `NotInstalledError` | Missing port, pins mismatch, config bytes changed, installation row absent | Fix provisioning or pins; **never** point at the local adapter |
-| `RuntimeUnavailableError … sqlstate=55P03` | `lock_timeout` while a clock callback or another writer held the row | Retry the whole verification; check for a slow clock callback |
+| `RuntimeUnavailableError … sqlstate=55P03` | `lock_timeout` while a clock callback or another writer held the row | Check for a slow clock callback. If the timeout occurred after CAS or the phase is uncertain, read back and reconcile the floor and head as in §4 before any new verification. For a confirmed pre-CAS failure, restart full verification. |
 | `RuntimeUnavailableError … commit outcome unknown` | Connection lost around `COMMIT` of a CAS | Read back and reconcile the floor and head before any new verification (see §4) |
 | `… floor rollback rejected` (`SAD01`) / `… same-epoch fork` (`SAD02`) | Caller tried to lower or fork the floor | Treat as an incident; do not retry |
 | `CAS returned False` | Live head or floor changed since verification | Re-run full verification from the start |
-| `clock precedes persisted floor` / `moved backwards` | Clock source regressed | Fix the clock source; do not lower the watermark |
+| `clock precedes persisted floor` / `moved backwards` | Clock source regressed | Restore the trusted clock and preserve the watermark. If the floor may have advanced, reconcile as in §4. |
 
 ## 6. Backup, restore and rollback risk
 
