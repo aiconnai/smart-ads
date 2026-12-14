@@ -1,6 +1,6 @@
 """Typed uncertain commit and the read-only classification of a CAS whose outcome is unknown.
 
-Runs on the in-memory SQL model and on the local file runtime only; no database is needed.
+Runs across the local file runtime, the in-memory SQL model (`pg-fake`), and disposable PostgreSQL 18 (`pg-real`).
 """
 from __future__ import annotations
 
@@ -35,9 +35,16 @@ def pgh(tmp_path: Path) -> Harness:
     return build_harness("pg-fake", tmp_path)
 
 
-@pytest.fixture(params=["local", "pg-fake"])
+@pytest.fixture(params=["local", "pg-fake", "pg-real"])
 def harness(request: pytest.FixtureRequest, tmp_path: Path) -> Harness:
-    return build_harness(request.param, tmp_path)
+    pg = request.getfixturevalue("pg") if request.param == "pg-real" else None
+    return build_harness(request.param, tmp_path, pg=pg)
+
+
+@pytest.fixture(params=["pg-fake", "pg-real"])
+def pg_harness(request: pytest.FixtureRequest, tmp_path: Path) -> Harness:
+    pg = request.getfixturevalue("pg") if request.param == "pg-real" else None
+    return build_harness(request.param, tmp_path, pg=pg)
 
 
 def _proposed(harness: Harness) -> Floor:
@@ -48,25 +55,43 @@ def _classify(harness: Harness, runtime: Any, expected: Floor = GENESIS) -> CasR
     return classify_cas_outcome(runtime, harness.pins.checkpoint_register, expected, _proposed(harness))
 
 
-def _runtime_losing_the_ack(pgh: Harness, *, applied: bool) -> PostgresProtectedRuntime:
+class _AmbiguousCommitConnection:
+    def __init__(self, inner: Any, state: dict[str, bool], *, applied: bool) -> None:
+        self._inner = inner
+        self._state = state
+        self._applied = applied
+
+    @property
+    def autocommit(self) -> Any:
+        return self._inner.autocommit
+
+    def cursor(self, *args: Any, **kwargs: Any) -> Any:
+        return self._inner.cursor(*args, **kwargs)
+
+    def commit(self) -> None:
+        if self._state["armed"]:
+            if self._applied:
+                self._inner.commit()
+            raise FakeDbError("server closed the connection unexpectedly", "08006")
+        self._inner.commit()
+
+    def rollback(self) -> None:
+        self._inner.rollback()
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+def _runtime_losing_the_ack(pg_harness: Harness, *, applied: bool) -> PostgresProtectedRuntime:
     """Runtime whose COMMIT acknowledgement is lost before (`applied=False`) or after the commit."""
     state = {"armed": False}
+    assert pg_harness.connect_runtime is not None
+    connect = pg_harness.connect_runtime
 
     def factory() -> Any:
-        conn = pgh.server.connect()
-        commit = conn.commit
+        return _AmbiguousCommitConnection(connect(), state, applied=applied)
 
-        def ambiguous_commit() -> None:
-            if state["armed"]:
-                if applied:
-                    commit()
-                raise FakeDbError("server closed the connection unexpectedly", "08006")
-            commit()
-
-        conn.commit = ambiguous_commit
-        return conn
-
-    runtime = PostgresProtectedRuntime(factory, pgh.pins, clock_provider=constant_clock())
+    runtime = PostgresProtectedRuntime(factory, pg_harness.pins, clock_provider=constant_clock())
     state["armed"] = True
     return runtime
 
@@ -114,14 +139,19 @@ def test_unavailability_before_the_cas_is_not_typed_as_an_uncertain_commit(pgh: 
     [(False, CasOutcome.NOT_APPLIED, "v:1"), (True, CasOutcome.APPLIED, "v:2")],
 )
 def test_lost_acknowledgement_is_classified_by_reading_back(
-    pgh: Harness, applied: bool, outcome: CasOutcome, version: str
+    pg_harness: Harness, applied: bool, outcome: CasOutcome, version: str
 ) -> None:
-    rt = _runtime_losing_the_ack(pgh, applied=applied)
+    rt = _runtime_losing_the_ack(pg_harness, applied=applied)
     with pytest.raises(CommitOutcomeUnknownError, match="commit outcome unknown"):
-        pgh.cas(rt, GENESIS, _proposed(pgh))
-    result = _classify(pgh, pgh.runtime())
+        pg_harness.cas(rt, GENESIS, _proposed(pg_harness))
+    result = _classify(pg_harness, pg_harness.runtime())
+    obs = observe_cas_readback(pg_harness.runtime(), pg_harness.pins.checkpoint_register, GENESIS, _proposed(pg_harness))
+    expected_floor = Floor(1, pg_harness.head_digest, version) if applied else GENESIS
+    expected_shared = ReadbackOutcome[outcome.name]
     assert result.outcome is outcome
-    assert result.observed == pgh.floor() == (Floor(1, pgh.head_digest, version) if applied else GENESIS)
+    assert result.readback_outcome is expected_shared
+    assert obs == ReadbackObservation(expected_shared, expected_floor)
+    assert result.observed == pg_harness.floor() == expected_floor
 
 
 def test_untouched_floor_is_not_applied(harness: Harness) -> None:
@@ -182,12 +212,13 @@ def test_classification_only_reads_and_never_calls_compare_and_swap(harness: Har
         assert harness.floor() == before
 
 
-def test_classification_on_the_sql_model_issues_no_cas_statement(pgh: Harness, monkeypatch) -> None:
-    rt = pgh.runtime()
+def test_classification_on_the_sql_model_issues_no_cas_statement(pg_harness: Harness, monkeypatch) -> None:
+    rt = pg_harness.runtime()
     calls: list[tuple[Any, ...]] = []
     monkeypatch.setattr(rt._registers, "cas_floor", lambda **kwargs: calls.append(tuple(kwargs)))
     monkeypatch.setattr(rt, "compare_and_swap", lambda *args: calls.append(args))
-    _classify(pgh, rt)
+    _classify(pg_harness, rt)
+    observe_cas_readback(rt, pg_harness.pins.checkpoint_register, GENESIS, _proposed(pg_harness))
     assert calls == []
 
 
@@ -199,9 +230,11 @@ def test_read_failure_propagates_the_redacted_error_instead_of_a_state(pgh: Harn
     assert SECRET not in str(info.value)
 
 
-def test_wrong_register_propagates_the_runtime_refusal(pgh: Harness) -> None:
+def test_wrong_register_propagates_the_runtime_refusal(pg_harness: Harness) -> None:
     with pytest.raises(ProtectedRuntimeError, match="^runtime: register mismatch$"):
-        classify_cas_outcome(pgh.runtime(), "not-the-register", GENESIS, _proposed(pgh))
+        classify_cas_outcome(pg_harness.runtime(), "not-the-register", GENESIS, _proposed(pg_harness))
+    with pytest.raises(ProtectedRuntimeError, match="^runtime: register mismatch$"):
+        observe_cas_readback(pg_harness.runtime(), "not-the-register", GENESIS, _proposed(pg_harness))
 
 
 @pytest.mark.parametrize("bad", ["expected", "proposed", "observed"])
