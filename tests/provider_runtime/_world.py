@@ -32,6 +32,7 @@ from tests.provider_runtime._fakes import (
     StaticAuthorizations,
     StaticBundles,
 )
+from tests.provider_runtime._support import ProviderBackendSpec, open_ledger
 from tests.unit import test_application_and_ports as _app
 from tools.provider_runtime.executor import LiveProviderExecutor
 from tools.provider_runtime.ports import AuthorityHead
@@ -176,7 +177,7 @@ class World:
 
 
 def build_world(
-    db_path: Path | str,
+    db_path: Path | str | ProviderBackendSpec,
     *,
     purpose: str = "operational_read",
     call_side: str = "operational",
@@ -192,7 +193,7 @@ def build_world(
 ) -> World:
     bundle, gate3 = make_bundle(purpose)
     authorization = make_authorization(bundle, call_side, nonce=nonce, valid_until=auth_valid_until)
-    ledger = ReservationLedger(db_path, fault_hook=fault_hook)
+    ledger = open_ledger(db_path, fault_hook=fault_hook)
     clock = ScriptedClock(*(clocks or (make_clock(T_RES, att_id="clock:res-1"),
                                        make_clock(T_EXEC, att_id="clock:exec-1"),
                                        make_clock(T_FIN, att_id="clock:fin-1"))))
