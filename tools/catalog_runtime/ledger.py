@@ -476,6 +476,8 @@ def _split_sql_statements(script: str) -> tuple[str, ...]:
             nl = script.find("\n", i)
             i = n if nl == -1 else nl
             continue
+        elif ch == '"' or script[i : i + 2] in ("/*", "*/"):
+            raise LedgerError("catalog_ledger: unsupported SQL comment or quoted identifier")
         elif ch == "'":
             in_quote = True
             buf.append(ch)

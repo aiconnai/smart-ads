@@ -12,11 +12,11 @@ import pytest
 
 from smart_ads.contracts.jcs import canonicalize_jcs
 from tests.catalog_runtime._support import (
-    BackendSpec, build_ledger, cut_kwargs, make_service, new_fs_world, postgres_schema,
+    BackendSpec, build_ledger, make_service, new_fs_world, postgres_schema,
 )
 from tools.catalog_runtime import ledger as ledger_mod
 from tools.catalog_runtime.ledger import (
-    META_SQL_FILE, MIGRATION_SQL_FILES, SCHEMA_VERSION, SQL_DIR, CatalogLedger, LedgerError,
+    META_SQL_FILE, MIGRATION_SQL_FILES, SCHEMA_VERSION, SQL_DIR, LedgerError,
     _split_sql_statements, read_migration_sql,
 )
 
@@ -31,11 +31,22 @@ def _norm_ws(text: str | None) -> str | None:
 
 
 def _apply_sql_files(spec: BackendSpec, filenames: tuple[str, ...]) -> None:
-    ledger = build_ledger(spec)
-    with ledger.transaction(write=True) as tx:
-        for filename in filenames:
-            for stmt in _split_sql_statements(read_migration_sql(filename)):
-                tx.execute(stmt)
+    combined = "\n".join(read_migration_sql(filename) for filename in filenames)
+    conn = build_ledger(spec).raw_connection()
+    try:
+        if spec.kind == "sqlite":
+            conn.executescript("BEGIN IMMEDIATE;\n" + combined + "\nCOMMIT;")
+            return
+        with conn.cursor() as cur:
+            cur.execute("BEGIN")
+            try:
+                cur.execute(combined)
+                cur.execute("COMMIT")
+            except BaseException:
+                cur.execute("ROLLBACK")
+                raise
+    finally:
+        conn.close()
 
 
 def _introspect_sqlite(spec: BackendSpec) -> dict[str, Any]:
@@ -197,6 +208,76 @@ def test_ledger_module_contains_no_inline_ddl_and_respects_runtime_hygiene() -> 
                 assert (node.end_lineno - node.lineno + 1) <= 49, f"{py_path.name}:{node.name}"
 
 
+def test_split_sql_statements_handles_comments_quotes_and_rejects_malformed() -> None:
+    parsed = _split_sql_statements(
+        "-- leading comment\n"
+        "INSERT INTO t (k, v) VALUES ('a;b', 'it''s'); -- inline\n"
+        "SELECT 1;\n"
+        "-- trailing comment without newline"
+    )
+    assert parsed == ("INSERT INTO t (k, v) VALUES ('a;b', 'it''s')", "SELECT 1")
+
+    for bad in (
+        "",
+        "   \n-- only comment",
+        "SELECT 1",
+        "SELECT 'unclosed;",
+        "/* block comment */ SELECT 1;",
+        "SELECT 1; */",
+        'SELECT "id" FROM t;',
+    ):
+        with pytest.raises(LedgerError, match=r"migration SQL|unsupported SQL"):
+            _split_sql_statements(bad)
+
+
+def _assert_expected_objects(snap: dict[str, Any], backend_kind: str) -> None:
+    assert snap["tables"] == [
+        "catalog_cell",
+        "catalog_cut",
+        "catalog_genesis_consumption",
+        "catalog_schema_meta",
+        "catalog_snapshot_publication",
+    ]
+    assert snap["meta"] == [("schema_version", "2")]
+    if backend_kind == "sqlite":
+        sqls = [sql for _, _, partial, _, sql in snap["indexes"]["catalog_cut"] if partial and sql]
+        assert any("catalog_cut_one_open_intent" in s for s in sqls)
+        assert any("catalog_cut_one_per_epoch" in s for s in sqls)
+        return
+    partial_names = {
+        r[1] for r in snap["indexes"] if r[0] == "catalog_cut" and r[2] and r[4] is not None
+    }
+    assert {"catalog_cut_one_open_intent", "catalog_cut_one_per_epoch"} <= partial_names
+
+
+def _commit_v1_cut(spec: BackendSpec, store_root: Path, tag: str) -> Any:
+    world = new_fs_world(store_root)
+    _, gen_loc = world.build_genesis_generation(tag=tag)
+    svc = make_service(spec, store_root, world.epoch0_loc.content_digest)
+    svc.install_genesis()
+    svc.commit_partition_cut(
+        cut_id=f"cut:{tag}",
+        cas_linearization_id=f"lin:{tag}",
+        committed_at_utc="2026-12-14T00:00:00Z",
+        expected_old_catalog_locator=world.epoch0_loc,
+        expected_old_catalog_epoch=0,
+        generation_manifest_locator=gen_loc,
+        new_catalog_id=f"catalog:{tag}",
+        genesis_record_locator=world.genesis_loc,
+    )
+    return svc
+
+
+def _verify_and_publish(svc: Any, tag: str) -> None:
+    assert svc.verify_ledger() == 1
+    snap, snap_loc = svc.publish_dataset_snapshot(
+        cut_id=f"cut:{tag}", snapshot_id=f"snapshot:{tag}", created_at="2026-12-14T00:01:00Z",
+    )
+    assert canonicalize_jcs(snap.to_dict())
+    assert svc.observe_publication(cut_id=f"cut:{tag}").snapshot_locator == snap_loc
+    assert svc.reconcile().status == "clean"
+
+
 @pytest.mark.parametrize("backend_kind", ["sqlite", "postgresql"])
 def test_sql_only_fresh_install_and_v1_to_v2_migration_produce_identical_schema(
     backend_kind: str, tmp_path: Path,
@@ -210,37 +291,19 @@ def test_sql_only_fresh_install_and_v1_to_v2_migration_produce_identical_schema(
         assert not mig_ledger.schema_installed()
         with mig_ledger.transaction(write=False) as tx:
             assert tx.schema_version() == "1"
+        svc_mig = _commit_v1_cut(spec_mig, tmp_path / f"store_mig_{backend_kind}", "r02-mig")
         mig_ledger.install_schema()
+        assert mig_ledger.schema_installed()
 
         introspect = _introspect_sqlite if backend_kind == "sqlite" else _introspect_pg
         snap_sql = introspect(spec_sql)
         snap_fresh = introspect(spec_fresh)
         snap_mig = introspect(spec_mig)
+        _assert_expected_objects(snap_sql, backend_kind)
         assert snap_sql == snap_fresh == snap_mig
-        assert snap_sql["meta"] == [("schema_version", "2")]
 
-        # End-to-end smoke check proving a purely SQL-provisioned DB runs full catalog + publication flow.
-        store_root = tmp_path / f"store_{backend_kind}"
-        world = new_fs_world(store_root)
-        _, gen_loc = world.build_genesis_generation(tag="r02-sql")
-        svc = make_service(spec_sql, store_root, world.epoch0_loc.content_digest)
+        _verify_and_publish(svc_mig, "r02-mig")
+
         assert build_ledger(spec_sql).schema_installed()
-        svc.install_genesis()
-        req = {
-            "cut_id": "cut:r02-sql",
-            "cas_linearization_id": "lin:r02-sql",
-            "committed_at_utc": "2026-12-14T00:00:00Z",
-            "expected_old_catalog_locator": world.epoch0_loc,
-            "expected_old_catalog_epoch": 0,
-            "generation_manifest_locator": gen_loc,
-            "new_catalog_id": "catalog:r02-sql",
-            "genesis_record_locator": world.genesis_loc,
-        }
-        cut = svc.commit_partition_cut(**req)
-        assert svc.verify_ledger() == 1
-        snap, snap_loc = svc.publish_dataset_snapshot(
-            cut_id="cut:r02-sql", snapshot_id="snapshot:r02-sql", created_at="2026-12-14T00:01:00Z",
-        )
-        assert canonicalize_jcs(snap.to_dict())
-        assert svc.observe_publication(cut_id="cut:r02-sql").snapshot_locator == snap_loc
-        assert svc.reconcile().status == "clean"
+        svc_sql = _commit_v1_cut(spec_sql, tmp_path / f"store_sql_{backend_kind}", "r02-sql")
+        _verify_and_publish(svc_sql, "r02-sql")
