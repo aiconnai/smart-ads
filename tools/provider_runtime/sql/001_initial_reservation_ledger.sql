@@ -43,7 +43,6 @@ CREATE TABLE consumption (
 
 CREATE FUNCTION reservation_guard_fn()
 RETURNS TRIGGER
-LANGUAGE plpgsql
 SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp
 AS $$
@@ -92,7 +91,6 @@ $$ LANGUAGE plpgsql;
 
 CREATE FUNCTION reservation_no_delete_fn()
 RETURNS TRIGGER
-LANGUAGE plpgsql
 SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp
 AS $$
@@ -103,7 +101,6 @@ $$ LANGUAGE plpgsql;
 
 CREATE FUNCTION consumption_append_only_fn()
 RETURNS TRIGGER
-LANGUAGE plpgsql
 SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp
 AS $$

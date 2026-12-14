@@ -164,7 +164,7 @@ def _extract_pg_function_bodies() -> dict[str, str]:
 
 
 def _query_all(cur: Any, sql: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
-    cur.execute(sql, params)
+    cur.execute(sql, params) if params else cur.execute(sql)
     return list(cur.fetchall())
 
 
@@ -191,7 +191,8 @@ def apply_pg_migrations(connect: ConnectionFactory, *, target_version: int = 202
         with conn.cursor() as cur:
             cur.execute("BEGIN ISOLATION LEVEL READ COMMITTED")
             try:
-                cur.execute("SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '30s'")
+                cur.execute("SET LOCAL lock_timeout = '5s'")
+                cur.execute("SET LOCAL statement_timeout = '30s'")
                 installed = _installed_pg_versions(cur)
                 if not set(installed) <= known:
                     raise LedgerIntegrityError("reservation_ledger: unknown installed migration version")
@@ -271,7 +272,8 @@ def verify_pg_schema(connect: ConnectionFactory) -> str:
         with conn.cursor() as cur:
             cur.execute("BEGIN READ ONLY")
             try:
-                cur.execute("SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '15s'")
+                cur.execute("SET LOCAL lock_timeout = '5s'")
+                cur.execute("SET LOCAL statement_timeout = '15s'")
                 if _installed_pg_versions(cur) != [v for v, _ in PG_MIGRATIONS]:
                     raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
                 rows = _query_all(

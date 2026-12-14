@@ -4,7 +4,6 @@ ALTER TABLE reservation
 
 CREATE FUNCTION dispatch_clock_guard_fn()
 RETURNS TRIGGER
-LANGUAGE plpgsql
 SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp
 AS $$

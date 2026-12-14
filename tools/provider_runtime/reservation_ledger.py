@@ -164,7 +164,7 @@ def _is_driver_error(exc: BaseException) -> bool:
 def _pg_exec(conn: Any, sql: str, params: tuple[Any, ...] = ()) -> tuple[Any, ...] | None:
     cur = conn.cursor()
     try:
-        cur.execute(sql, params)
+        cur.execute(sql, params) if params else cur.execute(sql)
         if cur.description is None:
             return None
         row = cur.fetchone()
@@ -242,7 +242,7 @@ class _TxAdapter:
         cur = self._conn.execute(bound, params) if self._dialect.name == "sqlite" else self._conn.cursor()
         try:
             if self._dialect.name != "sqlite":
-                cur.execute(bound, params)
+                cur.execute(bound, params) if params else cur.execute(bound)
             rows = [tuple(r) for r in cur.fetchall()] if cur.description is not None else []
             return _CursorResult(rows, cur.rowcount)
         finally:
@@ -389,7 +389,8 @@ class ReservationLedger:
         try:
             try:
                 _pg_exec(conn, self._dialect.begin_write)
-                _pg_exec(conn, "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '15s'")
+                _pg_exec(conn, "SET LOCAL lock_timeout = '5s'")
+                _pg_exec(conn, "SET LOCAL statement_timeout = '15s'")
                 yield _TxAdapter(conn, self._dialect)
                 self._fault(f"ledger.{name}.before_commit")
                 _pg_exec(conn, "COMMIT")
@@ -414,7 +415,8 @@ class ReservationLedger:
                 conn.execute(self._dialect.begin_read)
             else:
                 _pg_exec(conn, self._dialect.begin_read)
-                _pg_exec(conn, "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '15s'")
+                _pg_exec(conn, "SET LOCAL lock_timeout = '5s'")
+                _pg_exec(conn, "SET LOCAL statement_timeout = '15s'")
             try:
                 yield _TxAdapter(conn, self._dialect)
                 if self._dialect.name == "sqlite":
