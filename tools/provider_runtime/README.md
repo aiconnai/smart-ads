@@ -1,9 +1,13 @@
 # Execução de referência de chamadas autorizadas
 
-Este módulo fica fora do wheel. Usa SQLite em disco local com WAL e travas
-de arquivo entre processos de um único host. A perda ou restauração do
-banco exige quarentena. Não execute duas réplicas com bancos independentes
-nem use um volume de rede para compartilhar o arquivo.
+Este módulo fica fora do wheel. Suporta SQLite em disco local (WAL, `synchronous=FULL`,
+`fcntl.flock`) e **PostgreSQL 18** via fábrica de conexões diretas `autocommit=True`
+(`ReservationLedger.from_connection_factory` + `POSTGRESQL_DIALECT`), migrações SQL versionadas em
+`tools/provider_runtime/sql/` (`apply_pg_migrations`) e travas consultivas de sessão por esquema
+(`pg_advisory_lock_shared` / `pg_try_advisory_lock` — ADR-0002 §3.5 / D5). Em PostgreSQL, conecte
+diretamente sem pooler em modo transação; a perda da sessão da trava impede a finalização e exige
+`recover()`. A perda ou restauração de qualquer backend exige quarentena (§3.7). Não execute duas
+réplicas SQLite independentes nem use volume de rede.
 
 ## Integração
 
@@ -46,9 +50,11 @@ nem use um volume de rede para compartilhar o arquivo.
 ## Recuperação
 
 Antes de atualizar, drene os executores e faça um backup consistente do
-SQLite. Ao abrir um ledger da versão `20260101`, o runtime verifica o
+SQLite. Ao abrir um ledger da versão `20260101` em SQLite, o runtime verifica o
 esquema e acrescenta os campos de relógio na versão `20261212`, em uma
-transação. Os registros existentes são preservados. Respostas antigas
+transação. Em PostgreSQL 18, aplique previamente `apply_pg_migrations(...)`
+antes de abrir o esquema v1 com `ReservationLedger.from_connection_factory(...)`.
+Os registros existentes são preservados. Respostas antigas
 pendentes na fase 3 não têm a segunda amostra e exigem reconciliação.
 Não preencha esses campos manualmente nem misture versões do executor.
 O executor anterior recusa o esquema atualizado.
@@ -63,8 +69,13 @@ backup. Mantenha a coleta suspensa até reconciliar o intervalo inteiro.
 
 ## Validação
 
-Execute `uv run --locked --python 3.12 python -m pytest -q -W error tests/provider_runtime`.
-Os testes injetam falhas, encerram processos filhos e inspecionam contadores
+Execute no backend SQLite:
+`uv run --locked --python 3.12 python -m pytest -q -W error tests/provider_runtime`
+
+Execute em SQLite e PostgreSQL 18 descartável (`psycopg` instalado):
+`SMART_ADS_TEST_POSTGRES_DSN='<dsn descartável PG 18>' SMART_ADS_REQUIRE_POSTGRES=1 python -m pytest -q -W error tests/provider_runtime`
+
+Os testes injetam falhas, encerram sessões/processos filhos e inspecionam contadores
 de despacho. Nenhum teste acessa uma conta de anúncios. O uso operacional
 depende de integração privada e de comprovação do ciclo completo no alvo.
 
@@ -73,5 +84,5 @@ de `tools.provider_runtime.ports` depois de confirmar que o registrador de chave
 é a autoridade configurada para a coleta. Um registro assinado anterior a
 uma reserva recusada não comprova que a transação foi aceita. Após perda
 da confirmação de consumo, releia a linha e os comprovantes antes de classificar
-o resultado. O adaptador PostgreSQL de reservas compartilhadas e a quarentena
-de restauração da seção 3.7 do ADR proposto ainda dependem de implementação.
+o resultado. A quarentena de restauração da seção 3.7 do ADR proposto ainda
+depende de implementação.

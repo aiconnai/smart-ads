@@ -27,7 +27,7 @@ def _tree(path: Path) -> ast.AST:
 
 def test_package_files_are_discovered() -> None:
     names = {p.name for p in FILES}
-    assert {"__init__.py", "executor.py", "ports.py", "reservation_ledger.py",
+    assert {"__init__.py", "backends.py", "executor.py", "ports.py", "reservation_ledger.py",
             "reservation_service.py", "revalidation.py", "sealing.py"} <= names
 
 
@@ -74,3 +74,30 @@ def test_isolation_no_network_env_shell_clock_or_local_adapter_fallback(path: Pa
 def test_wheel_sources_never_import_the_runtime_package() -> None:
     for path in sorted((ROOT / "src" / "smart_ads").rglob("*.py")):
         assert "provider_runtime" not in path.read_text(encoding="utf-8"), path
+
+
+def test_pg_sql_migrations_are_plain_portable_sql() -> None:
+    from tools.provider_runtime.backends import PG_MIGRATIONS, SQL_DIR, read_pg_migration_sql  # noqa: PLC0415
+
+    on_disk = {p.name for p in SQL_DIR.iterdir() if p.is_file()}
+    declared = {fname for _, fname in PG_MIGRATIONS}
+    assert on_disk == declared
+    for fname in declared:
+        raw = read_pg_migration_sql(fname)
+        upper = raw.upper()
+        assert "CREATE EXTENSION" not in upper
+        for bad_clock in (
+            "NOW()", "NOW (", "CLOCK_TIMESTAMP", "CURRENT_TIMESTAMP", "CURRENT_DATE",
+            "CURRENT_TIME", "LOCALTIMESTAMP", "LOCALTIME", "TRANSACTION_TIMESTAMP",
+            "STATEMENT_TIMESTAMP", "TIMEOFDAY",
+        ):
+            assert bad_clock not in upper, f"{fname}: forbidden ambient clock {bad_clock}"
+        assert "?" not in raw
+        blocks = raw.split("CREATE FUNCTION ")[1:]
+        assert blocks or fname != "001_initial_reservation_ledger.sql"
+        for block in blocks:
+            header = block.split("AS $$", 1)[0]
+            assert "SECURITY INVOKER" in header
+            assert "SET search_path = pg_catalog, pg_temp" in header
+        for vendor in ("neon", "supabase", "fly.io", "pg_cron"):
+            assert vendor not in raw.lower()

@@ -48,4 +48,5 @@ jobs:
           export SMART_ADS_TEST_POSTGRES_DSN="host=$socket dbname=$SMART_ADS_TEST_PG_CONFIRM_DB user=postgres connect_timeout=5"
           suites=(tests/d4_runtime)
           if [[ -d tests/catalog_runtime ]]; then suites+=(tests/catalog_runtime); fi
+          if [[ -d tests/provider_runtime ]]; then suites+=(tests/provider_runtime); fi
           python3 -m pytest -q -W error -p no:cacheprovider "${suites[@]}"

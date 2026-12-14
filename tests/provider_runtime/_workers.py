@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from typing import Any
 
 from smart_ads.ports.provider import AdmittedProviderCall
 
+from tests.provider_runtime._support import ProviderBackendSpec
 from tests.provider_runtime._world import T_EXEC, T_FIN, build_world, make_clock
 from tools.provider_runtime.executor import execute_live_call
 from tools.provider_runtime.ports import LiveCallError
@@ -33,7 +35,7 @@ def _kill_at(point: str | None):
 
 
 def worker(
-    db_path: str,
+    db_path: Path | str | ProviderBackendSpec,
     log_path: str,
     mode: str,
     call_json: str | None,

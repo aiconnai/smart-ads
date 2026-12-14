@@ -16,10 +16,11 @@ import pytest
 from smart_ads.contracts.effects import AuthorizationConsumptionRecord
 from smart_ads.contracts.jcs import ArtifactLocator, canonicalize_jcs
 
+from tests.provider_runtime._support import ProviderBackendSpec, open_ledger
 from tests.provider_runtime._world import T_FIN, World, build_world, ts6, us
 from tools.provider_runtime.executor import FinalizedConsumption, execute_live_call
 from tools.provider_runtime.ports import FinalizationError
-from tools.provider_runtime.reservation_ledger import ReservationLedger, StoredConsumption
+from tools.provider_runtime.reservation_ledger import StoredConsumption
 from tools.runtime_readback import ReadbackObservation, ReadbackOutcome
 
 AMB = "ambiguous_external_effect"
@@ -121,29 +122,32 @@ def _normal_finalization(tmp_path: Path) -> tuple[FinalizedConsumption, StoredCo
     ("pass", "ledger.finalize.after_commit"),
 ])
 def test_lost_acknowledgement_after_commit_is_confirmed_by_one_readback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finalize_mode: str, fault: str | None,
+    backend_spec: ProviderBackendSpec, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    finalize_mode: str, fault: str | None,
 ) -> None:
     expected, expected_stored = _normal_finalization(tmp_path)
-    world = build_world(tmp_path / "l.db", fault_hook=None if fault is None else _fail_at(fault))
+    world = build_world(backend_spec, fault_hook=None if fault is None else _fail_at(fault))
     loc = world.reserve()
     spy = _spy(monkeypatch, world, finalize_mode=finalize_mode)
     outcome, finalized = _execute(world, loc)
     assert outcome.completeness.status == "complete"
     assert finalized == expected
     _assert_single_dispatch(world, spy, readbacks=1)
-    ledger = ReservationLedger(tmp_path / "l.db")
+    ledger = open_ledger(backend_spec)
     row = ledger.get(loc)
     assert (row.state, row.phase, row.in_doubt_reason, row.failure_code) == ("consumed", 3, None, None)
     assert ledger.get_consumption(row.key) == expected_stored
 
 
-def test_normal_finalization_does_not_read_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    world = build_world(tmp_path / "l.db")
+def test_normal_finalization_does_not_read_back(
+    backend_spec: ProviderBackendSpec, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = build_world(backend_spec)
     loc = world.reserve()
     spy = _spy(monkeypatch, world)
     _execute(world, loc)
     _assert_single_dispatch(world, spy, readbacks=0)
-    assert ReservationLedger(tmp_path / "l.db").get(loc).state == "consumed"
+    assert open_ledger(backend_spec).get(loc).state == "consumed"
 
 
 # ------------------------------------------------------------- commit did not happen
@@ -154,16 +158,16 @@ def test_normal_finalization_does_not_read_back(tmp_path: Path, monkeypatch: pyt
     ("pass", "ledger.finalize.before_commit"),
 ])
 def test_failure_without_commit_still_settles_in_doubt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finalize_mode: str, fault: str | None,
+    backend_spec: ProviderBackendSpec, monkeypatch: pytest.MonkeyPatch, finalize_mode: str, fault: str | None,
 ) -> None:
-    world = build_world(tmp_path / "l.db", fault_hook=None if fault is None else _fail_at(fault))
+    world = build_world(backend_spec, fault_hook=None if fault is None else _fail_at(fault))
     loc = world.reserve()
     spy = _spy(monkeypatch, world, finalize_mode=finalize_mode)
     with pytest.raises(FinalizationError, match="finalization_failed") as err:
         _execute(world, loc)
     assert err.value.reason_code == "finalization_failed" and err.value.__cause__ is None
     _assert_single_dispatch(world, spy, readbacks=1)
-    ledger = ReservationLedger(tmp_path / "l.db")
+    ledger = open_ledger(backend_spec)
     row = ledger.get(loc)
     assert (row.state, row.phase, row.in_doubt_reason, row.failure_code) == (
         "in_doubt", 3, AMB, "finalization_failed",
@@ -172,9 +176,9 @@ def test_failure_without_commit_still_settles_in_doubt(
 
 
 def test_failed_readback_does_not_leak_and_settles_in_doubt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    backend_spec: ProviderBackendSpec, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    world = build_world(tmp_path / "l.db")
+    world = build_world(backend_spec)
     loc = world.reserve()
     spy = _spy(monkeypatch, world, finalize_mode="raise_without_commit",
                readback_error=OSError("readback storage error"))
@@ -182,14 +186,14 @@ def test_failed_readback_does_not_leak_and_settles_in_doubt(
         _execute(world, loc)
     assert "readback" not in str(err.value) and err.value.__cause__ is None
     _assert_single_dispatch(world, spy, readbacks=1)
-    row = ReservationLedger(tmp_path / "l.db").get(loc)
+    row = open_ledger(backend_spec).get(loc)
     assert (row.state, row.in_doubt_reason, row.failure_code) == ("in_doubt", AMB, "finalization_failed")
 
 
 def test_failure_before_any_write_settles_in_doubt_without_readback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    backend_spec: ProviderBackendSpec, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    world = build_world(tmp_path / "l.db")
+    world = build_world(backend_spec)
     loc = world.reserve()
     spy = _spy(monkeypatch, world)
 
@@ -201,19 +205,21 @@ def test_failure_before_any_write_settles_in_doubt_without_readback(
         _execute(world, loc)
     assert err.value.__cause__ is None and "signer" not in str(err.value)
     assert (spy.finalize, spy.readback) == (0, 0)
-    row = ReservationLedger(tmp_path / "l.db").get(loc)
+    row = open_ledger(backend_spec).get(loc)
     assert (row.state, row.in_doubt_reason, row.failure_code) == ("in_doubt", AMB, "finalization_failed")
 
 
-def test_cancelled_readback_still_settles_in_doubt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    world = build_world(tmp_path / "l.db")
+def test_cancelled_readback_still_settles_in_doubt(
+    backend_spec: ProviderBackendSpec, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = build_world(backend_spec)
     loc = world.reserve()
     spy = _spy(monkeypatch, world, finalize_mode="raise_without_commit",
                readback_error=asyncio.CancelledError("readback cancelled"))
     with pytest.raises(asyncio.CancelledError, match="readback cancelled"):
         _execute(world, loc)
     _assert_single_dispatch(world, spy, readbacks=1)
-    row = ReservationLedger(tmp_path / "l.db").get(loc)
+    row = open_ledger(backend_spec).get(loc)
     assert (row.state, row.in_doubt_reason, row.failure_code) == ("in_doubt", AMB, "finalization_failed")
 
 
@@ -222,9 +228,9 @@ def test_cancelled_readback_still_settles_in_doubt(tmp_path: Path, monkeypatch: 
 
 @pytest.mark.parametrize(("how", "same_execution"), [("other_result", False), ("later_consumption", True)])
 def test_divergent_stored_chain_is_not_reported_as_this_calls_success(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, same_execution: bool,
+    backend_spec: ProviderBackendSpec, monkeypatch: pytest.MonkeyPatch, how: str, same_execution: bool,
 ) -> None:
-    world = build_world(tmp_path / "l.db")
+    world = build_world(backend_spec)
     loc = world.reserve()
     spy = _spy(monkeypatch, world, finalize_mode=f"diverge:{how}")
     with pytest.raises(FinalizationError, match="finalization_failed"):
@@ -232,15 +238,17 @@ def test_divergent_stored_chain_is_not_reported_as_this_calls_success(
     _assert_single_dispatch(world, spy, readbacks=1)
     assert (spy.committed[0] == spy.submitted[0]) is same_execution
     assert spy.committed[1] != spy.submitted[1]
-    ledger = ReservationLedger(tmp_path / "l.db")
+    ledger = open_ledger(backend_spec)
     row = ledger.get(loc)
     assert (row.state, row.in_doubt_reason) == ("consumed", None)
     stored = ledger.get_consumption(row.key)
     assert (stored.execution_json, stored.consumption_json) == spy.committed
 
 
-def test_observe_consumption_uses_shared_read_only_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    world = build_world(tmp_path / "obs.db")
+def test_observe_consumption_uses_shared_read_only_contract(
+    backend_spec: ProviderBackendSpec, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = build_world(backend_spec)
     loc = world.reserve()
     row = world.ledger.get(loc)
     assert world.executor.observe_consumption(
