@@ -16,14 +16,18 @@ import pytest
 psycopg = pytest.importorskip("psycopg", reason="psycopg (v3) is required for real PostgreSQL tests")
 
 from tests.d4_runtime._harness import NOW, Harness, build_harness, constant_clock  # noqa: E402
+from tests.d4_runtime._workers import run_cas_race  # noqa: E402
 from tools.d4_runtime import (  # noqa: E402
     NOT_INSTALLED,
+    NotInstalledError,
     PostgresProtectedRuntime,
+    ProtectedRuntimeError,
     RuntimeUnavailableError,
     admin,
     open_protected_runtime,
     registers,
 )
+from tools.d4_runtime.readback import classify_cas_outcome, observe_cas_readback  # noqa: E402
 from tools.governance.decomposition_runtime import Floor  # noqa: E402
 from tools.governance.jcs import canonicalize  # noqa: E402
 from tools.governance.locator import make_locator  # noqa: E402
@@ -273,3 +277,143 @@ def test_connection_errors_never_echo_the_dsn(pg, h: Harness) -> None:
     leaked = any(value in message for value in (pg.dsn, bad_dsn, "smart_ads_missing_database_zz"))
     assert not leaked
     assert info.value.__cause__ is None
+
+
+# -- multiprocessing A-13 and corrupted-row tamper readback A-16/F-03 ----------------------------
+def _exec_pg(pg, *statements: str) -> None:
+    conn = pg.connect()
+    try:
+        with conn.cursor() as cur:
+            for statement in statements:
+                cur.execute(statement)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_many_processes_race_one_cas_and_exactly_one_wins(pg, h: Harness) -> None:
+    workers = 8
+    exit_codes, results = run_cas_race(
+        dsn=pg.dsn, role="smart_ads_d4_runtime", pins=h.pins,
+        expected=Floor(0, None, "v:1"), proposed=Floor(1, h.head_digest, "v:1"),
+        head_locator=h.head_locator, clock=NOW, workers=workers,
+    )
+    assert exit_codes == [0] * workers
+    assert len(results) == workers and all(item[0] == "ok" for item in results)
+    assert len({item[1] for item in results}) == workers
+    assert sorted(item[2] for item in results) == [False] * (workers - 1) + [True]
+    assert pg.floor_row() == (1, h.head_digest, 2, 1)
+    assert h.floor() == Floor(1, h.head_digest, "v:2")
+
+    exit_codes_2, results_2 = run_cas_race(
+        dsn=pg.dsn, role="smart_ads_d4_runtime", pins=h.pins,
+        expected=Floor(1, h.head_digest, "v:2"), proposed=Floor(1, h.head_digest, "v:2"),
+        head_locator=h.head_locator, clock=NOW, workers=workers,
+    )
+    assert exit_codes_2 == [0] * workers
+    assert len(results_2) == workers and all(item[0] == "ok" for item in results_2)
+    assert len({item[1] for item in results_2}) == workers
+    assert sorted(item[2] for item in results_2) == [False] * (workers - 1) + [True]
+    assert pg.floor_row() == (1, h.head_digest, 3, 1)
+
+
+@pytest.mark.parametrize(
+    ("statements", "message", "exc_cls", "opens_as_not_installed"),
+    [
+        (
+            ("UPDATE smart_ads_d4.installation SET checkpoint_locator = '{}'",),
+            "stored locator invalid",
+            ProtectedRuntimeError,
+            False,
+        ),
+        (
+            ("UPDATE smart_ads_d4.installation SET checkpoint_locator = checkpoint_locator || ' '",),
+            "stored locator is not canonical",
+            ProtectedRuntimeError,
+            False,
+        ),
+        (
+            (
+                "ALTER TABLE smart_ads_d4.installation DISABLE TRIGGER installation_guard_row",
+                "UPDATE smart_ads_d4.installation "
+                "SET config_bytes = convert_to('{}', 'UTF8'), "
+                "config_digest = 'sha256:' || encode(sha256(convert_to('{}', 'UTF8')), 'hex')",
+            ),
+            "protected configuration digest mismatch",
+            NotInstalledError,
+            True,
+        ),
+        (
+            (
+                "ALTER TABLE smart_ads_d4.installation DISABLE TRIGGER installation_guard_row",
+                "ALTER TABLE smart_ads_d4.installation DROP CONSTRAINT installation_config_digest",
+                "UPDATE smart_ads_d4.installation SET config_bytes = config_bytes || E'\\\\x20'::bytea",
+            ),
+            "protected configuration digest mismatch",
+            NotInstalledError,
+            True,
+        ),
+        (
+            (
+                "ALTER TABLE smart_ads_d4.installation DISABLE TRIGGER installation_guard_row",
+                "UPDATE smart_ads_d4.installation SET checkpoint_register = 'checkpoint:tampered'",
+            ),
+            "installation pins mismatch",
+            NotInstalledError,
+            True,
+        ),
+        (
+            (
+                "ALTER TABLE smart_ads_d4.installation DISABLE TRIGGER installation_guard_row",
+                "ALTER TABLE smart_ads_d4.installation DROP CONSTRAINT installation_floor_shape",
+                "ALTER TABLE smart_ads_d4.installation DROP CONSTRAINT installation_floor_not_above_head",
+                "UPDATE smart_ads_d4.installation SET floor_epoch = 2",
+            ),
+            "stored floor invalid",
+            ProtectedRuntimeError,
+            False,
+        ),
+        (
+            (
+                "ALTER TABLE smart_ads_d4.installation DISABLE TRIGGER installation_guard_row",
+                "DELETE FROM smart_ads_d4.installation",
+            ),
+            "installation not found",
+            NotInstalledError,
+            True,
+        ),
+    ],
+)
+def test_corrupted_row_fails_closed_on_readback_in_real_pg(
+    pg, h: Harness, statements: tuple[str, ...], message: str, exc_cls: type[Exception],
+    opens_as_not_installed: bool,
+) -> None:
+    rt = h.runtime()
+    proposed = Floor(1, h.head_digest, "v:1")
+    _exec_pg(pg, *statements)
+
+    with pytest.raises(exc_cls, match=message):
+        rt.read_checkpoint(h.pins.checkpoint_register)
+    with pytest.raises(exc_cls, match=message):
+        observe_cas_readback(rt, h.pins.checkpoint_register, Floor(0, None, "v:1"), proposed)
+    with pytest.raises(exc_cls, match=message):
+        classify_cas_outcome(rt, h.pins.checkpoint_register, Floor(0, None, "v:1"), proposed)
+    if opens_as_not_installed:
+        assert open_protected_runtime(
+            connection_factory=h.connect_runtime, pins=h.pins, clock_provider=constant_clock()
+        ) is NOT_INSTALLED
+
+
+def test_non_canonical_key_head_locator_fails_closed_in_real_pg(pg, h: Harness) -> None:
+    rt = h.runtime()
+    _exec_pg(
+        pg,
+        "ALTER TABLE smart_ads_d4.installation DISABLE TRIGGER installation_guard_row",
+        "UPDATE smart_ads_d4.installation SET key_head_locator = key_head_locator || ' '",
+    )
+    with pytest.raises(ProtectedRuntimeError, match="stored locator is not canonical"):
+        rt.read_head(h.pins.head_register)
+    with pytest.raises(ProtectedRuntimeError, match="stored locator is not canonical"):
+        rt.observe_head_and_clock(h.pins.head_register)
+    with pytest.raises(ProtectedRuntimeError, match="stored locator is not canonical"):
+        rt.observe_coherent_state_and_clock()
