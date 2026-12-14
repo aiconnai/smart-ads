@@ -18,8 +18,14 @@ from tools.d4_runtime.errors import (
     ProtectedRuntimeError,
     RuntimeUnavailableError,
 )
-from tools.d4_runtime.readback import CasOutcome, CasReadback, classify_cas_outcome
+from tools.d4_runtime.readback import (
+    CasOutcome,
+    CasReadback,
+    classify_cas_outcome,
+    observe_cas_readback,
+)
 from tools.governance.decomposition_runtime import Floor
+from tools.runtime_readback import ReadbackObservation, ReadbackOutcome
 
 GENESIS = Floor(0, None, "v:1")
 
@@ -212,3 +218,36 @@ def test_result_is_immutable_and_carries_no_authorization() -> None:
         result.outcome = CasOutcome.APPLIED  # type: ignore[misc]
     assert set(vars(result)) == {"outcome", "observed"}
     assert {member.name for member in CasOutcome} == {"NOT_APPLIED", "APPLIED", "DIVERGENT"}
+
+
+@pytest.mark.parametrize(
+    ("observed", "expected_outcome"),
+    [
+        (GENESIS, ReadbackOutcome.NOT_APPLIED),
+        (Floor(1, "sha256:" + "a" * 64, "v:2"), ReadbackOutcome.APPLIED),
+        (Floor(1, "sha256:" + "b" * 64, "v:2"), ReadbackOutcome.DIVERGENT),
+    ],
+)
+def test_observe_cas_readback_delegates_through_shared_contract(
+    observed: Floor, expected_outcome: ReadbackOutcome,
+) -> None:
+    proposed = Floor(1, "sha256:" + "a" * 64, "v:1")
+    spy = ReadOnlySpy(StubRuntime(observed))
+    obs = observe_cas_readback(spy, "ckpt", GENESIS, proposed)
+    assert obs == ReadbackObservation(expected_outcome, observed)
+    assert spy.touched == ["read_checkpoint"]
+    legacy = classify_cas_outcome(StubRuntime(observed), "ckpt", GENESIS, proposed)
+    assert legacy.readback_outcome is expected_outcome
+    assert set(vars(legacy)) == {"outcome", "observed"}
+
+
+@pytest.mark.parametrize("bad", ["expected", "proposed", "observed"])
+def test_observe_cas_readback_refuses_non_floor_values(bad: str) -> None:
+    floors: dict[str, Any] = {
+        "expected": GENESIS,
+        "proposed": Floor(1, "sha256:" + "a" * 64, "v:1"),
+        "observed": GENESIS,
+    }
+    floors[bad] = (0, None, "v:1")
+    with pytest.raises(ProtectedRuntimeError, match="^runtime: invalid Floor$"):
+        observe_cas_readback(StubRuntime(floors["observed"]), "ckpt", floors["expected"], floors["proposed"])
