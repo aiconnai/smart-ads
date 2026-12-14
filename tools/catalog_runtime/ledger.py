@@ -14,36 +14,23 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import astuple, dataclass
 import hashlib
+from pathlib import Path
 from typing import Any, Final, Literal
 
 from smart_ads.contracts.scalars import ClosedValidationError
 from tools.catalog_runtime.backends import ConnectionFactory, LedgerDialect
 
 SCHEMA_VERSION: Final[str] = "2"
+SQL_DIR: Final[Path] = Path(__file__).resolve().parent / "sql"
+META_SQL_FILE: Final[str] = "000_schema_meta.sql"
+MIGRATION_SQL_FILES: Final[tuple[tuple[str, str], ...]] = (
+    ("1", "001_initial.sql"),
+    ("2", "002_snapshot_publication.sql"),
+)
+_ALLOWED_SQL_FILES: Final[frozenset[str]] = frozenset({META_SQL_FILE, *(fname for _, fname in MIGRATION_SQL_FILES)})
 _CHAIN_DOMAIN: Final[str] = "smart_ads/catalog_ledger_chain/v1"
 PublicationStage = Literal["pin", "object"]
 _PUBLICATION_STAGES: Final[frozenset[str]] = frozenset({"pin", "object"})
-
-_META_DDL: Final[str] = (
-    "CREATE TABLE IF NOT EXISTS catalog_schema_meta (meta_key TEXT PRIMARY KEY, meta_value TEXT NOT NULL)"
-)
-# Only run for a fresh database. Existing catalog objects without a version marker must abort installation.
-_INITIAL_DDL: Final[tuple[str, ...]] = (
-    "CREATE TABLE catalog_cell (cell_ref TEXT PRIMARY KEY, genesis_digest TEXT NOT NULL, "
-    "head_digest TEXT NOT NULL, head_epoch BIGINT NOT NULL CHECK (head_epoch >= 0), "
-    "head_version BIGINT NOT NULL CHECK (head_version >= 0), chain_digest TEXT NOT NULL)",
-    "CREATE TABLE catalog_cut (cut_id TEXT PRIMARY KEY, "
-    "cell_ref TEXT NOT NULL REFERENCES catalog_cell (cell_ref), linearization_id TEXT NOT NULL UNIQUE, "
-    "receipt_digest TEXT NOT NULL UNIQUE, genesis_digest TEXT UNIQUE, old_digest TEXT NOT NULL, "
-    "old_epoch BIGINT NOT NULL, new_digest TEXT NOT NULL, new_epoch BIGINT NOT NULL, "
-    "generation_digest TEXT NOT NULL, request_digest TEXT NOT NULL, "
-    "state TEXT NOT NULL CHECK (state IN ('intent', 'committed', 'abandoned')), chain_digest TEXT)",
-    "CREATE UNIQUE INDEX catalog_cut_one_open_intent ON catalog_cut (cell_ref) WHERE state = 'intent'",
-    "CREATE UNIQUE INDEX catalog_cut_one_per_epoch ON catalog_cut (cell_ref, new_epoch) "
-    "WHERE state = 'committed'",
-    "CREATE TABLE catalog_genesis_consumption (genesis_digest TEXT PRIMARY KEY, "
-    "cell_ref TEXT NOT NULL, cut_id TEXT NOT NULL UNIQUE)",
-)
 _CELL_COLS: Final[str] = "cell_ref, genesis_digest, head_digest, head_epoch, head_version, chain_digest"
 _CUT_COLS: Final[str] = (
     "cut_id, cell_ref, linearization_id, receipt_digest, genesis_digest, old_digest, old_epoch, "
@@ -385,28 +372,20 @@ class CatalogLedger:
                 pass
 
     def install_schema(self) -> None:
-        """Create the schema (idempotent).  Run from ONE installer process: PostgreSQL DDL races are unsafe."""
+        """Create or migrate the schema (idempotent).  Run from ONE installer process."""
         with self.transaction(write=True) as tx:
-            tx.execute(_META_DDL)
+            _exec_sql_file(tx, META_SQL_FILE)
             version = tx.schema_version()
             if version is None:
                 try:
-                    for statement in _INITIAL_DDL:
-                        tx.execute(statement)
+                    _exec_sql_file(tx, "001_initial.sql")
                 except Exception as exc:  # noqa: BLE001 - abort all DDL on a damaged or unversioned schema
                     raise LedgerNotInstalled(
                         f"catalog_ledger: cannot initialize unversioned catalog ({type(exc).__name__}); inspect backup"
                     ) from None
             if version in (None, "1"):
                 # One immutable snapshot request per committed cut. Never silently recreate a lost v2 table.
-                tx.execute(
-                    "CREATE TABLE catalog_snapshot_publication (cut_id TEXT PRIMARY KEY REFERENCES catalog_cut (cut_id), "
-                    "snapshot_json TEXT NOT NULL, object_digest TEXT NOT NULL)"
-                )
-                tx.execute(
-                    "INSERT INTO catalog_schema_meta (meta_key, meta_value) VALUES ('schema_version', ?) "
-                    "ON CONFLICT (meta_key) DO UPDATE SET meta_value = excluded.meta_value", (SCHEMA_VERSION,),
-                )
+                _exec_sql_file(tx, "002_snapshot_publication.sql")
             elif version != SCHEMA_VERSION:
                 raise LedgerError("catalog_ledger: unsupported schema_version already installed")
             tx.require_publication_table()
@@ -471,8 +450,56 @@ class CatalogLedger:
             return cell, tx.committed_cuts(cell_ref), tx.consumption(cell_ref), tx.open_intent(cell_ref)
 
 
+def read_migration_sql(name: str) -> str:
+    """Return one packaged catalog migration SQL script (UTF-8)."""
+    if name not in _ALLOWED_SQL_FILES:
+        raise LedgerError("catalog_ledger: unknown migration SQL file")
+    return (SQL_DIR / name).read_text(encoding="utf-8")
+
+
+def _split_sql_statements(script: str) -> tuple[str, ...]:
+    statements: list[str] = []
+    buf: list[str] = []
+    in_quote = False
+    i, n = 0, len(script)
+    while i < n:
+        ch = script[i]
+        if in_quote:
+            buf.append(ch)
+            if ch == "'" and i + 1 < n and script[i + 1] == "'":
+                buf.append("'")
+                i += 2
+                continue
+            if ch == "'":
+                in_quote = False
+        elif ch == "-" and i + 1 < n and script[i + 1] == "-":
+            nl = script.find("\n", i)
+            i = n if nl == -1 else nl
+            continue
+        elif ch == "'":
+            in_quote = True
+            buf.append(ch)
+        elif ch == ";":
+            stmt = "".join(buf).strip()
+            if stmt:
+                statements.append(stmt)
+            buf.clear()
+        else:
+            buf.append(ch)
+        i += 1
+    if in_quote or "".join(buf).strip() or not statements:
+        raise LedgerError("catalog_ledger: malformed migration SQL script")
+    return tuple(statements)
+
+
+def _exec_sql_file(tx: LedgerTx, filename: str) -> None:
+    for statement in _split_sql_statements(read_migration_sql(filename)):
+        tx.execute(statement)
+
+
 __all__ = [
     "AmbiguousCutPending", "CasConflict", "CatalogLedger", "CellRow", "CutRow", "LedgerError",
-    "LedgerNotInstalled", "LedgerTamperError", "LedgerTx", "PublicationPending", "PublicationRow", "PublicationStage",
-    "SCHEMA_VERSION", "genesis_chain", "next_chain", "verify_cell_chain", "verify_tail",
+    "LedgerNotInstalled", "LedgerTamperError", "LedgerTx", "META_SQL_FILE", "MIGRATION_SQL_FILES",
+    "PublicationPending", "PublicationRow", "PublicationStage", "SCHEMA_VERSION", "SQL_DIR",
+    "genesis_chain", "next_chain", "read_migration_sql", "verify_cell_chain", "verify_tail",
 ]

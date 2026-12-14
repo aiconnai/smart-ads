@@ -42,7 +42,9 @@ Inputs are injected; the runtime reads no environment variable and opens no netw
 * **Object store**: a durable shared `CellObjectStorePort`, e.g. `FilesystemCellObjectStore(root)` on a local
   or POSIX-coherent volume visible to every process.
 * **Schema** – once, from ONE installer process (concurrent PostgreSQL DDL is unsafe):
-  `CatalogLedger(connect, dialect).install_schema()`. For a v1 installation, stop writers, back up the
+  `CatalogLedger(connect, dialect).install_schema()` (applies versioned migrations from
+  `tools/catalog_runtime/sql/{000_schema_meta,001_initial,002_snapshot_publication}.sql`, verified for R-02
+  fresh-vs-upgraded parity). For a v1 installation, stop writers, back up the
   ledger and object store together, and run the installer once. It adds the publication table and moves
   the schema marker to v2 in one transaction. Verify `schema_installed()` and reconcile before allowing
   writes. Existing cuts and receipts are unchanged. No requests are inferred from historical snapshots.
