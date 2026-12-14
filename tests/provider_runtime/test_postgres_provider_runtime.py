@@ -427,6 +427,22 @@ def test_pg18_tamper_trigger_truncate_and_schema_guards() -> None:
         with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
             open_ledger(spec_host)
 
+    with postgres_provider_schema() as spec_lit:
+        exec_raw(spec_lit, "ALTER TABLE reservation DROP CONSTRAINT reservation_state_check")
+        exec_raw(
+            spec_lit,
+            f"ALTER TABLE reservation ADD CONSTRAINT reservation_state_check "
+            f"CHECK (state IN ('reserved', 'cons{spec_lit.schema}.umed', 'in_doubt'))",
+        )
+        with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
+            open_ledger(spec_lit)
+
+    with postgres_provider_schema() as spec_nn:
+        exec_raw(spec_nn, "ALTER TABLE reservation ALTER COLUMN authority_digest DROP NOT NULL")
+        exec_raw(spec_nn, "ALTER TABLE reservation ADD CONSTRAINT nn_tamper NOT NULL authority_digest NOT VALID")
+        with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
+            open_ledger(spec_nn)
+
 
 def test_pg18_autocommit_and_dsn_redaction() -> None:
     with postgres_provider_schema() as spec:

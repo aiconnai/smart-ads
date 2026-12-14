@@ -216,10 +216,6 @@ def _norm_ws(text: str) -> str:
     return " ".join(text.split())
 
 
-def _strip_schema_prefix(text: str, schema_name: str) -> str:
-    return _norm_ws(text.replace(f'"{schema_name}".', "").replace(f"{schema_name}.", ""))
-
-
 def _extract_pg_function_bodies() -> dict[str, str]:
     bodies: dict[str, str] = {}
     for _, fname in PG_MIGRATIONS:
@@ -336,16 +332,21 @@ def _check_pg_columns_and_constraints(cur: Any, schema_name: str) -> None:
             raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
     cons = _query_all(
         cur,
-        "SELECT cls.relname, con.contype::text, pg_get_constraintdef(con.oid, true), con.convalidated "
+        "SELECT cls.relname, con.contype::text, pg_get_constraintdef(con.oid, true), con.convalidated, "
+        "(con.contype <> 'f' OR (ref.relnamespace = cls.relnamespace AND ref.relname = 'reservation')) "
         "FROM pg_catalog.pg_constraint con "
         "JOIN pg_catalog.pg_class cls ON cls.oid = con.conrelid "
         "JOIN pg_catalog.pg_namespace ns ON ns.oid = cls.relnamespace "
+        "LEFT JOIN pg_catalog.pg_class ref ON ref.oid = con.confrelid "
         "WHERE ns.nspname = %s AND cls.relname IN ('reservation', 'consumption', 'reservation_schema_migrations') "
-        "AND con.contype IN ('p', 'u', 'f', 'c')",
+        "AND con.contype IN ('p', 'u', 'f', 'c', 'n')",
         (schema_name,),
     )
-    normalized = {(r[0], r[1], _strip_schema_prefix(r[2], schema_name)) for r in cons if r[3] is True}
-    if len(cons) != len(normalized) or normalized != _EXPECTED_PG_CONSTRAINTS:
+    if any(r[3] is not True or r[4] is not True for r in cons):
+        raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
+    non_nn = [r for r in cons if r[1] != "n"]
+    normalized = {(r[0], r[1], _norm_ws(r[2])) for r in non_nn}
+    if len(non_nn) != len(normalized) or normalized != _EXPECTED_PG_CONSTRAINTS:
         raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
 
 

@@ -27,7 +27,7 @@ from smart_ads.contracts.scalars import ClosedValidationError, parse_timestamp_u
 from tools.provider_runtime.backends import (
     ConnectionFactory, LedgerDialect, POSTGRESQL_DIALECT, SQLITE_DIALECT,
     advisory_lock_key, is_driver_error, is_integrity_or_guard_error, is_unique_violation,
-    pg_exec, pg_unlock_and_close, sqlstate_of, validate_pg_connection, verify_pg_schema,
+    pg_exec, pg_unlock_and_close, validate_pg_connection, verify_pg_schema,
 )
 from tools.provider_runtime.ports import (
     LedgerIntegrityError, LedgerTransitionError, RecoveryBlockedError, ReservationConflictError,
