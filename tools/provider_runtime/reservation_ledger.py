@@ -240,7 +240,7 @@ class ReservationLedger:
         if (path is None) == (connect is None):
             raise ClosedValidationError("reservation_ledger: supply either path or connect")
         if path is not None:
-            if dialect is not None and dialect.name != "sqlite":
+            if dialect is not None and (not isinstance(dialect, LedgerDialect) or dialect != SQLITE_DIALECT):
                 raise ClosedValidationError("reservation_ledger: local path requires SQLITE_DIALECT")
             text = os.fspath(path)
             if text == ":memory:" or text.startswith("file:") or not text:
@@ -252,10 +252,10 @@ class ReservationLedger:
             if not callable(connect):
                 raise ClosedValidationError("reservation_ledger.connect: callable required")
             selected = POSTGRESQL_DIALECT if dialect is None else dialect
-            if selected.name != "postgresql":
+            if not isinstance(selected, LedgerDialect) or selected != POSTGRESQL_DIALECT:
                 raise ClosedValidationError("reservation_ledger: connect requires POSTGRESQL_DIALECT")
             self._path = self._lock_path = self._init_lock_path = ""
-            self._connect_fn, self._dialect = connect, selected
+            self._connect_fn, self._dialect = connect, POSTGRESQL_DIALECT
         self._fault_hook = fault_hook
         self._lease_conn: Any = None
         self._lease_depth = 0
@@ -440,7 +440,7 @@ class ReservationLedger:
         conn = self.raw_connection()
         try:
             pg_exec(conn, "SET lock_timeout = '5s'")
-            pg_exec(conn, "SELECT pg_advisory_lock_shared(%s)", (self._advisory_lock_key,))
+            pg_exec(conn, "SELECT pg_catalog.pg_advisory_lock_shared(%s)", (self._advisory_lock_key,))
             pg_exec(conn, "RESET lock_timeout")
         except BaseException as exc:
             conn.close()
@@ -672,7 +672,7 @@ class ReservationLedger:
         locked = False
         try:
             try:
-                got = pg_exec(rec_conn, "SELECT pg_try_advisory_lock(%s)", (self._advisory_lock_key,))
+                got = pg_exec(rec_conn, "SELECT pg_catalog.pg_try_advisory_lock(%s)", (self._advisory_lock_key,))
             except Exception as exc:
                 if is_driver_error(exc):
                     raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None

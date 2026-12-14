@@ -45,7 +45,8 @@ def _cleanup_proc(proc: Any) -> None:
         if proc.is_alive():
             proc.kill()
             proc.join(timeout=5)
-    proc.close()
+    if not proc.is_alive():
+        proc.close()
 
 
 def _run_one(spec: Path | ProviderBackendSpec, log: Path, mode: str, call_json: str | None = None, point: str | None = None):
@@ -70,8 +71,10 @@ def _run_one(spec: Path | ProviderBackendSpec, log: Path, mode: str, call_json: 
 
 def _run_many(spec: Path | ProviderBackendSpec, log: Path, mode: str, call_json: str | None, count: int) -> list:
     results = CTX.Queue()
-    procs = [_start(spec, log, mode, call_json, None, results) for _ in range(count)]
+    procs: list[Any] = []
     try:
+        for _ in range(count):
+            procs.append(_start(spec, log, mode, call_json, None, results))
         outcomes = [results.get(timeout=TIMEOUT) for _ in procs]
         for proc in procs:
             proc.join(timeout=60)

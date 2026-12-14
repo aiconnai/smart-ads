@@ -175,7 +175,7 @@ def pg_unlock_and_close(conn: Any, lock_key: int, *, shared: bool) -> None:
     """Release one session advisory lock and always close ``conn`` (even on ``BaseException``)."""
     fn = "pg_advisory_unlock_shared" if shared else "pg_advisory_unlock"
     try:
-        pg_exec(conn, f"SELECT {fn}(%s)", (lock_key,))
+        pg_exec(conn, f"SELECT pg_catalog.{fn}(%s)", (lock_key,))
     except Exception:  # noqa: BLE001 - connection may already be dead under F-01
         pass
     finally:
@@ -242,7 +242,7 @@ def _query_all(cur: Any, sql: str, params: tuple[Any, ...] = ()) -> list[tuple[A
 
 
 def _current_pg_schema(cur: Any) -> str:
-    rows = _query_all(cur, "SELECT current_schema()")
+    rows = _query_all(cur, "SELECT pg_catalog.current_schema()")
     name = rows[0][0] if rows else None
     if not isinstance(name, str) or not name or name.startswith("pg_temp"):
         raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
@@ -253,20 +253,20 @@ def _resolve_pg_schema(cur: Any, *, allow_uninstalled: bool) -> str:
     schema_name = _current_pg_schema(cur)
     reg_rows = _query_all(
         cur,
-        "SELECT t.name, n.nspname, c.relkind::text "
+        "SELECT t.name, n.nspname, c.relkind::text, c.relpersistence::text "
         "FROM (VALUES ('reservation_schema_migrations'), ('reservation'), ('consumption')) AS t(name) "
-        "LEFT JOIN pg_catalog.pg_class c ON c.oid = to_regclass(t.name) "
+        "LEFT JOIN pg_catalog.pg_class c ON c.oid = pg_catalog.to_regclass(t.name) "
         "LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace",
     )
     if allow_uninstalled and all(r[1] is None for r in reg_rows):
         return schema_name
-    if any(r[1] != schema_name or r[2] != "r" for r in reg_rows):
+    if any(r[1] != schema_name or r[2] != "r" or r[3] != "p" for r in reg_rows):
         raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
     return schema_name
 
 
 def _installed_pg_versions(cur: Any) -> list[int]:
-    reg = _query_all(cur, "SELECT to_regclass('reservation_schema_migrations')")[0][0]
+    reg = _query_all(cur, "SELECT pg_catalog.to_regclass('reservation_schema_migrations')")[0][0]
     if reg is None:
         return []
     return [int(r[0]) for r in _query_all(cur, "SELECT version FROM reservation_schema_migrations ORDER BY version")]
@@ -285,13 +285,14 @@ def apply_pg_migrations(connect: ConnectionFactory, *, target_version: int = 202
         raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None
     applied: list[int] = []
     try:
-        with conn.cursor() as cur:
+        cur = conn.cursor()
+        try:
             cur.execute("BEGIN ISOLATION LEVEL READ COMMITTED")
             try:
                 cur.execute("SET LOCAL lock_timeout = '5s'")
                 cur.execute("SET LOCAL statement_timeout = '30s'")
                 schema_name = _current_pg_schema(cur)
-                cur.execute("SELECT pg_advisory_xact_lock(%s)", (migration_lock_key(schema_name),))
+                cur.execute("SELECT pg_catalog.pg_advisory_xact_lock(%s)", (migration_lock_key(schema_name),))
                 _resolve_pg_schema(cur, allow_uninstalled=True)
                 installed = _installed_pg_versions(cur)
                 if not set(installed) <= known:
@@ -305,6 +306,8 @@ def apply_pg_migrations(connect: ConnectionFactory, *, target_version: int = 202
             except BaseException:
                 quiet_pg_rollback(cur)
                 raise
+        finally:
+            cur.close()
     except LedgerIntegrityError:
         raise
     except Exception:  # noqa: BLE001 - redact SQL/driver error text
@@ -332,7 +335,7 @@ def _check_pg_columns_and_constraints(cur: Any, schema_name: str) -> None:
             raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
     cons = _query_all(
         cur,
-        "SELECT cls.relname, con.contype::text, pg_get_constraintdef(con.oid, true), con.convalidated, "
+        "SELECT cls.relname, con.contype::text, pg_catalog.pg_get_constraintdef(con.oid, true), con.convalidated, "
         "(con.contype <> 'f' OR (ref.relnamespace = cls.relnamespace AND ref.relname = 'reservation')) "
         "FROM pg_catalog.pg_constraint con "
         "JOIN pg_catalog.pg_class cls ON cls.oid = con.conrelid "
@@ -398,7 +401,8 @@ def verify_pg_schema(connect: ConnectionFactory) -> str:
     except Exception:  # noqa: BLE001 - redact driver/DSN errors
         raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None
     try:
-        with conn.cursor() as cur:
+        cur = conn.cursor()
+        try:
             cur.execute("BEGIN READ ONLY")
             try:
                 cur.execute("SET LOCAL lock_timeout = '5s'")
@@ -413,6 +417,8 @@ def verify_pg_schema(connect: ConnectionFactory) -> str:
             except BaseException:
                 quiet_pg_rollback(cur)
                 raise
+        finally:
+            cur.close()
     except LedgerIntegrityError:
         raise
     except Exception:  # noqa: BLE001 - redact driver/DSN errors

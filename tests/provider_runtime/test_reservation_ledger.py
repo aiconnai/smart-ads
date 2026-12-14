@@ -16,6 +16,7 @@ from smart_ads.contracts.scalars import ClosedValidationError
 from tests.provider_runtime import _workers
 from tests.provider_runtime._support import ProviderBackendSpec, exec_raw, is_db_integrity_error, open_ledger
 from tests.provider_runtime._world import HEAD0, build_world, make_authorization, make_clock, ts6, T_EXEC, T_RES
+from tools.provider_runtime.backends import LedgerDialect
 from tools.provider_runtime.ports import (
     FinalizationError,
     LedgerIntegrityError,
@@ -326,14 +327,10 @@ def test_phase_three_rows_are_recovered_too(backend_spec: ProviderBackendSpec) -
     assert world.ledger.recover() == (row.key,)
 
 
-def _spawn(ctx, queue, *, spec: ProviderBackendSpec, log: str, mode: str, call_json: str | None = None, count: int = 6) -> list:
-    procs = [
-        ctx.Process(target=_workers.worker, args=(spec, log, mode, call_json, None, queue))
-        for _ in range(count)
-    ]
-    for proc in procs:
-        proc.start()
-    return procs
+def _spawn_one(ctx, queue, *, spec: ProviderBackendSpec, log: str, mode: str, call_json: str | None = None) -> object:
+    proc = ctx.Process(target=_workers.worker, args=(spec, log, mode, call_json, None, queue))
+    proc.start()
+    return proc
 
 
 def test_concurrent_processes_reserving_the_same_pair_yield_exactly_one_winner(
@@ -342,8 +339,10 @@ def test_concurrent_processes_reserving_the_same_pair_yield_exactly_one_winner(
     ctx = multiprocessing.get_context("spawn")
     queue = ctx.Queue()
     log = str(tmp_path / "race.log")
-    procs = _spawn(ctx, queue, spec=backend_spec, log=log, mode="reserve")
+    procs: list[object] = []
     try:
+        for _ in range(6):
+            procs.append(_spawn_one(ctx, queue, spec=backend_spec, log=log, mode="reserve"))
         results = [queue.get(timeout=180) for _ in procs]
         for proc in procs:
             proc.join(timeout=60)
@@ -356,7 +355,8 @@ def test_concurrent_processes_reserving_the_same_pair_yield_exactly_one_winner(
                 if proc.is_alive():
                     proc.kill()
                     proc.join(timeout=5)
-            proc.close()
+            if not proc.is_alive():
+                proc.close()
         queue.close()
         queue.join_thread()
     winners = [r for r in results if r[0] == "reserved"]
@@ -389,3 +389,14 @@ def test_non_unique_reserve_constraint_is_redacted_and_empty_phases_rejected(
     assert not isinstance(exc_info.value, ReservationConflictError)
     with pytest.raises(LedgerTransitionError, match="empty phases"):
         world.ledger.mark_in_doubt(row.key, reason=AMB, failure_code="empty_test", phases=())
+
+
+def test_invalid_or_forged_dialect_raises_closed_validation_error(tmp_path: Path) -> None:
+    forged_sqlite = LedgerDialect("sqlite", "?", "BEGIN", "BEGIN", "")
+    for bad in ("sqlite", forged_sqlite):
+        with pytest.raises(ClosedValidationError):
+            ReservationLedger(tmp_path / "d.sqlite3", dialect=bad)  # type: ignore[arg-type]
+    forged_pg = LedgerDialect("postgresql", "%s", "BEGIN", "BEGIN", "")
+    for bad in ("postgresql", forged_pg):
+        with pytest.raises(ClosedValidationError):
+            ReservationLedger.from_connection_factory(lambda: None, dialect=bad)  # type: ignore[arg-type]

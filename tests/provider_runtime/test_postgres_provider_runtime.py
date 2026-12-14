@@ -378,7 +378,8 @@ def test_pg18_tamper_trigger_truncate_and_schema_guards() -> None:
         exec_raw(
             spec_fn,
             "CREATE OR REPLACE FUNCTION reservation_guard_fn() RETURNS TRIGGER "
-            "LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$",
+            "SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$ BEGIN RETURN NEW; END; $$ "
+            "LANGUAGE plpgsql",
         )
         with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
             open_ledger(spec_fn)
@@ -412,11 +413,10 @@ def test_pg18_tamper_trigger_truncate_and_schema_guards() -> None:
     with ExitStack() as stack:
         spec_host = stack.enter_context(postgres_provider_schema())
         spec_other = stack.enter_context(postgres_provider_schema(apply_migrations=False))
-        exec_raw(
-            spec_other,
-            "CREATE FUNCTION reservation_guard_fn() RETURNS TRIGGER LANGUAGE plpgsql "
-            "SET search_path = pg_catalog, pg_temp AS $$ BEGIN RETURN NEW; END; $$",
-        )
+        raw_001 = read_pg_migration_sql("001_initial_reservation_ledger.sql")
+        fn_start = raw_001.index("CREATE FUNCTION reservation_guard_fn()")
+        fn_end = raw_001.index("$$ LANGUAGE plpgsql;", fn_start) + len("$$ LANGUAGE plpgsql;")
+        exec_raw(spec_other, raw_001[fn_start:fn_end])
         exec_raw(spec_host, "DROP TRIGGER reservation_guard ON reservation")
         exec_raw(
             spec_host,
@@ -442,6 +442,11 @@ def test_pg18_tamper_trigger_truncate_and_schema_guards() -> None:
         exec_raw(spec_nn, "ALTER TABLE reservation ADD CONSTRAINT nn_tamper NOT NULL authority_digest NOT VALID")
         with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
             open_ledger(spec_nn)
+
+    with postgres_provider_schema() as spec_unlogged:
+        exec_raw(spec_unlogged, "ALTER TABLE consumption SET UNLOGGED")
+        with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
+            open_ledger(spec_unlogged)
 
 
 def test_pg18_autocommit_and_dsn_redaction() -> None:
