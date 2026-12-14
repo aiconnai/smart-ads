@@ -8,6 +8,13 @@ repository are unchanged: this package authorizes nothing by itself.
 """
 from __future__ import annotations
 
+from tools.provider_runtime.backends import (
+    POSTGRESQL_DIALECT,
+    SQLITE_DIALECT,
+    ConnectionFactory,
+    LedgerDialect,
+    apply_pg_migrations,
+)
 from tools.provider_runtime.executor import (
     NOT_INSTALLED,
     FinalizedConsumption,
@@ -25,13 +32,18 @@ from tools.provider_runtime.reservation_service import LiveReservationService
 
 __all__ = [
     "NOT_INSTALLED",
+    "POSTGRESQL_DIALECT",
+    "SQLITE_DIALECT",
+    "ConnectionFactory",
     "FinalizedConsumption",
+    "LedgerDialect",
     "LiveProviderExecutor",
     "LiveReservationService",
     "ReservationFacts",
     "ReservationKey",
     "ReservationLedger",
     "ReservationRow",
+    "apply_pg_migrations",
     "create_live_provider_executor",
     "execute_live_call",
 ]

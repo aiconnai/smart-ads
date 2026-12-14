@@ -1,17 +1,9 @@
-"""Durable one-way reservation ledger (ADR-0001 §12.4). NON-PRODUCTION reference over SQLite.
+"""Durable one-way reservation ledger (ADR-0001 §12.4, ADR-0002 §3.5). NON-PRODUCTION.
 
-Guarantees, all enforced twice (compare-and-set in code AND triggers/constraints in the schema):
-
-* ``(authorization_digest, nonce)`` is the primary key and ``nonce`` is globally unique.
-* The only transitions are ``reserved -> consumed`` and ``reserved -> in_doubt``; terminal rows are
-  immutable and rows are never deleted. ``phase`` only moves forward: 0 reserved, 1 claimed,
-  2 dispatch-started, 3 response-received.
-* A ``consumed`` row requires phase 3 and an existing append-only ``consumption`` row, written in
-  the same transaction.
-* Every stored envelope is re-hashed on read; any mismatch raises ``LedgerIntegrityError``.
-
-Local-disk SQLite only (WAL, ``synchronous=FULL``, ``BEGIN IMMEDIATE``). Never place the file on
-network storage. Wall-clock time is never read here; callers pass already-authenticated values.
+Supports local-disk SQLite (WAL, ``synchronous=FULL``, ``BEGIN IMMEDIATE``, host ``flock``) and
+PostgreSQL 18 via an injected autocommit connection factory, versioned SQL migrations,
+``SELECT ... FOR UPDATE`` locking, and session advisory locks on direct connections.
+Wall-clock time is never read here; callers pass already-authenticated values.
 """
 from __future__ import annotations
 
@@ -24,20 +16,21 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-from typing import Final
+from typing import Any, Final
 
 from smart_ads.contracts.effects import (
-    AuthorizationReceipt, AuthorizationReservationRecord, ExecutionReceipt,
-    AuthorizationConsumptionRecord, EffectProof, verify_four_record_effect_proof,
+    AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord,
+    EffectProof, ExecutionReceipt, verify_four_record_effect_proof,
 )
 from smart_ads.contracts.jcs import ArtifactLocator, canonicalize_jcs
 from smart_ads.contracts.scalars import ClosedValidationError, parse_timestamp_utc_micros
-
+from tools.provider_runtime.backends import (
+    ConnectionFactory, LedgerDialect, POSTGRESQL_DIALECT, SQLITE_DIALECT,
+    advisory_lock_key, is_integrity_or_guard_error, is_unique_violation,
+    sqlstate_of, validate_pg_connection, verify_pg_schema,
+)
 from tools.provider_runtime.ports import (
-    LedgerIntegrityError,
-    LedgerTransitionError,
-    RecoveryBlockedError,
-    ReservationConflictError,
+    LedgerIntegrityError, LedgerTransitionError, RecoveryBlockedError, ReservationConflictError,
 )
 
 FaultHook = Callable[[str], None]
@@ -49,8 +42,8 @@ _BUSY_TIMEOUT_S: Final[float] = 30.0
 _LEGACY_VERSION: Final[int] = 20260101
 _USER_VERSION: Final[int] = 20261212
 
-_SCHEMA: Final[str] = """
-CREATE TABLE IF NOT EXISTS reservation (
+_SQLITE_SCHEMA_STMTS: Final[tuple[str, ...]] = (
+    """CREATE TABLE IF NOT EXISTS reservation (
   authorization_digest TEXT NOT NULL,
   nonce TEXT NOT NULL,
   reservation_digest TEXT NOT NULL UNIQUE,
@@ -71,8 +64,8 @@ CREATE TABLE IF NOT EXISTS reservation (
   PRIMARY KEY (authorization_digest, nonce),
   UNIQUE (nonce),
   CHECK ((state = 'in_doubt') = (in_doubt_reason IS NOT NULL))
-);
-CREATE TABLE IF NOT EXISTS consumption (
+)""",
+    """CREATE TABLE IF NOT EXISTS consumption (
   authorization_digest TEXT NOT NULL,
   nonce TEXT NOT NULL,
   execution_digest TEXT NOT NULL,
@@ -81,8 +74,8 @@ CREATE TABLE IF NOT EXISTS consumption (
   consumption_json BLOB NOT NULL,
   PRIMARY KEY (authorization_digest, nonce),
   FOREIGN KEY (authorization_digest, nonce) REFERENCES reservation (authorization_digest, nonce)
-);
-CREATE TRIGGER IF NOT EXISTS reservation_guard BEFORE UPDATE ON reservation
+)""",
+    """CREATE TRIGGER IF NOT EXISTS reservation_guard BEFORE UPDATE ON reservation
 BEGIN
   SELECT RAISE(ABORT, 'reservation_terminal_immutable') WHERE OLD.state <> 'reserved';
   SELECT RAISE(ABORT, 'reservation_identity_immutable') WHERE
@@ -99,18 +92,19 @@ BEGIN
   SELECT RAISE(ABORT, 'consumed_requires_phase_3_and_consumption_row') WHERE NEW.state = 'consumed'
     AND (OLD.phase <> 3 OR NOT EXISTS (SELECT 1 FROM consumption c
       WHERE c.authorization_digest = NEW.authorization_digest AND c.nonce = NEW.nonce));
-END;
-CREATE TRIGGER IF NOT EXISTS reservation_no_delete BEFORE DELETE ON reservation
-BEGIN SELECT RAISE(ABORT, 'reservation_rows_are_never_deleted'); END;
-CREATE TRIGGER IF NOT EXISTS consumption_append_only BEFORE UPDATE ON consumption
-BEGIN SELECT RAISE(ABORT, 'consumption_is_append_only'); END;
-CREATE TRIGGER IF NOT EXISTS consumption_no_delete BEFORE DELETE ON consumption
-BEGIN SELECT RAISE(ABORT, 'consumption_is_append_only'); END;
-"""
+END""",
+    "CREATE TRIGGER IF NOT EXISTS reservation_no_delete BEFORE DELETE ON reservation\n"
+    "BEGIN SELECT RAISE(ABORT, 'reservation_rows_are_never_deleted'); END",
+    "CREATE TRIGGER IF NOT EXISTS consumption_append_only BEFORE UPDATE ON consumption\n"
+    "BEGIN SELECT RAISE(ABORT, 'consumption_is_append_only'); END",
+    "CREATE TRIGGER IF NOT EXISTS consumption_no_delete BEFORE DELETE ON consumption\n"
+    "BEGIN SELECT RAISE(ABORT, 'consumption_is_append_only'); END",
+)
+_SCHEMA: Final[str] = ";\n".join(_SQLITE_SCHEMA_STMTS) + ";\n"
 
 # Keep existing rows and their original reservation clock. A legacy phase-3
 # response has no dispatch sample and must be reconciled, never backfilled.
-_CLOCK_DDL = (
+_CLOCK_DDL: Final[tuple[str, ...]] = (
     "ALTER TABLE reservation ADD COLUMN dispatch_now_us INTEGER",
     "ALTER TABLE reservation ADD COLUMN dispatch_lower_us INTEGER",
     """CREATE TRIGGER dispatch_clock_guard BEFORE UPDATE ON reservation
@@ -124,6 +118,15 @@ _CLOCK_DDL = (
          OR NEW.dispatch_now_us < OLD.clock_now_us OR NEW.dispatch_lower_us < OLD.clock_lower_us
          OR NEW.dispatch_lower_us > NEW.dispatch_now_us);
     END""",
+)
+
+_RESERVATION_COLS: Final[str] = (
+    "authorization_digest, nonce, reservation_digest, reservation_json, authorization_json, "
+    "state, phase, in_doubt_reason, failure_code, response_digest, authority_epoch, authority_digest, "
+    "selection_digest, fingerprint_digest, clock_lower_us, clock_now_us, dispatch_now_us, dispatch_lower_us"
+)
+_CONSUMPTION_COLS: Final[str] = (
+    "authorization_digest, nonce, execution_digest, execution_json, consumption_digest, consumption_json"
 )
 
 
@@ -141,13 +144,33 @@ def _expected_fingerprint(*, legacy: bool = False) -> frozenset[tuple[str, str]]
     cx = sqlite3.connect(":memory:", isolation_level=None)
     cx.row_factory = sqlite3.Row
     try:
-        cx.executescript(_SCHEMA)
+        for statement in _SQLITE_SCHEMA_STMTS:
+            cx.execute(statement)
         if not legacy:
             for statement in _CLOCK_DDL:
                 cx.execute(statement)
         return _schema_fingerprint(cx)
     finally:
         cx.close()
+
+
+def _is_driver_error(exc: BaseException) -> bool:
+    if isinstance(exc, ClosedValidationError):
+        return False
+    mod = type(exc).__module__
+    return sqlstate_of(exc) is not None or mod.startswith(("psycopg", "sqlite3"))
+
+
+def _pg_exec(conn: Any, sql: str, params: tuple[Any, ...] = ()) -> tuple[Any, ...] | None:
+    cur = conn.cursor()
+    try:
+        cur.execute(sql, params)
+        if cur.description is None:
+            return None
+        row = cur.fetchone()
+        return None if row is None else tuple(row)
+    finally:
+        cur.close()
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,81 +220,267 @@ class StoredConsumption:
     consumption_digest: str
 
 
-class ReservationLedger:
-    """SQLite-backed one-way reservation ledger; open one instance per process."""
+class _CursorResult:
+    def __init__(self, rows: list[tuple[Any, ...]], rowcount: int) -> None:
+        self._rows = rows
+        self.rowcount = rowcount
 
-    def __init__(self, path: Path | str, *, fault_hook: FaultHook | None = None) -> None:
-        text = os.fspath(path)
-        if text == ":memory:" or text.startswith("file:") or not text:
-            raise ClosedValidationError("reservation_ledger.path: a real local file path is required")
-        self._path = text
-        self._lock_path = text + ".lock"
+    def fetchone(self) -> tuple[Any, ...] | None:
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        return list(self._rows)
+
+
+class _TxAdapter:
+    def __init__(self, conn: Any, dialect: LedgerDialect) -> None:
+        self._conn = conn
+        self._dialect = dialect
+
+    def execute(self, query: str, params: tuple[Any, ...] = ()) -> _CursorResult:
+        bound = self._dialect.sql(query)
+        cur = self._conn.execute(bound, params) if self._dialect.name == "sqlite" else self._conn.cursor()
+        try:
+            if self._dialect.name != "sqlite":
+                cur.execute(bound, params)
+            rows = [tuple(r) for r in cur.fetchall()] if cur.description is not None else []
+            return _CursorResult(rows, cur.rowcount)
+        finally:
+            cur.close()
+
+
+class ReservationLedger:
+    """SQLite or PostgreSQL 18 one-way reservation ledger; use one instance per thread."""
+
+    def __init__(
+        self, path: Path | str | None = None, *, connect: ConnectionFactory | None = None,
+        dialect: LedgerDialect | None = None, fault_hook: FaultHook | None = None,
+    ) -> None:
+        if (path is None) == (connect is None):
+            raise ClosedValidationError("reservation_ledger: supply either path or connect")
+        if path is not None:
+            if dialect is not None and dialect.name != "sqlite":
+                raise ClosedValidationError("reservation_ledger: local path requires SQLITE_DIALECT")
+            text = os.fspath(path)
+            if text == ":memory:" or text.startswith("file:") or not text:
+                raise ClosedValidationError("reservation_ledger.path: a real local file path is required")
+            self._path, self._lock_path, self._init_lock_path = text, text + ".lock", text + ".init.lock"
+            self._connect_fn: ConnectionFactory | None = None
+            self._dialect = SQLITE_DIALECT
+        else:
+            if not callable(connect):
+                raise ClosedValidationError("reservation_ledger.connect: callable required")
+            selected = POSTGRESQL_DIALECT if dialect is None else dialect
+            if selected.name != "postgresql":
+                raise ClosedValidationError("reservation_ledger: connect requires POSTGRESQL_DIALECT")
+            self._path = self._lock_path = self._init_lock_path = ""
+            self._connect_fn, self._dialect = connect, selected
         self._fault_hook = fault_hook
+        self._lease_conn: Any = None
+        self._lease_depth = 0
+        self._advisory_lock_key: int | None = None
         self._initialize()
+
+    @classmethod
+    def from_connection_factory(
+        cls, connect: ConnectionFactory, dialect: LedgerDialect = POSTGRESQL_DIALECT, *,
+        fault_hook: FaultHook | None = None,
+    ) -> ReservationLedger:
+        """Open a ledger over an injected PostgreSQL 18 autocommit connection factory."""
+        return cls(None, connect=connect, dialect=dialect, fault_hook=fault_hook)
+
+    @property
+    def dialect(self) -> LedgerDialect:
+        return self._dialect
+
+    def raw_connection(self) -> Any:
+        """Open a fresh underlying connection (for diagnostics and test-only tamper checks)."""
+        if self._dialect.name == "sqlite":
+            return self._connect_sqlite()
+        try:
+            assert_fn = self._connect_fn
+            if assert_fn is None:
+                raise ClosedValidationError("reservation_ledger: missing connection factory")
+            return validate_pg_connection(assert_fn())
+        except ClosedValidationError:
+            raise
+        except Exception:  # noqa: BLE001 - redact driver/DSN details
+            raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None
 
     def _fault(self, point: str) -> None:
         if self._fault_hook is not None:
             self._fault_hook(point)
 
-    def _connect(self) -> sqlite3.Connection:
+    def _open_sqlite_raw(self) -> sqlite3.Connection:
         cx = sqlite3.connect(self._path, timeout=_BUSY_TIMEOUT_S, isolation_level=None)
         cx.row_factory = sqlite3.Row
-        cx.execute("PRAGMA journal_mode=WAL")
+        return cx
+
+    def _connect_sqlite(self) -> sqlite3.Connection:
+        cx = self._open_sqlite_raw()
         cx.execute("PRAGMA synchronous=FULL")
         cx.execute("PRAGMA foreign_keys=ON")
         return cx
 
     def _initialize(self) -> None:
-        cx = self._connect()
-        try:
-            if not _schema_fingerprint(cx) and cx.execute("PRAGMA user_version").fetchone()[0] == 0:
-                cx.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
-            else:
-                cx.execute("BEGIN IMMEDIATE")
-            version = cx.execute("PRAGMA user_version").fetchone()[0]
-            if version in (0, _LEGACY_VERSION) and _schema_fingerprint(cx) == _expected_fingerprint(legacy=True):
-                for statement in _CLOCK_DDL:
-                    cx.execute(statement)
-                cx.execute(f"PRAGMA user_version={_USER_VERSION}")
-                version = _USER_VERSION
-            if version != _USER_VERSION or _schema_fingerprint(cx) != _expected_fingerprint():
-                raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
-            cx.execute("COMMIT")
-        finally:
-            cx.close()
+        if self._dialect.name != "sqlite":
+            assert_fn = self._connect_fn
+            if assert_fn is None:
+                raise ClosedValidationError("reservation_ledger: missing connection factory")
+            schema_name = verify_pg_schema(assert_fn)
+            self._advisory_lock_key = advisory_lock_key(schema_name)
+            return
+        self._initialize_sqlite()
 
-    @contextmanager
-    def _txn(self, name: str) -> Iterator[sqlite3.Connection]:
-        cx = self._connect()
+    def _initialize_sqlite(self) -> None:
+        init_fd = os.open(self._init_lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            cx.execute("BEGIN IMMEDIATE")
+            fcntl.flock(init_fd, fcntl.LOCK_EX)
+            cx = self._connect_sqlite()
             try:
-                yield cx
-                self._fault(f"ledger.{name}.before_commit")
+                mode = cx.execute("PRAGMA journal_mode").fetchone()
+                if mode is None or str(mode[0]).lower() != "wal":
+                    cx.execute("PRAGMA journal_mode=WAL").fetchone()
+                cx.execute("BEGIN IMMEDIATE")
+                if not _schema_fingerprint(cx) and cx.execute("PRAGMA user_version").fetchone()[0] == 0:
+                    for statement in _SQLITE_SCHEMA_STMTS:
+                        cx.execute(statement)
+                version = cx.execute("PRAGMA user_version").fetchone()[0]
+                if version in (0, _LEGACY_VERSION) and _schema_fingerprint(cx) == _expected_fingerprint(legacy=True):
+                    for statement in _CLOCK_DDL:
+                        cx.execute(statement)
+                    cx.execute(f"PRAGMA user_version={_USER_VERSION}")
+                    version = _USER_VERSION
+                if version != _USER_VERSION or _schema_fingerprint(cx) != _expected_fingerprint():
+                    raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
                 cx.execute("COMMIT")
             except BaseException:
                 if cx.in_transaction:
                     cx.execute("ROLLBACK")
                 raise
+            finally:
+                cx.close()
+        finally:
+            os.close(init_fd)
+
+    @contextmanager
+    def _txn(self, name: str) -> Iterator[_TxAdapter]:
+        if self._dialect.name == "sqlite":
+            cx = self._connect_sqlite()
+            try:
+                cx.execute(self._dialect.begin_write)
+                try:
+                    yield _TxAdapter(cx, self._dialect)
+                    self._fault(f"ledger.{name}.before_commit")
+                    cx.execute("COMMIT")
+                except BaseException:
+                    if cx.in_transaction:
+                        cx.execute("ROLLBACK")
+                    raise
+                self._fault(f"ledger.{name}.after_commit")
+            finally:
+                cx.close()
+            return
+        yield from self._pg_write_txn(name, self._lease_conn)
+
+    def _pg_write_txn(self, name: str, conn_override: Any) -> Iterator[_TxAdapter]:
+        conn = conn_override if conn_override is not None else self.raw_connection()
+        owns = conn_override is None
+        try:
+            try:
+                _pg_exec(conn, self._dialect.begin_write)
+                _pg_exec(conn, "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '15s'")
+                yield _TxAdapter(conn, self._dialect)
+                self._fault(f"ledger.{name}.before_commit")
+                _pg_exec(conn, "COMMIT")
+            except BaseException as exc:
+                try:
+                    _pg_exec(conn, "ROLLBACK")
+                except Exception:  # noqa: BLE001 - preserve root failure
+                    pass
+                if not is_integrity_or_guard_error(exc) and _is_driver_error(exc):
+                    raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None
+                raise
             self._fault(f"ledger.{name}.after_commit")
         finally:
-            cx.close()
+            if owns:
+                conn.close()
+
+    @contextmanager
+    def _read_tx(self) -> Iterator[_TxAdapter]:
+        conn = self.raw_connection()
+        try:
+            if self._dialect.name == "sqlite":
+                conn.execute(self._dialect.begin_read)
+            else:
+                _pg_exec(conn, self._dialect.begin_read)
+                _pg_exec(conn, "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '15s'")
+            try:
+                yield _TxAdapter(conn, self._dialect)
+                if self._dialect.name == "sqlite":
+                    conn.execute("COMMIT")
+                else:
+                    _pg_exec(conn, "COMMIT")
+            except BaseException as exc:
+                try:
+                    if self._dialect.name == "sqlite":
+                        if conn.in_transaction:
+                            conn.execute("ROLLBACK")
+                    else:
+                        _pg_exec(conn, "ROLLBACK")
+                except Exception:  # noqa: BLE001
+                    pass
+                if _is_driver_error(exc):
+                    raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None
+                raise
+        finally:
+            conn.close()
 
     @contextmanager
     def shared_lease(self) -> Iterator[None]:
-        """Executors hold this shared lock from claim to terminal state; ``recover`` needs exclusive."""
-        fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        """Hold shared lock from claim to terminal state; ``recover`` needs exclusive."""
+        if self._dialect.name == "sqlite":
+            fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH)
+                yield
+            finally:
+                os.close(fd)
+            return
+        if self._lease_depth > 0:
+            self._lease_depth += 1
+            try:
+                yield
+            finally:
+                self._lease_depth -= 1
+            return
+        conn = self.raw_connection()
         try:
-            fcntl.flock(fd, fcntl.LOCK_SH)
+            _pg_exec(conn, "SET lock_timeout = '5s'")
+            _pg_exec(conn, "SELECT pg_advisory_lock_shared(%s)", (self._advisory_lock_key,))
+            _pg_exec(conn, "RESET lock_timeout")
+        except BaseException as exc:
+            conn.close()
+            if _is_driver_error(exc):
+                raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None
+            raise
+        self._lease_conn = conn
+        self._lease_depth = 1
+        try:
             yield
         finally:
-            os.close(fd)
+            self._lease_depth -= 1
+            if self._lease_depth == 0:
+                held = self._lease_conn
+                self._lease_conn = None
+                try:
+                    _pg_exec(held, "SELECT pg_advisory_unlock_shared(%s)", (self._advisory_lock_key,))
+                except Exception:  # noqa: BLE001 - connection may have died under F-01
+                    pass
+                held.close()
 
     def reserve(
-        self,
-        *,
-        record: AuthorizationReservationRecord,
-        authorization: AuthorizationReceipt,
+        self, *, record: AuthorizationReservationRecord, authorization: AuthorizationReceipt,
         facts: ReservationFacts,
     ) -> ReservationKey:
         """Atomically insert ``reserved``; raises ``ReservationConflictError`` on any reuse."""
@@ -301,8 +510,10 @@ class ReservationLedger:
                      facts.authority_epoch, facts.authority_digest, facts.selection_digest,
                      facts.fingerprint_digest, facts.clock_lower_us, facts.clock_now_us),
                 )
-        except sqlite3.IntegrityError:
-            raise ReservationConflictError("reservation_ledger.reserve: pair or nonce already reserved") from None
+        except Exception as exc:
+            if is_unique_violation(exc):
+                raise ReservationConflictError("reservation_ledger.reserve: pair or nonce already reserved") from None
+            raise
         return key
 
     def get(self, locator: ArtifactLocator) -> ReservationRow | None:
@@ -314,11 +525,8 @@ class ReservationLedger:
         return self._select("authorization_digest = ? AND nonce = ?", (key.authorization_digest, key.nonce))
 
     def _select(self, where: str, params: tuple[str, ...]) -> ReservationRow | None:
-        cx = self._connect()
-        try:
-            row = cx.execute(f"SELECT * FROM reservation WHERE {where}", params).fetchone()  # noqa: S608
-        finally:
-            cx.close()
+        with self._read_tx() as cx:
+            row = cx.execute(f"SELECT {_RESERVATION_COLS} FROM reservation WHERE {where}", params).fetchone()  # noqa: S608
         return None if row is None else _hydrate(row)
 
     def _cas(self, name: str, sql: str, params: tuple[object, ...]) -> None:
@@ -326,8 +534,10 @@ class ReservationLedger:
             with self._txn(name) as cx:
                 if cx.execute(sql, params).rowcount != 1:
                     raise LedgerTransitionError(f"reservation_ledger.{name}: row not in expected state")
-        except sqlite3.IntegrityError:
-            raise LedgerTransitionError(f"reservation_ledger.{name}: transition rejected by schema") from None
+        except Exception as exc:
+            if is_integrity_or_guard_error(exc):
+                raise LedgerTransitionError(f"reservation_ledger.{name}: transition rejected by schema") from None
+            raise
 
     def claim(self, key: ReservationKey) -> None:
         """Phase 0 -> 1 (exactly one executor wins; the loser gets ``LedgerTransitionError``)."""
@@ -344,8 +554,7 @@ class ReservationLedger:
         self._cas(
             "response_received",
             "UPDATE reservation SET phase = 3, response_digest = ?, dispatch_now_us = ?, dispatch_lower_us = ?"
-            " WHERE authorization_digest = ?"
-            " AND nonce = ? AND state = 'reserved' AND phase = 2",
+            " WHERE authorization_digest = ? AND nonce = ? AND state = 'reserved' AND phase = 2",
             (response_digest, dispatch_now_us, dispatch_lower_us, key.authorization_digest, key.nonce),
         )
 
@@ -381,8 +590,6 @@ class ReservationLedger:
             if row.dispatch_now_us is not None and executed_us < row.dispatch_now_us:
                 raise ValueError("execution precedes dispatch")
             auth = row.authorization
-            # A transient projection for the existing chain validator only. Never
-            # sign, publish or persist this as evidence of an authorized effect.
             projection = EffectProof(
                 effect_proof_id="ledger-chain-check", migration_run_context_locator=auth.migration_run_context_locator,
                 action=auth.action, dag_slot=auth.dag_slot, authorization_locator=auth.locator(),
@@ -404,9 +611,9 @@ class ReservationLedger:
         """One transaction: append consumption row, then ``reserved(phase 3) -> consumed``."""
         try:
             with self._txn("finalize") as cx:
-                # A concurrent response may commit a newer clock right up to BEGIN IMMEDIATE.
                 stored = cx.execute(
-                    "SELECT * FROM reservation WHERE authorization_digest = ? AND nonce = ?",
+                    f"SELECT {_RESERVATION_COLS} FROM reservation "
+                    f"WHERE authorization_digest = ? AND nonce = ?{self._dialect.row_lock_suffix}",
                     (key.authorization_digest, key.nonce),
                 ).fetchone()
                 if stored is None:
@@ -430,67 +637,100 @@ class ReservationLedger:
                 ).rowcount
                 if moved != 1:
                     raise LedgerTransitionError("reservation_ledger.finalize: row not in expected state")
-        except sqlite3.IntegrityError:
-            raise LedgerTransitionError("reservation_ledger.finalize: transition rejected by schema") from None
+        except Exception as exc:
+            if is_integrity_or_guard_error(exc):
+                raise LedgerTransitionError("reservation_ledger.finalize: transition rejected by schema") from None
+            raise
 
     def get_consumption(self, key: ReservationKey) -> StoredConsumption | None:
         """Return the verified append-only execution/consumption bytes for ``key``."""
-        cx = self._connect()
-        try:
+        with self._read_tx() as cx:
             row = cx.execute(
-                "SELECT * FROM consumption WHERE authorization_digest = ? AND nonce = ?",
+                f"SELECT {_CONSUMPTION_COLS} FROM consumption WHERE authorization_digest = ? AND nonce = ?",
                 (key.authorization_digest, key.nonce),
             ).fetchone()
-        finally:
-            cx.close()
-        if row is None:
-            return None
-        ex, co = bytes(row["execution_json"]), bytes(row["consumption_json"])
-        if _sha(ex) != row["execution_digest"] or _sha(co) != row["consumption_digest"]:
+            if row is None:
+                return None
+            res_row = cx.execute(
+                f"SELECT {_RESERVATION_COLS} FROM reservation WHERE authorization_digest = ? AND nonce = ?",
+                (key.authorization_digest, key.nonce),
+            ).fetchone()
+        ex, co = bytes(row[3]), bytes(row[5])
+        if _sha(ex) != row[2] or _sha(co) != row[4]:
             raise LedgerIntegrityError("reservation_ledger: consumption bytes do not verify")
-        reservation = self.get_by_key(key)
+        reservation = None if res_row is None else _hydrate(res_row)
         if reservation is None or reservation.state != "consumed" or reservation.phase != PHASE_RESPONSE_RECEIVED:
             raise LedgerIntegrityError("reservation_ledger: consumption without a finalized reservation")
-        # Terminal records from before the migration have no dispatch clock.
         self._verify_records(reservation, ex, co)
-        return StoredConsumption(ex, co, row["execution_digest"], row["consumption_digest"])
+        return StoredConsumption(ex, co, row[2], row[4])
 
     def recover(self, *, include_unclaimed: bool = False) -> tuple[ReservationKey, ...]:
-        """Turn orphaned ``reserved`` rows into terminal ``in_doubt`` (worker loss).
+        """Turn orphaned ``reserved`` rows into terminal ``in_doubt`` (worker loss)."""
+        min_phase = PHASE_RESERVED if include_unclaimed else PHASE_CLAIMED
+        if self._dialect.name == "sqlite":
+            fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise RecoveryBlockedError("reservation_ledger.recover: executors are active") from None
+                with self._txn("recover") as cx:
+                    return self._recover_in_tx(cx, min_phase)
+            finally:
+                os.close(fd)
+        return self._recover_pg(min_phase)
 
-        Requires the exclusive lock, i.e. no executor holds a lease. Unclaimed (phase 0) rows are
-        left alone unless ``include_unclaimed``; no I/O is possible for them under this ledger.
-        """
-        fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    def _recover_pg(self, min_phase: int) -> tuple[ReservationKey, ...]:
+        rec_conn = self.raw_connection()
+        locked = False
         try:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise RecoveryBlockedError("reservation_ledger.recover: executors are active") from None
-            return self._recover_locked(PHASE_RESERVED if include_unclaimed else PHASE_CLAIMED)
+                got = _pg_query_one(rec_conn, "SELECT pg_try_advisory_lock(%s)", (self._advisory_lock_key,))
+            except Exception as exc:
+                if _is_driver_error(exc):
+                    raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None
+                raise
+            if not got or got[0] is not True:
+                raise RecoveryBlockedError("reservation_ledger.recover: executors are active")
+            locked = True
+            with self._pg_recover_txn(rec_conn) as cx:
+                return self._recover_in_tx(cx, min_phase)
         finally:
-            os.close(fd)
+            if locked:
+                try:
+                    _pg_exec(rec_conn, "SELECT pg_advisory_unlock(%s)", (self._advisory_lock_key,))
+                except Exception:  # noqa: BLE001
+                    pass
+            rec_conn.close()
 
-    def _recover_locked(self, min_phase: int) -> tuple[ReservationKey, ...]:
-        with self._txn("recover") as cx:
-            rows = cx.execute(
-                "SELECT authorization_digest, nonce FROM reservation WHERE state = 'reserved' AND phase >= ?",
-                (min_phase,),
-            ).fetchall()
-            keys = tuple(ReservationKey(r["authorization_digest"], r["nonce"]) for r in rows)
-            for key in keys:
-                cx.execute(
-                    "UPDATE reservation SET state = 'in_doubt',"
-                    " in_doubt_reason = 'ambiguous_external_effect', failure_code = 'worker_loss_recovered'"
-                    " WHERE authorization_digest = ? AND nonce = ? AND state = 'reserved'",
-                    (key.authorization_digest, key.nonce),
-                )
+    @contextmanager
+    def _pg_recover_txn(self, conn: Any) -> Iterator[_TxAdapter]:
+        yield from self._pg_write_txn("recover", conn)
+
+    def _recover_in_tx(self, cx: _TxAdapter, min_phase: int) -> tuple[ReservationKey, ...]:
+        rows = cx.execute(
+            f"SELECT authorization_digest, nonce FROM reservation WHERE state = 'reserved' "
+            f"AND phase >= ? ORDER BY authorization_digest, nonce{self._dialect.row_lock_suffix}",
+            (min_phase,),
+        ).fetchall()
+        keys = tuple(ReservationKey(r[0], r[1]) for r in rows)
+        for key in keys:
+            cx.execute(
+                "UPDATE reservation SET state = 'in_doubt',"
+                " in_doubt_reason = 'ambiguous_external_effect', failure_code = 'worker_loss_recovered'"
+                " WHERE authorization_digest = ? AND nonce = ? AND state = 'reserved'",
+                (key.authorization_digest, key.nonce),
+            )
         return keys
 
 
-def _hydrate(row: sqlite3.Row) -> ReservationRow:
-    rec_bytes, auth_bytes = bytes(row["reservation_json"]), bytes(row["authorization_json"])
-    if _sha(rec_bytes) != row["reservation_digest"]:
+def _pg_query_one(conn: Any, sql: str, params: tuple[Any, ...]) -> tuple[Any, ...] | None:
+    return _pg_exec(conn, sql, params)
+
+
+def _hydrate(row: tuple[Any, ...]) -> ReservationRow:
+    rec_bytes, auth_bytes = bytes(row[3]), bytes(row[4])
+    if _sha(rec_bytes) != row[2]:
         raise LedgerIntegrityError("reservation_ledger: reservation bytes do not verify")
     try:
         record = AuthorizationReservationRecord.from_dict(json.loads(rec_bytes))
@@ -499,30 +739,27 @@ def _hydrate(row: sqlite3.Row) -> ReservationRow:
         raise LedgerIntegrityError("reservation_ledger: stored envelope does not parse") from None
     auth_loc = authorization.locator()
     if (
-        _sha(auth_bytes) != row["authorization_digest"]
-        or auth_loc.content_digest != row["authorization_digest"]
+        _sha(auth_bytes) != row[0]
+        or auth_loc.content_digest != row[0]
         or record.authorization_locator != auth_loc
-        or record.single_use_nonce != row["nonce"]
-        or authorization.single_use_nonce != row["nonce"]
-        or record.locator().content_digest != row["reservation_digest"]
+        or record.single_use_nonce != row[1]
+        or authorization.single_use_nonce != row[1]
+        or record.locator().content_digest != row[2]
     ):
         raise LedgerIntegrityError("reservation_ledger: stored row is inconsistent")
-    facts = ReservationFacts(
-        row["authority_epoch"], row["authority_digest"], row["selection_digest"],
-        row["fingerprint_digest"], row["clock_lower_us"], row["clock_now_us"],
-    )
+    facts = ReservationFacts(row[10], row[11], row[12], row[13], row[14], row[15])
     return ReservationRow(
-        key=ReservationKey(row["authorization_digest"], row["nonce"]),
+        key=ReservationKey(row[0], row[1]),
         reservation_locator=record.locator(),
         record=record,
         authorization=authorization,
-        state=row["state"],
-        phase=row["phase"],
-        in_doubt_reason=row["in_doubt_reason"],
-        failure_code=row["failure_code"],
+        state=row[5],
+        phase=row[6],
+        in_doubt_reason=row[7],
+        failure_code=row[8],
         facts=facts,
-        dispatch_now_us=row["dispatch_now_us"],
-        dispatch_lower_us=row["dispatch_lower_us"],
+        dispatch_now_us=row[16],
+        dispatch_lower_us=row[17],
     )
 
 
