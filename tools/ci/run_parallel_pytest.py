@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
 import os
 from pathlib import Path
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -18,35 +20,98 @@ EMPTY_SUITE_EXIT_CODE = 5
 TIMEOUT_EXIT_CODE = 124
 DEFAULT_WORKER_TIMEOUT_SECONDS = 1800.0
 
-HEAVY_FILE_WEIGHTS: Mapping[str, int] = MappingProxyType(
-    {
-        "test_stabilization_verification.py": 100,
-        "test_s17_migration_completion.py": 80,
-        "test_s17_retirement_verification.py": 80,
-        "test_s16_retention_closure.py": 70,
-        "test_post_cutover_cli_e2e.py": 65,
-        "test_retirement_cli_e2e.py": 65,
-        "test_post_cutover_cli.py": 60,
-        "test_retirement_cli.py": 60,
-        "test_gate4_cutover_verification.py": 55,
-        "test_incident_rollback_verification.py": 55,
-        "test_gov1_convergence.py": 55,
-        "test_retirement_cli_trust.py": 50,
-        "test_gov1_etapa11_d4.py": 50,
-        "test_gate4_cli.py": 45,
-        "test_gate4_cli_e2e.py": 45,
-        "test_rollback_cli.py": 45,
-        "test_pr45_wheel_runner.py": 40,
-        "test_pr4_cli.py": 35,
-        "test_pr5_cli.py": 35,
-        "test_shadow_cli.py": 35,
-    }
-)
+WEIGHTS_FORMAT_VERSION = 1
+WEIGHTS_FILE = Path(__file__).with_name("test_weights.json")
+_WEIGHTS_KEYS = frozenset({"version", "weights"})
 
 
-def weight_for_file(rel_path: str) -> int:
-    """Return relative runtime weight for a discovered test file."""
-    return HEAVY_FILE_WEIGHTS.get(Path(rel_path).name, 1)
+class WeightsError(ValueError):
+    """Raised when the versioned test weights file is missing or malformed."""
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise WeightsError(f"duplicate key {key!r}")
+        result[key] = value
+    return result
+
+
+def _reject_constant(name: str) -> object:
+    raise WeightsError(f"not valid JSON: constant {name} is not allowed")
+
+
+def _validate_test_path(path: object) -> str:
+    if (
+        not isinstance(path, str)
+        or not path
+        or "\\" in path
+        or any(part in ("", ".", "..") for part in path.split("/"))
+    ):
+        raise WeightsError(f"invalid test path {path!r}: expected a relative POSIX path under tests/")
+    return path
+
+
+def _validate_weight(path: str, value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise WeightsError(f"weight for {path!r} must be a positive integer (milliseconds)")
+    return value
+
+
+def load_weights(path: Path = WEIGHTS_FILE) -> Mapping[str, int]:
+    """Load measured per-file durations, failing closed on any deviation from the format.
+
+    Format (version 1), a JSON object with exactly two keys::
+
+        {"version": 1, "weights": {"unit/test_example.py": 1234, ...}}
+
+    `weights` maps each test file path, POSIX and relative to `tests/`, to its measured
+    duration as a positive integer number of milliseconds. Unknown files take
+    `fallback_weight`, the median of every entry in the file (stale ones included, so all shards
+    agree); entries for files that no longer exist are otherwise ignored.
+    Regenerate with `python -m tools.ci.measure_test_weights`.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise WeightsError(f"cannot read weights file {path}: {type(exc).__name__}: {exc}") from exc
+    try:
+        data = json.loads(
+            text, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_constant
+        )
+    except (ValueError, RecursionError) as exc:  # JSONDecodeError, WeightsError, int-digit limit, deep nesting
+        raise WeightsError(f"{path} is not valid JSON: {type(exc).__name__}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise WeightsError(f"{path} must be a JSON object")
+    if set(data) != _WEIGHTS_KEYS:
+        raise WeightsError(f"{path} keys must be exactly {sorted(_WEIGHTS_KEYS)}, got {sorted(data)}")
+    version = data["version"]
+    if isinstance(version, bool) or version != WEIGHTS_FORMAT_VERSION:
+        raise WeightsError(f"{path} has unsupported version {version!r}; expected {WEIGHTS_FORMAT_VERSION}")
+    raw = data["weights"]
+    if not isinstance(raw, dict):
+        raise WeightsError(f"{path}: 'weights' must be a JSON object")
+    if not raw:
+        raise WeightsError(f"{path}: 'weights' must not be empty")
+    return MappingProxyType({_validate_test_path(key): _validate_weight(key, value) for key, value in raw.items()})
+
+
+def fallback_weight(weights: Mapping[str, int]) -> int:
+    """Return the deterministic weight for unmeasured files: median of known weights, at least 1."""
+    if not weights:
+        return 1
+    return max(1, int(statistics.median(weights.values())))
+
+
+def weight_for_file(rel_path: str, weights: Mapping[str, int]) -> int:
+    """Return the measured weight of a discovered test file, or the median fallback."""
+    return weights.get(rel_path) or fallback_weight(weights)
+
+
+def stale_entries(files: Sequence[str], weights: Mapping[str, int]) -> list[str]:
+    """Return sorted weight entries that match no discovered test file."""
+    return sorted(set(weights) - set(files))
 
 
 def discover_test_files(tests_root: Path) -> list[str]:
@@ -62,16 +127,19 @@ def discover_test_files(tests_root: Path) -> list[str]:
     return sorted(matched)
 
 
-def partition_files(files: Sequence[str], num_buckets: int) -> list[list[str]]:
+def partition_files(
+    files: Sequence[str], num_buckets: int, weights: Mapping[str, int] | None = None
+) -> list[list[str]]:
     """Distribute `files` deterministically across `num_buckets` by LPT weight packing."""
     if num_buckets < 1:
         raise ValueError(f"num_buckets must be >= 1, got {num_buckets}")
+    known = load_weights() if weights is None else weights
     buckets: list[list[str]] = [[] for _ in range(num_buckets)]
     loads: list[int] = [0] * num_buckets
-    for rel in sorted(files, key=lambda item: (-weight_for_file(item), item)):
+    for rel in sorted(files, key=lambda item: (-weight_for_file(item, known), item)):
         target = min(range(num_buckets), key=lambda idx: (loads[idx], len(buckets[idx]), idx))
         buckets[target].append(rel)
-        loads[target] += weight_for_file(rel)
+        loads[target] += weight_for_file(rel, known)
     return [sorted(bucket) for bucket in buckets]
 
 
@@ -102,6 +170,7 @@ def _run_worker(
     basetemp_root: Path,
     extra_args: Sequence[str],
     worker_timeout: float | None = DEFAULT_WORKER_TIMEOUT_SECONDS,
+    junitxml: Path | None = None,
 ) -> tuple[int, int, float, str, str]:
     worker_basetemp = basetemp_root / f"w{worker_idx}"
     worker_basetemp.mkdir(parents=True, exist_ok=True)
@@ -116,6 +185,7 @@ def _run_worker(
         "-p",
         "no:cacheprovider",
         f"--basetemp={worker_basetemp}",
+        *([f"--junitxml={junitxml}"] if junitxml is not None else []),
         *extra_args,
         *[str(tests_root / rel) for rel in bucket],
     ]
@@ -147,6 +217,13 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--workers", type=int, default=default_workers)
     parser.add_argument("--worker-timeout", type=float, default=DEFAULT_WORKER_TIMEOUT_SECONDS)
     parser.add_argument("--tests-root", type=Path, default=Path("tests"))
+    parser.add_argument("--weights-file", type=Path, default=WEIGHTS_FILE)
+    parser.add_argument(
+        "--junitxml-dir",
+        type=Path,
+        default=None,
+        help="write one JUnit XML per worker here (input for tools.ci.measure_test_weights)",
+    )
     parser.add_argument("pytest_args", nargs=argparse.REMAINDER)
     ns = parser.parse_args(argv)
     if ns.total_shards < 1:
@@ -189,17 +266,37 @@ def _report_worker(
             sys.stderr.flush()
 
 
+def _junit_path(ns: argparse.Namespace, worker_idx: int) -> Path | None:
+    if ns.junitxml_dir is None:
+        return None
+    return ns.junitxml_dir / f"shard{ns.shard_index + 1}of{ns.total_shards}-w{worker_idx + 1}.xml"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ns = _parse_args(argv)
     all_files = discover_test_files(ns.tests_root)
     if not all_files:
         print(f"run_parallel_pytest: discovered 0 test files in {ns.tests_root}", file=sys.stderr, flush=True)
         return EMPTY_SUITE_EXIT_CODE
-    shard_files = partition_files(all_files, ns.total_shards)[ns.shard_index]
+    try:
+        weights = load_weights(ns.weights_file)
+    except WeightsError as exc:
+        print(f"run_parallel_pytest: invalid weights file: {exc}", file=sys.stderr, flush=True)
+        return INFRA_ERROR_EXIT_CODE
+    stale = stale_entries(all_files, weights)
+    if stale:
+        print(
+            f"run_parallel_pytest: {len(stale)} stale weight entries ignored: {', '.join(stale)}",
+            file=sys.stderr,
+            flush=True,
+        )
+    shard_files = partition_files(all_files, ns.total_shards, weights)[ns.shard_index]
     if not shard_files:
         print(f"[shard {ns.shard_index + 1}/{ns.total_shards}] 0 test files; skipping", flush=True)
         return 0
-    worker_buckets = partition_files(shard_files, min(ns.workers, len(shard_files)))
+    worker_buckets = partition_files(shard_files, min(ns.workers, len(shard_files)), weights)
+    if ns.junitxml_dir is not None:
+        ns.junitxml_dir.mkdir(parents=True, exist_ok=True)
     worker_timeout = None if ns.worker_timeout == 0 else ns.worker_timeout
     t_all = time.monotonic()
     exit_codes: list[int] = []
@@ -208,7 +305,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         with ThreadPoolExecutor(max_workers=len(worker_buckets)) as pool:
             futures = [
                 pool.submit(
-                    _run_worker, idx, bucket, ns.tests_root, basetemp_root, ns.pytest_args, worker_timeout
+                    _run_worker, idx, bucket, ns.tests_root, basetemp_root, ns.pytest_args, worker_timeout,
+                    _junit_path(ns, idx),
                 )
                 for idx, bucket in enumerate(worker_buckets)
             ]

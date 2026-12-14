@@ -14,13 +14,15 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import astuple, dataclass
 import hashlib
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from smart_ads.contracts.scalars import ClosedValidationError
 from tools.catalog_runtime.backends import ConnectionFactory, LedgerDialect
 
 SCHEMA_VERSION: Final[str] = "2"
 _CHAIN_DOMAIN: Final[str] = "smart_ads/catalog_ledger_chain/v1"
+PublicationStage = Literal["pin", "object"]
+_PUBLICATION_STAGES: Final[frozenset[str]] = frozenset({"pin", "object"})
 
 _META_DDL: Final[str] = (
     "CREATE TABLE IF NOT EXISTS catalog_schema_meta (meta_key TEXT PRIMARY KEY, meta_value TEXT NOT NULL)"
@@ -59,6 +61,33 @@ class CasConflict(LedgerError):
 
 class AmbiguousCutPending(LedgerError):
     """The outcome of a cut is unknown or incomplete; an intent stays pinned until retried or abandoned."""
+
+
+class PublicationPending(LedgerError):
+    """A snapshot publication is unconfirmed at ``stage``; call ``observe_publication(cut_id=...)`` first."""
+
+    def __init__(self, message: str, *, cut_id: str, stage: PublicationStage) -> None:
+        if type(cut_id) is not str or not cut_id:
+            raise ClosedValidationError("publication_pending.cut_id: expected a non-empty string")
+        if stage not in _PUBLICATION_STAGES:
+            raise ClosedValidationError("publication_pending.stage: expected 'pin' or 'object'")
+        super().__init__(message)
+        self._cut_id, self._stage = cut_id, stage
+
+    @property
+    def cut_id(self) -> str:
+        return self._cut_id
+
+    @property
+    def stage(self) -> PublicationStage:
+        return self._stage
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _publication_pending, (str(self), self._cut_id, self._stage)
+
+
+def _publication_pending(message: str, cut_id: str, stage: PublicationStage) -> PublicationPending:
+    return PublicationPending(message, cut_id=cut_id, stage=stage)
 
 
 class LedgerTamperError(LedgerError):
@@ -407,13 +436,17 @@ class CatalogLedger:
             if tx.publication(cut.cut_id) != request:
                 raise CasConflict("catalog_ledger: different snapshot already pinned for this cut")
 
+    def find_publication(self, cut_id: str) -> PublicationRow | None:
+        """Read-only lookup of the pinned request; ``None`` when nothing is pinned for ``cut_id``."""
+        with self.transaction(write=False) as tx:
+            return tx.publication(cut_id)
+
     def read_publication(self, cut_id: str) -> PublicationRow:
         """Return the original canonical snapshot and expected object digest, never inferred defaults."""
-        with self.transaction(write=False) as tx:
-            request = tx.publication(cut_id)
-            if request is None:
-                raise LedgerError("catalog_ledger: no pinned publication for this cut")
-            return request
+        request = self.find_publication(cut_id)
+        if request is None:
+            raise LedgerError("catalog_ledger: no pinned publication for this cut")
+        return request
 
     def read_cell(self, cell_ref: str) -> CellRow | None:
         """Read one cell row after the tail consistency check."""
@@ -440,6 +473,6 @@ class CatalogLedger:
 
 __all__ = [
     "AmbiguousCutPending", "CasConflict", "CatalogLedger", "CellRow", "CutRow", "LedgerError",
-    "LedgerNotInstalled", "LedgerTamperError", "LedgerTx", "PublicationRow", "SCHEMA_VERSION", "genesis_chain", "next_chain",
-    "verify_cell_chain", "verify_tail",
+    "LedgerNotInstalled", "LedgerTamperError", "LedgerTx", "PublicationPending", "PublicationRow", "PublicationStage",
+    "SCHEMA_VERSION", "genesis_chain", "next_chain", "verify_cell_chain", "verify_tail",
 ]

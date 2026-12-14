@@ -79,12 +79,31 @@ no ledger and do not provide this recovery guarantee. For a committed cut, choos
 parameters once. Keep them until the request has been recorded.
 
 ```python
-snapshot, locator = service.publish_dataset_snapshot(
-    cut_id=receipt.cut_id, snapshot_id=snapshot_id, created_at=created_at, integrity=integrity,
-)
-# After an interruption, using a newly opened service for the same cell
-snapshot, locator = service.resume_dataset_snapshot(cut_id=receipt.cut_id)
+try:
+    snapshot, locator = service.publish_dataset_snapshot(
+        cut_id=receipt.cut_id, snapshot_id=snapshot_id, created_at=created_at, integrity=integrity,
+    )
+except PublicationPending as pending:  # stage is "pin" or "object"
+    # After an interruption, using a newly opened service for the same cell
+    seen = service.observe_publication(cut_id=pending.cut_id)
+    if seen.state is PublicationState.PINNED_OBJECT_ABSENT:
+        snapshot, locator = service.resume_dataset_snapshot(cut_id=pending.cut_id)
 ```
+
+An unconfirmed pin or object write raises `PublicationPending`, a `LedgerError` subclass. It carries
+the immutable `cut_id` and `stage` (`"pin"` or `"object"`). Branch on the type, never on the message.
+`resume_dataset_snapshot` raises it with `stage="object"` too. Then call `observe_publication(cut_id=...)`.
+It is read-only: it pins nothing, writes no object, swaps no head and abandons no intent. It verifies the
+cut and the pinned request exactly as `resume_dataset_snapshot` does. `reconcile()` does not see publications.
+
+| `observe_publication` result | Meaning | Action |
+|---|---|---|
+| `NOT_PINNED` | No request is recorded for this committed cut. | Verify the ledger is intact. Resubmit only the original publish request. |
+| `PINNED_OBJECT_ABSENT` | The request is pinned; the snapshot object is not in the store. | `resume_dataset_snapshot(cut_id=...)`. |
+| `PUBLISHED_VERIFIED` | The request is pinned; the stored bytes passed the read check. | Done. Resuming returns the same result without a write. |
+| `LedgerTamperError`, or `ClosedValidationError` without an `OSError` cause (for example “SHA-256 mismatch”) | The pin diverges from the cut, or the stored object was altered. | Stop and preserve the ledger and object. Follow the damaged-ledger row below. |
+| `LedgerError` “requires a committed cut” | The cut is pending, abandoned or unknown. | Follow the cut runbook below. |
+| Any other error, including a `ClosedValidationError` caused by `OSError` | The ledger or store could not be read. | Observe again later. Never publish or resume on a guess. |
 
 The service verifies the committed cut against the ledger chain, receipt and generation objects.
 It pins one canonical snapshot envelope and its full object digest per cut in a separate transaction.
@@ -96,8 +115,8 @@ object-store contract. A newer head does not replace the requested cut. Publicat
 | Observation | Recovery |
 |---|---|
 | Pending, abandoned or unknown cut | Stop publication. Follow the cut runbook below. The mere presence of a receipt object proves no commit. |
-| Pin acknowledgement lost | Try `resume_dataset_snapshot` with the same cut ID. If no pin exists, verify the ledger is intact and resubmit only the original request. |
-| Write failed or acknowledgement lost | Resume by cut ID. A matching object is returned without another put. A missing object is written from the pin. |
+| `PublicationPending`, `stage="pin"` (acknowledgement lost) | Observe by cut ID. Resume when pinned; when `NOT_PINNED`, verify the ledger and resubmit only the original request. |
+| `PublicationPending`, `stage="object"` (write failed or acknowledgement lost) | Observe by cut ID. Resume when `PINNED_OBJECT_ABSENT`; the missing object is written from the pin. |
 | Different ID, timestamp or integrity for a pinned cut | Reject the conflict. Recover the original publication by cut ID. |
 | Damaged ledger, changed object or unexpected locator | Stop writers and investigate. Restore verified data before resuming. Never overwrite a divergent object. |
 

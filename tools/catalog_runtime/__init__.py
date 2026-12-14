@@ -12,15 +12,18 @@ from tools.catalog_runtime.backends import (
 )
 from tools.catalog_runtime.ledger import (
     AmbiguousCutPending, CasConflict, CatalogLedger, LedgerError, LedgerNotInstalled, LedgerTamperError,
+    PublicationPending,
 )
 from tools.catalog_runtime.service import (
-    NOT_INSTALLED, CutRequest, DurableCatalogTransactionService, ReconcileReport, build_durable_catalog_service,
+    NOT_INSTALLED, CutRequest, DurableCatalogTransactionService, PublicationObservation, PublicationState,
+    ReconcileReport, build_durable_catalog_service,
 )
 from tools.catalog_runtime.staging import StagingCellObjectStore
 
 __all__ = [
     "AmbiguousCutPending", "CasConflict", "CatalogLedger", "ConnectionFactory", "CutRequest",
     "DurableCatalogTransactionService", "LedgerDialect", "LedgerError", "LedgerNotInstalled", "LedgerTamperError",
-    "NOT_INSTALLED", "POSTGRESQL_DIALECT", "ReconcileReport", "SQLITE_DIALECT", "StagingCellObjectStore",
+    "NOT_INSTALLED", "POSTGRESQL_DIALECT", "PublicationObservation", "PublicationPending", "PublicationState",
+    "ReconcileReport", "SQLITE_DIALECT", "StagingCellObjectStore",
     "build_durable_catalog_service", "sqlite_connection_factory",
 ]

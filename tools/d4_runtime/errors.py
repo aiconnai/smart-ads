@@ -20,6 +20,16 @@ class RuntimeUnavailableError(ProtectedRuntimeError):
     """The protected store is unreachable, refused the request, or the outcome is unknown."""
 
 
+class CommitOutcomeUnknownError(RuntimeUnavailableError):
+    """COMMIT was sent but not acknowledged: the write may or may not be durable.
+
+    Raised by every runtime transaction, including read-only ones, so the type alone does
+    not say that a CAS was in flight. After a CAS, never retry blindly: classify with
+    `tools.d4_runtime.readback.classify_cas_outcome`. That helper may raise this type too if
+    the commit of its own read is lost; treat that as a failed read and observe again.
+    """
+
+
 class NotInstalled:
     """Falsy singleton returned by the factory instead of any fallback adapter."""
 

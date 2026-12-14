@@ -476,6 +476,7 @@ def _verify_incremental_curation_history(
     curation: CurationExecution, base_catalog: DatasetCatalog, *, store: CellObjectStorePort, require_signed: bool,
     cur_memo: dict[str, tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]]],
     visiting_cur: frozenset[str], parquet_codec: ParquetLandingCodecPort | None = None,
+    row_memo: dict[str, tuple[AnalyticsLandingRow, ...]] | None = None, checked_memo: set[str] | None = None,
 ) -> tuple[GenerationManifest, ...]:
     if base_catalog.catalog_epoch < 1 or curation.base_dataset_snapshot_locator is None or curation.base_catalog_cut_receipt_locator is None:
         raise ClosedValidationError("curation_execution: incremental mode requires epoch >= 1 base")
@@ -491,11 +492,16 @@ def _verify_incremental_curation_history(
     start_ym, end_ym = curation.curation_window.start_date[:7], curation.curation_window.end_date[:7]
     intersecting_locs: list[ArtifactLocator] = []
     manifests: list[GenerationManifest] = []
+    shared_rows = {} if row_memo is None else row_memo
+    shared_checked = set() if checked_memo is None else checked_memo
     for head in base_catalog.partition_heads:
         gm = _load_p1(store, head.generation_manifest_locator, GenerationManifest, field_name="base_catalog.partition_heads[].generation_manifest_locator", require_signed=require_signed)
         if gm.partition_key != head.partition_key or (head.head_sequence_number == 1) != (gm.parent_generation_manifest_locator is None):
             raise ClosedValidationError("curation_execution: base catalog head partition_key or sequence/parent mismatch")
-        _verify_generation_for_cas(gm, store=store, parquet_codec=parquet_codec, require_signed=require_signed, cur_memo=cur_memo, visiting_cur=visiting_cur)
+        _verify_generation_for_cas(
+            gm, store=store, parquet_codec=parquet_codec, require_signed=require_signed, cur_memo=cur_memo,
+            visiting_cur=visiting_cur, row_memo=shared_rows, checked_memo=shared_checked,
+        )
         if start_ym <= _partition_year_month(head.partition_key) <= end_ym:
             intersecting_locs.append(head.generation_manifest_locator)
             manifests.append(gm)
@@ -508,6 +514,7 @@ def _verify_curation_execution_memo(
     curation: CurationExecution, *, store: CellObjectStorePort, require_signed: bool,
     cur_memo: dict[str, tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]]],
     visiting_cur: frozenset[str], parquet_codec: ParquetLandingCodecPort | None = None,
+    row_memo: dict[str, tuple[AnalyticsLandingRow, ...]] | None = None, checked_memo: set[str] | None = None,
 ) -> tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]]:
     fresh_cur = _reparse_exact(curation, CurationExecution, label="curation", require_signed=require_signed)
     cur_ref = fresh_cur.locator().object_ref
@@ -530,7 +537,10 @@ def _verify_curation_execution_memo(
             raise ClosedValidationError("curation_execution: invalid genesis record or epoch-0 catalog")
         res: tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]] = (candidate_set, base_catalog, ())
     else:
-        res = (candidate_set, base_catalog, _verify_incremental_curation_history(fresh_cur, base_catalog, store=store, require_signed=require_signed, cur_memo=cur_memo, visiting_cur=visiting_cur | {cur_ref}, parquet_codec=parquet_codec))
+        res = (candidate_set, base_catalog, _verify_incremental_curation_history(
+            fresh_cur, base_catalog, store=store, require_signed=require_signed, cur_memo=cur_memo,
+            visiting_cur=visiting_cur | {cur_ref}, parquet_codec=parquet_codec, row_memo=row_memo, checked_memo=checked_memo,
+        ))
     cur_memo[cur_ref] = res
     return res
 
@@ -614,9 +624,13 @@ def _verify_manifest_curation_and_parent(
     manifest: GenerationManifest, *, store: CellObjectStorePort, require_signed: bool,
     cur_memo: dict[str, tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]]],
     visiting_cur: frozenset[str],
+    row_memo: dict[str, tuple[AnalyticsLandingRow, ...]] | None = None, checked_memo: set[str] | None = None,
 ) -> tuple[CurationExecution, SanitizedCandidateFactSet, tuple[GenerationManifest, ...]]:
     curation = _load_p1(store, manifest.curation_execution_locator, CurationExecution, field_name="manifest.curation_execution_locator", require_signed=require_signed)
-    candidate_set, base_catalog, hist_manifests = _verify_curation_execution_memo(curation, store=store, require_signed=require_signed, cur_memo=cur_memo, visiting_cur=visiting_cur)
+    candidate_set, base_catalog, hist_manifests = _verify_curation_execution_memo(
+        curation, store=store, require_signed=require_signed, cur_memo=cur_memo, visiting_cur=visiting_cur,
+        row_memo=row_memo, checked_memo=checked_memo,
+    )
     target_pk = _validate_candidates_in_single_partition_window(candidate_set.candidates, curation.curation_window)
     if (manifest.partition_key, manifest.migration_run_context_locator, manifest.base_dataset_catalog_locator, manifest.operational_read_evidence_locators) != (target_pk, curation.migration_run_context_locator, curation.base_dataset_catalog_locator, candidate_set.operational_read_evidence_locators):
         raise ClosedValidationError("generation_manifest: partition_key, run, base catalog, or evidence mismatch")
@@ -656,6 +670,7 @@ def _verify_generation_manifest_memo(
     require_signed: bool, memo: dict[str, tuple[AnalyticsLandingRow, ...]], visiting: frozenset[str],
     cur_memo: dict[str, tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]]] | None = None,
     decode_cache: _ParquetDecodeCache | None = None,
+    visiting_cur: frozenset[str] = frozenset(), checked_memo: set[str] | None = None,
 ) -> tuple[AnalyticsLandingRow, ...]:
     fresh_man = _reparse_exact(manifest, GenerationManifest, label="manifest", require_signed=require_signed)
     man_ref = fresh_man.locator().object_ref
@@ -664,12 +679,17 @@ def _verify_generation_manifest_memo(
     if man_ref in visiting:
         raise ClosedValidationError("generation_manifest: ancestor cycle detected")
     shared_cur_memo = {} if cur_memo is None else cur_memo
-    curation, candidate_set, hist_manifests = _verify_manifest_curation_and_parent(fresh_man, store=store, require_signed=require_signed, cur_memo=shared_cur_memo, visiting_cur=frozenset())
+    shared_checked = set() if checked_memo is None else checked_memo
+    curation, candidate_set, hist_manifests = _verify_manifest_curation_and_parent(
+        fresh_man, store=store, require_signed=require_signed, cur_memo=shared_cur_memo, visiting_cur=visiting_cur,
+        row_memo=memo, checked_memo=shared_checked,
+    )
     next_visiting = visiting | {man_ref}
     hist_pairs = tuple(
         (hm, _verify_generation_manifest_memo(
             hm, store=store, parquet_codec=parquet_codec, require_signed=require_signed, memo=memo,
             visiting=next_visiting, cur_memo=shared_cur_memo, decode_cache=decode_cache,
+            visiting_cur=visiting_cur, checked_memo=shared_checked,
         ))
         for hm in hist_manifests
     )
@@ -711,9 +731,13 @@ def materialize_parquet_generation(
     cur_loc = _typed_locator(curation_locator, field_name="curation_locator", expected_type=CurationExecution.SCHEMA)
     curation = _load_p1(checked_store, cur_loc, CurationExecution, field_name="curation_locator")
     cur_memo: dict[str, tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]]] = {}
-    candidate_set, base_catalog, hist_manifests = _verify_curation_execution_memo(curation, store=checked_store, require_signed=False, cur_memo=cur_memo, visiting_cur=frozenset())
     memo: dict[str, tuple[AnalyticsLandingRow, ...]] = {}
-    hist_pairs = tuple((hm, _verify_generation_manifest_memo(hm, store=checked_store, parquet_codec=checked_codec, require_signed=False, memo=memo, visiting=frozenset(), cur_memo=cur_memo)) for hm in hist_manifests)
+    checked: set[str] = set()
+    candidate_set, base_catalog, hist_manifests = _verify_curation_execution_memo(
+        curation, store=checked_store, require_signed=False, cur_memo=cur_memo, visiting_cur=frozenset(),
+        row_memo=memo, checked_memo=checked,
+    )
+    hist_pairs = tuple((hm, _verify_generation_manifest_memo(hm, store=checked_store, parquet_codec=checked_codec, require_signed=False, memo=memo, visiting=frozenset(), cur_memo=cur_memo, checked_memo=checked)) for hm in hist_manifests)
     target_pk, curated_rows = replay_curated_partition_rows(curation=curation, candidate_set=candidate_set, historical_generations=hist_pairs)
     _check_parent_against_base_catalog(base_catalog, target_pk, parent_generation_manifest_locator)
     ordered_rows, logical_digest = compute_logical_rows_digest(curated_rows)
@@ -739,18 +763,36 @@ def _verify_generation_for_cas(
     require_signed: bool,
     cur_memo: dict[str, tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]]] | None = None,
     visiting_cur: frozenset[str] = frozenset(),
+    row_memo: dict[str, tuple[AnalyticsLandingRow, ...]] | None = None, checked_memo: set[str] | None = None,
 ) -> None:
-    if parquet_codec is not None:
-        verify_generation_manifest(manifest, store=store, parquet_codec=parquet_codec, require_signed=require_signed)
-        return
+    """Check one generation at most once per operation; the caller owns the memos and drops them afterwards.
+
+    ``row_memo`` holds generations whose rows were decoded and replayed; ``checked_memo`` holds those whose
+    curation, parent and Parquet bytes passed without a codec. A full row check covers the codec-free one.
+    """
     shared_cur_memo = {} if cur_memo is None else cur_memo
-    _verify_manifest_curation_and_parent(manifest, store=store, require_signed=require_signed, cur_memo=shared_cur_memo, visiting_cur=visiting_cur)
+    shared_rows = {} if row_memo is None else row_memo
+    shared_checked = set() if checked_memo is None else checked_memo
+    if parquet_codec is not None:
+        _verify_generation_manifest_memo(
+            manifest, store=store, parquet_codec=parquet_codec, require_signed=require_signed, memo=shared_rows,
+            visiting=frozenset(), cur_memo=shared_cur_memo, visiting_cur=visiting_cur, checked_memo=shared_checked,
+        )
+        return
+    man_ref = manifest.locator().object_ref
+    if man_ref in shared_rows or man_ref in shared_checked:
+        return
+    _verify_manifest_curation_and_parent(
+        manifest, store=store, require_signed=require_signed, cur_memo=shared_cur_memo, visiting_cur=visiting_cur,
+        row_memo=shared_rows, checked_memo=shared_checked,
+    )
     for pq_loc in manifest.parquet_object_locators:
         if pq_loc.partition_key != manifest.partition_key:
             raise ClosedValidationError("generation_manifest: Parquet locator partition_key mismatch")
         raw_pq = store.get_bytes(pq_loc.object_ref, expected_size_bytes=pq_loc.size_bytes)
         if len(raw_pq) != pq_loc.size_bytes or "sha256:" + hashlib.sha256(raw_pq).hexdigest() != pq_loc.physical_parquet_digest:
             raise ClosedValidationError("generation_manifest: Parquet SHA-256 or size mismatch")
+    shared_checked.add(man_ref)
 
 
 def _build_cut_envelopes(
@@ -888,19 +930,24 @@ def _verify_catalog_heads(
     memo: dict[str, tuple[AnalyticsLandingRow, ...]],
     cur_memo: dict[str, tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]]] | None = None,
     decode_cache: _ParquetDecodeCache | None = None,
+    checked_memo: set[str] | None = None,
 ) -> None:
     if cur_memo is None:
         cur_memo = {}
+    shared_checked = set() if checked_memo is None else checked_memo
     for head in catalog.partition_heads:
         head_gen = _load_p1(store, head.generation_manifest_locator, GenerationManifest, field_name="catalog.partition_heads[].generation_manifest_locator", require_signed=require_signed)
         if head_gen.partition_key != head.partition_key or (head.head_sequence_number == 1) != (head_gen.parent_generation_manifest_locator is None):
             raise ClosedValidationError("dataset_catalog: partition_head partition_key or sequence/parent mismatch")
         if parquet_codec is None:
-            _verify_generation_for_cas(head_gen, store=store, parquet_codec=None, require_signed=require_signed, cur_memo=cur_memo)
+            _verify_generation_for_cas(
+                head_gen, store=store, parquet_codec=None, require_signed=require_signed, cur_memo=cur_memo,
+                row_memo=memo, checked_memo=shared_checked,
+            )
         else:
             rows = _verify_generation_manifest_memo(
                 head_gen, store=store, parquet_codec=parquet_codec, require_signed=require_signed,
-                memo=memo, visiting=frozenset(), cur_memo=cur_memo, decode_cache=decode_cache,
+                memo=memo, visiting=frozenset(), cur_memo=cur_memo, decode_cache=decode_cache, checked_memo=shared_checked,
             )
             if any(partition_key_for_metric_date(r.fact_key.metric_date) != head.partition_key for r in rows):
                 raise ClosedValidationError("dataset_catalog: decoded row partition_key mismatch")
@@ -914,8 +961,10 @@ def verify_dataset_catalog_cut_receipt(
     fresh_rec = _reparse_exact(receipt, DatasetCatalogCutReceipt, label="receipt", require_signed=require_signed)
     _, new_catalog, new_gen = _verify_cut_receipt_metadata(fresh_rec, store=checked_store, require_signed=require_signed)
     memo: dict[str, tuple[AnalyticsLandingRow, ...]] = {}
-    _verify_generation_manifest_memo(new_gen, store=checked_store, parquet_codec=checked_codec, require_signed=require_signed, memo=memo, visiting=frozenset())
-    _verify_catalog_heads(new_catalog, store=checked_store, parquet_codec=checked_codec, require_signed=require_signed, memo=memo)
+    cur_memo: dict[str, tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]]] = {}
+    checked: set[str] = set()
+    _verify_generation_manifest_memo(new_gen, store=checked_store, parquet_codec=checked_codec, require_signed=require_signed, memo=memo, visiting=frozenset(), cur_memo=cur_memo, checked_memo=checked)
+    _verify_catalog_heads(new_catalog, store=checked_store, parquet_codec=checked_codec, require_signed=require_signed, memo=memo, cur_memo=cur_memo, checked_memo=checked)
     return fresh_rec
 
 
@@ -930,8 +979,10 @@ def publish_dataset_snapshot(
     cut_receipt = _load_p1(checked_store, checked_cut_loc, DatasetCatalogCutReceipt, field_name="cut_receipt_locator")
     _, new_catalog, new_gen = _verify_cut_receipt_metadata(cut_receipt, store=checked_store, require_signed=False)
     memo: dict[str, tuple[AnalyticsLandingRow, ...]] = {}
-    _verify_generation_for_cas(new_gen, store=checked_store, parquet_codec=checked_codec, require_signed=False)
-    _verify_catalog_heads(new_catalog, store=checked_store, parquet_codec=checked_codec, require_signed=False, memo=memo)
+    cur_memo: dict[str, tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]]] = {}
+    checked: set[str] = set()
+    _verify_generation_for_cas(new_gen, store=checked_store, parquet_codec=checked_codec, require_signed=False, cur_memo=cur_memo, row_memo=memo, checked_memo=checked)
+    _verify_catalog_heads(new_catalog, store=checked_store, parquet_codec=checked_codec, require_signed=False, memo=memo, cur_memo=cur_memo, checked_memo=checked)
     snapshot = DatasetSnapshot(snapshot_id, new_catalog.catalog_epoch, cut_receipt.new_catalog_locator, checked_cut_loc, created_at, new_catalog.partition_heads, integrity=integrity)
     return snapshot, checked_store.put_json_artifact(DatasetSnapshot.SCHEMA, snapshot.to_dict())
 
@@ -958,13 +1009,15 @@ def _verify_dataset_snapshot_with_cache(
     if (fresh_snap.catalog_epoch, fresh_snap.partition_heads) != (new_catalog.catalog_epoch, new_catalog.partition_heads) or canonicalize_jcs([h.to_dict() for h in fresh_snap.partition_heads]) != canonicalize_jcs([h.to_dict() for h in new_catalog.partition_heads]):
         raise ClosedValidationError("dataset_snapshot: catalog_epoch or partition_heads differ from resolved DatasetCatalog")
     memo: dict[str, tuple[AnalyticsLandingRow, ...]] = {}
+    cur_memo: dict[str, tuple[SanitizedCandidateFactSet, DatasetCatalog, tuple[GenerationManifest, ...]]] = {}
+    checked: set[str] = set()
     _verify_generation_manifest_memo(
         new_gen, store=checked_store, parquet_codec=checked_codec, require_signed=require_signed,
-        memo=memo, visiting=frozenset(), decode_cache=decode_cache,
+        memo=memo, visiting=frozenset(), cur_memo=cur_memo, decode_cache=decode_cache, checked_memo=checked,
     )
     _verify_catalog_heads(
         new_catalog, store=checked_store, parquet_codec=checked_codec, require_signed=require_signed,
-        memo=memo, decode_cache=decode_cache,
+        memo=memo, cur_memo=cur_memo, decode_cache=decode_cache, checked_memo=checked,
     )
     return fresh_snap
 

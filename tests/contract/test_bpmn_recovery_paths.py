@@ -1,4 +1,5 @@
 """Behavioural BPMN contracts for the recovery paths of the editable Smart Ads map."""
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -6,7 +7,11 @@ from xml.etree import ElementTree
 
 import pytest
 
-ROOT = ElementTree.parse(Path(__file__).resolve().parents[2] / "docs/bpmn/smart-ads.bpmn")
+REPO = Path(__file__).resolve().parents[2]
+ROOT = ElementTree.parse(REPO / "docs/bpmn/smart-ads.bpmn")
+PLANE = ROOT.find(".//{*}BPMNPlane")
+XSI_TYPE = "{http://www.w3.org/2001/XMLSchema-instance}type"
+PROCESS_IDS = [process.attrib["id"] for process in ROOT.findall("{*}process")]
 
 
 @dataclass
@@ -55,6 +60,38 @@ def ending(g: Process, end: str) -> list[tuple[str, ...]]:
     return found
 
 
+def documentation(pid: str) -> list[str]:
+    process = ROOT.find(f"{{*}}process[@id='{pid}']")
+    assert process is not None, pid
+    return (process.findtext("{*}documentation") or "").splitlines()
+
+
+def code_references(pid: str) -> list[str]:
+    lines = documentation(pid)
+    stamp = next(i for i, line in enumerate(lines) if line.startswith("Código de referência · "))
+    return lines[stamp + 1:]
+
+
+def node_documentation(node: str) -> list[str]:
+    return (graph(node.split("_")[0]).nodes[node].findtext("{*}documentation") or "").splitlines()
+
+
+def bounds(element: ElementTree.Element) -> tuple[float, float, float, float]:
+    box = element.find("{*}Bounds")
+    assert box is not None
+    return tuple(float(box.attrib[k]) for k in ("x", "y", "width", "height"))
+
+
+def inside(inner: tuple[float, ...], outer: tuple[float, ...]) -> bool:
+    x, y, w, h = inner
+    ox, oy, ow, oh = outer
+    return ox <= x and x + w <= ox + ow and oy <= y and y + h <= oy + oh
+
+
+def overlap(a: tuple[float, ...], b: tuple[float, ...]) -> bool:
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+
 @pytest.mark.parametrize(
     ("source", "branches"),
     [
@@ -72,17 +109,21 @@ def ending(g: Process, end: str) -> list[tuple[str, ...]]:
         ("P03_Pinned", {"Sim": "P03_Merge", "Recusado": "P03_XPin", "Incerto": "P03_XPinUnknown"}),
         ("P03_Valid", {"Sim": "P03_Merge", "Não": "P03_XInvalid"}),
         ("P03_Verified", {"Íntegro": "P03_Published", "Incerto": "P03_XUncertain", "Inválido": "P03_XIntegrity"}),
+        ("P04_N4", {"Sim": "P04_N5", "Não": "P04_X4"}),
+        ("P04_N5", {"Sim": "P04_N6", "Não": "P04_X5"}),
         ("P05_Read", {"Sim": "P05_N3", "Não": "P05_XRead"}),
         ("P05_N5", {"Sim": "P05_N6", "Não": "P05_X5"}),
         ("P05_Reduced", {"Sim": "P05_N7", "Não": "P05_XReduce"}),
         ("P05_N9", {"Sim": "P05_N10", "Não": "P05_X9"}),
         ("P06_N4", {"Sim": "P06_N5", "Não": "P06_X4"}),
         ("P06_N8", {"Sim": "P06_N9", "Não": "P06_X8"}),
+        ("P07_N6", {"Sim": "P07_N7", "Não": "P07_XInternal"}),
+        ("P07_N8", {"Sim": "P07_N9", "Não": "P07_XInternal"}),
         ("P08_R", {"Sim": "P08_F", "Não": "P08_X"}),
         ("P09_N2", {"Sim": "P09_N3", "Não": "P09_X2"}),
         ("P09_Recorded", {"Sim": "P09_N4", "Não": "P09_XRecord"}),
-        ("P09_N5", {"Sim": "P09_N6", "Não": "P09_X5"}),
-        ("P09_N7", {"Sim": "P09_N8", "Não": "P09_X7"}),
+        ("P09_N5", {"Sim": "P09_N6", "Não": "P09_XDoubt"}),
+        ("P09_N7", {"Sim": "P09_N8", "Não": "P09_XDoubt"}),
         ("P09_N9", {"Sim": "P09_N10", "Não": "P09_X9"}),
         ("P10_N2", {"Sim": "P10_R", "Não": "P10_N3"}),
         ("P10_N4", {
@@ -94,9 +135,16 @@ def ending(g: Process, end: str) -> list[tuple[str, ...]]:
         ("P10_V", {"Sim": "P10_E", "Não": "P10_Xerr"}),
         ("P10_N7", {"Sim": "P10_N8", "Não": "P10_B"}),
         ("P10_K", {"Sim": "P10_J", "Não": "P10_Xk"}),
+        ("P11_N2", {"Sim": "P11_N3", "Não": "P11_XGateway"}),
+        ("P11_N3", {"Campanha": "P11_N4", "Achados": "P11_N5", "Resumo": "P11_N6", "Outro": "P11_XGateway"}),
+        ("P11_N8", {"Sim": "P11_N9", "Não": "P11_XGateway"}),
         ("P13_Verified", {"Sim": "P13_Context", "Não": "P13_XSnapshot"}),
         ("P13_N3", {"Sim": "P13_N4", "Não": "P13_X3"}),
         ("P13_N8", {"Sim": "P13_N9", "Não": "P13_X8"}),
+        ("P14_Observed", {
+            "Ausente": "P14_NotApplied", "Idêntico": "P14_Applied",
+            "Divergente ou ilegível": "P14_Stop",
+        }),
     ],
 )
 def test_decision_labels_lead_to_the_correct_destinations(source: str, branches: dict[str, str]) -> None:
@@ -255,15 +303,232 @@ def test_snapshot_and_identity_checks_precede_row_loading() -> None:
         assert "P13_N4" not in route
 
 
-@pytest.mark.parametrize(
-    "pid,branches",
-    [("P08", {"P08_A", "P08_D"}), ("P12", {f"P12_Shard{i}" for i in range(4)})],
-)
-def test_hosted_ci_requires_the_full_matrix_and_duckdb(pid: str, branches: set[str]) -> None:
-    flow = graph(pid)
-    split, join = f"{pid}_G", f"{pid}_J"
-    assert flow.kind(split) == flow.kind(join) == "parallelGateway"
-    assert set(flow.outgoing[split]) == set(flow.incoming[join]) == branches
+def test_hosted_ci_requires_the_full_matrix_and_duckdb() -> None:
+    flow = graph("P08")
+    branches = {"P08_A", "P08_D"}
+    assert flow.kind("P08_G") == flow.kind("P08_J") == "parallelGateway"
+    assert flow.nodes["P08_J"].get("gatewayDirection") == "Converging"
+    assert set(flow.outgoing["P08_G"]) == set(flow.incoming["P08_J"]) == branches
+    assert flow.incoming["P08_T"] == ["P08_J"]
     for route in routes(flow):
-        ordered(route, split, join)
+        ordered(route, "P08_G", "P08_J", "P08_T")
         assert len(branches.intersection(route)) == 1
+    shards = flow.nodes["P08_A"].find("{*}multiInstanceLoopCharacteristics")
+    assert shards is not None and shards.get("isSequential") == "false"
+    cardinality = shards.find("{*}loopCardinality")
+    assert cardinality is not None and (cardinality.text or "").strip() == "4"
+    assert cardinality.get(XSI_TYPE) == "bpmn:tFormalExpression"
+    assert shards.find("{*}completionCondition") is None
+    assert flow.nodes["P08_D"].find("{*}multiInstanceLoopCharacteristics") is None
+    assert "(12)" not in flow.nodes["P08_A"].attrib["name"]
+    required = (
+        ".github/workflows/pytest.yml", ".github/workflows/runtime-postgres.yml",
+        ".github/workflows/gov1-etapa11-oci.yml", "tools/ci/run_parallel_pytest.py", "tools/ci/test_weights.json",
+        "tools/ci/measure_test_weights.py", "tests/unit/test_parallel_pytest_runner.py",
+    )
+    assert [path for path in required if path not in code_references("P08")] == []
+    assert "tests/unit/test_hosted_pytest.py" in node_documentation("P08_T")
+    assert "tests/contract/test_packaging_boundary.py" in node_documentation("P08_D")
+
+
+def test_ci_documentation_describes_the_measured_weights() -> None:
+    text = " ".join(documentation("P08"))
+    phrases = (
+        "durações medidas em test_weights.json, regeneradas com measure_test_weights.py",
+        "Arquivo novo ou sem medida recebe a mediana",
+        "Pesos ausentes ou malformados falham fechado",
+        "O check pytest exige os quatro shards e a integração",
+        "a suíte OCI roda nos PRs do escopo e em todo push para a main",
+    )
+    assert [phrase for phrase in phrases if phrase not in text] == []
+
+
+def test_suite_matrix_is_no_longer_a_separate_process() -> None:
+    assert "P12" not in PROCESS_IDS
+    assert ROOT.find("{*}collaboration/{*}participant[@processRef='P12']") is None
+    leftovers = [e for e in ROOT.iter() if "P12_" in e.get("id", "") + e.get("bpmnElement", "")]
+    assert leftovers == []
+
+
+@pytest.mark.parametrize(
+    ("end", "name", "sources"),
+    [
+        ("P07_XInternal", "Erro −32603", {"P07_N6", "P07_N8"}),
+        ("P11_XGateway", "Erro ao gateway (−32603)", {"P11_N2", "P11_N3", "P11_N8"}),
+        ("P09_XDoubt", "Em dúvida (terminal): não reenviar", {"P09_N5", "P09_N7"}),
+    ],
+)
+def test_equivalent_ends_share_one_terminal(end: str, name: str, sources: set[str]) -> None:
+    g = graph(end.split("_")[0])
+    assert g.kind(end) == "endEvent" and g.nodes[end].attrib["name"] == name
+    assert set(g.incoming[end]) == sources
+    assert [n for n in g.nodes if g.nodes[n].get("name") == name] == [end]
+
+
+@pytest.mark.parametrize(
+    ("node", "removed", "words"),
+    [
+        (
+            "P04_N1", {"P04_N2", "P04_N3"},
+            ("ledger", "cadeia", "consumo de gênese", "recibos", "gerações", "objetos"),
+        ),
+        ("P04_N6", {"P04_N7"}, ("catálogo", "recibo", "pendentes", "identificador")),
+        ("P05_N3", {"P05_N4"}, ("inventário", "política", "escopo", "execução", "resultados")),
+        ("P05_N7", {"P05_N8"}, ("avaliar", "achados", "certificação")),
+        ("P06_N6", {"P06_N7"}, ("achados", "grafo", "relatórios")),
+        ("P13_N5", {"P13_N6", "P13_N7"}, ("partição", "tamanho", "SHA-256", "datas", "digest lógico", "contagem")),
+    ],
+)
+def test_linear_steps_merge_without_losing_their_checks(node: str, removed: set[str], words: tuple[str, ...]) -> None:
+    g = graph(node.split("_")[0])
+    assert g.kind(node) == "task" and not removed & set(g.nodes)
+    name = g.nodes[node].attrib["name"].lower()
+    assert [word for word in words if word.lower() not in name] == []
+    assert len(g.outgoing[node]) == len(g.incoming[node]) == 1
+
+
+def test_row_bytes_are_rechecked_before_the_data_decision() -> None:
+    p13 = graph("P13")
+    assert p13.outgoing["P13_N4"] == ["P13_N5"] and p13.outgoing["P13_N5"] == ["P13_N8"]
+    for route in ending(p13, "P13_N10"):
+        ordered(route, "P13_N4", "P13_N5", "P13_N8", "P13_N9")
+
+
+def test_uncertain_confirmation_rereads_without_writing() -> None:
+    participant = ROOT.find("{*}collaboration/{*}participant[@processRef='P14']")
+    assert participant is not None and " ".join(participant.attrib["name"].split()) == "14 · Reler sem repetir"
+    g = graph("P14")
+    assert {n: (g.kind(n), g.nodes[n].attrib["name"]) for n in g.nodes} == {
+        "P14_Start": ("startEvent", "Confirmação incerta"),
+        "P14_Read": ("task", "Reler o estado durável sem escrever"),
+        "P14_Observed": ("exclusiveGateway", "Estado observado?"),
+        "P14_NotApplied": ("endEvent", "Não aplicado"),
+        "P14_Applied": ("endEvent", "Aplicado e idêntico"),
+        "P14_Stop": ("endEvent", "Divergente ou ilegível: parar"),
+    }
+    assert sorted(routes(g)) == sorted(
+        ("P14_Start", "P14_Read", "P14_Observed", end) for end in ("P14_NotApplied", "P14_Applied", "P14_Stop")
+    )
+    text = " ".join(documentation("P14"))
+    phrases = (
+        "Ele nunca escreve nem repete o efeito",
+        "Quem chama decide o próximo passo e grava o próprio marcador, como o in_doubt de _confirm_or_abandon",
+        "PINNED_OBJECT_ABSENT (pedido fixado, objeto ausente)",
+        "Não aplicado não autoriza repetir",
+        "D4: nova tentativa só com verificação completa",
+        "PINNED_OBJECT_ABSENT retoma 03 pelo cut_id com o pedido fixado",
+        "09: consumed e in_doubt são terminais, sem reenvio",
+    )
+    assert [phrase for phrase in phrases if phrase not in text] == []
+    assert code_references("P14") == [
+        "tools/d4_runtime/readback.py", "tools/catalog_runtime/service.py", "tools/provider_runtime/executor.py",
+    ]
+
+
+REREAD_OUTCOMES = {
+    "P14_NotApplied": (
+        "CasOutcome.NOT_APPLIED", "PublicationState.NOT_PINNED", "PublicationState.PINNED_OBJECT_ABSENT",
+        "_confirm_or_abandon",
+    ),
+    "P14_Applied": ("CasOutcome.APPLIED", "PublicationState.PUBLISHED_VERIFIED", "_stored_chain_matches"),
+    "P14_Stop": ("CasOutcome.DIVERGENT", "LedgerTamperError", "_confirm_or_abandon"),
+}
+
+
+def test_reread_outcomes_name_each_callers_states_in_the_code() -> None:
+    sources = "\n".join((REPO / path).read_text(encoding="utf-8") for path in code_references("P14"))
+    readers = ("classify_cas_outcome", "observe_publication", "_stored_chain_matches")
+    assert node_documentation("P14_Read") == [*readers, *code_references("P14")]
+    assert [name for name in readers if not re.search(rf"\bdef {name}\(", sources)] == []
+    for end, symbols in REREAD_OUTCOMES.items():
+        assert tuple(node_documentation(end)) == symbols, end
+        missing = [part for symbol in symbols for part in symbol.split(".") if not re.search(rf"\b{part}\b", sources)]
+        assert missing == [], end
+
+
+@pytest.mark.parametrize(
+    ("end", "word"),
+    [("P01_XReadback", "reler"), ("P03_XPinUnknown", "consultar"), ("P03_XUncertain", "retomar"), ("P09_X9", "reler")],
+)
+def test_uncertain_ends_hand_over_to_the_reread_process(end: str, word: str) -> None:
+    g = graph(end.split("_")[0])
+    name = g.nodes[end].attrib["name"]
+    assert g.kind(end) == "endEvent" and "(14)" in name and word in name.lower()
+
+
+HANDOVERS = {
+    "P01_XReadback": "P14", "P02_N10": "P09", "P03_XCut": "P04", "P03_XPinUnknown": "P14", "P03_XUncertain": "P14",
+    "P09_N0": "P02", "P09_X9": "P14", "P11_N9": "P07",
+}
+
+
+def test_cross_process_references_are_calls_or_handover_events() -> None:
+    calls, handovers = {}, {}
+    for process in ROOT.findall("{*}process"):
+        for node in process:
+            ident, kind, name = node.get("id"), node.tag.rsplit("}", 1)[-1], node.get("name", "")
+            assert not re.search(r"\bfluxo\s+\d{2}\b", name, re.IGNORECASE), ident
+            if kind == "callActivity":
+                calls[ident] = node.attrib["calledElement"]
+            refs = [f"P{ref}" for ref in re.findall(r"\((\d{2})\)", name)]
+            assert len(refs) <= 1 and set(refs) <= set(PROCESS_IDS) - {process.attrib["id"]}, ident
+            if refs and kind == "callActivity":
+                assert node.attrib["calledElement"] == refs[0], ident
+            elif refs:
+                assert kind in {"startEvent", "endEvent"}, ident
+                handovers[ident] = refs[0]
+    assert calls == {"P03_Cut": "P10", "P05_N2": "P13", "P06_N3": "P13", "P07_N7": "P11"}
+    assert handovers == HANDOVERS
+
+
+def test_deferred_methods_still_reach_the_gateway_error() -> None:
+    other = ROOT.find("{*}process[@id='P11']/{*}sequenceFlow[@sourceRef='P11_N3'][@name='Outro']")
+    assert other is not None and other.attrib["targetRef"] == "P11_XGateway"
+    text = " ".join(documentation("P11"))
+    assert "Conjuntos e anúncios estão adiados na fase 1" in text
+    assert "Método indisponível, entrada ausente ou escopo inválido produzem exceção para o gateway" in text
+
+
+MAPS = ("docs/bpmn/smart-ads.bpmn", "docs/bpmn/campanhas.bpmn")
+
+
+@pytest.mark.parametrize("bpmn", MAPS)
+def test_every_cited_code_path_exists(bpmn: str) -> None:
+    cited = set()
+    for process in ElementTree.parse(REPO / bpmn).getroot().findall("{*}process"):
+        lines = (process.findtext("{*}documentation") or "").splitlines()
+        stamps = [i for i, line in enumerate(lines) if line.startswith("Código de referência · ")]
+        assert len(stamps) == 1 and lines[stamps[0] + 1:], process.attrib["id"]
+        cited.update(lines[stamps[0] + 1:])
+        cited.update(line for node in process for line in (node.findtext("{*}documentation") or "").splitlines()
+                     if "/" in line)
+    assert [path for path in cited if Path(path).is_absolute() or ".." in Path(path).parts] == []
+    assert sorted(path for path in cited if not (REPO / path).is_file()) == []
+
+
+def test_every_element_has_exactly_one_diagram_entry() -> None:
+    assert PLANE is not None and PLANE.attrib["bpmnElement"] == ROOT.find("{*}collaboration").attrib["id"]
+    expected = {p.attrib["id"]: "BPMNShape" for p in ROOT.findall("{*}collaboration/{*}participant")}
+    for process in ROOT.findall("{*}process"):
+        for item in process:
+            if "id" in item.attrib:
+                expected[item.attrib["id"]] = "BPMNEdge" if item.tag.endswith("sequenceFlow") else "BPMNShape"
+    found = [(e.attrib["bpmnElement"], e.tag.rsplit("}", 1)[-1]) for e in PLANE]
+    assert sorted(found) == sorted(expected.items())
+
+
+@pytest.mark.parametrize("pid", PROCESS_IDS)
+def test_shapes_stay_inside_their_pool_without_overlapping(pid: str) -> None:
+    shapes = {e.attrib["bpmnElement"]: e for e in PLANE.findall("{*}BPMNShape")}
+    edges = {e.attrib["bpmnElement"]: e for e in PLANE.findall("{*}BPMNEdge")}
+    pool = bounds(shapes[f"{pid}_Pool"])
+    g = graph(pid)
+    boxes = {n: bounds(shapes[n]) for n in g.nodes}
+    labels = [bounds(label) for n in g.nodes for label in shapes[n].findall("{*}BPMNLabel")]
+    assert [n for n, box in boxes.items() if not inside(box, pool)] == []
+    assert [box for box in labels if not inside(box, pool)] == []
+    names = sorted(boxes)
+    assert [(a, b) for i, a in enumerate(names) for b in names[i + 1:] if overlap(boxes[a], boxes[b])] == []
+    for flow in ROOT.find(f"{{*}}process[@id='{pid}']").findall("{*}sequenceFlow"):
+        points = [(float(w.attrib["x"]), float(w.attrib["y"])) for w in edges[flow.attrib["id"]].findall("{*}waypoint")]
+        assert len(points) >= 2 and all(inside((x, y, 0, 0), pool) for x, y in points), flow.attrib["id"]

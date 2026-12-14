@@ -7,7 +7,10 @@ def test_publication_paths_preserve_the_retry_boundary() -> None:
     document = ElementTree.parse(Path(__file__).resolve().parents[2] / "docs/bpmn/smart-ads.bpmn")
     process = document.find("{*}process[@id='P03']")
     assert process is not None
-    tasks = {task.attrib["id"]: task.attrib["name"] for task in process.findall("{*}task")}
+    steps = [*process.findall("{*}task"), *process.findall("{*}callActivity")]
+    tasks = {step.attrib["id"]: step.attrib["name"] for step in steps}
+    cut = process.find("{*}callActivity[@id='P03_Cut']")
+    assert cut is not None and cut.attrib["calledElement"] == "P10"
     flows = process.findall("{*}sequenceFlow")
     ends = {end.attrib["id"] for end in process.findall("{*}endEvent")}
 
@@ -34,3 +37,6 @@ def test_publication_paths_preserve_the_retry_boundary() -> None:
         assert published
         for route in published:
             assert route.index(required) < route.index("P03_Ensure") < route.index("P03_Verified")
+    for route in initial:
+        if "P03_Pin" in route:
+            assert route.index("P03_Cut") < route.index("P03_Committed") < route.index("P03_Pin")
