@@ -358,7 +358,7 @@ def _check_pg_triggers_and_functions(cur: Any, schema_name: str) -> None:
     rows = _query_all(
         cur,
         "SELECT cls.relname, trg.tgname, trg.tgenabled::text, trg.tgtype, trg.tgqual IS NULL, "
-        "COALESCE(array_length(trg.tgattr, 1), 0), proc.pronamespace = cls.relnamespace, proc.proname, "
+        "COALESCE(pg_catalog.array_length(trg.tgattr, 1), 0), proc.pronamespace = cls.relnamespace, proc.proname, "
         "proc.pronargs, proc.prosecdef, lang.lanname, proc.proconfig, proc.prosrc "
         "FROM pg_catalog.pg_trigger trg "
         "JOIN pg_catalog.pg_class cls ON cls.oid = trg.tgrelid "
@@ -383,7 +383,7 @@ def _check_pg_triggers_and_functions(cur: Any, schema_name: str) -> None:
     fn_placeholders = ",".join("%s" for _ in bodies)
     fn_count = _query_all(
         cur,
-        f"SELECT COUNT(*) FROM pg_catalog.pg_proc proc "  # noqa: S608
+        f"SELECT pg_catalog.count(*) FROM pg_catalog.pg_proc proc "  # noqa: S608
         f"JOIN pg_catalog.pg_namespace ns ON ns.oid = proc.pronamespace "
         f"WHERE ns.nspname = %s AND proc.proname IN ({fn_placeholders})",
         (schema_name, *bodies.keys()),

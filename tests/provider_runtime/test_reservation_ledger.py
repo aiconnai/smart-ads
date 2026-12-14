@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -327,7 +328,7 @@ def test_phase_three_rows_are_recovered_too(backend_spec: ProviderBackendSpec) -
     assert world.ledger.recover() == (row.key,)
 
 
-def _spawn_one(ctx, queue, *, spec: ProviderBackendSpec, log: str, mode: str, call_json: str | None = None) -> object:
+def _spawn_one(ctx, queue, *, spec: ProviderBackendSpec, log: str, mode: str, call_json: str | None = None) -> Any:
     proc = ctx.Process(target=_workers.worker, args=(spec, log, mode, call_json, None, queue))
     proc.start()
     return proc
@@ -339,7 +340,7 @@ def test_concurrent_processes_reserving_the_same_pair_yield_exactly_one_winner(
     ctx = multiprocessing.get_context("spawn")
     queue = ctx.Queue()
     log = str(tmp_path / "race.log")
-    procs: list[object] = []
+    procs: list[Any] = []
     try:
         for _ in range(6):
             procs.append(_spawn_one(ctx, queue, spec=backend_spec, log=log, mode="reserve"))
