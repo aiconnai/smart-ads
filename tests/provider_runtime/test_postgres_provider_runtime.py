@@ -312,8 +312,8 @@ def test_pg18_r02_three_way_schema_parity_and_populated_v1_upgrade(tmp_path: Pat
         with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
             open_ledger(spec_v1)
 
-        applied = apply_pg_migrations(lambda: _pg_connect(spec_v1), target_version=20261212)
-        assert applied == (20261212,)
+        applied = apply_pg_migrations(lambda: _pg_connect(spec_v1), target_version=20261214)
+        assert applied == (20261212, 20261214)
         assert _introspect_pg_provider(spec_sql) == _introspect_pg_provider(spec_fresh) == _introspect_pg_provider(spec_v1)
 
         ledger_v1 = open_ledger(spec_v1)
@@ -500,12 +500,12 @@ def test_pg18_search_path_shadowing_concurrent_migrations_and_error_redaction() 
     with postgres_provider_schema(apply_migrations=False) as spec_race:
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = list(pool.map(lambda _: apply_pg_migrations(lambda: _pg_connect(spec_race)), range(4)))
-        assert sorted(results) == [(), (), (), (20260101, 20261212)]
+        assert sorted(results) == [(), (), (), (20260101, 20261212, 20261214)]
 
     with postgres_provider_schema(apply_migrations=True, target_version=20260101) as spec_up_race:
         with ThreadPoolExecutor(max_workers=4) as pool:
             up_results = list(pool.map(lambda _: apply_pg_migrations(lambda: _pg_connect(spec_up_race)), range(4)))
-        assert sorted(up_results) == [(), (), (), (20261212,)]
+        assert sorted(up_results) == [(), (), (), (20261212, 20261214)]
 
     with postgres_provider_schema() as spec_err:
         w = build_world(spec_err)

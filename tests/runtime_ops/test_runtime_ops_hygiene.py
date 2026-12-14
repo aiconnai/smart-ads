@@ -11,6 +11,8 @@ from tools.d4_runtime.registers import ROW_COLUMNS as D4_ROW_COLUMNS
 from tools.provider_runtime.backends import (
     _EXPECTED_PG_CONSUMPTION_COLS,
     _EXPECTED_PG_MIGRATIONS_COLS,
+    _EXPECTED_PG_QUARANTINED_NONCE_COLS,
+    _EXPECTED_PG_QUARANTINE_COLS,
     _EXPECTED_PG_RESERVATION_COLS,
 )
 from tools.runtime_ops.table_digest import _RUNTIME_TABLE_SPECS
@@ -21,7 +23,7 @@ FILES = sorted(PACKAGE.rglob("*.py"))
 MAX_FILE_LINES = 800
 MAX_FUNCTION_LINES = 49
 ALLOWED_TOP_LEVEL = frozenset(
-    {"__future__", "collections", "dataclasses", "hashlib", "typing", "smart_ads", "tools"}
+    {"__future__", "collections", "dataclasses", "hashlib", "math", "pathlib", "typing", "smart_ads", "tools"}
 )
 FORBIDDEN_TIME_ATTRS = frozenset({"now", "utcnow", "today", "fromtimestamp", "utcfromtimestamp", "astimezone"})
 
@@ -31,7 +33,14 @@ def _tree(path: Path) -> ast.AST:
 
 
 def test_runtime_ops_modules_are_discovered() -> None:
-    assert {"__init__.py", "table_digest.py", "restore_verify.py"} <= {p.name for p in FILES}
+    assert {
+        "__init__.py",
+        "external_anchor.py",
+        "ledger_events.py",
+        "observability.py",
+        "restore_verify.py",
+        "table_digest.py",
+    } <= {p.name for p in FILES}
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
@@ -102,10 +111,18 @@ def test_runtime_table_specs_match_authoritative_schemas() -> None:
     assert d4_specs[0][2] == D4_ROW_COLUMNS
 
     prov_by_table = {name: cols for name, _, cols in _RUNTIME_TABLE_SPECS["provider"]}
-    assert set(prov_by_table) == {"consumption", "reservation", "reservation_schema_migrations"}
+    assert set(prov_by_table) == {
+        "consumption",
+        "quarantined_nonce",
+        "reservation",
+        "reservation_schema_migrations",
+        "restoration_quarantine",
+    }
     assert prov_by_table["consumption"] == tuple(c[0] for c in _EXPECTED_PG_CONSUMPTION_COLS)
+    assert prov_by_table["quarantined_nonce"] == tuple(c[0] for c in _EXPECTED_PG_QUARANTINED_NONCE_COLS)
     assert prov_by_table["reservation"] == tuple(c[0] for c in _EXPECTED_PG_RESERVATION_COLS)
     assert prov_by_table["reservation_schema_migrations"] == tuple(c[0] for c in _EXPECTED_PG_MIGRATIONS_COLS)
+    assert prov_by_table["restoration_quarantine"] == tuple(c[0] for c in _EXPECTED_PG_QUARANTINE_COLS)
 
     catalog_sql_cols = _extract_sql_table_columns(ROOT / "tools" / "catalog_runtime" / "sql")
     cat_by_table = {name: cols for name, _, cols in _RUNTIME_TABLE_SPECS["catalog"]}
@@ -138,3 +155,27 @@ def test_exit_and_restore_runbook_is_vendor_neutral_and_complete() -> None:
     lower = runbook.lower()
     for vendor in ("neon", "fly.io", "supabase", "aws", "cloudflare", "password=", "secret="):
         assert vendor not in lower
+
+
+def test_runtime_ops_sql_migrations_are_plain_portable_sql() -> None:
+    sql_files = sorted((PACKAGE / "sql").glob("*.sql"))
+    assert [p.name for p in sql_files] == ["001_ledger_event.sql"]
+    for path in sql_files:
+        raw = path.read_text(encoding="utf-8")
+        upper = raw.upper()
+        assert "CREATE EXTENSION" not in upper
+        assert "?" not in raw
+        for bad_clock in (
+            "NOW()", "NOW (", "CLOCK_TIMESTAMP", "CURRENT_TIMESTAMP", "CURRENT_DATE",
+            "CURRENT_TIME", "LOCALTIMESTAMP", "LOCALTIME", "TRANSACTION_TIMESTAMP",
+            "STATEMENT_TIMESTAMP", "TIMEOFDAY",
+        ):
+            assert bad_clock not in upper, f"{path.name}: forbidden ambient clock {bad_clock}"
+        blocks = raw.split("CREATE FUNCTION ")[1:]
+        assert blocks
+        for block in blocks:
+            header = block.split("AS $$", 1)[0]
+            assert "SECURITY INVOKER" in header
+            assert "SET search_path = pg_catalog, pg_temp" in header
+        for vendor in ("neon", "supabase", "fly.io", "pg_cron"):
+            assert vendor not in raw.lower()
