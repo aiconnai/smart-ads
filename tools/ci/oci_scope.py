@@ -7,6 +7,8 @@ import subprocess
 def requires_oci(path: bytes) -> bool:
     if path in (b"README.md", b"GLOSSARY.md"):
         return False
+    if path.startswith(b"docs/bpmn/") and path.endswith((b".bpmn", b".pdf")):
+        return False
     return not (
         path.startswith(b"docs/")
         and path.endswith(b".md")
