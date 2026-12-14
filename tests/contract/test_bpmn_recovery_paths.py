@@ -106,44 +106,47 @@ def overlap(a: tuple[float, ...], b: tuple[float, ...]) -> bool:
         ("P02_N9", {"Sim": "P02_N10", "Não": "P02_X9"}),
         ("P03_Complete", {"Sim": "P03_Cut", "Não": "P03_XPartial"}),
         ("P03_Committed", {"Sim": "P03_Pin", "Não": "P03_XCut"}),
-        ("P03_Pinned", {"Sim": "P03_Merge", "Recusado": "P03_XPin", "Incerto": "P03_XPinUnknown"}),
-        ("P03_Valid", {"Sim": "P03_Merge", "Não": "P03_XInvalid"}),
+        ("P03_Pinned", {"Sim": "P03_Ensure", "Recusado": "P03_XPin", "Incerto": "P03_XUncertain"}),
+        ("P03_Valid", {"Sim": "P03_Ensure", "Não": "P03_XIntegrity"}),
         ("P03_Verified", {"Íntegro": "P03_Published", "Incerto": "P03_XUncertain", "Inválido": "P03_XIntegrity"}),
         ("P04_N4", {"Sim": "P04_N5", "Não": "P04_X4"}),
         ("P04_N5", {"Sim": "P04_N6", "Não": "P04_X5"}),
-        ("P05_Read", {"Sim": "P05_N3", "Não": "P05_XRead"}),
-        ("P05_N5", {"Sim": "P05_N6", "Não": "P05_X5"}),
-        ("P05_Reduced", {"Sim": "P05_N7", "Não": "P05_XReduce"}),
-        ("P05_N9", {"Sim": "P05_N10", "Não": "P05_X9"}),
+        ("P05_Read", {"Sim": "P05_N3", "Não": "P05_XRefuse"}),
+        ("P05_N5", {"Sim": "P05_N6", "Não": "P05_XRefuse"}),
+        ("P05_Reduced", {"Sim": "P05_N7", "Não": "P05_XRefuse"}),
+        ("P05_N9", {"Sim": "P05_N10", "Não": "P05_XRefuse"}),
         ("P06_N4", {"Sim": "P06_N5", "Não": "P06_X4"}),
-        ("P06_N8", {"Sim": "P06_N9", "Não": "P06_X8"}),
+        ("P06_N8", {"Sim": "P06_N9", "Não": "P06_X4"}),
         ("P07_N6", {"Sim": "P07_N7", "Não": "P07_XInternal"}),
         ("P07_N8", {"Sim": "P07_N9", "Não": "P07_XInternal"}),
         ("P08_R", {"Sim": "P08_F", "Não": "P08_X"}),
         ("P09_N2", {"Sim": "P09_N3", "Não": "P09_X2"}),
-        ("P09_Recorded", {"Sim": "P09_N4", "Não": "P09_XRecord"}),
+        ("P09_Recorded", {"Sim": "P09_N4", "Não": "P09_XDoubt"}),
         ("P09_N5", {"Sim": "P09_N6", "Não": "P09_XDoubt"}),
         ("P09_N7", {"Sim": "P09_N8", "Não": "P09_XDoubt"}),
-        ("P09_N9", {"Sim": "P09_N10", "Não": "P09_X9"}),
-        ("P10_N2", {"Sim": "P10_R", "Não": "P10_N3"}),
+        ("P09_N9", {"Sim": "P09_N10", "Não": "P09_Read"}),
+        ("P09_Confirm", {"Idêntico": "P09_N10", "Ausente ou ilegível": "P09_XDoubt", "Divergente": "P09_XDivergent"}),
+        ("P10_N2", {"Sim": "P10_N8", "Integridade": "P10_Xerr", "Não": "P10_N3"}),
         ("P10_N4", {
             "Sucesso": "P10_N5", "TX1 incerta": "P10_ReadIntent",
-            "Validação falhou": "P10_RereadCut", "Outro erro": "P10_XPlan",
+            "Validação falhou": "P10_RereadCut", "Outro erro": "P10_X4",
         }),
-        ("P10_IntentMatches", {"Sim": "P10_N5", "Não": "P10_RereadCut"}),
-        ("P10_Same", {"Sim": "P10_R", "Não": "P10_X4"}),
-        ("P10_V", {"Sim": "P10_E", "Não": "P10_Xerr"}),
+        ("P10_IntentMatches", {
+            "Pendente igual": "P10_N5", "Confirmado": "P10_N8", "Ilegível": "P10_Xk",
+            "Ausente ou divergente": "P10_X4", "Integridade": "P10_Xerr",
+        }),
+        ("P10_Same", {"Sim": "P10_N8", "Integridade": "P10_Xerr", "Não": "P10_X4"}),
         ("P10_N7", {"Sim": "P10_N8", "Não": "P10_B"}),
-        ("P10_K", {"Sim": "P10_J", "Não": "P10_Xk"}),
+        ("P10_K", {"Confirmado": "P10_N8", "Pendente ou ilegível": "P10_Xk", "Integridade": "P10_Xerr", "Abandonado ou ausente": "P10_XFail"}),
         ("P11_N2", {"Sim": "P11_N3", "Não": "P11_XGateway"}),
         ("P11_N3", {"Campanha": "P11_N4", "Achados": "P11_N5", "Resumo": "P11_N6", "Outro": "P11_XGateway"}),
         ("P11_N8", {"Sim": "P11_N9", "Não": "P11_XGateway"}),
-        ("P13_Verified", {"Sim": "P13_Context", "Não": "P13_XSnapshot"}),
-        ("P13_N3", {"Sim": "P13_N4", "Não": "P13_X3"}),
-        ("P13_N8", {"Sim": "P13_N9", "Não": "P13_X8"}),
+        ("P13_Verified", {"Sim": "P13_Context", "Não": "P13_XRefuse"}),
+        ("P13_N3", {"Sim": "P13_N4", "Não": "P13_XRefuse"}),
+        ("P13_N8", {"Sim": "P13_N9", "Não": "P13_XRefuse"}),
         ("P14_Observed", {
-            "Ausente": "P14_NotApplied", "Idêntico": "P14_Applied",
-            "Divergente ou ilegível": "P14_Stop",
+            "Não aplicado": "P14_NotApplied", "Pendente": "P14_Pending",
+            "Idêntico": "P14_Applied", "Divergente ou ilegível": "P14_Stop",
         }),
     ],
 )
@@ -166,9 +169,9 @@ def test_gov1_requires_independent_pins_before_cas_and_final_verification_afterw
         if path[-1] == "P01_X4":
             assert "P01_N5" not in path
             continue
-        ordered(path, "P01_N2", "P01_N3", "P01_N4", "P01_N5", "P01_N6")
+        ordered(path, "P01_N2", "P01_N4", "P01_N5", "P01_N6")
         if path[-1] in {"P01_X9", "P01_N10"}:
-            ordered(path, "P01_N6", "P01_N7", "P01_N8", "P01_N9", path[-1])
+            ordered(path, "P01_N6", "P01_N7", "P01_N9", path[-1])
         if path[-1] in {"P01_X6", "P01_XReadback"}:
             assert path[-2] == "P01_N6"
     assert "reler" in g.nodes["P01_XReadback"].attrib["name"].lower()
@@ -191,12 +194,19 @@ def test_batch_recording_cannot_be_bypassed() -> None:
     p9 = graph("P09")
     assert set(p9.incoming["P09_N4"]) == {"P09_Recorded"}
     assert set(p9.incoming["P09_Recorded"]) == {"P09_N3"}
-    assert set(p9.outgoing["P09_Recorded"]) == {"P09_N4", "P09_XRecord"}
+    assert set(p9.outgoing["P09_Recorded"]) == {"P09_N4", "P09_XDoubt"}
+    assert p9.kind("P09_Read") == "callActivity" and p9.nodes["P09_Read"].attrib["calledElement"] == "P14"
     for route in ending(p9, "P09_N10"):
-        ordered(route, "P09_N3", "P09_Recorded", "P09_N4", "P09_N8")
-    for route in ending(p9, "P09_XRecord"):
-        ordered(route, "P09_N3", "P09_Recorded", "P09_XRecord")
-        assert not {"P09_N4", "P09_N8", "P09_N10"} & set(route)
+        ordered(route, "P09_N3", "P09_Recorded", "P09_N4", "P09_N8", "P09_N9")
+    for route in ending(p9, "P09_XDoubt"):
+        if "P09_N4" not in route:
+            ordered(route, "P09_N3", "P09_Recorded", "P09_XDoubt")
+            assert not {"P09_N4", "P09_N8", "P09_N10"} & set(route)
+    for route in routes(p9):
+        if "P09_Read" in route:
+            ordered(route, "P09_N8", "P09_N9", "P09_Read", "P09_Confirm", route[-1])
+            assert route[-1] in {"P09_N10", "P09_XDoubt", "P09_XDivergent"}
+    assert "consumed" in p9.nodes["P09_XDivergent"].attrib["name"].lower()
     for route in ending(p9, "P09_X2"):
         assert not {"P09_N3", "P09_Recorded", "P09_N8"} & set(route)
 
@@ -204,19 +214,20 @@ def test_batch_recording_cannot_be_bypassed() -> None:
 def test_lost_pin_acknowledgement_is_terminal_and_never_reaches_ensure() -> None:
     g = graph("P03")
     assert {n for n in g.nodes if g.kind(n) == "startEvent"} == {"P03_Evidence", "P03_Resume"}
-    assert sorted(g.outgoing["P03_Pinned"]) == ["P03_Merge", "P03_XPin", "P03_XPinUnknown"]
-    assert set(g.incoming["P03_Merge"]) == {"P03_Pinned", "P03_Valid"}
-    for end in ("P03_XPin", "P03_XPinUnknown"):
-        for route in ending(g, end):
-            assert route[-2:] == ("P03_Pinned", end) and "P03_Pin" in route
-            assert not {"P03_Merge", "P03_Ensure", "P03_Verified", "P03_Published"} & set(route)
-            assert route.count("P03_Evidence") == 1 and "P03_Resume" not in route
+    assert "P03_Merge" not in g.nodes
+    assert sorted(g.outgoing["P03_Pinned"]) == ["P03_Ensure", "P03_XPin", "P03_XUncertain"]
+    assert set(g.incoming["P03_Ensure"]) == {"P03_Pinned", "P03_Valid"}
+    for route in ending(g, "P03_XPin"):
+        assert route[-2:] == ("P03_Pinned", "P03_XPin") and "P03_Pin" in route
+        assert not {"P03_Ensure", "P03_Verified", "P03_Published"} & set(route)
+        assert route.count("P03_Evidence") == 1 and "P03_Resume" not in route
     for route in ending(g, "P03_Published"):
         assert ("P03_Pinned" in route) != ("P03_Valid" in route)
-        ordered(route, "P03_Pinned" if "P03_Pinned" in route else "P03_Valid", "P03_Merge", "P03_Ensure")
+        ordered(route, "P03_Pinned" if "P03_Pinned" in route else "P03_Valid", "P03_Ensure")
     for route in routes(g, "P03_Resume"):
-        assert not {"P03_Pin", "P03_Pinned", "P03_XPinUnknown"} & set(route)
-    assert set(g.incoming["P03_XUncertain"]) == {"P03_Verified"}
+        assert not {"P03_Pin", "P03_Pinned"} & set(route)
+    assert set(g.incoming["P03_XUncertain"]) == {"P03_Pinned", "P03_Verified"}
+    assert set(g.incoming["P03_XIntegrity"]) == {"P03_Valid", "P03_Verified"}
 
 
 def test_invalid_snapshot_stops_both_publication_and_recovery() -> None:
@@ -224,63 +235,76 @@ def test_invalid_snapshot_stops_both_publication_and_recovery() -> None:
     for end in ("P03_XIntegrity", "P03_XUncertain", "P03_Published"):
         paths = ending(g, end)
         assert {path[0] for path in paths} == {"P03_Evidence", "P03_Resume"}
-        for path in paths:
-            assert path[-3:] == ("P03_Ensure", "P03_Verified", end)
+        assert any(path[-3:] == ("P03_Ensure", "P03_Verified", end) for path in paths)
+    assert all(
+        path[-3:] == ("P03_Ensure", "P03_Verified", "P03_Published")
+        for path in ending(g, "P03_Published")
+    )
+    assert all(
+        path[-2:] == ("P03_Pinned", "P03_XUncertain") or path[-3:] == ("P03_Ensure", "P03_Verified", "P03_XUncertain")
+        for path in ending(g, "P03_XUncertain")
+    )
+    assert all(
+        path[-2:] == ("P03_Valid", "P03_XIntegrity") or path[-3:] == ("P03_Ensure", "P03_Verified", "P03_XIntegrity")
+        for path in ending(g, "P03_XIntegrity")
+    )
     assert "investigar" in g.nodes["P03_XIntegrity"].attrib["name"].lower()
-    assert "retomar" in g.nodes["P03_XUncertain"].attrib["name"].lower()
+    assert "observar" in g.nodes["P03_XUncertain"].attrib["name"].lower()
 
 
 def test_uncertain_tx1_can_continue_only_with_a_matching_intent() -> None:
     g = graph("P10")
+    assert g.kind("P10_ReadIntent") == "callActivity" and g.nodes["P10_ReadIntent"].attrib["calledElement"] == "P14"
     assert g.incoming["P10_ReadIntent"] == ["P10_N4"]
     assert g.outgoing["P10_ReadIntent"] == ["P10_IntentMatches"]
     assert g.incoming["P10_IntentMatches"] == ["P10_ReadIntent"]
     assert set(g.incoming["P10_N5"]) == {"P10_N4", "P10_IntentMatches"}
     for route in routes(g, "P10_ReadIntent"):
         if "P10_N5" in route:
-            ordered(route, "P10_ReadIntent", "P10_IntentMatches", "P10_N5", "P10_N6", "P10_N7")
+            ordered(route, "P10_ReadIntent", "P10_IntentMatches", "P10_N5", "P10_N7")
         else:
-            ordered(route, "P10_ReadIntent", "P10_IntentMatches", "P10_RereadCut", "P10_Same")
+            ordered(route, "P10_ReadIntent", "P10_IntentMatches", route[-1])
+            assert route[-1] in {"P10_N8", "P10_Xk", "P10_X4", "P10_Xerr"}
 
 
 def test_committed_cut_race_rereads_without_writes_or_cas() -> None:
     g = graph("P10")
-    for route in ending(g, "P10_XPlan"):
-        assert route[-2] == "P10_N4" and "P10_RereadCut" not in route
-    assert g.outgoing["P10_RereadCut"] == ["P10_Same"]
-    assert set(g.outgoing["P10_Same"]) == {"P10_R", "P10_X4"}
-    assert set(g.incoming["P10_X4"]) == {"P10_Same"}
-    assert set(g.incoming["P10_R"]) == {"P10_N2", "P10_Same"}
+    assert g.kind("P10_RereadCut") == "callActivity" and g.nodes["P10_RereadCut"].attrib["calledElement"] == "P14"
+    assert g.kind("P10_B") == "callActivity" and g.nodes["P10_B"].attrib["calledElement"] == "P14"
+    assert set(g.outgoing["P10_RereadCut"]) == {"P10_Same"}
+    assert set(g.outgoing["P10_Same"]) == {"P10_N8", "P10_Xerr", "P10_X4"}
+    assert set(g.incoming["P10_X4"]) == {"P10_N4", "P10_IntentMatches", "P10_Same"}
     assert set(g.incoming["P10_B"]) == {"P10_N7"}
     assert set(g.outgoing["P10_N7"]) == {"P10_N8", "P10_B"}
-    forbidden = {"P10_N5", "P10_N6", "P10_N7", "P10_N8", "P10_B", "P10_K", "P10_J"}
+    assert set(g.incoming["P10_Xk"]) == {"P10_IntentMatches", "P10_K"}
+    assert set(g.incoming["P10_Xerr"]) == {"P10_N2", "P10_IntentMatches", "P10_Same", "P10_K"}
+    forbidden = {"P10_N5", "P10_B", "P10_K", "P10_Xk"}
     reread = [route for route in routes(g) if "P10_RereadCut" in route]
-    assert {r[-1] for r in reread} == {"P10_E", "P10_Xerr", "P10_X4"}
+    assert {r[-1] for r in reread} == {"P10_N8", "P10_Xerr", "P10_X4"}
     for route in reread:
-        ordered(route, "P10_N3", "P10_N4", "P10_RereadCut", "P10_Same")
+        ordered(route, "P10_N3", "P10_N4", "P10_RereadCut", "P10_Same", route[-1])
         assert not forbidden & set(route)
-        if route[-1] in {"P10_E", "P10_Xerr"}:
-            ordered(route, "P10_Same", "P10_R", "P10_V", route[-1])
     for route in routes(g):
         if "P10_B" in route:
-            assert "P10_RereadCut" not in route and "P10_N2" in route and "P10_N7" in route
-        if route[-1] == "P10_N8":
-            assert "P10_RereadCut" not in route
+            assert "P10_RereadCut" not in route and "P10_N2" in route and "P10_N5" in route and "P10_N7" in route
+            assert route.index("P10_N5") < route.index("P10_B")
 
 
 def test_invalid_reduction_cannot_lead_to_findings() -> None:
     p5 = graph("P05")
     assert p5.outgoing["P05_N2"] == ["P05_Read"]
-    assert set(p5.outgoing["P05_Read"]) == {"P05_N3", "P05_XRead"}
-    for route in ending(p5, "P05_XRead"):
-        assert not {"P05_N3", "P05_N6", "P05_N7"} & set(route)
+    assert set(p5.outgoing["P05_Read"]) == {"P05_N3", "P05_XRefuse"}
+    for route in ending(p5, "P05_XRefuse"):
+        if "P05_N3" not in route:
+            assert not {"P05_N3", "P05_N6", "P05_N7"} & set(route)
     assert set(p5.incoming["P05_N6"]) == {"P05_N5"} and p5.outgoing["P05_N6"] == ["P05_Reduced"]
-    assert set(p5.outgoing["P05_Reduced"]) == {"P05_XReduce", "P05_N7"}
+    assert set(p5.outgoing["P05_Reduced"]) == {"P05_XRefuse", "P05_N7"}
     for route in ending(p5, "P05_N10"):
         ordered(route, "P05_N2", "P05_Read", "P05_N5", "P05_N6", "P05_Reduced", "P05_N7")
-    for route in ending(p5, "P05_XReduce"):
-        ordered(route, "P05_N5", "P05_N6", "P05_Reduced", "P05_XReduce")
-        assert "P05_N7" not in route
+    for route in ending(p5, "P05_XRefuse"):
+        if route[-2] == "P05_Reduced":
+            ordered(route, "P05_N5", "P05_N6", "P05_Reduced", "P05_XRefuse")
+            assert "P05_N7" not in route
 
 
 def test_snapshot_and_identity_checks_precede_row_loading() -> None:
@@ -288,19 +312,19 @@ def test_snapshot_and_identity_checks_precede_row_loading() -> None:
         caller = graph(pid)
         assert caller.kind(node) == "callActivity" and caller.nodes[node].attrib["calledElement"] == "P13"
     p13 = graph("P13")
-    assert p13.outgoing["P13_N2"] == ["P13_Verified"]
-    assert set(p13.outgoing["P13_Verified"]) == {"P13_Context", "P13_XSnapshot"}
-    for route in ending(p13, "P13_XSnapshot"):
-        assert not {"P13_Context", "P13_N4"} & set(route)
+    assert p13.outgoing["P13_N1"] == ["P13_Verified"]
+    assert set(p13.outgoing["P13_Verified"]) == {"P13_Context", "P13_XRefuse"}
     assert set(p13.incoming["P13_Context"]) == {"P13_Verified"}
     assert set(p13.incoming["P13_N3"]) == {"P13_Context"}
     assert set(p13.incoming["P13_N4"]) == {"P13_N3"}
-    assert set(p13.outgoing["P13_N3"]) == {"P13_N4", "P13_X3"}
+    assert set(p13.outgoing["P13_N3"]) == {"P13_N4", "P13_XRefuse"}
     for route in ending(p13, "P13_N10"):
-        ordered(route, "P13_N2", "P13_Verified", "P13_Context", "P13_N3", "P13_N4")
-    for route in ending(p13, "P13_X3"):
-        ordered(route, "P13_N2", "P13_Verified", "P13_Context", "P13_N3")
-        assert "P13_N4" not in route
+        ordered(route, "P13_N1", "P13_Verified", "P13_Context", "P13_N3", "P13_N4")
+    for route in ending(p13, "P13_XRefuse"):
+        if "P13_Context" not in route:
+            assert not {"P13_Context", "P13_N4"} & set(route)
+        elif "P13_N4" not in route:
+            ordered(route, "P13_N1", "P13_Verified", "P13_Context", "P13_N3", "P13_XRefuse")
 
 
 def test_hosted_ci_requires_the_full_matrix_and_duckdb() -> None:
@@ -353,9 +377,14 @@ def test_suite_matrix_is_no_longer_a_separate_process() -> None:
 @pytest.mark.parametrize(
     ("end", "name", "sources"),
     [
+        ("P03_XUncertain", "Publicação pendente: observar por cut_id (14)", {"P03_Pinned", "P03_Verified"}),
+        ("P03_XIntegrity", "Parar e investigar", {"P03_Valid", "P03_Verified"}),
+        ("P05_XRefuse", "Recusar análise", {"P05_Read", "P05_N5", "P05_Reduced", "P05_N9"}),
+        ("P06_X4", "Recusar montagem", {"P06_N4", "P06_N8"}),
         ("P07_XInternal", "Erro −32603", {"P07_N6", "P07_N8"}),
         ("P11_XGateway", "Erro ao gateway (−32603)", {"P11_N2", "P11_N3", "P11_N8"}),
-        ("P09_XDoubt", "Em dúvida (terminal): não reenviar", {"P09_N5", "P09_N7"}),
+        ("P09_XDoubt", "Em dúvida (terminal): não reenviar", {"P09_Recorded", "P09_N5", "P09_N7", "P09_Confirm"}),
+        ("P13_XRefuse", "Recusar leitura", {"P13_Verified", "P13_N3", "P13_N8"}),
     ],
 )
 def test_equivalent_ends_share_one_terminal(end: str, name: str, sources: set[str]) -> None:
@@ -368,6 +397,9 @@ def test_equivalent_ends_share_one_terminal(end: str, name: str, sources: set[st
 @pytest.mark.parametrize(
     ("node", "removed", "words"),
     [
+        ("P01_N2", {"P01_N3"}, ("relógio", "configuração", "inventário", "cadeia", "checkpoint", "artefato")),
+        ("P01_N7", {"P01_N8"}, ("revalidar", "provas", "configuração", "observar head", "relógio")),
+        ("P02_N1", {"P02_N2"}, ("admissão", "autorização", "vínculo", "frescor inicial")),
         (
             "P04_N1", {"P04_N2", "P04_N3"},
             ("ledger", "cadeia", "consumo de gênese", "recibos", "gerações", "objetos"),
@@ -375,8 +407,11 @@ def test_equivalent_ends_share_one_terminal(end: str, name: str, sources: set[st
         ("P04_N6", {"P04_N7"}, ("catálogo", "recibo", "pendentes", "identificador")),
         ("P05_N3", {"P05_N4"}, ("inventário", "política", "escopo", "execução", "resultados")),
         ("P05_N7", {"P05_N8"}, ("avaliar", "achados", "certificação")),
-        ("P06_N6", {"P06_N7"}, ("achados", "grafo", "relatórios")),
-        ("P13_N5", {"P13_N6", "P13_N7"}, ("partição", "tamanho", "SHA-256", "datas", "digest lógico", "contagem")),
+        ("P06_N1", {"P06_N2"}, ("leitor", "política", "assinaturas", "registro privado")),
+        ("P06_N5", {"P06_N6", "P06_N7"}, ("inventários", "escopo", "achados", "grafo", "relatórios")),
+        ("P10_N5", {"P10_N6"}, ("gravar", "reler objetos", "íntegros", "CAS (TX2)")),
+        ("P13_N1", {"P13_N2"}, ("localizador", "snapshot", "Parquet", "histórico de gerações")),
+        ("P13_N4", {"P13_N5", "P13_N6", "P13_N7"}, ("manifestos", "partição", "tamanho", "SHA-256", "datas", "digest lógico", "contagem")),
     ],
 )
 def test_linear_steps_merge_without_losing_their_checks(node: str, removed: set[str], words: tuple[str, ...]) -> None:
@@ -384,14 +419,14 @@ def test_linear_steps_merge_without_losing_their_checks(node: str, removed: set[
     assert g.kind(node) == "task" and not removed & set(g.nodes)
     name = g.nodes[node].attrib["name"].lower()
     assert [word for word in words if word.lower() not in name] == []
-    assert len(g.outgoing[node]) == len(g.incoming[node]) == 1
+    assert len(g.outgoing[node]) == 1 and len(g.incoming[node]) >= 1
 
 
 def test_row_bytes_are_rechecked_before_the_data_decision() -> None:
     p13 = graph("P13")
-    assert p13.outgoing["P13_N4"] == ["P13_N5"] and p13.outgoing["P13_N5"] == ["P13_N8"]
+    assert p13.outgoing["P13_N4"] == ["P13_N8"]
     for route in ending(p13, "P13_N10"):
-        ordered(route, "P13_N4", "P13_N5", "P13_N8", "P13_N9")
+        ordered(route, "P13_N4", "P13_N8", "P13_N9")
 
 
 def test_uncertain_confirmation_rereads_without_writing() -> None:
@@ -400,45 +435,57 @@ def test_uncertain_confirmation_rereads_without_writing() -> None:
     g = graph("P14")
     assert {n: (g.kind(n), g.nodes[n].attrib["name"]) for n in g.nodes} == {
         "P14_Start": ("startEvent", "Confirmação incerta"),
-        "P14_Read": ("task", "Reler o estado durável sem escrever"),
+        "P14_Read": ("task", "Reler uma vez sem escrever (observe_once)"),
         "P14_Observed": ("exclusiveGateway", "Estado observado?"),
         "P14_NotApplied": ("endEvent", "Não aplicado"),
+        "P14_Pending": ("endEvent", "Pendente: retomar pelo pedido"),
         "P14_Applied": ("endEvent", "Aplicado e idêntico"),
         "P14_Stop": ("endEvent", "Divergente ou ilegível: parar"),
     }
     assert sorted(routes(g)) == sorted(
-        ("P14_Start", "P14_Read", "P14_Observed", end) for end in ("P14_NotApplied", "P14_Applied", "P14_Stop")
+        ("P14_Start", "P14_Read", "P14_Observed", end)
+        for end in ("P14_NotApplied", "P14_Pending", "P14_Applied", "P14_Stop")
     )
     text = " ".join(documentation("P14"))
     phrases = (
         "Ele nunca escreve nem repete o efeito",
-        "Quem chama decide o próximo passo e grava o próprio marcador, como o in_doubt de _confirm_or_abandon",
-        "PINNED_OBJECT_ABSENT (pedido fixado, objeto ausente)",
-        "Não aplicado não autoriza repetir",
-        "D4: nova tentativa só com verificação completa",
-        "PINNED_OBJECT_ABSENT retoma 03 pelo cut_id com o pedido fixado",
-        "09: consumed e in_doubt são terminais, sem reenvio",
+        "observe_once",
+        "ReadbackOutcome: NOT_APPLIED",
+        "Não aplicado nunca autoriza repetir no escuro",
+        "D4 exige nova verificação",
+        "03 retoma pelo cut_id",
+        "09 trata consumed e in_doubt como terminais",
     )
     assert [phrase for phrase in phrases if phrase not in text] == []
     assert code_references("P14") == [
-        "tools/d4_runtime/readback.py", "tools/catalog_runtime/service.py", "tools/provider_runtime/executor.py",
+        "tools/runtime_readback.py",
+        "tools/d4_runtime/readback.py",
+        "tools/catalog_runtime/service.py",
+        "tools/provider_runtime/executor.py",
     ]
 
 
 REREAD_OUTCOMES = {
     "P14_NotApplied": (
-        "CasOutcome.NOT_APPLIED", "PublicationState.NOT_PINNED", "PublicationState.PINNED_OBJECT_ABSENT",
-        "_confirm_or_abandon",
+        "ReadbackOutcome.NOT_APPLIED", "CasOutcome.NOT_APPLIED", "PublicationState.NOT_PINNED",
+        "observe_cut", "observe_consumption",
     ),
-    "P14_Applied": ("CasOutcome.APPLIED", "PublicationState.PUBLISHED_VERIFIED", "_stored_chain_matches"),
-    "P14_Stop": ("CasOutcome.DIVERGENT", "LedgerTamperError", "_confirm_or_abandon"),
+    "P14_Pending": ("ReadbackOutcome.PENDING", "PublicationState.PINNED_OBJECT_ABSENT", "observe_cut"),
+    "P14_Applied": (
+        "ReadbackOutcome.APPLIED", "CasOutcome.APPLIED", "PublicationState.PUBLISHED_VERIFIED",
+        "observe_cut", "observe_consumption",
+    ),
+    "P14_Stop": (
+        "ReadbackOutcome.DIVERGENT", "CasOutcome.DIVERGENT", "LedgerTamperError",
+        "observe_cut", "observe_consumption",
+    ),
 }
 
 
 def test_reread_outcomes_name_each_callers_states_in_the_code() -> None:
     sources = "\n".join((REPO / path).read_text(encoding="utf-8") for path in code_references("P14"))
-    readers = ("classify_cas_outcome", "observe_publication", "_stored_chain_matches")
-    assert node_documentation("P14_Read") == [*readers, *code_references("P14")]
+    readers = ("observe_once", "observe_cas_readback", "observe_cut", "observe_publication", "observe_consumption")
+    assert node_documentation("P14_Read") == list(readers)
     assert [name for name in readers if not re.search(rf"\bdef {name}\(", sources)] == []
     for end, symbols in REREAD_OUTCOMES.items():
         assert tuple(node_documentation(end)) == symbols, end
@@ -448,7 +495,7 @@ def test_reread_outcomes_name_each_callers_states_in_the_code() -> None:
 
 @pytest.mark.parametrize(
     ("end", "word"),
-    [("P01_XReadback", "reler"), ("P03_XPinUnknown", "consultar"), ("P03_XUncertain", "retomar"), ("P09_X9", "reler")],
+    [("P01_XReadback", "reler"), ("P03_XUncertain", "observar")],
 )
 def test_uncertain_ends_hand_over_to_the_reread_process(end: str, word: str) -> None:
     g = graph(end.split("_")[0])
@@ -457,8 +504,8 @@ def test_uncertain_ends_hand_over_to_the_reread_process(end: str, word: str) -> 
 
 
 HANDOVERS = {
-    "P01_XReadback": "P14", "P02_N10": "P09", "P03_XCut": "P04", "P03_XPinUnknown": "P14", "P03_XUncertain": "P14",
-    "P09_N0": "P02", "P09_X9": "P14", "P11_N9": "P07",
+    "P01_XReadback": "P14", "P02_N10": "P09", "P03_XCut": "P04", "P03_XUncertain": "P14",
+    "P09_N0": "P02", "P10_Xk": "P04", "P11_N9": "P07",
 }
 
 
@@ -477,8 +524,20 @@ def test_cross_process_references_are_calls_or_handover_events() -> None:
             elif refs:
                 assert kind in {"startEvent", "endEvent"}, ident
                 handovers[ident] = refs[0]
-    assert calls == {"P03_Cut": "P10", "P05_N2": "P13", "P06_N3": "P13", "P07_N7": "P11"}
+    assert calls == {
+        "P03_Cut": "P10", "P05_N2": "P13", "P06_N3": "P13", "P07_N7": "P11",
+        "P09_Read": "P14", "P10_ReadIntent": "P14", "P10_RereadCut": "P14", "P10_B": "P14",
+    }
     assert handovers == HANDOVERS
+
+
+def test_nodes_do_not_repeat_the_full_process_reference_list() -> None:
+    for pid in PROCESS_IDS:
+        refs = code_references(pid)
+        assert refs, pid
+        for nid in graph(pid).nodes:
+            doc = node_documentation(nid)
+            assert not all(path in doc for path in refs), (pid, nid)
 
 
 def test_deferred_methods_still_reach_the_gateway_error() -> None:

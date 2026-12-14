@@ -74,6 +74,7 @@ from tools.provider_runtime.revalidation import (
     expected_selection,
 )
 from tools.provider_runtime.sealing import seal_envelope
+from tools.runtime_readback import ReadbackObservation, ReadbackOutcome, observe_once
 
 _T = TypeVar("_T")
 _US_PER_S: Final[int] = 1_000_000
@@ -384,16 +385,30 @@ class LiveProviderExecutor:
                 self.abandon_after_dispatch(reservation_locator, failure_code="finalization_failed")
         return confirmed
 
+    def observe_consumption(
+        self, key: ReservationKey, *, execution_json: bytes, consumption_json: bytes
+    ) -> ReadbackObservation[StoredConsumption | None]:
+        """Single read-only check of stored consumption bytes against submitted bytes; never writes."""
+        def classify(stored: StoredConsumption | None) -> ReadbackObservation[StoredConsumption | None]:
+            if stored is None:
+                return ReadbackObservation(ReadbackOutcome.NOT_APPLIED, None)
+            if (
+                type(stored) is StoredConsumption
+                and stored.execution_json == execution_json
+                and stored.consumption_json == consumption_json
+            ):
+                return ReadbackObservation(ReadbackOutcome.APPLIED, stored)
+            return ReadbackObservation(ReadbackOutcome.DIVERGENT, stored)
+
+        return observe_once(lambda: self._ledger.get_consumption(key), classify)
+
     def _stored_chain_matches(self, key: ReservationKey, execution_json: bytes, consumption_json: bytes) -> bool:
         try:
-            stored = self._ledger.get_consumption(key)
+            return self.observe_consumption(
+                key, execution_json=execution_json, consumption_json=consumption_json,
+            ).outcome is ReadbackOutcome.APPLIED
         except Exception:
             return False
-        return (
-            type(stored) is StoredConsumption
-            and stored.execution_json == execution_json
-            and stored.consumption_json == consumption_json
-        )
 
     def _executed_at(self, row: ReservationRow) -> str:
         if row.dispatch_now_us is None or row.dispatch_lower_us is None:

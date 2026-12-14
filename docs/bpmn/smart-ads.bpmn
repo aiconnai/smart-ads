@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='utf-8'?>
-<bpmn:definitions xmlns:bioc="http://bpmn.io/schema/bpmn/biocolor/1.0" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="SmartAds" targetNamespace="https://github.com/aiconnai/smart-ads/bpmn" exporter="Smart Ads" exporterVersion="d769199">
-  <bpmn:collaboration id="Mapa" name="Smart Ads • d769199">
+<bpmn:definitions xmlns:bioc="http://bpmn.io/schema/bpmn/biocolor/1.0" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="SmartAds" targetNamespace="https://github.com/aiconnai/smart-ads/bpmn" exporter="Smart Ads" exporterVersion="e440b32">
+  <bpmn:collaboration id="Mapa" name="Smart Ads • e440b32">
     <bpmn:participant id="P01_Pool" name="01  ·  Governança D4" processRef="P01" />
     <bpmn:participant id="P02_Pool" name="02  ·  Coleta" processRef="P02" />
     <bpmn:participant id="P03_Pool" name="03  ·  Catálogo" processRef="P03" />
@@ -20,7 +20,7 @@
 O manifesto exige uma instalação válida. Para GOV1, confira a instalação PostgreSQL e compare os envelopes 7A e GOV1, o commit, o build e o digest do wheel com valores independentes.
 Antes do CAS, o verificador confere a cadeia de autoridade e as provas do artefato. Para GOV1, reproduz os casos 7A. O CAS exige o piso anterior e o head esperado.
 Após o CAS, confira as provas, o head e o relógio. Se a confirmação falhar, suspenda a admissão e releia o estado. O piso pode ter avançado. O recibo mantém effect_authorized=false.
-Código de referência · d769199
+Código de referência · e440b32
 tools/d4_runtime/runtime.py
 tools/d4_runtime/registers.py
 tools/governance/decomposition_runtime.py
@@ -41,33 +41,15 @@ tools/d4_runtime/RUNBOOK.md</bpmn:documentation>
     <bpmn:endEvent id="P01_X1" name="Não instalado">
       <bpmn:incoming>P01_F3</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="P01_N2" name="Ler relógio, configuração e inventário">
-      <bpmn:documentation>tools/d4_runtime/runtime.py
-tools/d4_runtime/registers.py
-tools/governance/decomposition_runtime.py
-tools/governance/gov1_postgres.py
-tools/governance/gov1_convergence.py
-tools/d4_runtime/RUNBOOK.md</bpmn:documentation>
+    <bpmn:task id="P01_N2" name="Ler relógio, configuração e inventário; verificar cadeia, checkpoint e artefato">
       <bpmn:incoming>P01_F2</bpmn:incoming>
       <bpmn:incoming>P01_F17</bpmn:incoming>
-      <bpmn:outgoing>P01_F4</bpmn:outgoing>
+      <bpmn:outgoing>P01_F5</bpmn:outgoing>
     </bpmn:task>
     <bpmn:task id="P01_CheckPins" name="Conferir instalação, build e par 7A/GOV1">
-      <bpmn:documentation>tools/governance/gov1_postgres.py
-tools/governance/gov1_convergence.py
-tools/d4_runtime/RUNBOOK.md</bpmn:documentation>
+      <bpmn:documentation>tools/governance/gov1_postgres.py</bpmn:documentation>
       <bpmn:incoming>P01_F15</bpmn:incoming>
       <bpmn:outgoing>P01_F16</bpmn:outgoing>
-    </bpmn:task>
-    <bpmn:task id="P01_N3" name="Verificar cadeia, checkpoint e artefato">
-      <bpmn:documentation>tools/d4_runtime/runtime.py
-tools/d4_runtime/registers.py
-tools/governance/decomposition_runtime.py
-tools/governance/gov1_postgres.py
-tools/governance/gov1_convergence.py
-tools/d4_runtime/RUNBOOK.md</bpmn:documentation>
-      <bpmn:incoming>P01_F4</bpmn:incoming>
-      <bpmn:outgoing>P01_F5</bpmn:outgoing>
     </bpmn:task>
     <bpmn:exclusiveGateway id="P01_N4" name="Provas válidas?" gatewayDirection="Diverging">
       <bpmn:incoming>P01_F5</bpmn:incoming>
@@ -76,28 +58,22 @@ tools/d4_runtime/RUNBOOK.md</bpmn:documentation>
     </bpmn:exclusiveGateway>
     <bpmn:exclusiveGateway id="P01_Pinned" name="Vínculos válidos?" gatewayDirection="Diverging">
       <bpmn:incoming>P01_F16</bpmn:incoming>
-      <bpmn:outgoing>P01_F17</bpmn:outgoing>
       <bpmn:outgoing>P01_F18</bpmn:outgoing>
+      <bpmn:outgoing>P01_F17</bpmn:outgoing>
     </bpmn:exclusiveGateway>
     <bpmn:endEvent id="P01_X4" name="Recusar antes do CAS">
-      <bpmn:incoming>P01_F7</bpmn:incoming>
       <bpmn:incoming>P01_F18</bpmn:incoming>
+      <bpmn:incoming>P01_F7</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:task id="P01_N5" name="Atualizar o floor por CAS">
-      <bpmn:documentation>tools/d4_runtime/runtime.py
-tools/d4_runtime/registers.py
-tools/governance/decomposition_runtime.py
-tools/governance/gov1_postgres.py
-tools/governance/gov1_convergence.py
-tools/d4_runtime/RUNBOOK.md</bpmn:documentation>
       <bpmn:incoming>P01_F6</bpmn:incoming>
       <bpmn:outgoing>P01_F8</bpmn:outgoing>
     </bpmn:task>
     <bpmn:exclusiveGateway id="P01_N6" name="CAS aceito?" gatewayDirection="Diverging">
       <bpmn:incoming>P01_F8</bpmn:incoming>
+      <bpmn:outgoing>P01_F19</bpmn:outgoing>
       <bpmn:outgoing>P01_F9</bpmn:outgoing>
       <bpmn:outgoing>P01_F10</bpmn:outgoing>
-      <bpmn:outgoing>P01_F19</bpmn:outgoing>
     </bpmn:exclusiveGateway>
     <bpmn:endEvent id="P01_X6" name="Conflito sem admissão">
       <bpmn:incoming>P01_F10</bpmn:incoming>
@@ -105,24 +81,8 @@ tools/d4_runtime/RUNBOOK.md</bpmn:documentation>
     <bpmn:endEvent id="P01_XReadback" name="Reler estado sem repetir o CAS (14)">
       <bpmn:incoming>P01_F19</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="P01_N7" name="Revalidar provas e configuração">
-      <bpmn:documentation>tools/d4_runtime/runtime.py
-tools/d4_runtime/registers.py
-tools/governance/decomposition_runtime.py
-tools/governance/gov1_postgres.py
-tools/governance/gov1_convergence.py
-tools/d4_runtime/RUNBOOK.md</bpmn:documentation>
+    <bpmn:task id="P01_N7" name="Revalidar provas e configuração; observar head e relógio juntos">
       <bpmn:incoming>P01_F9</bpmn:incoming>
-      <bpmn:outgoing>P01_F11</bpmn:outgoing>
-    </bpmn:task>
-    <bpmn:task id="P01_N8" name="Observar head e relógio juntos">
-      <bpmn:documentation>tools/d4_runtime/runtime.py
-tools/d4_runtime/registers.py
-tools/governance/decomposition_runtime.py
-tools/governance/gov1_postgres.py
-tools/governance/gov1_convergence.py
-tools/d4_runtime/RUNBOOK.md</bpmn:documentation>
-      <bpmn:incoming>P01_F11</bpmn:incoming>
       <bpmn:outgoing>P01_F12</bpmn:outgoing>
     </bpmn:task>
     <bpmn:exclusiveGateway id="P01_N9" name="Tudo vigente e mesmo head?" gatewayDirection="Diverging">
@@ -144,15 +104,13 @@ tools/d4_runtime/RUNBOOK.md</bpmn:documentation>
     <bpmn:sequenceFlow id="P01_F18" sourceRef="P01_Pinned" targetRef="P01_X4" name="Não" />
     <bpmn:sequenceFlow id="P01_F17" sourceRef="P01_Pinned" targetRef="P01_N2" name="Sim" />
     <bpmn:sequenceFlow id="P01_F3" sourceRef="P01_N1" targetRef="P01_X1" name="Não" />
-    <bpmn:sequenceFlow id="P01_F4" sourceRef="P01_N2" targetRef="P01_N3" />
-    <bpmn:sequenceFlow id="P01_F5" sourceRef="P01_N3" targetRef="P01_N4" />
+    <bpmn:sequenceFlow id="P01_F5" sourceRef="P01_N2" targetRef="P01_N4" />
     <bpmn:sequenceFlow id="P01_F6" sourceRef="P01_N4" targetRef="P01_N5" name="Sim" />
     <bpmn:sequenceFlow id="P01_F7" sourceRef="P01_N4" targetRef="P01_X4" name="Não" />
     <bpmn:sequenceFlow id="P01_F8" sourceRef="P01_N5" targetRef="P01_N6" />
     <bpmn:sequenceFlow id="P01_F9" sourceRef="P01_N6" targetRef="P01_N7" name="Sim" />
     <bpmn:sequenceFlow id="P01_F10" sourceRef="P01_N6" targetRef="P01_X6" name="Não" />
-    <bpmn:sequenceFlow id="P01_F11" sourceRef="P01_N7" targetRef="P01_N8" />
-    <bpmn:sequenceFlow id="P01_F12" sourceRef="P01_N8" targetRef="P01_N9" />
+    <bpmn:sequenceFlow id="P01_F12" sourceRef="P01_N7" targetRef="P01_N9" />
     <bpmn:sequenceFlow id="P01_F13" sourceRef="P01_N9" targetRef="P01_N10" name="Sim" />
     <bpmn:sequenceFlow id="P01_F14" sourceRef="P01_N9" targetRef="P01_X9" name="Não" />
   </bpmn:process>
@@ -161,7 +119,7 @@ tools/d4_runtime/RUNBOOK.md</bpmn:documentation>
 O serviço verifica seleção, autoridade e relógio antes de reservar. O ledger de referência usa SQLite local e travas de arquivo em um único host.
 Um conflito de reserva ou uma tentativa concorrente sem posse encerra apenas a chamada recusada. A credencial só é obtida pelo titular.
 Se a credencial, o registro da intenção ou a segunda checagem falhar, o executor tenta marcar a reserva como in_doubt antes de abrir o transporte.
-Código de referência · d769199
+Código de referência · e440b32
 tools/provider_runtime/reservation_service.py
 tools/provider_runtime/executor.py
 tools/provider_runtime/reservation_ledger.py
@@ -169,20 +127,8 @@ tools/provider_runtime/revalidation.py</bpmn:documentation>
     <bpmn:startEvent id="P02_N0" name="Pedido de coleta">
       <bpmn:outgoing>P02_F1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="P02_N1" name="Resolver admissão e autorização">
-      <bpmn:documentation>tools/provider_runtime/reservation_service.py
-tools/provider_runtime/executor.py
-tools/provider_runtime/reservation_ledger.py
-tools/provider_runtime/revalidation.py</bpmn:documentation>
+    <bpmn:task id="P02_N1" name="Resolver admissão e autorização; validar vínculo e frescor inicial">
       <bpmn:incoming>P02_F1</bpmn:incoming>
-      <bpmn:outgoing>P02_F2</bpmn:outgoing>
-    </bpmn:task>
-    <bpmn:task id="P02_N2" name="Validar vínculo e frescor inicial">
-      <bpmn:documentation>tools/provider_runtime/reservation_service.py
-tools/provider_runtime/executor.py
-tools/provider_runtime/reservation_ledger.py
-tools/provider_runtime/revalidation.py</bpmn:documentation>
-      <bpmn:incoming>P02_F2</bpmn:incoming>
       <bpmn:outgoing>P02_F3</bpmn:outgoing>
     </bpmn:task>
     <bpmn:exclusiveGateway id="P02_N3" name="Chamada apta?" gatewayDirection="Diverging">
@@ -194,10 +140,6 @@ tools/provider_runtime/revalidation.py</bpmn:documentation>
       <bpmn:incoming>P02_F5</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:task id="P02_N4" name="Selar e reservar digest e nonce">
-      <bpmn:documentation>tools/provider_runtime/reservation_service.py
-tools/provider_runtime/executor.py
-tools/provider_runtime/reservation_ledger.py
-tools/provider_runtime/revalidation.py</bpmn:documentation>
       <bpmn:incoming>P02_F4</bpmn:incoming>
       <bpmn:outgoing>P02_F6</bpmn:outgoing>
     </bpmn:task>
@@ -210,10 +152,6 @@ tools/provider_runtime/revalidation.py</bpmn:documentation>
       <bpmn:incoming>P02_F8</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:task id="P02_N6" name="Vincular chamada e obter posse sob trava">
-      <bpmn:documentation>tools/provider_runtime/reservation_service.py
-tools/provider_runtime/executor.py
-tools/provider_runtime/reservation_ledger.py
-tools/provider_runtime/revalidation.py</bpmn:documentation>
       <bpmn:incoming>P02_F7</bpmn:incoming>
       <bpmn:outgoing>P02_F9</bpmn:outgoing>
     </bpmn:task>
@@ -226,10 +164,6 @@ tools/provider_runtime/revalidation.py</bpmn:documentation>
       <bpmn:incoming>P02_F11</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:task id="P02_N8" name="Obter credencial, marcar intenção e rever validade">
-      <bpmn:documentation>tools/provider_runtime/reservation_service.py
-tools/provider_runtime/executor.py
-tools/provider_runtime/reservation_ledger.py
-tools/provider_runtime/revalidation.py</bpmn:documentation>
       <bpmn:incoming>P02_F10</bpmn:incoming>
       <bpmn:outgoing>P02_F12</bpmn:outgoing>
     </bpmn:task>
@@ -245,8 +179,7 @@ tools/provider_runtime/revalidation.py</bpmn:documentation>
       <bpmn:incoming>P02_F13</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:sequenceFlow id="P02_F1" sourceRef="P02_N0" targetRef="P02_N1" />
-    <bpmn:sequenceFlow id="P02_F2" sourceRef="P02_N1" targetRef="P02_N2" />
-    <bpmn:sequenceFlow id="P02_F3" sourceRef="P02_N2" targetRef="P02_N3" />
+    <bpmn:sequenceFlow id="P02_F3" sourceRef="P02_N1" targetRef="P02_N3" />
     <bpmn:sequenceFlow id="P02_F4" sourceRef="P02_N3" targetRef="P02_N4" name="Sim" />
     <bpmn:sequenceFlow id="P02_F5" sourceRef="P02_N3" targetRef="P02_X3" name="Não" />
     <bpmn:sequenceFlow id="P02_F6" sourceRef="P02_N4" targetRef="P02_N5" />
@@ -264,7 +197,7 @@ tools/provider_runtime/revalidation.py</bpmn:documentation>
 Após confirmar o corte, o serviço verifica a cadeia e registra um pedido imutável por cut_id. O consumo sozinho não comprova a completude.
 Se faltar a confirmação do pedido, consulte o mesmo cut_id. Retome apenas com o pedido original e confira se ele corresponde ao corte e ao digest.
 Se a gravação ou a leitura for incerta, use resume_dataset_snapshot com o mesmo cut_id. Se a integridade falhar, pare e investigue. Preserve o objeto.
-Código de referência · d769199
+Código de referência · e440b32
 src/smart_ads/application/completeness.py
 src/smart_ads/application/curation_pipeline.py
 tools/catalog_runtime/service.py
@@ -274,11 +207,6 @@ tests/catalog_runtime/test_snapshot_publication.py</bpmn:documentation>
       <bpmn:outgoing>P03_F1</bpmn:outgoing>
     </bpmn:startEvent>
     <bpmn:task id="P03_Check" name="Verificar a cadeia e recalcular a completude">
-      <bpmn:documentation>src/smart_ads/application/completeness.py
-src/smart_ads/application/curation_pipeline.py
-tools/catalog_runtime/service.py
-tools/catalog_runtime/ledger.py
-tests/catalog_runtime/test_snapshot_publication.py</bpmn:documentation>
       <bpmn:incoming>P03_F1</bpmn:incoming>
       <bpmn:outgoing>P03_F2</bpmn:outgoing>
     </bpmn:task>
@@ -291,11 +219,6 @@ tests/catalog_runtime/test_snapshot_publication.py</bpmn:documentation>
       <bpmn:incoming>P03_F4</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:callActivity id="P03_Cut" name="Gerar partição e obter recibo do corte (10)" calledElement="P10">
-      <bpmn:documentation>src/smart_ads/application/completeness.py
-src/smart_ads/application/curation_pipeline.py
-tools/catalog_runtime/service.py
-tools/catalog_runtime/ledger.py
-tests/catalog_runtime/test_snapshot_publication.py</bpmn:documentation>
       <bpmn:incoming>P03_F3</bpmn:incoming>
       <bpmn:outgoing>P03_F5</bpmn:outgoing>
     </bpmn:callActivity>
@@ -308,12 +231,7 @@ tests/catalog_runtime/test_snapshot_publication.py</bpmn:documentation>
       <bpmn:incoming>P03_F6</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:task id="P03_Pin" name="Revalidar corte e registrar pedido imutável">
-      <bpmn:documentation>DurableCatalogTransactionService.publish_dataset_snapshot
-src/smart_ads/application/completeness.py
-src/smart_ads/application/curation_pipeline.py
-tools/catalog_runtime/service.py
-tools/catalog_runtime/ledger.py
-tests/catalog_runtime/test_snapshot_publication.py</bpmn:documentation>
+      <bpmn:documentation>DurableCatalogTransactionService.publish_dataset_snapshot</bpmn:documentation>
       <bpmn:incoming>P03_F7</bpmn:incoming>
       <bpmn:outgoing>P03_F8</bpmn:outgoing>
     </bpmn:task>
@@ -326,19 +244,11 @@ tests/catalog_runtime/test_snapshot_publication.py</bpmn:documentation>
     <bpmn:endEvent id="P03_XPin" name="Sem novo snapshot">
       <bpmn:incoming>P03_F9</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:endEvent id="P03_XPinUnknown" name="Consultar por cut_id (14)">
-      <bpmn:incoming>P03_F19</bpmn:incoming>
-    </bpmn:endEvent>
     <bpmn:startEvent id="P03_Resume" name="Retomada por cut_id">
       <bpmn:outgoing>P03_F11</bpmn:outgoing>
     </bpmn:startEvent>
     <bpmn:task id="P03_Recover" name="Revalidar corte e recuperar pedido original">
-      <bpmn:documentation>DurableCatalogTransactionService.resume_dataset_snapshot
-src/smart_ads/application/completeness.py
-src/smart_ads/application/curation_pipeline.py
-tools/catalog_runtime/service.py
-tools/catalog_runtime/ledger.py
-tests/catalog_runtime/test_snapshot_publication.py</bpmn:documentation>
+      <bpmn:documentation>DurableCatalogTransactionService.resume_dataset_snapshot</bpmn:documentation>
       <bpmn:incoming>P03_F11</bpmn:incoming>
       <bpmn:outgoing>P03_F12</bpmn:outgoing>
     </bpmn:task>
@@ -347,34 +257,24 @@ tests/catalog_runtime/test_snapshot_publication.py</bpmn:documentation>
       <bpmn:outgoing>P03_F13</bpmn:outgoing>
       <bpmn:outgoing>P03_F14</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="P03_XInvalid" name="Investigar pedido">
-      <bpmn:incoming>P03_F14</bpmn:incoming>
-    </bpmn:endEvent>
-    <bpmn:exclusiveGateway id="P03_Merge" gatewayDirection="Converging">
+    <bpmn:task id="P03_Ensure" name="Gravar se ausente e conferir os bytes do snapshot">
+      <bpmn:documentation>DurableCatalogTransactionService._ensure_snapshot</bpmn:documentation>
       <bpmn:incoming>P03_F10</bpmn:incoming>
       <bpmn:incoming>P03_F13</bpmn:incoming>
-      <bpmn:outgoing>P03_F15</bpmn:outgoing>
-    </bpmn:exclusiveGateway>
-    <bpmn:task id="P03_Ensure" name="Gravar se ausente e conferir os bytes do snapshot">
-      <bpmn:documentation>DurableCatalogTransactionService._ensure_snapshot
-src/smart_ads/application/completeness.py
-src/smart_ads/application/curation_pipeline.py
-tools/catalog_runtime/service.py
-tools/catalog_runtime/ledger.py
-tests/catalog_runtime/test_snapshot_publication.py</bpmn:documentation>
-      <bpmn:incoming>P03_F15</bpmn:incoming>
       <bpmn:outgoing>P03_F16</bpmn:outgoing>
     </bpmn:task>
     <bpmn:exclusiveGateway id="P03_Verified" name="Estado do objeto?" gatewayDirection="Diverging">
       <bpmn:incoming>P03_F16</bpmn:incoming>
       <bpmn:outgoing>P03_F17</bpmn:outgoing>
-      <bpmn:outgoing>P03_F18</bpmn:outgoing>
       <bpmn:outgoing>P03_F20</bpmn:outgoing>
+      <bpmn:outgoing>P03_F18</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="P03_XUncertain" name="Objeto incerto. Reler (14) e retomar">
+    <bpmn:endEvent id="P03_XUncertain" name="Publicação pendente: observar por cut_id (14)">
       <bpmn:incoming>P03_F18</bpmn:incoming>
+      <bpmn:incoming>P03_F19</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:endEvent id="P03_XIntegrity" name="Parar e investigar">
+      <bpmn:incoming>P03_F14</bpmn:incoming>
       <bpmn:incoming>P03_F20</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:endEvent id="P03_Published" name="Snapshot verificado">
@@ -389,24 +289,23 @@ tests/catalog_runtime/test_snapshot_publication.py</bpmn:documentation>
     <bpmn:sequenceFlow id="P03_F7" sourceRef="P03_Committed" targetRef="P03_Pin" name="Sim" />
     <bpmn:sequenceFlow id="P03_F8" sourceRef="P03_Pin" targetRef="P03_Pinned" />
     <bpmn:sequenceFlow id="P03_F9" sourceRef="P03_Pinned" targetRef="P03_XPin" name="Recusado" />
-    <bpmn:sequenceFlow id="P03_F10" sourceRef="P03_Pinned" targetRef="P03_Merge" name="Sim" />
+    <bpmn:sequenceFlow id="P03_F10" sourceRef="P03_Pinned" targetRef="P03_Ensure" name="Sim" />
     <bpmn:sequenceFlow id="P03_F11" sourceRef="P03_Resume" targetRef="P03_Recover" />
     <bpmn:sequenceFlow id="P03_F12" sourceRef="P03_Recover" targetRef="P03_Valid" />
-    <bpmn:sequenceFlow id="P03_F13" sourceRef="P03_Valid" targetRef="P03_Merge" name="Sim" />
-    <bpmn:sequenceFlow id="P03_F14" sourceRef="P03_Valid" targetRef="P03_XInvalid" name="Não" />
-    <bpmn:sequenceFlow id="P03_F15" sourceRef="P03_Merge" targetRef="P03_Ensure" />
+    <bpmn:sequenceFlow id="P03_F13" sourceRef="P03_Valid" targetRef="P03_Ensure" name="Sim" />
+    <bpmn:sequenceFlow id="P03_F14" sourceRef="P03_Valid" targetRef="P03_XIntegrity" name="Não" />
     <bpmn:sequenceFlow id="P03_F16" sourceRef="P03_Ensure" targetRef="P03_Verified" />
     <bpmn:sequenceFlow id="P03_F17" sourceRef="P03_Verified" targetRef="P03_Published" name="Íntegro" />
     <bpmn:sequenceFlow id="P03_F20" sourceRef="P03_Verified" targetRef="P03_XIntegrity" name="Inválido" />
     <bpmn:sequenceFlow id="P03_F18" sourceRef="P03_Verified" targetRef="P03_XUncertain" name="Incerto" />
-    <bpmn:sequenceFlow id="P03_F19" sourceRef="P03_Pinned" targetRef="P03_XPinUnknown" name="Incerto" />
+    <bpmn:sequenceFlow id="P03_F19" sourceRef="P03_Pinned" targetRef="P03_XUncertain" name="Incerto" />
   </bpmn:process>
   <bpmn:process id="P04" name="Diagnosticar o catálogo sem escrever" isExecutable="false">
     <bpmn:documentation>A operação reconcile() termina com um diagnóstico. Repetir ou abandonar uma intenção exige outra chamada.
 O serviço exige portas, esquema e gênese instalados. A verificação inclui gerações substituídas, hashes e tamanhos. Com codec, também reproduz as linhas.
 A presença dos dois objetos pendentes é informativa. Só se retoma o fluxo 10 com argumentos idênticos. O abandono explícito inutiliza identificadores.
 O estado clean descreve os cortes. Ele não confirma a gravação do snapshot. Retome a publicação no fluxo 03. Em caso de dano, suspenda as escritas e restaure uma cópia verificada.
-Código de referência · d769199
+Código de referência · e440b32
 tools/catalog_runtime/service.py
 tools/catalog_runtime/ledger.py
 tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
@@ -414,9 +313,6 @@ tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
       <bpmn:outgoing>P04_F1</bpmn:outgoing>
     </bpmn:startEvent>
     <bpmn:task id="P04_N1" name="Ler visão consistente do ledger e conferir cadeia, consumo de gênese, recibos, gerações e objetos">
-      <bpmn:documentation>tools/catalog_runtime/service.py
-tools/catalog_runtime/ledger.py
-tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
       <bpmn:incoming>P04_F1</bpmn:incoming>
       <bpmn:outgoing>P04_F4</bpmn:outgoing>
     </bpmn:task>
@@ -437,9 +333,6 @@ tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
       <bpmn:incoming>P04_F8</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:task id="P04_N6" name="Consultar catálogo e recibo pendentes e informar presença e identificador">
-      <bpmn:documentation>tools/catalog_runtime/service.py
-tools/catalog_runtime/ledger.py
-tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
       <bpmn:incoming>P04_F7</bpmn:incoming>
       <bpmn:outgoing>P04_F10</bpmn:outgoing>
     </bpmn:task>
@@ -459,21 +352,17 @@ tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
 O condutor verifica o algoritmo e solicita as linhas ao leitor compartilhado. Ao reduzir as evidências, consulta também a linhagem das gerações.
 Mesmo com as entradas válidas, a redução pode falhar ao verificar a linhagem ou as janelas. Só após essa etapa o condutor avalia os achados.
 O retorno pode indicar bloqueio de recomendações de alteração. Ele não executa mutações nem produz automaticamente um resumo recorrente.
-Código de referência · d769199
+Código de referência · e440b32
 src/smart_ads/application/conductor.py
 src/smart_ads/application/verified_read.py</bpmn:documentation>
     <bpmn:startEvent id="P05_N0" name="Execução offline">
       <bpmn:outgoing>P05_F1</bpmn:outgoing>
     </bpmn:startEvent>
     <bpmn:task id="P05_N1" name="Conferir algoritmo e contexto de migração">
-      <bpmn:documentation>src/smart_ads/application/conductor.py
-src/smart_ads/application/verified_read.py</bpmn:documentation>
       <bpmn:incoming>P05_F1</bpmn:incoming>
       <bpmn:outgoing>P05_F2</bpmn:outgoing>
     </bpmn:task>
     <bpmn:callActivity id="P05_N2" name="Ler snapshot e linhas ativas (13)" calledElement="P13">
-      <bpmn:documentation>src/smart_ads/application/conductor.py
-src/smart_ads/application/verified_read.py</bpmn:documentation>
       <bpmn:incoming>P05_F2</bpmn:incoming>
       <bpmn:outgoing>P05_F3</bpmn:outgoing>
     </bpmn:callActivity>
@@ -482,12 +371,13 @@ src/smart_ads/application/verified_read.py</bpmn:documentation>
       <bpmn:outgoing>P05_F4</bpmn:outgoing>
       <bpmn:outgoing>P05_F5</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="P05_XRead" name="Interromper análise">
+    <bpmn:endEvent id="P05_XRefuse" name="Recusar análise">
       <bpmn:incoming>P05_F5</bpmn:incoming>
+      <bpmn:incoming>P05_F9</bpmn:incoming>
+      <bpmn:incoming>P05_F12</bpmn:incoming>
+      <bpmn:incoming>P05_F16</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:task id="P05_N3" name="Validar inventário, política, escopo, execução e resultados">
-      <bpmn:documentation>src/smart_ads/application/conductor.py
-src/smart_ads/application/verified_read.py</bpmn:documentation>
       <bpmn:incoming>P05_F4</bpmn:incoming>
       <bpmn:outgoing>P05_F7</bpmn:outgoing>
     </bpmn:task>
@@ -496,12 +386,7 @@ src/smart_ads/application/verified_read.py</bpmn:documentation>
       <bpmn:outgoing>P05_F8</bpmn:outgoing>
       <bpmn:outgoing>P05_F9</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="P05_X5" name="Análise recusada">
-      <bpmn:incoming>P05_F9</bpmn:incoming>
-    </bpmn:endEvent>
     <bpmn:task id="P05_N6" name="Ordenar evidências e reduzir com linhagem e janelas">
-      <bpmn:documentation>src/smart_ads/application/conductor.py
-src/smart_ads/application/verified_read.py</bpmn:documentation>
       <bpmn:incoming>P05_F8</bpmn:incoming>
       <bpmn:outgoing>P05_F10</bpmn:outgoing>
     </bpmn:task>
@@ -510,12 +395,7 @@ src/smart_ads/application/verified_read.py</bpmn:documentation>
       <bpmn:outgoing>P05_F11</bpmn:outgoing>
       <bpmn:outgoing>P05_F12</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="P05_XReduce" name="Redução recusada">
-      <bpmn:incoming>P05_F12</bpmn:incoming>
-    </bpmn:endEvent>
     <bpmn:task id="P05_N7" name="Avaliar achados offline, validá-los e derivar a certificação">
-      <bpmn:documentation>src/smart_ads/application/conductor.py
-src/smart_ads/application/verified_read.py</bpmn:documentation>
       <bpmn:incoming>P05_F11</bpmn:incoming>
       <bpmn:outgoing>P05_F14</bpmn:outgoing>
     </bpmn:task>
@@ -524,9 +404,6 @@ src/smart_ads/application/verified_read.py</bpmn:documentation>
       <bpmn:outgoing>P05_F15</bpmn:outgoing>
       <bpmn:outgoing>P05_F16</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="P05_X9" name="Sem resultado válido">
-      <bpmn:incoming>P05_F16</bpmn:incoming>
-    </bpmn:endEvent>
     <bpmn:endEvent id="P05_N10" name="Resultado e digests">
       <bpmn:incoming>P05_F15</bpmn:incoming>
     </bpmn:endEvent>
@@ -534,43 +411,33 @@ src/smart_ads/application/verified_read.py</bpmn:documentation>
     <bpmn:sequenceFlow id="P05_F2" sourceRef="P05_N1" targetRef="P05_N2" />
     <bpmn:sequenceFlow id="P05_F3" sourceRef="P05_N2" targetRef="P05_Read" />
     <bpmn:sequenceFlow id="P05_F4" sourceRef="P05_Read" targetRef="P05_N3" name="Sim" />
-    <bpmn:sequenceFlow id="P05_F5" sourceRef="P05_Read" targetRef="P05_XRead" name="Não" />
+    <bpmn:sequenceFlow id="P05_F5" sourceRef="P05_Read" targetRef="P05_XRefuse" name="Não" />
     <bpmn:sequenceFlow id="P05_F7" sourceRef="P05_N3" targetRef="P05_N5" />
     <bpmn:sequenceFlow id="P05_F8" sourceRef="P05_N5" targetRef="P05_N6" name="Sim" />
-    <bpmn:sequenceFlow id="P05_F9" sourceRef="P05_N5" targetRef="P05_X5" name="Não" />
+    <bpmn:sequenceFlow id="P05_F9" sourceRef="P05_N5" targetRef="P05_XRefuse" name="Não" />
     <bpmn:sequenceFlow id="P05_F10" sourceRef="P05_N6" targetRef="P05_Reduced" />
     <bpmn:sequenceFlow id="P05_F11" sourceRef="P05_Reduced" targetRef="P05_N7" name="Sim" />
-    <bpmn:sequenceFlow id="P05_F12" sourceRef="P05_Reduced" targetRef="P05_XReduce" name="Não" />
+    <bpmn:sequenceFlow id="P05_F12" sourceRef="P05_Reduced" targetRef="P05_XRefuse" name="Não" />
     <bpmn:sequenceFlow id="P05_F14" sourceRef="P05_N7" targetRef="P05_N9" />
     <bpmn:sequenceFlow id="P05_F15" sourceRef="P05_N9" targetRef="P05_N10" name="Sim" />
-    <bpmn:sequenceFlow id="P05_F16" sourceRef="P05_N9" targetRef="P05_X9" name="Não" />
+    <bpmn:sequenceFlow id="P05_F16" sourceRef="P05_N9" targetRef="P05_XRefuse" name="Não" />
   </bpmn:process>
   <bpmn:process id="P06" name="Preparar o índice de leitura" isExecutable="false">
     <bpmn:documentation>O índice reúne o registro e as linhas ativas com os inventários, achados e relatórios fornecidos.
 Por padrão, o leitor exige assinaturas. A montagem informa o tenant do registro privado para que o leitor confira esse vínculo antes de devolver as linhas.
 Os achados e relatórios podem vir de snapshots específicos. As entradas dependentes são verificadas antes de disponibilizar o índice.
 A montagem ocorre fora da consulta. O handler usa o índice recebido. A troca de versões no ambiente servido fica a cargo do integrador.
-Código de referência · d769199
+Código de referência · e440b32
 src/smart_ads/application/mcp_read_handler.py
 src/smart_ads/application/verified_read.py</bpmn:documentation>
     <bpmn:startEvent id="P06_N0" name="Montagem do índice">
       <bpmn:outgoing>P06_F1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="P06_N1" name="Preparar leitor e política de assinaturas">
-      <bpmn:documentation>src/smart_ads/application/mcp_read_handler.py
-src/smart_ads/application/verified_read.py</bpmn:documentation>
+    <bpmn:task id="P06_N1" name="Preparar leitor, política de assinaturas e registro privado">
       <bpmn:incoming>P06_F1</bpmn:incoming>
-      <bpmn:outgoing>P06_F2</bpmn:outgoing>
-    </bpmn:task>
-    <bpmn:task id="P06_N2" name="Verificar registro privado">
-      <bpmn:documentation>src/smart_ads/application/mcp_read_handler.py
-src/smart_ads/application/verified_read.py</bpmn:documentation>
-      <bpmn:incoming>P06_F2</bpmn:incoming>
       <bpmn:outgoing>P06_F3</bpmn:outgoing>
     </bpmn:task>
     <bpmn:callActivity id="P06_N3" name="Ler snapshot e linhas ativas (13)" calledElement="P13">
-      <bpmn:documentation>src/smart_ads/application/mcp_read_handler.py
-src/smart_ads/application/verified_read.py</bpmn:documentation>
       <bpmn:incoming>P06_F3</bpmn:incoming>
       <bpmn:outgoing>P06_F4</bpmn:outgoing>
     </bpmn:callActivity>
@@ -581,17 +448,10 @@ src/smart_ads/application/verified_read.py</bpmn:documentation>
     </bpmn:exclusiveGateway>
     <bpmn:endEvent id="P06_X4" name="Recusar montagem">
       <bpmn:incoming>P06_F6</bpmn:incoming>
+      <bpmn:incoming>P06_F11</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="P06_N5" name="Validar inventários por escopo">
-      <bpmn:documentation>src/smart_ads/application/mcp_read_handler.py
-src/smart_ads/application/verified_read.py</bpmn:documentation>
+    <bpmn:task id="P06_N5" name="Validar inventários por escopo, reproduzir achados e validar o grafo dos relatórios recebidos">
       <bpmn:incoming>P06_F5</bpmn:incoming>
-      <bpmn:outgoing>P06_F7</bpmn:outgoing>
-    </bpmn:task>
-    <bpmn:task id="P06_N6" name="Reproduzir achados e validar o grafo dos relatórios recebidos">
-      <bpmn:documentation>src/smart_ads/application/mcp_read_handler.py
-src/smart_ads/application/verified_read.py</bpmn:documentation>
-      <bpmn:incoming>P06_F7</bpmn:incoming>
       <bpmn:outgoing>P06_F9</bpmn:outgoing>
     </bpmn:task>
     <bpmn:exclusiveGateway id="P06_N8" name="Índices válidos?" gatewayDirection="Diverging">
@@ -599,12 +459,7 @@ src/smart_ads/application/verified_read.py</bpmn:documentation>
       <bpmn:outgoing>P06_F10</bpmn:outgoing>
       <bpmn:outgoing>P06_F11</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="P06_X8" name="Recusar evidências">
-      <bpmn:incoming>P06_F11</bpmn:incoming>
-    </bpmn:endEvent>
     <bpmn:task id="P06_N9" name="Congelar entradas e referências">
-      <bpmn:documentation>src/smart_ads/application/mcp_read_handler.py
-src/smart_ads/application/verified_read.py</bpmn:documentation>
       <bpmn:incoming>P06_F10</bpmn:incoming>
       <bpmn:outgoing>P06_F12</bpmn:outgoing>
     </bpmn:task>
@@ -612,15 +467,13 @@ src/smart_ads/application/verified_read.py</bpmn:documentation>
       <bpmn:incoming>P06_F12</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:sequenceFlow id="P06_F1" sourceRef="P06_N0" targetRef="P06_N1" />
-    <bpmn:sequenceFlow id="P06_F2" sourceRef="P06_N1" targetRef="P06_N2" />
-    <bpmn:sequenceFlow id="P06_F3" sourceRef="P06_N2" targetRef="P06_N3" />
+    <bpmn:sequenceFlow id="P06_F3" sourceRef="P06_N1" targetRef="P06_N3" />
     <bpmn:sequenceFlow id="P06_F4" sourceRef="P06_N3" targetRef="P06_N4" />
     <bpmn:sequenceFlow id="P06_F5" sourceRef="P06_N4" targetRef="P06_N5" name="Sim" />
     <bpmn:sequenceFlow id="P06_F6" sourceRef="P06_N4" targetRef="P06_X4" name="Não" />
-    <bpmn:sequenceFlow id="P06_F7" sourceRef="P06_N5" targetRef="P06_N6" />
-    <bpmn:sequenceFlow id="P06_F9" sourceRef="P06_N6" targetRef="P06_N8" />
+    <bpmn:sequenceFlow id="P06_F9" sourceRef="P06_N5" targetRef="P06_N8" />
     <bpmn:sequenceFlow id="P06_F10" sourceRef="P06_N8" targetRef="P06_N9" name="Sim" />
-    <bpmn:sequenceFlow id="P06_F11" sourceRef="P06_N8" targetRef="P06_X8" name="Não" />
+    <bpmn:sequenceFlow id="P06_F11" sourceRef="P06_N8" targetRef="P06_X4" name="Não" />
     <bpmn:sequenceFlow id="P06_F12" sourceRef="P06_N9" targetRef="P06_N10" />
   </bpmn:process>
   <bpmn:process id="P07" name="Admitir e responder à consulta MCP" isExecutable="false">
@@ -628,7 +481,7 @@ src/smart_ads/application/verified_read.py</bpmn:documentation>
 Falha de protocolo ou de delegação encerra a requisição antes da consulta ao registro privado. A admissão vincula método, tenant, vínculo e escopo.
 Depois da admissão, a ausência de handler, uma exceção de leitura ou uma falha de serialização produzem o erro interno fechado −32603.
 O cliente não recebe o motivo privado da recusa. O fluxo 11 detalha a projeção sobre o índice, sem coletar novos dados do provedor.
-Código de referência · d769199
+Código de referência · e440b32
 src/smart_ads/transports/mcp/gateway.py
 src/smart_ads/transports/mcp/delegation.py
 src/smart_ads/transports/mcp/schemas.py
@@ -637,10 +490,6 @@ src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
       <bpmn:outgoing>P07_F1</bpmn:outgoing>
     </bpmn:startEvent>
     <bpmn:task id="P07_N1" name="Validar bytes, envelope, método e parâmetros">
-      <bpmn:documentation>src/smart_ads/transports/mcp/gateway.py
-src/smart_ads/transports/mcp/delegation.py
-src/smart_ads/transports/mcp/schemas.py
-src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
       <bpmn:incoming>P07_F1</bpmn:incoming>
       <bpmn:outgoing>P07_F2</bpmn:outgoing>
     </bpmn:task>
@@ -653,10 +502,6 @@ src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
       <bpmn:incoming>P07_F4</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:task id="P07_N3" name="Verificar delegação e janela temporal">
-      <bpmn:documentation>src/smart_ads/transports/mcp/gateway.py
-src/smart_ads/transports/mcp/delegation.py
-src/smart_ads/transports/mcp/schemas.py
-src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
       <bpmn:incoming>P07_F3</bpmn:incoming>
       <bpmn:outgoing>P07_F5</bpmn:outgoing>
     </bpmn:task>
@@ -669,10 +514,6 @@ src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
       <bpmn:incoming>P07_F7</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:task id="P07_N5" name="Construir pedido admitido">
-      <bpmn:documentation>src/smart_ads/transports/mcp/gateway.py
-src/smart_ads/transports/mcp/delegation.py
-src/smart_ads/transports/mcp/schemas.py
-src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
       <bpmn:incoming>P07_F6</bpmn:incoming>
       <bpmn:outgoing>P07_F8</bpmn:outgoing>
     </bpmn:task>
@@ -686,10 +527,6 @@ src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
       <bpmn:incoming>P07_F13</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:callActivity id="P07_N7" name="Executar leitura (11) e serializar" calledElement="P11">
-      <bpmn:documentation>src/smart_ads/transports/mcp/gateway.py
-src/smart_ads/transports/mcp/delegation.py
-src/smart_ads/transports/mcp/schemas.py
-src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
       <bpmn:incoming>P07_F9</bpmn:incoming>
       <bpmn:outgoing>P07_F11</bpmn:outgoing>
     </bpmn:callActivity>
@@ -720,7 +557,7 @@ src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
 Cada PR para a main e cada push nessa branch inicia os quatro shards e a integração, com Python 3.12 e o uv.lock conferido por hash. A integração verifica o SHA-256 do DuckDB CLI fixado. Um shard que falha não para os demais.
 O executor reparte os arquivos pelas durações medidas em test_weights.json, regeneradas com measure_test_weights.py. Arquivo novo ou sem medida recebe a mediana. Pesos ausentes ou malformados falham fechado.
 O check pytest exige os quatro shards e a integração. Repetir só o agregador reutiliza os resultados; para as falhas, use Re-run failed jobs. PostgreSQL e OCI têm workflows próprios; a suíte OCI roda nos PRs do escopo e em todo push para a main.
-Código de referência · d769199
+Código de referência · e440b32
 .github/workflows/pytest.yml
 .github/workflows/runtime-postgres.yml
 .github/workflows/gov1-etapa11-oci.yml
@@ -789,8 +626,8 @@ tests/unit/test_hosted_pytest.py</bpmn:documentation>
     <bpmn:documentation>Após a segunda checagem, só o titular pode enviar. Uma falha ambígua exige reconciliação sem reenvio.
 Se o registro do lote falhar ou houver uma interrupção após o envio, o executor tenta marcar in_doubt. Erros comuns ao fechar o transporte ou limpar a credencial são ignorados.
 O instante e o limite inferior não podem recuar. A leitura da reserva e a escrita dos comprovantes de execução e consumo compartilham a trava de escrita.
-Se a confirmação se perder, um consumo pode já existir. Não repita o envio. A recuperação exclusiva trata reservas órfãs e, por padrão, preserva as ainda sem titular.
-Código de referência · d769199
+Se a confirmação se perder, outro consumo já gravado fica terminal em consumed; ausente ou ilegível vira in_doubt. Nunca reenvie. A recuperação exclusiva só trata reservas órfãs.
+Código de referência · e440b32
 tools/provider_runtime/executor.py
 tools/provider_runtime/reservation_ledger.py
 src/smart_ads/application/collection.py
@@ -799,10 +636,6 @@ tools/provider_runtime/README.md</bpmn:documentation>
       <bpmn:outgoing>P09_F1</bpmn:outgoing>
     </bpmn:startEvent>
     <bpmn:task id="P09_N1" name="Abrir transporte, consultar e validar lote">
-      <bpmn:documentation>tools/provider_runtime/executor.py
-tools/provider_runtime/reservation_ledger.py
-src/smart_ads/application/collection.py
-tools/provider_runtime/README.md</bpmn:documentation>
       <bpmn:incoming>P09_F1</bpmn:incoming>
       <bpmn:outgoing>P09_F2</bpmn:outgoing>
     </bpmn:task>
@@ -815,10 +648,6 @@ tools/provider_runtime/README.md</bpmn:documentation>
       <bpmn:incoming>P09_F4</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:task id="P09_N3" name="Registrar digest e horários. Tentar limpar credencial">
-      <bpmn:documentation>tools/provider_runtime/executor.py
-tools/provider_runtime/reservation_ledger.py
-src/smart_ads/application/collection.py
-tools/provider_runtime/README.md</bpmn:documentation>
       <bpmn:incoming>P09_F3</bpmn:incoming>
       <bpmn:outgoing>P09_F5</bpmn:outgoing>
     </bpmn:task>
@@ -827,14 +656,7 @@ tools/provider_runtime/README.md</bpmn:documentation>
       <bpmn:outgoing>P09_F6</bpmn:outgoing>
       <bpmn:outgoing>P09_F7</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="P09_XRecord" name="Em dúvida. Não reenviar">
-      <bpmn:incoming>P09_F7</bpmn:incoming>
-    </bpmn:endEvent>
     <bpmn:task id="P09_N4" name="Gerar resultado e comprovações">
-      <bpmn:documentation>tools/provider_runtime/executor.py
-tools/provider_runtime/reservation_ledger.py
-src/smart_ads/application/collection.py
-tools/provider_runtime/README.md</bpmn:documentation>
       <bpmn:incoming>P09_F6</bpmn:incoming>
       <bpmn:outgoing>P09_F8</bpmn:outgoing>
     </bpmn:task>
@@ -844,14 +666,12 @@ tools/provider_runtime/README.md</bpmn:documentation>
       <bpmn:outgoing>P09_F10</bpmn:outgoing>
     </bpmn:exclusiveGateway>
     <bpmn:endEvent id="P09_XDoubt" name="Em dúvida (terminal): não reenviar">
+      <bpmn:incoming>P09_F7</bpmn:incoming>
       <bpmn:incoming>P09_F10</bpmn:incoming>
       <bpmn:incoming>P09_F13</bpmn:incoming>
+      <bpmn:incoming>P09_F19</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:task id="P09_N6" name="Validar tempo da execução">
-      <bpmn:documentation>tools/provider_runtime/executor.py
-tools/provider_runtime/reservation_ledger.py
-src/smart_ads/application/collection.py
-tools/provider_runtime/README.md</bpmn:documentation>
       <bpmn:incoming>P09_F9</bpmn:incoming>
       <bpmn:outgoing>P09_F11</bpmn:outgoing>
     </bpmn:task>
@@ -861,10 +681,6 @@ tools/provider_runtime/README.md</bpmn:documentation>
       <bpmn:outgoing>P09_F13</bpmn:outgoing>
     </bpmn:exclusiveGateway>
     <bpmn:task id="P09_N8" name="Consumir em transação única">
-      <bpmn:documentation>tools/provider_runtime/executor.py
-tools/provider_runtime/reservation_ledger.py
-src/smart_ads/application/collection.py
-tools/provider_runtime/README.md</bpmn:documentation>
       <bpmn:incoming>P09_F12</bpmn:incoming>
       <bpmn:outgoing>P09_F14</bpmn:outgoing>
     </bpmn:task>
@@ -873,11 +689,23 @@ tools/provider_runtime/README.md</bpmn:documentation>
       <bpmn:outgoing>P09_F15</bpmn:outgoing>
       <bpmn:outgoing>P09_F16</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="P09_X9" name="Reler estado e comprovantes (14)">
-      <bpmn:incoming>P09_F16</bpmn:incoming>
-    </bpmn:endEvent>
     <bpmn:endEvent id="P09_N10" name="Consumo gravado">
       <bpmn:incoming>P09_F15</bpmn:incoming>
+      <bpmn:incoming>P09_F18</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:callActivity id="P09_Read" name="Reler consumo 1× sem regravar (14)" calledElement="P14">
+      <bpmn:documentation>LiveProviderExecutor.observe_consumption</bpmn:documentation>
+      <bpmn:incoming>P09_F16</bpmn:incoming>
+      <bpmn:outgoing>P09_F17</bpmn:outgoing>
+    </bpmn:callActivity>
+    <bpmn:exclusiveGateway id="P09_Confirm" name="Cadeia idêntica?" gatewayDirection="Diverging">
+      <bpmn:incoming>P09_F17</bpmn:incoming>
+      <bpmn:outgoing>P09_F18</bpmn:outgoing>
+      <bpmn:outgoing>P09_F19</bpmn:outgoing>
+      <bpmn:outgoing>P09_F20</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="P09_XDivergent" name="Consumo divergente (consumed): reconciliar">
+      <bpmn:incoming>P09_F20</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:sequenceFlow id="P09_F1" sourceRef="P09_N0" targetRef="P09_N1" />
     <bpmn:sequenceFlow id="P09_F2" sourceRef="P09_N1" targetRef="P09_N2" />
@@ -885,7 +713,7 @@ tools/provider_runtime/README.md</bpmn:documentation>
     <bpmn:sequenceFlow id="P09_F4" sourceRef="P09_N2" targetRef="P09_X2" name="Não" />
     <bpmn:sequenceFlow id="P09_F5" sourceRef="P09_N3" targetRef="P09_Recorded" />
     <bpmn:sequenceFlow id="P09_F6" sourceRef="P09_Recorded" targetRef="P09_N4" name="Sim" />
-    <bpmn:sequenceFlow id="P09_F7" sourceRef="P09_Recorded" targetRef="P09_XRecord" name="Não" />
+    <bpmn:sequenceFlow id="P09_F7" sourceRef="P09_Recorded" targetRef="P09_XDoubt" name="Não" />
     <bpmn:sequenceFlow id="P09_F8" sourceRef="P09_N4" targetRef="P09_N5" />
     <bpmn:sequenceFlow id="P09_F9" sourceRef="P09_N5" targetRef="P09_N6" name="Sim" />
     <bpmn:sequenceFlow id="P09_F10" sourceRef="P09_N5" targetRef="P09_XDoubt" name="Não" />
@@ -894,169 +722,153 @@ tools/provider_runtime/README.md</bpmn:documentation>
     <bpmn:sequenceFlow id="P09_F13" sourceRef="P09_N7" targetRef="P09_XDoubt" name="Não" />
     <bpmn:sequenceFlow id="P09_F14" sourceRef="P09_N8" targetRef="P09_N9" />
     <bpmn:sequenceFlow id="P09_F15" sourceRef="P09_N9" targetRef="P09_N10" name="Sim" />
-    <bpmn:sequenceFlow id="P09_F16" sourceRef="P09_N9" targetRef="P09_X9" name="Não" />
+    <bpmn:sequenceFlow id="P09_F16" sourceRef="P09_N9" targetRef="P09_Read" name="Não" />
+    <bpmn:sequenceFlow id="P09_F17" sourceRef="P09_Read" targetRef="P09_Confirm" />
+    <bpmn:sequenceFlow id="P09_F18" sourceRef="P09_Confirm" targetRef="P09_N10" name="Idêntico" />
+    <bpmn:sequenceFlow id="P09_F19" sourceRef="P09_Confirm" targetRef="P09_XDoubt" name="Ausente ou ilegível" />
+    <bpmn:sequenceFlow id="P09_F20" sourceRef="P09_Confirm" targetRef="P09_XDivergent" name="Divergente" />
   </bpmn:process>
   <bpmn:process id="P10" name="Confirmar o corte durável" isExecutable="false">
     <bpmn:documentation>O digest do pedido distingue a repetição idempotente de uma tentativa conflitante.
-Se faltar a confirmação da TX1, o serviço relê a intenção. Só prossegue para a gravação se ela estiver em estado intent e tiver o mesmo digest do pedido.
-Se a intenção não se confirmar ou a validação falhar, o serviço busca um corte já confirmado com o mesmo digest. Revalida a cadeia e os objetos antes de devolver o recibo, sem nova gravação.
-A TX2 confere a intenção e atualiza o catálogo por CAS. Em caso de erro na gravação ou na TX2, o serviço consulta o ledger. Uma pendência exige diagnóstico no fluxo 04.
-Código de referência · d769199
+Se faltar a confirmação da TX1, o fluxo 14 relê a intenção. Só prossegue para a gravação se estiver em intent e com o mesmo digest do pedido.
+Se a intenção não se confirmar ou a validação falhar, o fluxo 14 consulta o corte pelo identificador e revalida cadeia e objetos antes de devolver o recibo.
+A TX2 confere a intenção e atualiza o catálogo por CAS. Em caso de falha na gravação ou TX2, o fluxo 14 relê o corte e pendências seguem para o fluxo 04.
+Código de referência · e440b32
 tools/catalog_runtime/service.py
 tools/catalog_runtime/ledger.py
+tools/runtime_readback.py
 tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
     <bpmn:startEvent id="P10_N0" name="Pedido de corte">
       <bpmn:outgoing>P10_F1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="P10_N1" name="Validar pedido e buscar corte">
-      <bpmn:documentation>tools/catalog_runtime/service.py
-tools/catalog_runtime/ledger.py
-tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
+    <bpmn:task id="P10_N1" name="Validar pedido e observar corte">
+      <bpmn:documentation>DurableCatalogTransactionService.observe_cut</bpmn:documentation>
       <bpmn:incoming>P10_F1</bpmn:incoming>
       <bpmn:outgoing>P10_F2</bpmn:outgoing>
     </bpmn:task>
-    <bpmn:exclusiveGateway id="P10_N2" name="Já confirmado e idêntico?" gatewayDirection="Diverging">
+    <bpmn:exclusiveGateway id="P10_N2" name="Já confirmado e íntegro?" gatewayDirection="Diverging">
       <bpmn:incoming>P10_F2</bpmn:incoming>
       <bpmn:outgoing>P10_F3</bpmn:outgoing>
       <bpmn:outgoing>P10_F9</bpmn:outgoing>
+      <bpmn:outgoing>P10_F12</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:task id="P10_N3" name="Validar plano e reservar intenção (TX1)">
-      <bpmn:documentation>tools/catalog_runtime/service.py
-tools/catalog_runtime/ledger.py
-tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
+    <bpmn:task id="P10_N3" name="Planejar e reservar intenção (TX1)">
       <bpmn:incoming>P10_F3</bpmn:incoming>
       <bpmn:outgoing>P10_F4</bpmn:outgoing>
-    </bpmn:task>
-    <bpmn:task id="P10_ReadIntent" name="Reler a intenção da TX1 no ledger">
-      <bpmn:documentation>tools/catalog_runtime/service.py
-tools/catalog_runtime/ledger.py
-tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
-      <bpmn:incoming>P10_F22</bpmn:incoming>
-      <bpmn:outgoing>P10_F23</bpmn:outgoing>
     </bpmn:task>
     <bpmn:exclusiveGateway id="P10_N4" name="Resultado da preparação?" gatewayDirection="Diverging">
       <bpmn:incoming>P10_F4</bpmn:incoming>
       <bpmn:outgoing>P10_F5</bpmn:outgoing>
+      <bpmn:outgoing>P10_F22</bpmn:outgoing>
       <bpmn:outgoing>P10_F13</bpmn:outgoing>
       <bpmn:outgoing>P10_F14</bpmn:outgoing>
-      <bpmn:outgoing>P10_F22</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:exclusiveGateway id="P10_IntentMatches" name="Intenção aberta e digest igual?" gatewayDirection="Diverging">
+    <bpmn:callActivity id="P10_ReadIntent" name="Reler intenção TX1 (14)" calledElement="P14">
+      <bpmn:documentation>DurableCatalogTransactionService.observe_cut</bpmn:documentation>
+      <bpmn:incoming>P10_F22</bpmn:incoming>
+      <bpmn:outgoing>P10_F23</bpmn:outgoing>
+    </bpmn:callActivity>
+    <bpmn:exclusiveGateway id="P10_IntentMatches" name="Estado da TX1?" gatewayDirection="Diverging">
       <bpmn:incoming>P10_F23</bpmn:incoming>
       <bpmn:outgoing>P10_F24</bpmn:outgoing>
+      <bpmn:outgoing>P10_F26</bpmn:outgoing>
+      <bpmn:outgoing>P10_F27</bpmn:outgoing>
       <bpmn:outgoing>P10_F25</bpmn:outgoing>
+      <bpmn:outgoing>P10_F28</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:task id="P10_N5" name="Tentar gravar e reler objetos">
-      <bpmn:documentation>tools/catalog_runtime/service.py
-tools/catalog_runtime/ledger.py
-tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
+    <bpmn:task id="P10_N5" name="Gravar e reler objetos; se íntegros, tentar CAS (TX2)">
       <bpmn:incoming>P10_F5</bpmn:incoming>
       <bpmn:incoming>P10_F24</bpmn:incoming>
-      <bpmn:outgoing>P10_F6</bpmn:outgoing>
-    </bpmn:task>
-    <bpmn:task id="P10_N6" name="Se íntegros, tentar CAS do corte (TX2)">
-      <bpmn:documentation>tools/catalog_runtime/service.py
-tools/catalog_runtime/ledger.py
-tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
-      <bpmn:incoming>P10_F6</bpmn:incoming>
       <bpmn:outgoing>P10_F7</bpmn:outgoing>
     </bpmn:task>
-    <bpmn:exclusiveGateway id="P10_N7" name="Sem exceção?" gatewayDirection="Diverging">
+    <bpmn:exclusiveGateway id="P10_N7" name="Gravação e TX2 confirmadas?" gatewayDirection="Diverging">
       <bpmn:incoming>P10_F7</bpmn:incoming>
       <bpmn:outgoing>P10_F8</bpmn:outgoing>
       <bpmn:outgoing>P10_F18</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="P10_N8" name="Recibo do corte">
-      <bpmn:incoming>P10_F8</bpmn:incoming>
-    </bpmn:endEvent>
-    <bpmn:task id="P10_R" name="Revalidar cadeia e objetos">
-      <bpmn:documentation>tools/catalog_runtime/service.py
-tools/catalog_runtime/ledger.py
-tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
-      <bpmn:incoming>P10_F9</bpmn:incoming>
-      <bpmn:incoming>P10_F16</bpmn:incoming>
-      <bpmn:outgoing>P10_F10</bpmn:outgoing>
-    </bpmn:task>
-    <bpmn:exclusiveGateway id="P10_V" name="Íntegros?" gatewayDirection="Diverging">
-      <bpmn:incoming>P10_F10</bpmn:incoming>
-      <bpmn:outgoing>P10_F11</bpmn:outgoing>
-      <bpmn:outgoing>P10_F12</bpmn:outgoing>
-    </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="P10_E" name="Mesmo recibo">
-      <bpmn:incoming>P10_F11</bpmn:incoming>
-    </bpmn:endEvent>
-    <bpmn:endEvent id="P10_Xerr" name="Erro de integridade">
-      <bpmn:incoming>P10_F12</bpmn:incoming>
-    </bpmn:endEvent>
-    <bpmn:task id="P10_RereadCut" name="Reler o corte pelo identificador">
-      <bpmn:documentation>tools/catalog_runtime/service.py
-tools/catalog_runtime/ledger.py
-tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
+    <bpmn:callActivity id="P10_RereadCut" name="Reler corte após recusa (14)" calledElement="P14">
+      <bpmn:documentation>DurableCatalogTransactionService.observe_cut</bpmn:documentation>
       <bpmn:incoming>P10_F13</bpmn:incoming>
-      <bpmn:incoming>P10_F25</bpmn:incoming>
       <bpmn:outgoing>P10_F15</bpmn:outgoing>
-    </bpmn:task>
+    </bpmn:callActivity>
     <bpmn:exclusiveGateway id="P10_Same" name="Mesmo digest confirmado?" gatewayDirection="Diverging">
       <bpmn:incoming>P10_F15</bpmn:incoming>
       <bpmn:outgoing>P10_F16</bpmn:outgoing>
+      <bpmn:outgoing>P10_F11</bpmn:outgoing>
       <bpmn:outgoing>P10_F17</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="P10_X4" name="Propagar recusa">
-      <bpmn:incoming>P10_F17</bpmn:incoming>
-    </bpmn:endEvent>
-    <bpmn:endEvent id="P10_XPlan" name="Propagar falha">
-      <bpmn:incoming>P10_F14</bpmn:incoming>
-    </bpmn:endEvent>
-    <bpmn:task id="P10_B" name="Reler o ledger e validar o corte">
-      <bpmn:documentation>tools/catalog_runtime/service.py
-tools/catalog_runtime/ledger.py
-tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
+    <bpmn:callActivity id="P10_B" name="Reler corte após falha (14)" calledElement="P14">
+      <bpmn:documentation>DurableCatalogTransactionService.observe_cut</bpmn:documentation>
       <bpmn:incoming>P10_F18</bpmn:incoming>
       <bpmn:outgoing>P10_F19</bpmn:outgoing>
-    </bpmn:task>
-    <bpmn:exclusiveGateway id="P10_K" name="Confirmado?" gatewayDirection="Diverging">
+    </bpmn:callActivity>
+    <bpmn:exclusiveGateway id="P10_K" name="Estado após releitura?" gatewayDirection="Diverging">
       <bpmn:incoming>P10_F19</bpmn:incoming>
       <bpmn:outgoing>P10_F20</bpmn:outgoing>
       <bpmn:outgoing>P10_F21</bpmn:outgoing>
+      <bpmn:outgoing>P10_F29</bpmn:outgoing>
+      <bpmn:outgoing>P10_F30</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="P10_J" name="Recibo recuperado">
+    <bpmn:endEvent id="P10_N8" name="Recibo do corte">
+      <bpmn:incoming>P10_F9</bpmn:incoming>
+      <bpmn:incoming>P10_F26</bpmn:incoming>
+      <bpmn:incoming>P10_F16</bpmn:incoming>
+      <bpmn:incoming>P10_F8</bpmn:incoming>
       <bpmn:incoming>P10_F20</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:endEvent id="P10_Xk" name="Pendência ou erro">
+    <bpmn:endEvent id="P10_Xerr" name="Erro de integridade">
+      <bpmn:incoming>P10_F12</bpmn:incoming>
+      <bpmn:incoming>P10_F28</bpmn:incoming>
+      <bpmn:incoming>P10_F11</bpmn:incoming>
+      <bpmn:incoming>P10_F29</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="P10_X4" name="Recusar sem gravar">
+      <bpmn:incoming>P10_F14</bpmn:incoming>
+      <bpmn:incoming>P10_F25</bpmn:incoming>
+      <bpmn:incoming>P10_F17</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="P10_XFail" name="Corte falhou (abandonado/ausente)">
+      <bpmn:incoming>P10_F30</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="P10_Xk" name="Pendência (04)">
+      <bpmn:incoming>P10_F27</bpmn:incoming>
       <bpmn:incoming>P10_F21</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:sequenceFlow id="P10_F1" sourceRef="P10_N0" targetRef="P10_N1" />
-    <bpmn:sequenceFlow id="P10_F23" sourceRef="P10_ReadIntent" targetRef="P10_IntentMatches" />
     <bpmn:sequenceFlow id="P10_F2" sourceRef="P10_N1" targetRef="P10_N2" />
     <bpmn:sequenceFlow id="P10_F3" sourceRef="P10_N2" targetRef="P10_N3" name="Não" />
+    <bpmn:sequenceFlow id="P10_F9" sourceRef="P10_N2" targetRef="P10_N8" name="Sim" />
+    <bpmn:sequenceFlow id="P10_F12" sourceRef="P10_N2" targetRef="P10_Xerr" name="Integridade" />
     <bpmn:sequenceFlow id="P10_F4" sourceRef="P10_N3" targetRef="P10_N4" />
     <bpmn:sequenceFlow id="P10_F5" sourceRef="P10_N4" targetRef="P10_N5" name="Sucesso" />
-    <bpmn:sequenceFlow id="P10_F6" sourceRef="P10_N5" targetRef="P10_N6" />
-    <bpmn:sequenceFlow id="P10_F7" sourceRef="P10_N6" targetRef="P10_N7" />
-    <bpmn:sequenceFlow id="P10_F8" sourceRef="P10_N7" targetRef="P10_N8" name="Sim" />
-    <bpmn:sequenceFlow id="P10_F9" sourceRef="P10_N2" targetRef="P10_R" name="Sim" />
-    <bpmn:sequenceFlow id="P10_F10" sourceRef="P10_R" targetRef="P10_V" />
-    <bpmn:sequenceFlow id="P10_F11" sourceRef="P10_V" targetRef="P10_E" name="Sim" />
-    <bpmn:sequenceFlow id="P10_F12" sourceRef="P10_V" targetRef="P10_Xerr" name="Não" />
-    <bpmn:sequenceFlow id="P10_F13" sourceRef="P10_N4" targetRef="P10_RereadCut" name="Validação falhou" />
-    <bpmn:sequenceFlow id="P10_F14" sourceRef="P10_N4" targetRef="P10_XPlan" name="Outro erro" />
-    <bpmn:sequenceFlow id="P10_F15" sourceRef="P10_RereadCut" targetRef="P10_Same" />
-    <bpmn:sequenceFlow id="P10_F16" sourceRef="P10_Same" targetRef="P10_R" name="Sim" />
-    <bpmn:sequenceFlow id="P10_F17" sourceRef="P10_Same" targetRef="P10_X4" name="Não" />
-    <bpmn:sequenceFlow id="P10_F25" sourceRef="P10_IntentMatches" targetRef="P10_RereadCut" name="Não" />
-    <bpmn:sequenceFlow id="P10_F24" sourceRef="P10_IntentMatches" targetRef="P10_N5" name="Sim" />
     <bpmn:sequenceFlow id="P10_F22" sourceRef="P10_N4" targetRef="P10_ReadIntent" name="TX1 incerta" />
+    <bpmn:sequenceFlow id="P10_F13" sourceRef="P10_N4" targetRef="P10_RereadCut" name="Validação falhou" />
+    <bpmn:sequenceFlow id="P10_F14" sourceRef="P10_N4" targetRef="P10_X4" name="Outro erro" />
+    <bpmn:sequenceFlow id="P10_F23" sourceRef="P10_ReadIntent" targetRef="P10_IntentMatches" />
+    <bpmn:sequenceFlow id="P10_F24" sourceRef="P10_IntentMatches" targetRef="P10_N5" name="Pendente igual" />
+    <bpmn:sequenceFlow id="P10_F26" sourceRef="P10_IntentMatches" targetRef="P10_N8" name="Confirmado" />
+    <bpmn:sequenceFlow id="P10_F27" sourceRef="P10_IntentMatches" targetRef="P10_Xk" name="Ilegível" />
+    <bpmn:sequenceFlow id="P10_F25" sourceRef="P10_IntentMatches" targetRef="P10_X4" name="Ausente ou divergente" />
+    <bpmn:sequenceFlow id="P10_F28" sourceRef="P10_IntentMatches" targetRef="P10_Xerr" name="Integridade" />
+    <bpmn:sequenceFlow id="P10_F15" sourceRef="P10_RereadCut" targetRef="P10_Same" />
+    <bpmn:sequenceFlow id="P10_F16" sourceRef="P10_Same" targetRef="P10_N8" name="Sim" />
+    <bpmn:sequenceFlow id="P10_F11" sourceRef="P10_Same" targetRef="P10_Xerr" name="Integridade" />
+    <bpmn:sequenceFlow id="P10_F17" sourceRef="P10_Same" targetRef="P10_X4" name="Não" />
+    <bpmn:sequenceFlow id="P10_F7" sourceRef="P10_N5" targetRef="P10_N7" />
+    <bpmn:sequenceFlow id="P10_F8" sourceRef="P10_N7" targetRef="P10_N8" name="Sim" />
     <bpmn:sequenceFlow id="P10_F18" sourceRef="P10_N7" targetRef="P10_B" name="Não" />
     <bpmn:sequenceFlow id="P10_F19" sourceRef="P10_B" targetRef="P10_K" />
-    <bpmn:sequenceFlow id="P10_F20" sourceRef="P10_K" targetRef="P10_J" name="Sim" />
-    <bpmn:sequenceFlow id="P10_F21" sourceRef="P10_K" targetRef="P10_Xk" name="Não" />
+    <bpmn:sequenceFlow id="P10_F20" sourceRef="P10_K" targetRef="P10_N8" name="Confirmado" />
+    <bpmn:sequenceFlow id="P10_F21" sourceRef="P10_K" targetRef="P10_Xk" name="Pendente ou ilegível" />
+    <bpmn:sequenceFlow id="P10_F29" sourceRef="P10_K" targetRef="P10_Xerr" name="Integridade" />
+    <bpmn:sequenceFlow id="P10_F30" sourceRef="P10_K" targetRef="P10_XFail" name="Abandonado ou ausente" />
   </bpmn:process>
   <bpmn:process id="P11" name="Projetar dados do índice MCP" isExecutable="false">
     <bpmn:documentation>O handler verifica a autorização no registro antes de escolher a projeção para o método admitido.
 Desempenho usa o snapshot ativo e a cobertura do inventário. Filtra conta, campanha, datas e métricas, confere moeda e inclui o digest do snapshot.
 Achados exigem snapshot e escopo exatos e permitem filtro por tipo. O resumo exige também cadência e período exatos, com um dia ou sete dias inclusivos.
 Conjuntos e anúncios estão adiados na fase 1. Método indisponível, entrada ausente ou escopo inválido produzem exceção para o gateway.
-Código de referência · d769199
+Código de referência · e440b32
 src/smart_ads/application/mcp_read_handler.py
 src/smart_ads/transports/mcp/schemas.py
 src/smart_ads/transports/mcp/gateway.py</bpmn:documentation>
@@ -1064,9 +876,6 @@ src/smart_ads/transports/mcp/gateway.py</bpmn:documentation>
       <bpmn:outgoing>P11_F1</bpmn:outgoing>
     </bpmn:startEvent>
     <bpmn:task id="P11_N1" name="Validar registro, vínculo e escopo">
-      <bpmn:documentation>src/smart_ads/application/mcp_read_handler.py
-src/smart_ads/transports/mcp/schemas.py
-src/smart_ads/transports/mcp/gateway.py</bpmn:documentation>
       <bpmn:incoming>P11_F1</bpmn:incoming>
       <bpmn:outgoing>P11_F2</bpmn:outgoing>
     </bpmn:task>
@@ -1088,23 +897,14 @@ src/smart_ads/transports/mcp/gateway.py</bpmn:documentation>
       <bpmn:outgoing>P11_F8</bpmn:outgoing>
     </bpmn:exclusiveGateway>
     <bpmn:task id="P11_N4" name="Filtrar campanhas do snapshot ativo">
-      <bpmn:documentation>src/smart_ads/application/mcp_read_handler.py
-src/smart_ads/transports/mcp/schemas.py
-src/smart_ads/transports/mcp/gateway.py</bpmn:documentation>
       <bpmn:incoming>P11_F5</bpmn:incoming>
       <bpmn:outgoing>P11_F9</bpmn:outgoing>
     </bpmn:task>
     <bpmn:task id="P11_N5" name="Filtrar achados do escopo e snapshot">
-      <bpmn:documentation>src/smart_ads/application/mcp_read_handler.py
-src/smart_ads/transports/mcp/schemas.py
-src/smart_ads/transports/mcp/gateway.py</bpmn:documentation>
       <bpmn:incoming>P11_F6</bpmn:incoming>
       <bpmn:outgoing>P11_F10</bpmn:outgoing>
     </bpmn:task>
     <bpmn:task id="P11_N6" name="Validar janela e obter resumo exato">
-      <bpmn:documentation>src/smart_ads/application/mcp_read_handler.py
-src/smart_ads/transports/mcp/schemas.py
-src/smart_ads/transports/mcp/gateway.py</bpmn:documentation>
       <bpmn:incoming>P11_F8</bpmn:incoming>
       <bpmn:outgoing>P11_F11</bpmn:outgoing>
     </bpmn:task>
@@ -1142,7 +942,7 @@ src/smart_ads/transports/mcp/gateway.py</bpmn:documentation>
 O leitor confere o corte e o Parquet e refaz a curadoria das gerações anteriores. Depois valida o contexto. O índice MCP também informa o tenant para comparação.
 Para as linhas ativas, o leitor relê os bytes e confere a partição, o tamanho e o SHA-256. A leitura da linhagem também rejeita ciclos e sequências incoerentes.
 DuckDB e a verificação de paridade reutilizam o acesso aos artefatos em modo de leitura. A autorização da consulta e a projeção de resultados continuam no MCP.
-Código de referência · d769199
+Código de referência · e440b32
 src/smart_ads/application/verified_read.py
 src/smart_ads/application/curation_pipeline.py
 src/smart_ads/application/duckdb_execution.py
@@ -1150,20 +950,8 @@ src/smart_ads/application/seam_parity.py</bpmn:documentation>
     <bpmn:startEvent id="P13_N0" name="Pedido de leitura">
       <bpmn:outgoing>P13_F1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="P13_N1" name="Validar tipo e localizador do snapshot">
-      <bpmn:documentation>src/smart_ads/application/verified_read.py
-src/smart_ads/application/curation_pipeline.py
-src/smart_ads/application/duckdb_execution.py
-src/smart_ads/application/seam_parity.py</bpmn:documentation>
+    <bpmn:task id="P13_N1" name="Validar localizador e verificar snapshot, Parquet e histórico de gerações">
       <bpmn:incoming>P13_F1</bpmn:incoming>
-      <bpmn:outgoing>P13_F2</bpmn:outgoing>
-    </bpmn:task>
-    <bpmn:task id="P13_N2" name="Verificar snapshot, Parquet e histórico de gerações">
-      <bpmn:documentation>src/smart_ads/application/verified_read.py
-src/smart_ads/application/curation_pipeline.py
-src/smart_ads/application/duckdb_execution.py
-src/smart_ads/application/seam_parity.py</bpmn:documentation>
-      <bpmn:incoming>P13_F2</bpmn:incoming>
       <bpmn:outgoing>P13_F3</bpmn:outgoing>
     </bpmn:task>
     <bpmn:exclusiveGateway id="P13_Verified" name="Snapshot válido?" gatewayDirection="Diverging">
@@ -1171,14 +959,12 @@ src/smart_ads/application/seam_parity.py</bpmn:documentation>
       <bpmn:outgoing>P13_F4</bpmn:outgoing>
       <bpmn:outgoing>P13_F5</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="P13_XSnapshot" name="Recusar snapshot">
+    <bpmn:endEvent id="P13_XRefuse" name="Recusar leitura">
       <bpmn:incoming>P13_F5</bpmn:incoming>
+      <bpmn:incoming>P13_F8</bpmn:incoming>
+      <bpmn:incoming>P13_F14</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:task id="P13_Context" name="Conferir contexto e tenant se informado">
-      <bpmn:documentation>src/smart_ads/application/verified_read.py
-src/smart_ads/application/curation_pipeline.py
-src/smart_ads/application/duckdb_execution.py
-src/smart_ads/application/seam_parity.py</bpmn:documentation>
       <bpmn:incoming>P13_F4</bpmn:incoming>
       <bpmn:outgoing>P13_F6</bpmn:outgoing>
     </bpmn:task>
@@ -1187,23 +973,8 @@ src/smart_ads/application/seam_parity.py</bpmn:documentation>
       <bpmn:outgoing>P13_F7</bpmn:outgoing>
       <bpmn:outgoing>P13_F8</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="P13_X3" name="Recusar leitura">
-      <bpmn:incoming>P13_F8</bpmn:incoming>
-    </bpmn:endEvent>
-    <bpmn:task id="P13_N4" name="Carregar manifestos das partições ativas">
-      <bpmn:documentation>src/smart_ads/application/verified_read.py
-src/smart_ads/application/curation_pipeline.py
-src/smart_ads/application/duckdb_execution.py
-src/smart_ads/application/seam_parity.py</bpmn:documentation>
+    <bpmn:task id="P13_N4" name="Carregar manifestos, reconferir partição, tamanho e SHA-256, decodificar linhas e conferir datas, digest lógico e contagem">
       <bpmn:incoming>P13_F7</bpmn:incoming>
-      <bpmn:outgoing>P13_F9</bpmn:outgoing>
-    </bpmn:task>
-    <bpmn:task id="P13_N5" name="Reconferir partição, tamanho e SHA-256, decodificar as linhas e conferir datas, digest lógico e contagem">
-      <bpmn:documentation>src/smart_ads/application/verified_read.py
-src/smart_ads/application/curation_pipeline.py
-src/smart_ads/application/duckdb_execution.py
-src/smart_ads/application/seam_parity.py</bpmn:documentation>
-      <bpmn:incoming>P13_F9</bpmn:incoming>
       <bpmn:outgoing>P13_F12</bpmn:outgoing>
     </bpmn:task>
     <bpmn:exclusiveGateway id="P13_N8" name="Dados válidos?" gatewayDirection="Diverging">
@@ -1211,14 +982,7 @@ src/smart_ads/application/seam_parity.py</bpmn:documentation>
       <bpmn:outgoing>P13_F13</bpmn:outgoing>
       <bpmn:outgoing>P13_F14</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="P13_X8" name="Recusar linhas">
-      <bpmn:incoming>P13_F14</bpmn:incoming>
-    </bpmn:endEvent>
     <bpmn:task id="P13_N9" name="Ordenar linhas de todas as partições">
-      <bpmn:documentation>src/smart_ads/application/verified_read.py
-src/smart_ads/application/curation_pipeline.py
-src/smart_ads/application/duckdb_execution.py
-src/smart_ads/application/seam_parity.py</bpmn:documentation>
       <bpmn:incoming>P13_F13</bpmn:incoming>
       <bpmn:outgoing>P13_F15</bpmn:outgoing>
     </bpmn:task>
@@ -1226,38 +990,36 @@ src/smart_ads/application/seam_parity.py</bpmn:documentation>
       <bpmn:incoming>P13_F15</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:sequenceFlow id="P13_F1" sourceRef="P13_N0" targetRef="P13_N1" />
-    <bpmn:sequenceFlow id="P13_F2" sourceRef="P13_N1" targetRef="P13_N2" />
-    <bpmn:sequenceFlow id="P13_F3" sourceRef="P13_N2" targetRef="P13_Verified" />
+    <bpmn:sequenceFlow id="P13_F3" sourceRef="P13_N1" targetRef="P13_Verified" />
     <bpmn:sequenceFlow id="P13_F4" sourceRef="P13_Verified" targetRef="P13_Context" name="Sim" />
-    <bpmn:sequenceFlow id="P13_F5" sourceRef="P13_Verified" targetRef="P13_XSnapshot" name="Não" />
+    <bpmn:sequenceFlow id="P13_F5" sourceRef="P13_Verified" targetRef="P13_XRefuse" name="Não" />
     <bpmn:sequenceFlow id="P13_F6" sourceRef="P13_Context" targetRef="P13_N3" />
     <bpmn:sequenceFlow id="P13_F7" sourceRef="P13_N3" targetRef="P13_N4" name="Sim" />
-    <bpmn:sequenceFlow id="P13_F8" sourceRef="P13_N3" targetRef="P13_X3" name="Não" />
-    <bpmn:sequenceFlow id="P13_F9" sourceRef="P13_N4" targetRef="P13_N5" />
-    <bpmn:sequenceFlow id="P13_F12" sourceRef="P13_N5" targetRef="P13_N8" />
+    <bpmn:sequenceFlow id="P13_F8" sourceRef="P13_N3" targetRef="P13_XRefuse" name="Não" />
+    <bpmn:sequenceFlow id="P13_F12" sourceRef="P13_N4" targetRef="P13_N8" />
     <bpmn:sequenceFlow id="P13_F13" sourceRef="P13_N8" targetRef="P13_N9" name="Sim" />
-    <bpmn:sequenceFlow id="P13_F14" sourceRef="P13_N8" targetRef="P13_X8" name="Não" />
+    <bpmn:sequenceFlow id="P13_F14" sourceRef="P13_N8" targetRef="P13_XRefuse" name="Não" />
     <bpmn:sequenceFlow id="P13_F15" sourceRef="P13_N9" targetRef="P13_N10" />
   </bpmn:process>
   <bpmn:process id="P14" name="Reler o estado após uma confirmação incerta" isExecutable="false">
     <bpmn:documentation>Após uma confirmação incerta, o processo só relê o estado durável. Ele nunca escreve nem repete o efeito.
-Lê o floor do D4 (01) com classify_cas_outcome, a publicação (03) com observe_publication e o consumo (09) com _stored_chain_matches. Quem chama decide o próximo passo e grava o próprio marcador, como o in_doubt de _confirm_or_abandon.
-Não aplicado: NOT_APPLIED, NOT_PINNED, PINNED_OBJECT_ABSENT (pedido fixado, objeto ausente) ou consumo ausente. Idêntico: APPLIED, PUBLISHED_VERIFIED ou cadeia igual. Divergente ou ilegível: DIVERGENT, falha de integridade ou de leitura.
-Não aplicado não autoriza repetir. D4: nova tentativa só com verificação completa. Catálogo: PINNED_OBJECT_ABSENT retoma 03 pelo cut_id com o pedido fixado; NOT_PINNED, só o pedido original. 09: consumed e in_doubt são terminais, sem reenvio.
-Código de referência · d769199
+D4 (01) usa observe_cas_readback, catálogo (03 e 10) usa observe_publication e observe_cut, e provider (09) usa observe_consumption via observe_once.
+Outcomes de ReadbackOutcome: NOT_APPLIED (ausente), PENDING (intenção ou pedido aberto), APPLIED (idêntico e verificado) e DIVERGENT (conflito ou inválido).
+Não aplicado nunca autoriza repetir no escuro. D4 exige nova verificação; 03 retoma pelo cut_id; 09 trata consumed e in_doubt como terminais.
+Código de referência · e440b32
+tools/runtime_readback.py
 tools/d4_runtime/readback.py
 tools/catalog_runtime/service.py
 tools/provider_runtime/executor.py</bpmn:documentation>
     <bpmn:startEvent id="P14_Start" name="Confirmação incerta">
       <bpmn:outgoing>P14_F1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="P14_Read" name="Reler o estado durável sem escrever">
-      <bpmn:documentation>classify_cas_outcome
+    <bpmn:task id="P14_Read" name="Reler uma vez sem escrever (observe_once)">
+      <bpmn:documentation>observe_once
+observe_cas_readback
+observe_cut
 observe_publication
-_stored_chain_matches
-tools/d4_runtime/readback.py
-tools/catalog_runtime/service.py
-tools/provider_runtime/executor.py</bpmn:documentation>
+observe_consumption</bpmn:documentation>
       <bpmn:incoming>P14_F1</bpmn:incoming>
       <bpmn:outgoing>P14_F2</bpmn:outgoing>
     </bpmn:task>
@@ -1266,31 +1028,44 @@ tools/provider_runtime/executor.py</bpmn:documentation>
       <bpmn:outgoing>P14_F3</bpmn:outgoing>
       <bpmn:outgoing>P14_F4</bpmn:outgoing>
       <bpmn:outgoing>P14_F5</bpmn:outgoing>
+      <bpmn:outgoing>P14_F6</bpmn:outgoing>
     </bpmn:exclusiveGateway>
     <bpmn:endEvent id="P14_NotApplied" name="Não aplicado">
-      <bpmn:documentation>CasOutcome.NOT_APPLIED
+      <bpmn:documentation>ReadbackOutcome.NOT_APPLIED
+CasOutcome.NOT_APPLIED
 PublicationState.NOT_PINNED
-PublicationState.PINNED_OBJECT_ABSENT
-_confirm_or_abandon</bpmn:documentation>
+observe_cut
+observe_consumption</bpmn:documentation>
       <bpmn:incoming>P14_F3</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:endEvent id="P14_Applied" name="Aplicado e idêntico">
-      <bpmn:documentation>CasOutcome.APPLIED
+      <bpmn:documentation>ReadbackOutcome.APPLIED
+CasOutcome.APPLIED
 PublicationState.PUBLISHED_VERIFIED
-_stored_chain_matches</bpmn:documentation>
+observe_cut
+observe_consumption</bpmn:documentation>
       <bpmn:incoming>P14_F4</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:endEvent id="P14_Stop" name="Divergente ou ilegível: parar">
-      <bpmn:documentation>CasOutcome.DIVERGENT
+      <bpmn:documentation>ReadbackOutcome.DIVERGENT
+CasOutcome.DIVERGENT
 LedgerTamperError
-_confirm_or_abandon</bpmn:documentation>
+observe_cut
+observe_consumption</bpmn:documentation>
       <bpmn:incoming>P14_F5</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="P14_Pending" name="Pendente: retomar pelo pedido">
+      <bpmn:documentation>ReadbackOutcome.PENDING
+PublicationState.PINNED_OBJECT_ABSENT
+observe_cut</bpmn:documentation>
+      <bpmn:incoming>P14_F6</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:sequenceFlow id="P14_F1" sourceRef="P14_Start" targetRef="P14_Read" />
     <bpmn:sequenceFlow id="P14_F2" sourceRef="P14_Read" targetRef="P14_Observed" />
-    <bpmn:sequenceFlow id="P14_F3" sourceRef="P14_Observed" targetRef="P14_NotApplied" name="Ausente" />
+    <bpmn:sequenceFlow id="P14_F3" sourceRef="P14_Observed" targetRef="P14_NotApplied" name="Não aplicado" />
     <bpmn:sequenceFlow id="P14_F4" sourceRef="P14_Observed" targetRef="P14_Applied" name="Idêntico" />
     <bpmn:sequenceFlow id="P14_F5" sourceRef="P14_Observed" targetRef="P14_Stop" name="Divergente ou ilegível" />
+    <bpmn:sequenceFlow id="P14_F6" sourceRef="P14_Observed" targetRef="P14_Pending" name="Pendente" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagrama" name="Smart Ads">
     <bpmndi:BPMNPlane id="Plano" bpmnElement="Mapa">
@@ -1322,13 +1097,10 @@ _confirm_or_abandon</bpmn:documentation>
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P01_N2_di" bpmnElement="P01_N2" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="371.0" y="99.0" width="122" height="78" />
+        <dc:Bounds x="371" y="99" width="250" height="78" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P01_CheckPins_di" bpmnElement="P01_CheckPins" bioc:stroke="#185676" bioc:fill="#eef7fd">
         <dc:Bounds x="436" y="247" width="122" height="78" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P01_N3_di" bpmnElement="P01_N3" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="522.0" y="99.0" width="122" height="78" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P01_N4_di" bpmnElement="P01_N4" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
         <dc:Bounds x="711.0" y="115.0" width="46" height="46" />
@@ -1370,10 +1142,7 @@ _confirm_or_abandon</bpmn:documentation>
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P01_N7_di" bpmnElement="P01_N7" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="1126.0" y="99.0" width="122" height="78" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P01_N8_di" bpmnElement="P01_N8" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="1277.0" y="99.0" width="122" height="78" />
+        <dc:Bounds x="1126" y="99" width="250" height="78" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P01_N9_di" bpmnElement="P01_N9" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
         <dc:Bounds x="1466.0" y="115.0" width="46" height="46" />
@@ -1431,8 +1200,8 @@ _confirm_or_abandon</bpmn:documentation>
       <bpmndi:BPMNEdge id="P01_F17_di" bpmnElement="P01_F17" bioc:stroke="#465f70">
         <di:waypoint x="619" y="263" />
         <di:waypoint x="619" y="212" />
-        <di:waypoint x="432" y="212" />
-        <di:waypoint x="432" y="177" />
+        <di:waypoint x="496" y="212" />
+        <di:waypoint x="496" y="177" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="545" y="216" width="62" height="16" />
         </bpmndi:BPMNLabel>
@@ -1444,13 +1213,9 @@ _confirm_or_abandon</bpmn:documentation>
           <dc:Bounds x="260" y="177" width="86" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P01_F4_di" bpmnElement="P01_F4" bioc:stroke="#465f70">
-        <di:waypoint x="493.0" y="138" />
-        <di:waypoint x="522.0" y="138" />
-      </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P01_F5_di" bpmnElement="P01_F5" bioc:stroke="#465f70">
-        <di:waypoint x="644.0" y="138" />
-        <di:waypoint x="711.0" y="138" />
+        <di:waypoint x="621" y="138" />
+        <di:waypoint x="711" y="138" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P01_F6_di" bpmnElement="P01_F6" bioc:stroke="#465f70">
         <di:waypoint x="757.0" y="138" />
@@ -1484,13 +1249,9 @@ _confirm_or_abandon</bpmn:documentation>
           <dc:Bounds x="1015" y="177" width="86" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P01_F11_di" bpmnElement="P01_F11" bioc:stroke="#465f70">
-        <di:waypoint x="1248.0" y="138" />
-        <di:waypoint x="1277.0" y="138" />
-      </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P01_F12_di" bpmnElement="P01_F12" bioc:stroke="#465f70">
-        <di:waypoint x="1399.0" y="138" />
-        <di:waypoint x="1466.0" y="138" />
+        <di:waypoint x="1376" y="138" />
+        <di:waypoint x="1466" y="138" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P01_F13_di" bpmnElement="P01_F13" bioc:stroke="#465f70">
         <di:waypoint x="1512.0" y="138" />
@@ -1516,10 +1277,7 @@ _confirm_or_abandon</bpmn:documentation>
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P02_N1_di" bpmnElement="P02_N1" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="216.0" y="491.0" width="122" height="78" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P02_N2_di" bpmnElement="P02_N2" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="408.0" y="491.0" width="122" height="78" />
+        <dc:Bounds x="216" y="491" width="250" height="78" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P02_N3_di" bpmnElement="P02_N3" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
         <dc:Bounds x="598.0" y="507.0" width="46" height="46" />
@@ -1588,13 +1346,9 @@ _confirm_or_abandon</bpmn:documentation>
         <di:waypoint x="148.0" y="530" />
         <di:waypoint x="216.0" y="530" />
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P02_F2_di" bpmnElement="P02_F2" bioc:stroke="#465f70">
-        <di:waypoint x="338.0" y="530" />
-        <di:waypoint x="408.0" y="530" />
-      </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P02_F3_di" bpmnElement="P02_F3" bioc:stroke="#465f70">
-        <di:waypoint x="530.0" y="530" />
-        <di:waypoint x="598.0" y="530" />
+        <di:waypoint x="466" y="530" />
+        <di:waypoint x="598" y="530" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P02_F4_di" bpmnElement="P02_F4" bioc:stroke="#465f70">
         <di:waypoint x="644.0" y="530" />
@@ -1718,12 +1472,6 @@ _confirm_or_abandon</bpmn:documentation>
           <dc:Bounds x="745" y="1035" width="96" height="45" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P03_XPinUnknown_di" bpmnElement="P03_XPinUnknown" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="1002.0" y="992.0" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="972" y="1035" width="96" height="45" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P03_Resume_di" bpmnElement="P03_Resume" bioc:stroke="#087661" bioc:fill="#e0f7ef">
         <dc:Bounds x="745.0" y="1090.0" width="36" height="36" />
         <bpmndi:BPMNLabel>
@@ -1738,15 +1486,6 @@ _confirm_or_abandon</bpmn:documentation>
         <bpmndi:BPMNLabel>
           <dc:Bounds x="1206" y="1037" width="96" height="44" />
         </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P03_XInvalid_di" bpmnElement="P03_XInvalid" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="1332.0" y="1090.0" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="1302" y="1133" width="96" height="45" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P03_Merge_di" bpmnElement="P03_Merge" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
-        <dc:Bounds x="1169.0" y="896.0" width="46" height="46" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P03_Ensure_di" bpmnElement="P03_Ensure" bioc:stroke="#185676" bioc:fill="#eef7fd">
         <dc:Bounds x="1265.0" y="880.0" width="122" height="78" />
@@ -1829,8 +1568,8 @@ _confirm_or_abandon</bpmn:documentation>
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P03_F10_di" bpmnElement="P03_F10" bioc:stroke="#465f70">
-        <di:waypoint x="933.0" y="919" />
-        <di:waypoint x="1169.0" y="919" />
+        <di:waypoint x="933" y="919" />
+        <di:waypoint x="1265" y="919" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="1008.0" y="900" width="86" height="14" />
         </bpmndi:BPMNLabel>
@@ -1844,22 +1583,22 @@ _confirm_or_abandon</bpmn:documentation>
         <di:waypoint x="1169.0" y="1108" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P03_F13_di" bpmnElement="P03_F13" bioc:stroke="#465f70">
-        <di:waypoint x="1192" y="1085.0" />
-        <di:waypoint x="1192" y="942.0" />
+        <di:waypoint x="1192" y="1085" />
+        <di:waypoint x="1192" y="994" />
+        <di:waypoint x="1326" y="994" />
+        <di:waypoint x="1326" y="958" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1197" y="1004" width="86" height="14" />
+          <dc:Bounds x="1198" y="1020" width="60" height="16" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P03_F14_di" bpmnElement="P03_F14" bioc:stroke="#465f70">
-        <di:waypoint x="1215.0" y="1108" />
-        <di:waypoint x="1332.0" y="1108" />
+        <di:waypoint x="1215" y="1108" />
+        <di:waypoint x="1260" y="1158" />
+        <di:waypoint x="1630" y="1158" />
+        <di:waypoint x="1630" y="1126" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1230.5" y="1089" width="86" height="14" />
+          <dc:Bounds x="1245" y="1136" width="56" height="16" />
         </bpmndi:BPMNLabel>
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P03_F15_di" bpmnElement="P03_F15" bioc:stroke="#465f70">
-        <di:waypoint x="1215.0" y="919" />
-        <di:waypoint x="1265.0" y="919" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P03_F16_di" bpmnElement="P03_F16" bioc:stroke="#465f70">
         <di:waypoint x="1387.0" y="919" />
@@ -1891,10 +1630,10 @@ _confirm_or_abandon</bpmn:documentation>
       <bpmndi:BPMNEdge id="P03_F19_di" bpmnElement="P03_F19" bioc:stroke="#465f70">
         <di:waypoint x="922" y="930" />
         <di:waypoint x="960" y="968" />
-        <di:waypoint x="1020" y="968" />
-        <di:waypoint x="1020" y="992.0" />
+        <di:waypoint x="1396" y="968" />
+        <di:waypoint x="1448" y="1094" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="917" y="982" width="86" height="14" />
+          <dc:Bounds x="1020" y="972" width="64" height="16" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNShape id="P04_Pool_di" bpmnElement="P04_Pool" isHorizontal="true" bioc:stroke="#476276" bioc:fill="#ffffff">
@@ -2003,10 +1742,10 @@ _confirm_or_abandon</bpmn:documentation>
           <dc:Bounds x="551" y="1635" width="96" height="44" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P05_XRead_di" bpmnElement="P05_XRead" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="581" y="1836" width="36" height="36" />
+      <bpmndi:BPMNShape id="P05_XRefuse_di" bpmnElement="P05_XRefuse" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
+        <dc:Bounds x="1051" y="1836" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="551" y="1879" width="96" height="45" />
+          <dc:Bounds x="1001" y="1879" width="136" height="40" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P05_N3_di" bpmnElement="P05_N3" bioc:stroke="#185676" bioc:fill="#eef7fd">
@@ -2018,12 +1757,6 @@ _confirm_or_abandon</bpmn:documentation>
           <dc:Bounds x="877" y="1635" width="96" height="44" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P05_X5_di" bpmnElement="P05_X5" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="907" y="1836" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="877" y="1879" width="96" height="45" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P05_N6_di" bpmnElement="P05_N6" bioc:stroke="#185676" bioc:fill="#eef7fd">
         <dc:Bounds x="1008" y="1667" width="122" height="78" />
       </bpmndi:BPMNShape>
@@ -2033,12 +1766,6 @@ _confirm_or_abandon</bpmn:documentation>
           <dc:Bounds x="1165" y="1635" width="96" height="44" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P05_XReduce_di" bpmnElement="P05_XReduce" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="1195" y="1836" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="1165" y="1879" width="96" height="45" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P05_N7_di" bpmnElement="P05_N7" bioc:stroke="#185676" bioc:fill="#eef7fd">
         <dc:Bounds x="1296" y="1667" width="160" height="78" />
       </bpmndi:BPMNShape>
@@ -2046,12 +1773,6 @@ _confirm_or_abandon</bpmn:documentation>
         <dc:Bounds x="1516" y="1683" width="46" height="46" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="1491" y="1635" width="96" height="44" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P05_X9_di" bpmnElement="P05_X9" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="1521" y="1836" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="1491" y="1879" width="96" height="45" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P05_N10_di" bpmnElement="P05_N10" bioc:stroke="#14557a" bioc:fill="#e3f3ff">
@@ -2081,7 +1802,8 @@ _confirm_or_abandon</bpmn:documentation>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P05_F5_di" bpmnElement="P05_F5" bioc:stroke="#465f70">
         <di:waypoint x="599" y="1729" />
-        <di:waypoint x="599" y="1836" />
+        <di:waypoint x="599" y="1854" />
+        <di:waypoint x="1051" y="1854" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="584" y="1775" width="86" height="14" />
         </bpmndi:BPMNLabel>
@@ -2099,7 +1821,8 @@ _confirm_or_abandon</bpmn:documentation>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P05_F9_di" bpmnElement="P05_F9" bioc:stroke="#465f70">
         <di:waypoint x="925" y="1729" />
-        <di:waypoint x="925" y="1836" />
+        <di:waypoint x="925" y="1854" />
+        <di:waypoint x="1051" y="1854" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="910" y="1775" width="86" height="14" />
         </bpmndi:BPMNLabel>
@@ -2117,7 +1840,8 @@ _confirm_or_abandon</bpmn:documentation>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P05_F12_di" bpmnElement="P05_F12" bioc:stroke="#465f70">
         <di:waypoint x="1213" y="1729" />
-        <di:waypoint x="1213" y="1836" />
+        <di:waypoint x="1213" y="1854" />
+        <di:waypoint x="1087" y="1854" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="1198" y="1775" width="86" height="14" />
         </bpmndi:BPMNLabel>
@@ -2135,7 +1859,8 @@ _confirm_or_abandon</bpmn:documentation>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P05_F16_di" bpmnElement="P05_F16" bioc:stroke="#465f70">
         <di:waypoint x="1539" y="1729" />
-        <di:waypoint x="1539" y="1836" />
+        <di:waypoint x="1539" y="1854" />
+        <di:waypoint x="1087" y="1854" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="1524" y="1775" width="86" height="14" />
         </bpmndi:BPMNLabel>
@@ -2150,10 +1875,7 @@ _confirm_or_abandon</bpmn:documentation>
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P06_N1_di" bpmnElement="P06_N1" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="215" y="2059" width="122" height="78" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P06_N2_di" bpmnElement="P06_N2" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="404" y="2059" width="122" height="78" />
+        <dc:Bounds x="215" y="2059" width="250" height="78" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P06_N3_di" bpmnElement="P06_N3" bioc:stroke="#037766" bioc:fill="#edfaf6">
         <dc:Bounds x="593" y="2056" width="126" height="84" />
@@ -2165,27 +1887,18 @@ _confirm_or_abandon</bpmn:documentation>
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P06_X4_di" bpmnElement="P06_X4" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="791" y="2228" width="36" height="36" />
+        <dc:Bounds x="1051" y="2228" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="761" y="2271" width="96" height="45" />
+          <dc:Bounds x="1001" y="2271" width="136" height="40" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P06_N5_di" bpmnElement="P06_N5" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="899" y="2059" width="122" height="78" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P06_N6_di" bpmnElement="P06_N6" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="1088" y="2059" width="160" height="78" />
+        <dc:Bounds x="899" y="2059" width="280" height="78" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P06_N8_di" bpmnElement="P06_N8" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
         <dc:Bounds x="1315" y="2075" width="46" height="46" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="1290" y="2027" width="96" height="44" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P06_X8_di" bpmnElement="P06_X8" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="1320" y="2228" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="1290" y="2271" width="96" height="45" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P06_N9_di" bpmnElement="P06_N9" bioc:stroke="#185676" bioc:fill="#eef7fd">
@@ -2201,12 +1914,8 @@ _confirm_or_abandon</bpmn:documentation>
         <di:waypoint x="148" y="2098" />
         <di:waypoint x="215" y="2098" />
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P06_F2_di" bpmnElement="P06_F2" bioc:stroke="#465f70">
-        <di:waypoint x="337" y="2098" />
-        <di:waypoint x="404" y="2098" />
-      </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P06_F3_di" bpmnElement="P06_F3" bioc:stroke="#465f70">
-        <di:waypoint x="526" y="2098" />
+        <di:waypoint x="465" y="2098" />
         <di:waypoint x="593" y="2098" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P06_F4_di" bpmnElement="P06_F4" bioc:stroke="#465f70">
@@ -2222,17 +1931,14 @@ _confirm_or_abandon</bpmn:documentation>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P06_F6_di" bpmnElement="P06_F6" bioc:stroke="#465f70">
         <di:waypoint x="809" y="2121" />
-        <di:waypoint x="809" y="2228" />
+        <di:waypoint x="809" y="2246" />
+        <di:waypoint x="1051" y="2246" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="788" y="2137" width="86" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P06_F7_di" bpmnElement="P06_F7" bioc:stroke="#465f70">
-        <di:waypoint x="1021" y="2098" />
-        <di:waypoint x="1088" y="2098" />
-      </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P06_F9_di" bpmnElement="P06_F9" bioc:stroke="#465f70">
-        <di:waypoint x="1248" y="2098" />
+        <di:waypoint x="1179" y="2098" />
         <di:waypoint x="1315" y="2098" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P06_F10_di" bpmnElement="P06_F10" bioc:stroke="#465f70">
@@ -2244,7 +1950,8 @@ _confirm_or_abandon</bpmn:documentation>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P06_F11_di" bpmnElement="P06_F11" bioc:stroke="#465f70">
         <di:waypoint x="1338" y="2121" />
-        <di:waypoint x="1338" y="2228" />
+        <di:waypoint x="1338" y="2246" />
+        <di:waypoint x="1087" y="2246" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="1317" y="2137" width="86" height="14" />
         </bpmndi:BPMNLabel>
@@ -2400,6 +2107,48 @@ _confirm_or_abandon</bpmn:documentation>
           <dc:Bounds x="1451" y="2529" width="86" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="P08_Pool_di" bpmnElement="P08_Pool" isHorizontal="true" bioc:stroke="#476276" bioc:fill="#ffffff">
+        <dc:Bounds x="30" y="2774" width="1690" height="368" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P08_S_di" bpmnElement="P08_S" bioc:stroke="#087661" bioc:fill="#e0f7ef">
+        <dc:Bounds x="127" y="2925" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="80" y="2968" width="130" height="42" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P08_G_di" bpmnElement="P08_G" bioc:stroke="#087661" bioc:fill="#e0f7ef">
+        <dc:Bounds x="322" y="2920" width="46" height="46" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P08_A_di" bpmnElement="P08_A" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="500" y="2828" width="190" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P08_D_di" bpmnElement="P08_D" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="500" y="2982" width="190" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P08_J_di" bpmnElement="P08_J" bioc:stroke="#087661" bioc:fill="#e0f7ef">
+        <dc:Bounds x="822" y="2920" width="46" height="46" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P08_T_di" bpmnElement="P08_T" bioc:stroke="#185676" bioc:fill="#eef7fd">
+        <dc:Bounds x="968" y="2905" width="184" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P08_R_di" bpmnElement="P08_R" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
+        <dc:Bounds x="1277" y="2920" width="46" height="46" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1235" y="2869" width="130" height="42" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P08_X_di" bpmnElement="P08_X" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
+        <dc:Bounds x="1282" y="3031" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1235" y="3074" width="130" height="42" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P08_F_di" bpmnElement="P08_F" bioc:stroke="#14557a" bioc:fill="#e3f3ff">
+        <dc:Bounds x="1552" y="2925" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1505" y="2968" width="130" height="42" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
       <bpmndi:BPMNEdge id="P08_F1_di" bpmnElement="P08_F1" bioc:stroke="#465f70">
         <di:waypoint x="163" y="2943" />
         <di:waypoint x="322" y="2943" />
@@ -2446,48 +2195,6 @@ _confirm_or_abandon</bpmn:documentation>
           <dc:Bounds x="1305" y="2990" width="60" height="16" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNShape id="P08_Pool_di" bpmnElement="P08_Pool" isHorizontal="true" bioc:stroke="#476276" bioc:fill="#ffffff">
-        <dc:Bounds x="30" y="2774" width="1690" height="368" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P08_S_di" bpmnElement="P08_S" bioc:stroke="#087661" bioc:fill="#e0f7ef">
-        <dc:Bounds x="127" y="2925" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="80" y="2968" width="130" height="42" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P08_G_di" bpmnElement="P08_G" bioc:stroke="#087661" bioc:fill="#e0f7ef">
-        <dc:Bounds x="322" y="2920" width="46" height="46" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P08_A_di" bpmnElement="P08_A" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="500" y="2828" width="190" height="76" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P08_D_di" bpmnElement="P08_D" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="500" y="2982" width="190" height="76" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P08_J_di" bpmnElement="P08_J" bioc:stroke="#087661" bioc:fill="#e0f7ef">
-        <dc:Bounds x="822" y="2920" width="46" height="46" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P08_T_di" bpmnElement="P08_T" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="968" y="2905" width="184" height="76" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P08_R_di" bpmnElement="P08_R" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
-        <dc:Bounds x="1277" y="2920" width="46" height="46" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="1235" y="2869" width="130" height="42" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P08_X_di" bpmnElement="P08_X" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="1282" y="3031" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="1235" y="3074" width="130" height="42" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P08_F_di" bpmnElement="P08_F" bioc:stroke="#14557a" bioc:fill="#e3f3ff">
-        <dc:Bounds x="1552" y="2925" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="1505" y="2968" width="130" height="42" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P09_Pool_di" bpmnElement="P09_Pool" isHorizontal="true" bioc:stroke="#476276" bioc:fill="#ffffff">
         <dc:Bounds x="30" y="3166" width="1690" height="368" />
       </bpmndi:BPMNShape>
@@ -2521,12 +2228,6 @@ _confirm_or_abandon</bpmn:documentation>
           <dc:Bounds x="644" y="3203" width="96" height="44" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P09_XRecord_di" bpmnElement="P09_XRecord" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="674.0" y="3404.0" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="644" y="3447" width="96" height="45" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P09_N4_di" bpmnElement="P09_N4" bioc:stroke="#185676" bioc:fill="#eef7fd">
         <dc:Bounds x="773.0" y="3235.0" width="122" height="78" />
       </bpmndi:BPMNShape>
@@ -2537,9 +2238,9 @@ _confirm_or_abandon</bpmn:documentation>
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P09_XDoubt_di" bpmnElement="P09_XDoubt" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="1100" y="3404" width="36" height="36" />
+        <dc:Bounds x="1100" y="3392" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1048" y="3447" width="140" height="45" />
+          <dc:Bounds x="1048" y="3433" width="140" height="42" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P09_N6_di" bpmnElement="P09_N6" bioc:stroke="#185676" bioc:fill="#eef7fd">
@@ -2560,16 +2261,25 @@ _confirm_or_abandon</bpmn:documentation>
           <dc:Bounds x="1495" y="3203" width="96" height="44" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P09_X9_di" bpmnElement="P09_X9" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="1525.0" y="3404.0" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="1480" y="3447" width="126" height="45" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P09_N10_di" bpmnElement="P09_N10" bioc:stroke="#14557a" bioc:fill="#e3f3ff">
         <dc:Bounds x="1622.0" y="3256.0" width="36" height="36" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="1592" y="3299" width="96" height="45" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P09_Read_di" bpmnElement="P09_Read" bioc:stroke="#037766" bioc:fill="#edfaf6">
+        <dc:Bounds x="1332" y="3368" width="140" height="84" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P09_Confirm_di" bpmnElement="P09_Confirm" bioc:stroke="#935615" bioc:fill="#fff3cc" isMarkerVisible="true">
+        <dc:Bounds x="1520" y="3387" width="46" height="46" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1500" y="3344" width="92" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P09_XDivergent_di" bpmnElement="P09_XDivergent" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
+        <dc:Bounds x="1644" y="3438" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1584" y="3478" width="130" height="48" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNEdge id="P09_F1_di" bpmnElement="P09_F1" bioc:stroke="#465f70">
@@ -2606,8 +2316,9 @@ _confirm_or_abandon</bpmn:documentation>
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P09_F7_di" bpmnElement="P09_F7" bioc:stroke="#465f70">
-        <di:waypoint x="692" y="3297.0" />
-        <di:waypoint x="692" y="3404.0" />
+        <di:waypoint x="692" y="3297" />
+        <di:waypoint x="692" y="3410" />
+        <di:waypoint x="1100" y="3410" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="677" y="3343" width="86" height="14" />
         </bpmndi:BPMNLabel>
@@ -2625,8 +2336,8 @@ _confirm_or_abandon</bpmn:documentation>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P09_F10_di" bpmnElement="P09_F10" bioc:stroke="#465f70">
         <di:waypoint x="976" y="3297" />
-        <di:waypoint x="976" y="3422" />
-        <di:waypoint x="1100" y="3422" />
+        <di:waypoint x="976" y="3410" />
+        <di:waypoint x="1100" y="3410" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="961" y="3343" width="86" height="14" />
         </bpmndi:BPMNLabel>
@@ -2644,8 +2355,8 @@ _confirm_or_abandon</bpmn:documentation>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P09_F13_di" bpmnElement="P09_F13" bioc:stroke="#465f70">
         <di:waypoint x="1260" y="3297" />
-        <di:waypoint x="1260" y="3422" />
-        <di:waypoint x="1136" y="3422" />
+        <di:waypoint x="1260" y="3410" />
+        <di:waypoint x="1136" y="3410" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="1245" y="3343" width="86" height="14" />
         </bpmndi:BPMNLabel>
@@ -2662,281 +2373,335 @@ _confirm_or_abandon</bpmn:documentation>
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P09_F16_di" bpmnElement="P09_F16" bioc:stroke="#465f70">
-        <di:waypoint x="1543" y="3297.0" />
-        <di:waypoint x="1543" y="3404.0" />
+        <di:waypoint x="1543" y="3297" />
+        <di:waypoint x="1543" y="3334" />
+        <di:waypoint x="1402" y="3334" />
+        <di:waypoint x="1402" y="3368" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1528" y="3343" width="86" height="14" />
+          <dc:Bounds x="1475" y="3315" width="56" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P09_F17_di" bpmnElement="P09_F17" bioc:stroke="#465f70">
+        <di:waypoint x="1472" y="3410" />
+        <di:waypoint x="1520" y="3410" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P09_F18_di" bpmnElement="P09_F18" bioc:stroke="#465f70">
+        <di:waypoint x="1566" y="3410" />
+        <di:waypoint x="1640" y="3410" />
+        <di:waypoint x="1640" y="3292" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1574" y="3392" width="62" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P09_F19_di" bpmnElement="P09_F19" bioc:stroke="#465f70">
+        <di:waypoint x="1543" y="3433" />
+        <di:waypoint x="1543" y="3500" />
+        <di:waypoint x="1118" y="3500" />
+        <di:waypoint x="1118" y="3428" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1280" y="3482" width="130" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P09_F20_di" bpmnElement="P09_F20" bioc:stroke="#465f70">
+        <di:waypoint x="1555" y="3422" />
+        <di:waypoint x="1588" y="3456" />
+        <di:waypoint x="1644" y="3456" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1574" y="3436" width="68" height="16" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNShape id="P10_Pool_di" bpmnElement="P10_Pool" isHorizontal="true" bioc:stroke="#476276" bioc:fill="#ffffff">
         <dc:Bounds x="30" y="3558" width="1690" height="368" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P10_N0_di" bpmnElement="P10_N0" bioc:stroke="#087661" bioc:fill="#e0f7ef">
-        <dc:Bounds x="93" y="3647" width="36" height="36" />
+        <dc:Bounds x="86" y="3630" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="63" y="3690" width="96" height="45" />
+          <dc:Bounds x="58" y="3672" width="92" height="40" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P10_N1_di" bpmnElement="P10_N1" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="161" y="3626" width="122" height="78" />
+        <dc:Bounds x="164" y="3609" width="134" height="78" />
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P10_N2_di" bpmnElement="P10_N2" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
-        <dc:Bounds x="333" y="3642" width="46" height="46" />
+      <bpmndi:BPMNShape id="P10_N2_di" bpmnElement="P10_N2" bioc:stroke="#935615" bioc:fill="#fff3cc" isMarkerVisible="true">
+        <dc:Bounds x="340" y="3625" width="46" height="46" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="305" y="3594" width="102" height="44" />
+          <dc:Bounds x="306" y="3578" width="114" height="42" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P10_N3_di" bpmnElement="P10_N3" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="434" y="3626" width="122" height="78" />
+        <dc:Bounds x="434" y="3609" width="134" height="78" />
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P10_ReadIntent_di" bpmnElement="P10_ReadIntent" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="754" y="3626" width="122" height="78" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P10_N4_di" bpmnElement="P10_N4" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
-        <dc:Bounds x="617" y="3642" width="46" height="46" />
+      <bpmndi:BPMNShape id="P10_N4_di" bpmnElement="P10_N4" bioc:stroke="#935615" bioc:fill="#fff3cc" isMarkerVisible="true">
+        <dc:Bounds x="614" y="3625" width="46" height="46" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="518" y="3579" width="118" height="42" />
+          <dc:Bounds x="508" y="3566" width="118" height="42" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P10_IntentMatches_di" bpmnElement="P10_IntentMatches" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
-        <dc:Bounds x="945" y="3642" width="46" height="46" />
+      <bpmndi:BPMNShape id="P10_ReadIntent_di" bpmnElement="P10_ReadIntent" bioc:stroke="#037766" bioc:fill="#edfaf6">
+        <dc:Bounds x="744" y="3606" width="136" height="84" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P10_IntentMatches_di" bpmnElement="P10_IntentMatches" bioc:stroke="#935615" bioc:fill="#fff3cc" isMarkerVisible="true">
+        <dc:Bounds x="944" y="3625" width="46" height="46" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="906" y="3593" width="124" height="44" />
+          <dc:Bounds x="910" y="3578" width="114" height="42" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P10_N5_di" bpmnElement="P10_N5" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="1053" y="3626" width="122" height="78" />
+        <dc:Bounds x="1110" y="3609" width="198" height="78" />
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P10_N6_di" bpmnElement="P10_N6" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="1224" y="3626" width="122" height="78" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P10_N7_di" bpmnElement="P10_N7" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
-        <dc:Bounds x="1407" y="3642" width="46" height="46" />
+      <bpmndi:BPMNShape id="P10_N7_di" bpmnElement="P10_N7" bioc:stroke="#935615" bioc:fill="#fff3cc" isMarkerVisible="true">
+        <dc:Bounds x="1376" y="3625" width="46" height="46" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1379" y="3594" width="102" height="44" />
+          <dc:Bounds x="1338" y="3574" width="124" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P10_RereadCut_di" bpmnElement="P10_RereadCut" bioc:stroke="#037766" bioc:fill="#edfaf6">
+        <dc:Bounds x="569" y="3786" width="136" height="84" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P10_Same_di" bpmnElement="P10_Same" bioc:stroke="#935615" bioc:fill="#fff3cc" isMarkerVisible="true">
+        <dc:Bounds x="406" y="3805" width="46" height="46" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="368" y="3758" width="122" height="42" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P10_B_di" bpmnElement="P10_B" bioc:stroke="#037766" bioc:fill="#edfaf6">
+        <dc:Bounds x="1142" y="3786" width="136" height="84" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P10_K_di" bpmnElement="P10_K" bioc:stroke="#935615" bioc:fill="#fff3cc" isMarkerVisible="true">
+        <dc:Bounds x="1376" y="3805" width="46" height="46" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1424" y="3768" width="114" height="42" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P10_N8_di" bpmnElement="P10_N8" bioc:stroke="#14557a" bioc:fill="#e3f3ff">
-        <dc:Bounds x="1597" y="3647" width="36" height="36" />
+        <dc:Bounds x="1612" y="3630" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1567" y="3690" width="96" height="45" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P10_R_di" bpmnElement="P10_R" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="295" y="3763" width="122" height="78" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P10_V_di" bpmnElement="P10_V" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
-        <dc:Bounds x="199" y="3779" width="46" height="46" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="171" y="3731" width="102" height="44" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P10_E_di" bpmnElement="P10_E" bioc:stroke="#14557a" bioc:fill="#e3f3ff">
-        <dc:Bounds x="93" y="3784" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="63" y="3827" width="96" height="45" />
+          <dc:Bounds x="1582" y="3672" width="96" height="42" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P10_Xerr_di" bpmnElement="P10_Xerr" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="204" y="3864" width="36" height="36" />
+        <dc:Bounds x="213" y="3868" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="246" y="3865" width="136" height="34" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P10_RereadCut_di" bpmnElement="P10_RereadCut" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="579" y="3763" width="122" height="78" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P10_Same_di" bpmnElement="P10_Same" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
-        <dc:Bounds x="472" y="3779" width="46" height="46" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="444" y="3731" width="102" height="44" />
+          <dc:Bounds x="255" y="3868" width="118" height="36" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P10_X4_di" bpmnElement="P10_X4" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="477" y="3864" width="36" height="36" />
+        <dc:Bounds x="794" y="3868" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="516" y="3865" width="136" height="34" />
+          <dc:Bounds x="836" y="3868" width="118" height="36" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P10_XPlan_di" bpmnElement="P10_XPlan" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="796" y="3726" width="36" height="36" />
+      <bpmndi:BPMNShape id="P10_XFail_di" bpmnElement="P10_XFail" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
+        <dc:Bounds x="1020" y="3826" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="836" y="3722" width="111" height="44" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P10_B_di" bpmnElement="P10_B" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="1224" y="3763" width="122" height="78" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P10_K_di" bpmnElement="P10_K" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
-        <dc:Bounds x="1407" y="3779" width="46" height="46" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="1443" y="3729" width="100" height="44" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P10_J_di" bpmnElement="P10_J" bioc:stroke="#14557a" bioc:fill="#e3f3ff">
-        <dc:Bounds x="1597" y="3784" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="1567" y="3827" width="96" height="45" />
+          <dc:Bounds x="970" y="3864" width="136" height="36" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P10_Xk_di" bpmnElement="P10_Xk" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="1412" y="3864" width="36" height="36" />
+        <dc:Bounds x="1612" y="3810" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1452" y="3865" width="133" height="34" />
+          <dc:Bounds x="1582" y="3852" width="96" height="42" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNEdge id="P10_F1_di" bpmnElement="P10_F1" bioc:stroke="#465f70">
-        <di:waypoint x="129" y="3665" />
-        <di:waypoint x="161" y="3665" />
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P10_F23_di" bpmnElement="P10_F23" bioc:stroke="#465f70">
-        <di:waypoint x="876" y="3665" />
-        <di:waypoint x="945" y="3665" />
+        <di:waypoint x="122" y="3648" />
+        <di:waypoint x="164" y="3648" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P10_F2_di" bpmnElement="P10_F2" bioc:stroke="#465f70">
-        <di:waypoint x="283" y="3665" />
-        <di:waypoint x="333" y="3665" />
+        <di:waypoint x="298" y="3648" />
+        <di:waypoint x="340" y="3648" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P10_F3_di" bpmnElement="P10_F3" bioc:stroke="#465f70">
-        <di:waypoint x="379" y="3665" />
-        <di:waypoint x="434" y="3665" />
+        <di:waypoint x="386" y="3648" />
+        <di:waypoint x="434" y="3648" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="364.5" y="3645" width="84" height="15" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P10_F4_di" bpmnElement="P10_F4" bioc:stroke="#465f70">
-        <di:waypoint x="556" y="3665" />
-        <di:waypoint x="617" y="3665" />
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P10_F5_di" bpmnElement="P10_F5" bioc:stroke="#465f70">
-        <di:waypoint x="640" y="3642" />
-        <di:waypoint x="640" y="3582" />
-        <di:waypoint x="1114" y="3582" />
-        <di:waypoint x="1114" y="3626" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="775" y="3562" width="85" height="16" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P10_F6_di" bpmnElement="P10_F6" bioc:stroke="#465f70">
-        <di:waypoint x="1175" y="3665" />
-        <di:waypoint x="1224" y="3665" />
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P10_F7_di" bpmnElement="P10_F7" bioc:stroke="#465f70">
-        <di:waypoint x="1346" y="3665" />
-        <di:waypoint x="1407" y="3665" />
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P10_F8_di" bpmnElement="P10_F8" bioc:stroke="#465f70">
-        <di:waypoint x="1453" y="3665" />
-        <di:waypoint x="1597" y="3665" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="1483.0" y="3645" width="84" height="15" />
+          <dc:Bounds x="388" y="3628" width="44" height="16" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P10_F9_di" bpmnElement="P10_F9" bioc:stroke="#465f70">
-        <di:waypoint x="356" y="3688" />
-        <di:waypoint x="356" y="3763" />
+        <di:waypoint x="363" y="3625" />
+        <di:waypoint x="363" y="3570" />
+        <di:waypoint x="1630" y="3570" />
+        <di:waypoint x="1630" y="3630" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="358" y="3716" width="53" height="16" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P10_F10_di" bpmnElement="P10_F10" bioc:stroke="#465f70">
-        <di:waypoint x="295" y="3802" />
-        <di:waypoint x="245" y="3802" />
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P10_F11_di" bpmnElement="P10_F11" bioc:stroke="#465f70">
-        <di:waypoint x="199" y="3802" />
-        <di:waypoint x="129" y="3802" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="122.0" y="3782" width="84" height="15" />
+          <dc:Bounds x="960" y="3558" width="50" height="16" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P10_F12_di" bpmnElement="P10_F12" bioc:stroke="#465f70">
-        <di:waypoint x="222" y="3825" />
-        <di:waypoint x="222" y="3864" />
+        <di:waypoint x="363" y="3671" />
+        <di:waypoint x="363" y="3748" />
+        <di:waypoint x="231" y="3748" />
+        <di:waypoint x="231" y="3868" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="225" y="3836" width="52" height="16" />
+          <dc:Bounds x="245" y="3728" width="86" height="16" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P10_F13_di" bpmnElement="P10_F13" bioc:stroke="#465f70">
-        <di:waypoint x="640" y="3688" />
-        <di:waypoint x="640" y="3763" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="521" y="3716" width="113" height="16" />
-        </bpmndi:BPMNLabel>
+      <bpmndi:BPMNEdge id="P10_F4_di" bpmnElement="P10_F4" bioc:stroke="#465f70">
+        <di:waypoint x="568" y="3648" />
+        <di:waypoint x="614" y="3648" />
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P10_F14_di" bpmnElement="P10_F14" bioc:stroke="#465f70">
-        <di:waypoint x="652" y="3676" />
-        <di:waypoint x="720" y="3744" />
-        <di:waypoint x="796" y="3744" />
+      <bpmndi:BPMNEdge id="P10_F5_di" bpmnElement="P10_F5" bioc:stroke="#465f70">
+        <di:waypoint x="637" y="3625" />
+        <di:waypoint x="637" y="3586" />
+        <di:waypoint x="1209" y="3586" />
+        <di:waypoint x="1209" y="3609" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="710" y="3719" width="83" height="16" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P10_F15_di" bpmnElement="P10_F15" bioc:stroke="#465f70">
-        <di:waypoint x="579" y="3802" />
-        <di:waypoint x="518" y="3802" />
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P10_F16_di" bpmnElement="P10_F16" bioc:stroke="#465f70">
-        <di:waypoint x="472" y="3802" />
-        <di:waypoint x="417" y="3802" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="402.5" y="3782" width="84" height="15" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P10_F17_di" bpmnElement="P10_F17" bioc:stroke="#465f70">
-        <di:waypoint x="495" y="3825" />
-        <di:waypoint x="495" y="3864" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="499" y="3836" width="52" height="16" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P10_F25_di" bpmnElement="P10_F25" bioc:stroke="#465f70">
-        <di:waypoint x="968" y="3688" />
-        <di:waypoint x="968" y="3802" />
-        <di:waypoint x="701" y="3802" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="972" y="3749" width="54" height="16" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P10_F24_di" bpmnElement="P10_F24" bioc:stroke="#465f70">
-        <di:waypoint x="991" y="3665" />
-        <di:waypoint x="1053" y="3665" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="980.0" y="3645" width="84" height="15" />
+          <dc:Bounds x="740" y="3568" width="72" height="16" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P10_F22_di" bpmnElement="P10_F22" bioc:stroke="#465f70">
-        <di:waypoint x="663" y="3665" />
-        <di:waypoint x="754" y="3665" />
+        <di:waypoint x="660" y="3648" />
+        <di:waypoint x="744" y="3648" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="666.5" y="3645" width="84" height="15" />
+          <dc:Bounds x="664" y="3628" width="78" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P10_F13_di" bpmnElement="P10_F13" bioc:stroke="#465f70">
+        <di:waypoint x="637" y="3671" />
+        <di:waypoint x="637" y="3786" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="522" y="3720" width="112" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P10_F14_di" bpmnElement="P10_F14" bioc:stroke="#465f70">
+        <di:waypoint x="649" y="3660" />
+        <di:waypoint x="812" y="3745" />
+        <di:waypoint x="812" y="3868" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="726" y="3732" width="76" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P10_F23_di" bpmnElement="P10_F23" bioc:stroke="#465f70">
+        <di:waypoint x="880" y="3648" />
+        <di:waypoint x="944" y="3648" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P10_F24_di" bpmnElement="P10_F24" bioc:stroke="#465f70">
+        <di:waypoint x="990" y="3648" />
+        <di:waypoint x="1110" y="3648" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1000" y="3628" width="108" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P10_F26_di" bpmnElement="P10_F26" bioc:stroke="#465f70">
+        <di:waypoint x="977" y="3636" />
+        <di:waypoint x="1055" y="3598" />
+        <di:waypoint x="1560" y="3598" />
+        <di:waypoint x="1614" y="3638" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1250" y="3580" width="82" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P10_F27_di" bpmnElement="P10_F27" bioc:stroke="#465f70">
+        <di:waypoint x="980" y="3660" />
+        <di:waypoint x="1060" y="3748" />
+        <di:waypoint x="1535" y="3748" />
+        <di:waypoint x="1614" y="3818" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1066" y="3730" width="62" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P10_F25_di" bpmnElement="P10_F25" bioc:stroke="#465f70">
+        <di:waypoint x="967" y="3671" />
+        <di:waypoint x="967" y="3790" />
+        <di:waypoint x="824" y="3876" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="848" y="3788" width="114" height="28" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P10_F28_di" bpmnElement="P10_F28" bioc:stroke="#465f70">
+        <di:waypoint x="956" y="3660" />
+        <di:waypoint x="920" y="3912" />
+        <di:waypoint x="244" y="3912" />
+        <di:waypoint x="234" y="3902" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="560" y="3892" width="86" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P10_F15_di" bpmnElement="P10_F15" bioc:stroke="#465f70">
+        <di:waypoint x="569" y="3828" />
+        <di:waypoint x="452" y="3828" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P10_F16_di" bpmnElement="P10_F16" bioc:stroke="#465f70">
+        <di:waypoint x="429" y="3805" />
+        <di:waypoint x="429" y="3758" />
+        <di:waypoint x="1580" y="3758" />
+        <di:waypoint x="1622" y="3664" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="980" y="3740" width="44" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P10_F11_di" bpmnElement="P10_F11" bioc:stroke="#465f70">
+        <di:waypoint x="406" y="3828" />
+        <di:waypoint x="231" y="3828" />
+        <di:waypoint x="231" y="3868" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="286" y="3810" width="86" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P10_F17_di" bpmnElement="P10_F17" bioc:stroke="#465f70">
+        <di:waypoint x="429" y="3851" />
+        <di:waypoint x="429" y="3886" />
+        <di:waypoint x="794" y="3886" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="560" y="3868" width="44" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P10_F7_di" bpmnElement="P10_F7" bioc:stroke="#465f70">
+        <di:waypoint x="1308" y="3648" />
+        <di:waypoint x="1376" y="3648" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P10_F8_di" bpmnElement="P10_F8" bioc:stroke="#465f70">
+        <di:waypoint x="1422" y="3648" />
+        <di:waypoint x="1612" y="3648" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1490" y="3628" width="44" height="16" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P10_F18_di" bpmnElement="P10_F18" bioc:stroke="#465f70">
-        <di:waypoint x="1430" y="3688" />
-        <di:waypoint x="1430" y="3732" />
-        <di:waypoint x="1285" y="3732" />
-        <di:waypoint x="1285" y="3763" />
+        <di:waypoint x="1399" y="3671" />
+        <di:waypoint x="1399" y="3738" />
+        <di:waypoint x="1210" y="3738" />
+        <di:waypoint x="1210" y="3786" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1433" y="3701" width="50" height="16" />
+          <dc:Bounds x="1296" y="3720" width="44" height="16" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P10_F19_di" bpmnElement="P10_F19" bioc:stroke="#465f70">
-        <di:waypoint x="1346" y="3802" />
-        <di:waypoint x="1407" y="3802" />
+        <di:waypoint x="1278" y="3828" />
+        <di:waypoint x="1376" y="3828" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P10_F20_di" bpmnElement="P10_F20" bioc:stroke="#465f70">
-        <di:waypoint x="1453" y="3802" />
-        <di:waypoint x="1597" y="3802" />
+        <di:waypoint x="1411" y="3817" />
+        <di:waypoint x="1520" y="3716" />
+        <di:waypoint x="1622" y="3664" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1483.0" y="3782" width="84" height="15" />
+          <dc:Bounds x="1485" y="3718" width="82" height="16" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P10_F21_di" bpmnElement="P10_F21" bioc:stroke="#465f70">
-        <di:waypoint x="1430" y="3825" />
-        <di:waypoint x="1430" y="3864" />
+        <di:waypoint x="1422" y="3828" />
+        <di:waypoint x="1612" y="3828" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1434" y="3836" width="52" height="16" />
+          <dc:Bounds x="1450" y="3806" width="140" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P10_F29_di" bpmnElement="P10_F29" bioc:stroke="#465f70">
+        <di:waypoint x="1399" y="3851" />
+        <di:waypoint x="1399" y="3918" />
+        <di:waypoint x="222" y="3918" />
+        <di:waypoint x="222" y="3904" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1020" y="3898" width="86" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P10_F30_di" bpmnElement="P10_F30" bioc:stroke="#465f70">
+        <di:waypoint x="1387" y="3840" />
+        <di:waypoint x="1387" y="3888" />
+        <di:waypoint x="1122" y="3888" />
+        <di:waypoint x="1122" y="3844" />
+        <di:waypoint x="1056" y="3844" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1144" y="3872" width="152" height="16" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNShape id="P11_Pool_di" bpmnElement="P11_Pool" isHorizontal="true" bioc:stroke="#476276" bioc:fill="#ffffff">
@@ -3089,10 +2854,7 @@ _confirm_or_abandon</bpmn:documentation>
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P13_N1_di" bpmnElement="P13_N1" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="198" y="4411" width="122" height="78" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P13_N2_di" bpmnElement="P13_N2" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="370" y="4411" width="122" height="78" />
+        <dc:Bounds x="198" y="4411" width="250" height="78" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P13_Verified_di" bpmnElement="P13_Verified" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
         <dc:Bounds x="542" y="4427" width="46" height="46" />
@@ -3100,10 +2862,10 @@ _confirm_or_abandon</bpmn:documentation>
           <dc:Bounds x="517" y="4379" width="96" height="44" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P13_XSnapshot_di" bpmnElement="P13_XSnapshot" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="547" y="4580" width="36" height="36" />
+      <bpmndi:BPMNShape id="P13_XRefuse_di" bpmnElement="P13_XRefuse" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
+        <dc:Bounds x="815" y="4580" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="517" y="4623" width="96" height="45" />
+          <dc:Bounds x="785" y="4623" width="96" height="45" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P13_Context_di" bpmnElement="P13_Context" bioc:stroke="#185676" bioc:fill="#eef7fd">
@@ -3115,28 +2877,13 @@ _confirm_or_abandon</bpmn:documentation>
           <dc:Bounds x="785" y="4379" width="96" height="44" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P13_X3_di" bpmnElement="P13_X3" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="815" y="4580" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="785" y="4623" width="96" height="45" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P13_N4_di" bpmnElement="P13_N4" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="906" y="4411" width="122" height="78" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P13_N5_di" bpmnElement="P13_N5" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="1070" y="4411" width="236" height="78" />
+        <dc:Bounds x="906" y="4411" width="340" height="78" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P13_N8_di" bpmnElement="P13_N8" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
         <dc:Bounds x="1348" y="4427" width="46" height="46" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="1323" y="4379" width="96" height="44" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="P13_X8_di" bpmnElement="P13_X8" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="1353" y="4580" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="1323" y="4623" width="96" height="45" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P13_N9_di" bpmnElement="P13_N9" bioc:stroke="#185676" bioc:fill="#eef7fd">
@@ -3152,12 +2899,8 @@ _confirm_or_abandon</bpmn:documentation>
         <di:waypoint x="148" y="4450" />
         <di:waypoint x="198" y="4450" />
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P13_F2_di" bpmnElement="P13_F2" bioc:stroke="#465f70">
-        <di:waypoint x="320" y="4450" />
-        <di:waypoint x="370" y="4450" />
-      </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P13_F3_di" bpmnElement="P13_F3" bioc:stroke="#465f70">
-        <di:waypoint x="492" y="4450" />
+        <di:waypoint x="448" y="4450" />
         <di:waypoint x="542" y="4450" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P13_F4_di" bpmnElement="P13_F4" bioc:stroke="#465f70">
@@ -3169,7 +2912,8 @@ _confirm_or_abandon</bpmn:documentation>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P13_F5_di" bpmnElement="P13_F5" bioc:stroke="#465f70">
         <di:waypoint x="565" y="4473" />
-        <di:waypoint x="565" y="4580" />
+        <di:waypoint x="565" y="4598" />
+        <di:waypoint x="815" y="4598" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="550" y="4519" width="86" height="14" />
         </bpmndi:BPMNLabel>
@@ -3192,12 +2936,8 @@ _confirm_or_abandon</bpmn:documentation>
           <dc:Bounds x="818" y="4519" width="86" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="P13_F9_di" bpmnElement="P13_F9" bioc:stroke="#465f70">
-        <di:waypoint x="1028" y="4450" />
-        <di:waypoint x="1070" y="4450" />
-      </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P13_F12_di" bpmnElement="P13_F12" bioc:stroke="#465f70">
-        <di:waypoint x="1306" y="4450" />
+        <di:waypoint x="1246" y="4450" />
         <di:waypoint x="1348" y="4450" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P13_F13_di" bpmnElement="P13_F13" bioc:stroke="#465f70">
@@ -3209,7 +2949,8 @@ _confirm_or_abandon</bpmn:documentation>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P13_F14_di" bpmnElement="P13_F14" bioc:stroke="#465f70">
         <di:waypoint x="1371" y="4473" />
-        <di:waypoint x="1371" y="4580" />
+        <di:waypoint x="1371" y="4598" />
+        <di:waypoint x="851" y="4598" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="1356" y="4519" width="86" height="14" />
         </bpmndi:BPMNLabel>
@@ -3228,7 +2969,7 @@ _confirm_or_abandon</bpmn:documentation>
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P14_Read_di" bpmnElement="P14_Read" bioc:stroke="#185676" bioc:fill="#eef7fd">
-        <dc:Bounds x="400" y="4878" width="240" height="80" />
+        <dc:Bounds x="400" y="4878" width="250" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P14_Observed_di" bpmnElement="P14_Observed" isMarkerVisible="true" bioc:stroke="#935615" bioc:fill="#fff3cc">
         <dc:Bounds x="857" y="4895" width="46" height="46" />
@@ -3237,21 +2978,27 @@ _confirm_or_abandon</bpmn:documentation>
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P14_NotApplied_di" bpmnElement="P14_NotApplied" bioc:stroke="#14557a" bioc:fill="#e3f3ff">
-        <dc:Bounds x="1402" y="4800" width="36" height="36" />
+        <dc:Bounds x="1402" y="4760" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1357" y="4843" width="126" height="45" />
+          <dc:Bounds x="1448" y="4758" width="210" height="40" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P14_Applied_di" bpmnElement="P14_Applied" bioc:stroke="#14557a" bioc:fill="#e3f3ff">
-        <dc:Bounds x="1402" y="4900" width="36" height="36" />
+        <dc:Bounds x="1402" y="4924" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1357" y="4943" width="126" height="45" />
+          <dc:Bounds x="1448" y="4922" width="210" height="40" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="P14_Stop_di" bpmnElement="P14_Stop" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
-        <dc:Bounds x="1402" y="5000" width="36" height="36" />
+        <dc:Bounds x="1402" y="5006" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1357" y="5043" width="126" height="45" />
+          <dc:Bounds x="1448" y="5004" width="230" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="P14_Pending_di" bpmnElement="P14_Pending" bioc:stroke="#a33c32" bioc:fill="#fff0ed">
+        <dc:Bounds x="1402" y="4842" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1448" y="4840" width="230" height="40" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNEdge id="P14_F1_di" bpmnElement="P14_F1" bioc:stroke="#465f70">
@@ -3259,30 +3006,39 @@ _confirm_or_abandon</bpmn:documentation>
         <di:waypoint x="400" y="4918" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P14_F2_di" bpmnElement="P14_F2" bioc:stroke="#465f70">
-        <di:waypoint x="640" y="4918" />
+        <di:waypoint x="650" y="4918" />
         <di:waypoint x="857" y="4918" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P14_F3_di" bpmnElement="P14_F3" bioc:stroke="#465f70">
         <di:waypoint x="880" y="4895" />
-        <di:waypoint x="880" y="4818" />
-        <di:waypoint x="1402" y="4818" />
+        <di:waypoint x="880" y="4778" />
+        <di:waypoint x="1402" y="4778" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1060" y="4798" width="160" height="16" />
+          <dc:Bounds x="1060" y="4758" width="160" height="16" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P14_F4_di" bpmnElement="P14_F4" bioc:stroke="#465f70">
-        <di:waypoint x="903" y="4918" />
-        <di:waypoint x="1402" y="4918" />
+        <di:waypoint x="898" y="4924" />
+        <di:waypoint x="945" y="4942" />
+        <di:waypoint x="1402" y="4942" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1060" y="4898" width="160" height="16" />
+          <dc:Bounds x="1060" y="4922" width="160" height="16" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="P14_F5_di" bpmnElement="P14_F5" bioc:stroke="#465f70">
         <di:waypoint x="880" y="4941" />
-        <di:waypoint x="880" y="5018" />
-        <di:waypoint x="1402" y="5018" />
+        <di:waypoint x="880" y="5024" />
+        <di:waypoint x="1402" y="5024" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1060" y="4998" width="160" height="16" />
+          <dc:Bounds x="1060" y="5004" width="160" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="P14_F6_di" bpmnElement="P14_F6" bioc:stroke="#465f70">
+        <di:waypoint x="892" y="4906" />
+        <di:waypoint x="945" y="4860" />
+        <di:waypoint x="1402" y="4860" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1060" y="4840" width="160" height="16" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>

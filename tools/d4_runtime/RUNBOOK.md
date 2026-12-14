@@ -173,10 +173,14 @@ the floor with the read-only helper instead of comparing fields by hand. Pass th
 floor recorded before admission and the floor that was proposed:
 
 ```python
-from tools.d4_runtime.readback import CasOutcome, classify_cas_outcome
+from tools.d4_runtime.readback import CasOutcome, classify_cas_outcome, observe_cas_readback
 
 result = classify_cas_outcome(runtime, pins.checkpoint_register, expected_old, proposed)
 ```
+
+`observe_cas_readback(...)` uses the shared single read-only contract in
+`tools/runtime_readback.py` (`observe_once` / `ReadbackOutcome`) and returns the
+same classification as `ReadbackObservation[Floor]`.
 
 | `result.outcome` | Observed floor (`result.observed`) | Action |
 | --- | --- | --- |

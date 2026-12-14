@@ -20,6 +20,7 @@ from tests.provider_runtime._world import T_FIN, World, build_world, ts6, us
 from tools.provider_runtime.executor import FinalizedConsumption, execute_live_call
 from tools.provider_runtime.ports import FinalizationError
 from tools.provider_runtime.reservation_ledger import ReservationLedger, StoredConsumption
+from tools.runtime_readback import ReadbackObservation, ReadbackOutcome
 
 AMB = "ambiguous_external_effect"
 OTHER_RESULT = ArtifactLocator.from_digest("smart_ads/collection_result/v1", "sha256:" + "7" * 64)
@@ -236,3 +237,30 @@ def test_divergent_stored_chain_is_not_reported_as_this_calls_success(
     assert (row.state, row.in_doubt_reason) == ("consumed", None)
     stored = ledger.get_consumption(row.key)
     assert (stored.execution_json, stored.consumption_json) == spy.committed
+
+
+def test_observe_consumption_uses_shared_read_only_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = build_world(tmp_path / "obs.db")
+    loc = world.reserve()
+    row = world.ledger.get(loc)
+    assert world.executor.observe_consumption(
+        row.key, execution_json=b"{}", consumption_json=b"{}",
+    ) == ReadbackObservation(ReadbackOutcome.NOT_APPLIED, None)
+
+    spy = _spy(monkeypatch, world)
+    _execute(world, loc)
+    assert spy.submitted is not None
+    stored = world.ledger.get_consumption(row.key)
+    assert world.executor.observe_consumption(
+        row.key, execution_json=spy.submitted[0], consumption_json=spy.submitted[1],
+    ) == ReadbackObservation(ReadbackOutcome.APPLIED, stored)
+    assert world.executor.observe_consumption(
+        row.key, execution_json=spy.submitted[0], consumption_json=b"{}",
+    ) == ReadbackObservation(ReadbackOutcome.DIVERGENT, stored)
+
+    def fail_read(_key):
+        raise OSError("storage read failure")
+
+    monkeypatch.setattr(world.ledger, "get_consumption", fail_read)
+    with pytest.raises(OSError, match="storage read failure"):
+        world.executor.observe_consumption(row.key, execution_json=spy.submitted[0], consumption_json=spy.submitted[1])

@@ -18,6 +18,7 @@ from tools.catalog_runtime.ledger import (
     AmbiguousCutPending, CatalogLedger, LedgerError, LedgerTamperError, LedgerTx, PublicationPending,
 )
 from tools.catalog_runtime.service import CutResult, PublicationObservation, PublicationState
+from tools.runtime_readback import ReadbackOutcome
 
 _CUT = "cut:readback"
 _SNAPSHOT_ID = "snapshot:readback"
@@ -210,6 +211,12 @@ def test_observation_never_writes_to_the_ledger_or_the_store(
         observations = [service.observe_publication(cut_id=_CUT) for _ in range(2)]
 
     assert {o.state for o in observations} == {state}
+    expected_outcome = {
+        PublicationState.NOT_PINNED: ReadbackOutcome.NOT_APPLIED,
+        PublicationState.PINNED_OBJECT_ABSENT: ReadbackOutcome.PENDING,
+        PublicationState.PUBLISHED_VERIFIED: ReadbackOutcome.APPLIED,
+    }[state]
+    assert {o.outcome for o in observations} == {expected_outcome}
     assert seen["write_tx"] and not any(seen["write_tx"])
     assert set(seen["statements"]) <= {"BEGIN", "COMMIT", "SET"}
     assert seen["puts"] == []

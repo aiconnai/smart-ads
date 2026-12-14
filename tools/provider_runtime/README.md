@@ -28,7 +28,8 @@ nem use um volume de rede para compartilhar o arquivo.
    escrita que protege a gravação. Se o executor for interrompido durante
    a limpeza após o envio, a reserva passa a `in_doubt` e o erro se propaga.
    Se a gravação do consumo falhar sem resposta clara, o executor faz uma
-   única leitura do consumo gravado daquela reserva, sem escrever nada.
+   única leitura do consumo gravado daquela reserva (`observe_consumption` via
+   `tools/runtime_readback.py`), sem escrever nada.
    Só devolve sucesso se a cadeia verificada tiver os mesmos bytes canônicos
    que ele montou. Nos demais casos, devolve `finalization_failed`. Sem
    consumo gravado ou com falha na leitura, a reserva passa a `in_doubt`.
