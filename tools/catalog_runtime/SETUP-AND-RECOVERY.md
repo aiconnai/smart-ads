@@ -95,6 +95,8 @@ the immutable `cut_id` and `stage` (`"pin"` or `"object"`). Branch on the type, 
 `resume_dataset_snapshot` raises it with `stage="object"` too. Then call `observe_publication(cut_id=...)`.
 It is read-only: it pins nothing, writes no object, swaps no head and abandons no intent. It verifies the
 cut and the pinned request exactly as `resume_dataset_snapshot` does. `reconcile()` does not see publications.
+Both `observe_cut(...)` (cuts) and `observe_publication(...)` (publications) share the single read-only
+`observe_once` / `ReadbackOutcome` contract from `tools/runtime_readback.py`.
 
 | `observe_publication` result | Meaning | Action |
 |---|---|---|

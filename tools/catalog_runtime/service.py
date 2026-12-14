@@ -35,6 +35,7 @@ from tools.catalog_runtime.ledger import (
     LedgerTamperError, PublicationPending, PublicationRow, next_chain, verify_cell_chain, verify_tail,
 )
 from tools.catalog_runtime.staging import StagedPut, StagingCellObjectStore
+from tools.runtime_readback import ReadbackObservation, ReadbackOutcome, observe_once
 
 FaultHook = Callable[[str], None]
 CutResult = tuple[DatasetCatalog, ArtifactLocator, DatasetCatalogCutReceipt, ArtifactLocator]
@@ -140,6 +141,12 @@ class _CutPlan:
 
 
 @dataclass(frozen=True, slots=True)
+class _IntentAttempt:
+    plan: _CutPlan
+    tx1_exc: Exception | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ReconcileReport:
     """Outcome of ``reconcile()``; it never mutates the ledger."""
 
@@ -161,6 +168,16 @@ class PublicationState(Enum):
     PUBLISHED_VERIFIED = "published_verified"
 
 
+_TO_PUBLICATION_STATE: Final[dict[ReadbackOutcome, PublicationState]] = {
+    ReadbackOutcome.NOT_APPLIED: PublicationState.NOT_PINNED,
+    ReadbackOutcome.PENDING: PublicationState.PINNED_OBJECT_ABSENT,
+    ReadbackOutcome.APPLIED: PublicationState.PUBLISHED_VERIFIED,
+}
+_FROM_PUBLICATION_STATE: Final[dict[PublicationState, ReadbackOutcome]] = {
+    pub: shared for shared, pub in _TO_PUBLICATION_STATE.items()
+}
+
+
 @dataclass(frozen=True, slots=True)
 class PublicationObservation:
     """Outcome of ``observe_publication()``; it never writes to the ledger or the store."""
@@ -168,6 +185,11 @@ class PublicationObservation:
     cut_id: str
     state: PublicationState
     snapshot_locator: ArtifactLocator | None = None
+
+    @property
+    def outcome(self) -> ReadbackOutcome:
+        """Shared read-only outcome corresponding to ``self.state``."""
+        return _FROM_PUBLICATION_STATE[self.state]
 
 
 def _describe(exc: BaseException) -> str:
@@ -233,7 +255,52 @@ class DurableCatalogTransactionService:
             raise LedgerTamperError("catalog_ledger: head object diverges from the ledger head row")
         return locator, catalog
 
-    # ------------------------------------------------------------------ commit
+    # ------------------------------------------------------------------ commit & cut readback
+    def observe_cut(
+        self, *, cut_id: str, request_digest: str, expected_intent: CutRow | None = None,
+    ) -> ReadbackObservation[CutRow | CutResult | None]:
+        """Classify a cut by ``cut_id`` and ``request_digest`` via one read-only check; never writes."""
+        if type(cut_id) is not str or not cut_id:
+            raise ClosedValidationError("cut_id: expected a non-empty string")
+        if type(request_digest) is not str or not request_digest:
+            raise ClosedValidationError("request_digest: expected a non-empty string")
+        return observe_once(
+            lambda: self._ledger.read_cut(cut_id),
+            lambda row: self._classify_cut_row(row, request_digest, expected_intent),
+        )
+
+    def _classify_cut_row(
+        self, row: CutRow | None, request_digest: str, expected_intent: CutRow | None,
+    ) -> ReadbackObservation[CutRow | CutResult | None]:
+        if row is None:
+            return ReadbackObservation(ReadbackOutcome.NOT_APPLIED, None)
+        if row.request_digest != request_digest or row.state == "abandoned":
+            return ReadbackObservation(ReadbackOutcome.DIVERGENT, row)
+        if row.state == "intent":
+            if expected_intent is not None and row != expected_intent:
+                return ReadbackObservation(ReadbackOutcome.DIVERGENT, row)
+            return ReadbackObservation(ReadbackOutcome.PENDING, row)
+        if row.state == "committed":
+            return ReadbackObservation(ReadbackOutcome.APPLIED, self._verified_committed_cut(row))
+        raise LedgerTamperError("catalog_ledger: unexpected cut state")
+
+    def _observe_cut_after_failure(
+        self, cut_id: str, request_digest: str, exc: BaseException, *, expected_intent: CutRow | None = None,
+    ) -> ReadbackObservation[CutRow | CutResult | None]:
+        def read_or_pending() -> CutRow | None:
+            try:
+                return self._ledger.read_cut(cut_id)
+            except Exception:  # noqa: BLE001 - redact driver/OS readback failure behind AmbiguousCutPending
+                raise AmbiguousCutPending(
+                    f"dataset_catalog_cas: cut {cut_id} outcome unknown ({_describe(exc)}) and the ledger is "
+                    "unreadable; restore the ledger, then run reconcile()"
+                ) from None
+
+        return observe_once(
+            read_or_pending,
+            lambda row: self._classify_cut_row(row, request_digest, expected_intent),
+        )
+
     def commit_partition_cut(
         self, *, cut_id: str, cas_linearization_id: str, committed_at_utc: str,
         expected_old_catalog_locator: ArtifactLocator, expected_old_catalog_epoch: int,
@@ -248,19 +315,17 @@ class DurableCatalogTransactionService:
             catalog_integrity, receipt_integrity,
         ).validated()
         digest = request.digest()
-        done = self._already_committed(request, digest)
-        if done is not None:
-            return done
-        try:
-            plan = self._plan(request, digest)
-            self._fault("after_dry_run")
-            self._record_intent(plan)
-        except ClosedValidationError:
-            # Another process may have completed the exact cut since our first read.
-            done = self._already_committed(request, digest)
-            if done is None:
-                raise
-            return done
+        entry = self.observe_cut(cut_id=request.cut_id, request_digest=digest)
+        if entry.outcome is ReadbackOutcome.APPLIED:
+            return entry.evidence  # type: ignore[return-value]
+        prep = self._plan_and_attempt_intent(request, digest)
+        if not isinstance(prep, _IntentAttempt):
+            return prep
+        plan, tx1_exc = prep.plan, prep.tx1_exc
+        if tx1_exc is not None:
+            resumed = self._resolve_tx1_uncertain(plan, tx1_exc)
+            if resumed is not None:
+                return resumed
         self._fault("after_intent")
         try:
             self._write_objects(plan)
@@ -269,11 +334,37 @@ class DurableCatalogTransactionService:
             return self._resolve(plan, exc)
         return plan.result()
 
-    def _already_committed(self, request: CutRequest, digest: str) -> CutResult | None:
-        row = self._ledger.read_cut(request.cut_id)
-        if row is None or row.state != "committed" or row.request_digest != digest:
+    def _plan_and_attempt_intent(
+        self, request: CutRequest, digest: str,
+    ) -> _IntentAttempt | CutResult:
+        try:
+            plan = self._plan(request, digest)
+            self._fault("after_dry_run")
+            try:
+                self._intent_transaction(plan)
+            except LedgerError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - unknown tx1 outcome: confirm once outside the race catch
+                return _IntentAttempt(plan, exc)
+        except ClosedValidationError:
+            # Another process may have completed the exact cut since our first read.
+            obs = self.observe_cut(cut_id=request.cut_id, request_digest=digest)
+            if obs.outcome is ReadbackOutcome.APPLIED:
+                return obs.evidence  # type: ignore[return-value]
+            raise
+        return _IntentAttempt(plan)
+
+    def _resolve_tx1_uncertain(self, plan: _CutPlan, exc: BaseException) -> CutResult | None:
+        obs = self._observe_cut_after_failure(
+            plan.request.cut_id, plan.request_digest, exc, expected_intent=plan.intent_row(),
+        )
+        if obs.outcome is ReadbackOutcome.PENDING:
             return None
-        return self._verified_committed_cut(row)
+        if obs.outcome is ReadbackOutcome.APPLIED:
+            return obs.evidence  # type: ignore[return-value]
+        raise LedgerError(
+            f"dataset_catalog_cas: cut {plan.request.cut_id} was not recorded ({_describe(exc)}); safe to retry"
+        ) from None
 
     def _verified_committed_cut(self, row: CutRow) -> CutResult:
         if row.cell_ref != self._cell_ref:
@@ -297,18 +388,6 @@ class DurableCatalogTransactionService:
             raise LedgerTamperError("catalog_ledger: head object epoch diverges from the ledger head row")
         catalog, cat_loc, receipt, receipt_loc = real.commit_partition_cut(**request.kwargs())
         return _CutPlan(request, digest, cell, catalog, cat_loc, receipt, receipt_loc, staging.staged)
-
-    def _record_intent(self, plan: _CutPlan) -> None:
-        try:
-            self._intent_transaction(plan)
-        except LedgerError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - unknown tx1 outcome: confirm against a fresh connection
-            row = self._reread(plan, exc)
-            if row is None or row.state != "intent" or row.request_digest != plan.request_digest:
-                raise LedgerError(
-                    f"dataset_catalog_cas: cut {plan.request.cut_id} was not recorded ({_describe(exc)}); safe to retry"
-                ) from None
 
     def _intent_transaction(self, plan: _CutPlan) -> None:
         intent = plan.intent_row()
@@ -374,28 +453,15 @@ class DurableCatalogTransactionService:
             self._fault("tx2_before_commit")
         self._fault("after_commit")
 
-    def _reread(self, plan: _CutPlan, exc: BaseException) -> CutRow | None:
-        try:
-            return self._ledger.read_cut(plan.request.cut_id)
-        except Exception:  # noqa: BLE001
-            raise AmbiguousCutPending(
-                f"dataset_catalog_cas: cut {plan.request.cut_id} outcome unknown ({_describe(exc)}) and the ledger is "
-                "unreadable; restore the ledger, then run reconcile()"
-            ) from None
-
     def _resolve(self, plan: _CutPlan, exc: BaseException) -> CutResult:
-        row = self._reread(plan, exc)
-        if row is not None and row.request_digest == plan.request_digest:
-            if row.state == "committed":
-                result = self._already_committed(plan.request, plan.request_digest)
-                if result is None:
-                    raise LedgerTamperError("catalog_ledger: committed cut disappeared")
-                return result
-            if row.state == "intent":
-                raise AmbiguousCutPending(
-                    f"dataset_catalog_cas: cut {row.cut_id} is pending ({_describe(exc)}); retry with identical cut "
-                    "bytes or abandon it after reconcile()"
-                ) from None
+        obs = self._observe_cut_after_failure(plan.request.cut_id, plan.request_digest, exc)
+        if obs.outcome is ReadbackOutcome.APPLIED:
+            return obs.evidence  # type: ignore[return-value]
+        if obs.outcome is ReadbackOutcome.PENDING:
+            raise AmbiguousCutPending(
+                f"dataset_catalog_cas: cut {plan.request.cut_id} is pending ({_describe(exc)}); retry with identical cut "
+                "bytes or abandon it after reconcile()"
+            ) from None
         raise LedgerError(f"dataset_catalog_cas: cut {plan.request.cut_id} failed ({_describe(exc)})") from None
 
     # ------------------------------------------------------------------ snapshot publication
@@ -438,15 +504,22 @@ class DurableCatalogTransactionService:
 
     def observe_publication(self, *, cut_id: str) -> PublicationObservation:
         """Classify a committed cut's publication. Read-only: no pin, write, CAS or abandonment."""
-        verified = self._publication_cut(cut_id)[1]
-        request = self._ledger.find_publication(cut_id)
-        if request is None:
-            return PublicationObservation(cut_id, PublicationState.NOT_PINNED)
-        loc = self._pinned_snapshot(request, verified).locator()
-        if not self._store.has_object(loc.object_ref):
-            return PublicationObservation(cut_id, PublicationState.PINNED_OBJECT_ABSENT, loc)
-        self._stored_snapshot(loc)
-        return PublicationObservation(cut_id, PublicationState.PUBLISHED_VERIFIED, loc)
+        def read() -> tuple[CutResult, PublicationRow | None]:
+            verified = self._publication_cut(cut_id)[1]
+            return verified, self._ledger.find_publication(cut_id)
+
+        def classify(data: tuple[CutResult, PublicationRow | None]) -> ReadbackObservation[ArtifactLocator | None]:
+            verified, request = data
+            if request is None:
+                return ReadbackObservation(ReadbackOutcome.NOT_APPLIED, None)
+            loc = self._pinned_snapshot(request, verified).locator()
+            if not self._store.has_object(loc.object_ref):
+                return ReadbackObservation(ReadbackOutcome.PENDING, loc)
+            self._stored_snapshot(loc)
+            return ReadbackObservation(ReadbackOutcome.APPLIED, loc)
+
+        obs = observe_once(read, classify)
+        return PublicationObservation(cut_id, _TO_PUBLICATION_STATE[obs.outcome], obs.evidence)
 
     def _pinned_snapshot(self, request: PublicationRow, verified: CutResult) -> DatasetSnapshot:
         catalog, catalog_loc, _, receipt_loc = verified
