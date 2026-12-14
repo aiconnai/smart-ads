@@ -59,5 +59,7 @@ Nunca conceda `smart_ads_d4_owner` ou `SUPERUSER` aos papéis `LOGIN` de aplica�
 
 Após restaurar para outra instância ou ponto no tempo:
 
-- Troque os pins confiáveis e credenciais para apontar exclusivamente para o novo banco antes de reiniciar serviços.
-- Os mecanismos de código para **quarentena de restauração** (`R-04` / §3.7), **âncoras externas monotônicas** (`R-05`) e exportação `ledger_event` hash-encadeada permanecem pendentes de entrega em PR dedicado (`PR-3B`), mantendo `effect_authorized: false` até sua conclusão e verificação completa.
+1. **Troque os pins e verifique âncoras externas (`R-05`):** confirme com `verify_restored_against_external_anchor(...)` que o head do catálogo, o floor do D4 e a cadeia `ledger_event` no banco restaurado não regrediram atrás da âncora externa assinada mais recente.
+2. **Abra quarentena de restauração (`R-04` / §3.7):** enquanto os executores estiverem drenados, registre `ReservationLedger.enter_restoration_quarantine(...)` com o instante restaurado, o fim estimado do intervalo perdido e eventuais nonces identificados via `diff_external_export(...)`. Durante a quarentena ativa, toda nova reserva falha fechado.
+3. **Reconcilie e suspenda com assinatura:** somente levante a quarentena via `ReservationLedger.lift_restoration_quarantine(...)` apresentando um `SignedReconciliation` verificado (`ReconciliationVerifierPort`). Qualquer autorização emitida com janela sobreposta ao intervalo perdido permanece permanentemente bloqueada, mesmo com exportação incompleta (`export_complete=False`), exigindo nova autorização humana e nonce inédito.
+4. **Emita telemetria redigida (`A-19` / §6):** colete o estado pós-restauração com `collect_pg_observability_snapshot(...)` garantindo ausência de credenciais, payloads ou identificadores privados de campanha/tenant, mantendo `effect_authorized: false`.

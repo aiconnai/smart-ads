@@ -84,5 +84,6 @@ de `tools.provider_runtime.ports` depois de confirmar que o registrador de chave
 é a autoridade configurada para a coleta. Um registro assinado anterior a
 uma reserva recusada não comprova que a transação foi aceita. Após perda
 da confirmação de consumo, releia a linha e os comprovantes antes de classificar
-o resultado. A quarentena de restauração da seção 3.7 do ADR proposto ainda
-depende de implementação.
+o resultado. A quarentena de restauração da seção 3.7 da `ADR-0002` (`R-04`) está
+disponível em `tools.provider_runtime.quarantine` via `enter_restoration_quarantine` e
+`lift_restoration_quarantine` (mantendo `effect_authorized: false` e caráter não produtivo).

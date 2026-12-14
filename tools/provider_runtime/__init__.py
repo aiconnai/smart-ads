@@ -22,6 +22,13 @@ from tools.provider_runtime.executor import (
     create_live_provider_executor,
     execute_live_call,
 )
+from tools.provider_runtime.ports import RestorationQuarantineError
+from tools.provider_runtime.quarantine import (
+    QuarantineRecord,
+    ReconciliationVerifierPort,
+    RestorationQuarantineStatus,
+    SignedReconciliation,
+)
 from tools.provider_runtime.reservation_ledger import (
     ReservationFacts,
     ReservationKey,
@@ -39,10 +46,15 @@ __all__ = [
     "LedgerDialect",
     "LiveProviderExecutor",
     "LiveReservationService",
+    "QuarantineRecord",
+    "ReconciliationVerifierPort",
     "ReservationFacts",
     "ReservationKey",
     "ReservationLedger",
     "ReservationRow",
+    "RestorationQuarantineError",
+    "RestorationQuarantineStatus",
+    "SignedReconciliation",
     "apply_pg_migrations",
     "create_live_provider_executor",
     "execute_live_call",
