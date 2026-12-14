@@ -50,9 +50,11 @@ réplicas SQLite independentes nem use volume de rede.
 ## Recuperação
 
 Antes de atualizar, drene os executores e faça um backup consistente do
-SQLite. Ao abrir um ledger da versão `20260101`, o runtime verifica o
+SQLite. Ao abrir um ledger da versão `20260101` em SQLite, o runtime verifica o
 esquema e acrescenta os campos de relógio na versão `20261212`, em uma
-transação. Os registros existentes são preservados. Respostas antigas
+transação. Em PostgreSQL 18, aplique previamente `apply_pg_migrations(...)`
+antes de abrir o esquema v1 com `ReservationLedger.from_connection_factory(...)`.
+Os registros existentes são preservados. Respostas antigas
 pendentes na fase 3 não têm a segunda amostra e exigem reconciliação.
 Não preencha esses campos manualmente nem misture versões do executor.
 O executor anterior recusa o esquema atualizado.

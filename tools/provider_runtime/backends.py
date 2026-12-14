@@ -23,43 +23,60 @@ PG_MIGRATIONS: Final[tuple[tuple[int, str], ...]] = (
     (20261212, "002_dispatch_clock_columns.sql"),
 )
 _ALLOWED_PG_FILES: Final[frozenset[str]] = frozenset(name for _, name in PG_MIGRATIONS)
-_EXPECTED_PG_RESERVATION_COLS: Final[tuple[tuple[str, str], ...]] = (
-    ("authorization_digest", "text"),
-    ("nonce", "text"),
-    ("reservation_digest", "text"),
-    ("reservation_json", "bytea"),
-    ("authorization_json", "bytea"),
-    ("state", "text"),
-    ("phase", "integer"),
-    ("in_doubt_reason", "text"),
-    ("failure_code", "text"),
-    ("response_digest", "text"),
-    ("authority_epoch", "bigint"),
-    ("authority_digest", "text"),
-    ("selection_digest", "text"),
-    ("fingerprint_digest", "text"),
-    ("clock_lower_us", "bigint"),
-    ("clock_now_us", "bigint"),
-    ("dispatch_now_us", "bigint"),
-    ("dispatch_lower_us", "bigint"),
+_EXPECTED_PG_RESERVATION_COLS: Final[tuple[tuple[str, str, str], ...]] = (
+    ("authorization_digest", "text", "NO"),
+    ("nonce", "text", "NO"),
+    ("reservation_digest", "text", "NO"),
+    ("reservation_json", "bytea", "NO"),
+    ("authorization_json", "bytea", "NO"),
+    ("state", "text", "NO"),
+    ("phase", "integer", "NO"),
+    ("in_doubt_reason", "text", "YES"),
+    ("failure_code", "text", "YES"),
+    ("response_digest", "text", "YES"),
+    ("authority_epoch", "bigint", "NO"),
+    ("authority_digest", "text", "NO"),
+    ("selection_digest", "text", "NO"),
+    ("fingerprint_digest", "text", "NO"),
+    ("clock_lower_us", "bigint", "NO"),
+    ("clock_now_us", "bigint", "NO"),
+    ("dispatch_now_us", "bigint", "YES"),
+    ("dispatch_lower_us", "bigint", "YES"),
 )
-_EXPECTED_PG_CONSUMPTION_COLS: Final[tuple[tuple[str, str], ...]] = (
-    ("authorization_digest", "text"),
-    ("nonce", "text"),
-    ("execution_digest", "text"),
-    ("execution_json", "bytea"),
-    ("consumption_digest", "text"),
-    ("consumption_json", "bytea"),
+_EXPECTED_PG_CONSUMPTION_COLS: Final[tuple[tuple[str, str, str], ...]] = (
+    ("authorization_digest", "text", "NO"),
+    ("nonce", "text", "NO"),
+    ("execution_digest", "text", "NO"),
+    ("execution_json", "bytea", "NO"),
+    ("consumption_digest", "text", "NO"),
+    ("consumption_json", "bytea", "NO"),
 )
-_EXPECTED_PG_TRIGGERS: Final[frozenset[tuple[str, str, str]]] = frozenset({
-    ("reservation", "reservation_guard", "reservation_guard_fn"),
-    ("reservation", "reservation_no_delete", "reservation_no_delete_fn"),
-    ("reservation", "reservation_no_truncate", "reservation_no_delete_fn"),
-    ("reservation", "dispatch_clock_guard", "dispatch_clock_guard_fn"),
-    ("consumption", "consumption_append_only", "consumption_append_only_fn"),
-    ("consumption", "consumption_no_delete", "consumption_append_only_fn"),
-    ("consumption", "consumption_no_truncate", "consumption_append_only_fn"),
+_EXPECTED_PG_MIGRATIONS_COLS: Final[tuple[tuple[str, str, str], ...]] = (
+    ("version", "bigint", "NO"),
+)
+_EXPECTED_PG_CONSTRAINTS: Final[frozenset[tuple[str, str, str]]] = frozenset({
+    ("consumption", "f", "FOREIGN KEY (authorization_digest, nonce) REFERENCES reservation(authorization_digest, nonce)"),
+    ("consumption", "p", "PRIMARY KEY (authorization_digest, nonce)"),
+    ("reservation", "c", "CHECK ((state = 'in_doubt'::text) = (in_doubt_reason IS NOT NULL))"),
+    ("reservation", "c", "CHECK (in_doubt_reason = ANY (ARRAY['pre_dispatch_freshness_failure'::text, "
+     "'pre_mutation_conflict_or_drift'::text, 'ambiguous_external_effect'::text]))"),
+    ("reservation", "c", "CHECK (phase >= 0 AND phase <= 3)"),
+    ("reservation", "c", "CHECK (state = ANY (ARRAY['reserved'::text, 'consumed'::text, 'in_doubt'::text]))"),
+    ("reservation", "p", "PRIMARY KEY (authorization_digest, nonce)"),
+    ("reservation", "u", "UNIQUE (nonce)"),
+    ("reservation", "u", "UNIQUE (reservation_digest)"),
+    ("reservation_schema_migrations", "p", "PRIMARY KEY (version)"),
 })
+_EXPECTED_PG_TRIGGERS: Final[frozenset[tuple[str, str, int, str]]] = frozenset({
+    ("reservation", "reservation_guard", 19, "reservation_guard_fn"),
+    ("reservation", "reservation_no_delete", 11, "reservation_no_delete_fn"),
+    ("reservation", "reservation_no_truncate", 34, "reservation_no_delete_fn"),
+    ("reservation", "dispatch_clock_guard", 19, "dispatch_clock_guard_fn"),
+    ("consumption", "consumption_append_only", 19, "consumption_append_only_fn"),
+    ("consumption", "consumption_no_delete", 11, "consumption_append_only_fn"),
+    ("consumption", "consumption_no_truncate", 34, "consumption_append_only_fn"),
+})
+_EXPECTED_FUNC_CONFIG: Final[tuple[str, ...]] = ("search_path=pg_catalog, pg_temp",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +136,55 @@ def advisory_lock_key(schema_name: str) -> int:
     return int.from_bytes(digest[:8], "big", signed=True)
 
 
+def migration_lock_key(schema_name: str) -> int:
+    """Deterministic signed 64-bit advisory transaction lock key for migrations."""
+    digest = hashlib.sha256(f"smart_ads/provider_runtime/migrate/v1|{schema_name}".encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+def is_driver_error(exc: BaseException) -> bool:
+    """True when ``exc`` originates from a DB driver or carries a SQLSTATE."""
+    if isinstance(exc, ClosedValidationError):
+        return False
+    mod = type(exc).__module__
+    return sqlstate_of(exc) is not None or mod.startswith(("psycopg", "sqlite3"))
+
+
+def pg_exec(conn: Any, sql: str, params: tuple[Any, ...] = ()) -> tuple[Any, ...] | None:
+    """Execute one PostgreSQL statement on an autocommit connection and return first row if any."""
+    cur = conn.cursor()
+    try:
+        cur.execute(sql, params) if params else cur.execute(sql)
+        if cur.description is None:
+            return None
+        row = cur.fetchone()
+        return None if row is None else tuple(row)
+    finally:
+        cur.close()
+
+
+def quiet_pg_rollback(cur: Any) -> None:
+    """Best-effort ROLLBACK that never masks a root failure or ``BaseException``."""
+    try:
+        cur.execute("ROLLBACK")
+    except Exception:  # noqa: BLE001 - preserve root error/cancellation
+        pass
+
+
+def pg_unlock_and_close(conn: Any, lock_key: int, *, shared: bool) -> None:
+    """Release one session advisory lock and always close ``conn`` (even on ``BaseException``)."""
+    fn = "pg_advisory_unlock_shared" if shared else "pg_advisory_unlock"
+    try:
+        pg_exec(conn, f"SELECT {fn}(%s)", (lock_key,))
+    except Exception:  # noqa: BLE001 - connection may already be dead under F-01
+        pass
+    finally:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def sqlstate_of(exc: BaseException) -> str | None:
     """Extract SQLSTATE/pgcode string from a DB driver exception if available."""
     state = getattr(exc, "sqlstate", None)
@@ -130,7 +196,12 @@ def sqlstate_of(exc: BaseException) -> str | None:
 
 def is_unique_violation(exc: BaseException) -> bool:
     """True when ``exc`` indicates a unique/PK conflict (SQLite or PostgreSQL ``23505``)."""
-    return isinstance(exc, sqlite3.IntegrityError) or sqlstate_of(exc) == "23505"
+    if isinstance(exc, sqlite3.IntegrityError):
+        return getattr(exc, "sqlite_errorcode", None) in (
+            sqlite3.SQLITE_CONSTRAINT_UNIQUE,
+            sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY,
+        )
+    return sqlstate_of(exc) == "23505"
 
 
 def is_integrity_or_guard_error(exc: BaseException) -> bool:
@@ -145,6 +216,10 @@ def _norm_ws(text: str) -> str:
     return " ".join(text.split())
 
 
+def _strip_schema_prefix(text: str, schema_name: str) -> str:
+    return _norm_ws(text.replace(f'"{schema_name}".', "").replace(f"{schema_name}.", ""))
+
+
 def _extract_pg_function_bodies() -> dict[str, str]:
     bodies: dict[str, str] = {}
     for _, fname in PG_MIGRATIONS:
@@ -157,7 +232,9 @@ def _extract_pg_function_bodies() -> dict[str, str]:
             name_start = fn_idx + len("CREATE FUNCTION ")
             fn_name = script[name_start : script.find("(", name_start)].strip()
             as_idx = script.find("AS $$", name_start)
-            end_idx = script.find("$$ LANGUAGE plpgsql", as_idx + 5)
+            end_idx = -1 if as_idx == -1 else script.find("$$ LANGUAGE plpgsql", as_idx + 5)
+            if as_idx == -1 or end_idx == -1:
+                raise LedgerIntegrityError("reservation_ledger: malformed migration SQL")
             bodies[fn_name] = _norm_ws(script[as_idx + 5 : end_idx])
             pos = end_idx + 1
     return bodies
@@ -166,6 +243,30 @@ def _extract_pg_function_bodies() -> dict[str, str]:
 def _query_all(cur: Any, sql: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
     cur.execute(sql, params) if params else cur.execute(sql)
     return list(cur.fetchall())
+
+
+def _current_pg_schema(cur: Any) -> str:
+    rows = _query_all(cur, "SELECT current_schema()")
+    name = rows[0][0] if rows else None
+    if not isinstance(name, str) or not name or name.startswith("pg_temp"):
+        raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
+    return name
+
+
+def _resolve_pg_schema(cur: Any, *, allow_uninstalled: bool) -> str:
+    schema_name = _current_pg_schema(cur)
+    reg_rows = _query_all(
+        cur,
+        "SELECT t.name, n.nspname, c.relkind::text "
+        "FROM (VALUES ('reservation_schema_migrations'), ('reservation'), ('consumption')) AS t(name) "
+        "LEFT JOIN pg_catalog.pg_class c ON c.oid = to_regclass(t.name) "
+        "LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace",
+    )
+    if allow_uninstalled and all(r[1] is None for r in reg_rows):
+        return schema_name
+    if any(r[1] != schema_name or r[2] != "r" for r in reg_rows):
+        raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
+    return schema_name
 
 
 def _installed_pg_versions(cur: Any) -> list[int]:
@@ -193,6 +294,9 @@ def apply_pg_migrations(connect: ConnectionFactory, *, target_version: int = 202
             try:
                 cur.execute("SET LOCAL lock_timeout = '5s'")
                 cur.execute("SET LOCAL statement_timeout = '30s'")
+                schema_name = _current_pg_schema(cur)
+                cur.execute("SELECT pg_advisory_xact_lock(%s)", (migration_lock_key(schema_name),))
+                _resolve_pg_schema(cur, allow_uninstalled=True)
                 installed = _installed_pg_versions(cur)
                 if not set(installed) <= known:
                     raise LedgerIntegrityError("reservation_ledger: unknown installed migration version")
@@ -203,7 +307,7 @@ def apply_pg_migrations(connect: ConnectionFactory, *, target_version: int = 202
                 cur.execute("COMMIT")
                 return tuple(applied)
             except BaseException:
-                cur.execute("ROLLBACK")
+                quiet_pg_rollback(cur)
                 raise
     except LedgerIntegrityError:
         raise
@@ -213,55 +317,79 @@ def apply_pg_migrations(connect: ConnectionFactory, *, target_version: int = 202
         conn.close()
 
 
-def _check_pg_tables_and_triggers(cur: Any, schema_name: str) -> None:
+def _check_pg_columns_and_constraints(cur: Any, schema_name: str) -> None:
     expected_cols = {
         "reservation": _EXPECTED_PG_RESERVATION_COLS,
         "consumption": _EXPECTED_PG_CONSUMPTION_COLS,
+        "reservation_schema_migrations": _EXPECTED_PG_MIGRATIONS_COLS,
     }
     for tbl, cols in expected_cols.items():
         got_cols = tuple(
-            (r[0], r[1])
-            for r in _query_all(
+            _query_all(
                 cur,
-                "SELECT column_name, data_type FROM information_schema.columns "
+                "SELECT column_name, data_type, is_nullable FROM information_schema.columns "
                 "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
                 (schema_name, tbl),
             )
         )
         if got_cols != cols:
             raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
-    got_trigs = {
-        (r[0], r[1], r[2]): r[3]
-        for r in _query_all(
-            cur,
-            "SELECT cls.relname, trg.tgname, proc.proname, trg.tgenabled::text "
-            "FROM pg_catalog.pg_trigger trg "
-            "JOIN pg_catalog.pg_class cls ON cls.oid = trg.tgrelid "
-            "JOIN pg_catalog.pg_namespace ns ON ns.oid = cls.relnamespace "
-            "JOIN pg_catalog.pg_proc proc ON proc.oid = trg.tgfoid "
-            "WHERE ns.nspname = %s AND cls.relname IN ('reservation', 'consumption') AND NOT trg.tgisinternal",
-            (schema_name,),
-        )
-    }
-    if set(got_trigs) != _EXPECTED_PG_TRIGGERS or any(en != "A" for en in got_trigs.values()):
+    cons = _query_all(
+        cur,
+        "SELECT cls.relname, con.contype::text, pg_get_constraintdef(con.oid, true), con.convalidated "
+        "FROM pg_catalog.pg_constraint con "
+        "JOIN pg_catalog.pg_class cls ON cls.oid = con.conrelid "
+        "JOIN pg_catalog.pg_namespace ns ON ns.oid = cls.relnamespace "
+        "WHERE ns.nspname = %s AND cls.relname IN ('reservation', 'consumption', 'reservation_schema_migrations') "
+        "AND con.contype IN ('p', 'u', 'f', 'c')",
+        (schema_name,),
+    )
+    normalized = {(r[0], r[1], _strip_schema_prefix(r[2], schema_name)) for r in cons if r[3] is True}
+    if len(cons) != len(normalized) or normalized != _EXPECTED_PG_CONSTRAINTS:
         raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
+
+
+def _check_pg_triggers_and_functions(cur: Any, schema_name: str) -> None:
     bodies = _extract_pg_function_bodies()
-    got_bodies = {
-        r[0]: _norm_ws(r[1])
-        for r in _query_all(
-            cur,
-            "SELECT proc.proname, proc.prosrc FROM pg_catalog.pg_proc proc "
-            "JOIN pg_catalog.pg_namespace ns ON ns.oid = proc.pronamespace "
-            "WHERE ns.nspname = %s AND proc.proname IN (%s, %s, %s, %s)",
-            (schema_name, *bodies.keys()),
-        )
-    }
-    if got_bodies != bodies:
+    rows = _query_all(
+        cur,
+        "SELECT cls.relname, trg.tgname, trg.tgenabled::text, trg.tgtype, trg.tgqual IS NULL, "
+        "COALESCE(array_length(trg.tgattr, 1), 0), proc.pronamespace = cls.relnamespace, proc.proname, "
+        "proc.pronargs, proc.prosecdef, lang.lanname, proc.proconfig, proc.prosrc "
+        "FROM pg_catalog.pg_trigger trg "
+        "JOIN pg_catalog.pg_class cls ON cls.oid = trg.tgrelid "
+        "JOIN pg_catalog.pg_namespace ns ON ns.oid = cls.relnamespace "
+        "JOIN pg_catalog.pg_proc proc ON proc.oid = trg.tgfoid "
+        "JOIN pg_catalog.pg_language lang ON lang.oid = proc.prolang "
+        "WHERE ns.nspname = %s AND cls.relname IN ('reservation', 'consumption') AND NOT trg.tgisinternal",
+        (schema_name,),
+    )
+    if len(rows) != len(_EXPECTED_PG_TRIGGERS):
+        raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
+    seen_trigs: set[tuple[str, str, int, str]] = set()
+    for r in rows:
+        if (
+            r[2] != "A" or r[4] is not True or r[5] != 0 or r[6] is not True
+            or r[8] != 0 or r[9] is not False or r[10] != "plpgsql"
+            or tuple(r[11] or ()) != _EXPECTED_FUNC_CONFIG
+            or _norm_ws(r[12]) != bodies.get(r[7])
+        ):
+            raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
+        seen_trigs.add((r[0], r[1], int(r[3]), r[7]))
+    fn_placeholders = ",".join("%s" for _ in bodies)
+    fn_count = _query_all(
+        cur,
+        f"SELECT COUNT(*) FROM pg_catalog.pg_proc proc "  # noqa: S608
+        f"JOIN pg_catalog.pg_namespace ns ON ns.oid = proc.pronamespace "
+        f"WHERE ns.nspname = %s AND proc.proname IN ({fn_placeholders})",
+        (schema_name, *bodies.keys()),
+    )[0][0]
+    if seen_trigs != _EXPECTED_PG_TRIGGERS or fn_count != len(bodies):
         raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
 
 
 def verify_pg_schema(connect: ConnectionFactory) -> str:
-    """Verify PostgreSQL migration markers, columns, triggers and trigger bodies; return schema name."""
+    """Verify PostgreSQL migration markers, columns, constraints, triggers and functions; return schema."""
     try:
         conn = validate_pg_connection(connect())
     except ClosedValidationError:
@@ -274,22 +402,15 @@ def verify_pg_schema(connect: ConnectionFactory) -> str:
             try:
                 cur.execute("SET LOCAL lock_timeout = '5s'")
                 cur.execute("SET LOCAL statement_timeout = '15s'")
+                schema_name = _resolve_pg_schema(cur, allow_uninstalled=False)
                 if _installed_pg_versions(cur) != [v for v, _ in PG_MIGRATIONS]:
                     raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
-                rows = _query_all(
-                    cur,
-                    "SELECT n.nspname FROM pg_catalog.pg_class c "
-                    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-                    "WHERE c.oid = to_regclass('reservation')",
-                )
-                if len(rows) != 1 or not rows[0][0]:
-                    raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
-                schema_name = str(rows[0][0])
-                _check_pg_tables_and_triggers(cur, schema_name)
+                _check_pg_columns_and_constraints(cur, schema_name)
+                _check_pg_triggers_and_functions(cur, schema_name)
                 cur.execute("COMMIT")
                 return schema_name
             except BaseException:
-                cur.execute("ROLLBACK")
+                quiet_pg_rollback(cur)
                 raise
     except LedgerIntegrityError:
         raise
@@ -308,8 +429,13 @@ __all__ = [
     "SQL_DIR",
     "advisory_lock_key",
     "apply_pg_migrations",
+    "is_driver_error",
     "is_integrity_or_guard_error",
     "is_unique_violation",
+    "migration_lock_key",
+    "pg_exec",
+    "pg_unlock_and_close",
+    "quiet_pg_rollback",
     "read_pg_migration_sql",
     "sqlstate_of",
     "validate_pg_connection",

@@ -1,28 +1,33 @@
 """Dedicated PostgreSQL 18 tests for ``tools/provider_runtime`` (ADR-0002 F-01, R-02, A-05..A-09, A-16)."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from smart_ads.contracts.jcs import ArtifactLocator
 from smart_ads.contracts.scalars import ClosedValidationError
 from tests.provider_runtime._fakes import count_lines
 from tests.provider_runtime._support import (
     ProviderBackendSpec, _pg_connect, exec_raw, is_db_integrity_error, open_ledger,
     postgres_provider_schema, wait_no_pg_advisory_locks,
 )
-from tests.provider_runtime._world import T_EXEC, T_FIN, T_RES, build_world, make_clock, ts6
-from tools.provider_runtime.backends import PG_MIGRATIONS, apply_pg_migrations, read_pg_migration_sql
+from tests.provider_runtime._world import T_EXEC, T_FIN, T_RES, build_world, make_clock
+from tools.provider_runtime.backends import (
+    PG_MIGRATIONS, apply_pg_migrations, read_pg_migration_sql, verify_pg_schema,
+)
 from tools.provider_runtime.executor import execute_live_call
 from tools.provider_runtime.ports import (
-    AmbiguousExternalEffectError, LedgerIntegrityError, LedgerTransitionError,
+    LedgerIntegrityError, LedgerTransitionError,
     PreDispatchFreshnessError, RecoveryBlockedError, ReservationRefusedError,
     ReservationUnavailableError,
 )
-from tools.provider_runtime.reservation_ledger import POSTGRESQL_DIALECT, ReservationLedger
+from tools.provider_runtime.reservation_ledger import (
+    POSTGRESQL_DIALECT, ReservationKey, ReservationLedger,
+)
 
 AMB = "ambiguous_external_effect"
 
@@ -62,7 +67,13 @@ def _introspect_pg_provider(spec: ProviderBackendSpec) -> dict[str, Any]:
             )
             constraints = [(r[0], r[1], r[2], _strip_schema(r[3], spec.schema)) for r in cur.fetchall()]
             cur.execute(
-                "SELECT cls.relname, trg.tgname, trg.tgenabled::text, proc.proname "
+                "SELECT tablename, indexname, indexdef FROM pg_catalog.pg_indexes "
+                "WHERE schemaname = current_schema() ORDER BY tablename, indexname"
+            )
+            indexes = [(r[0], r[1], _strip_schema(r[2], spec.schema)) for r in cur.fetchall()]
+            cur.execute(
+                "SELECT cls.relname, trg.tgname, trg.tgenabled::text, trg.tgtype, trg.tgqual IS NULL, "
+                "proc.proname, pg_get_triggerdef(trg.oid) "
                 "FROM pg_catalog.pg_trigger trg "
                 "JOIN pg_catalog.pg_class cls ON cls.oid = trg.tgrelid "
                 "JOIN pg_catalog.pg_namespace ns ON ns.oid = cls.relnamespace "
@@ -70,13 +81,21 @@ def _introspect_pg_provider(spec: ProviderBackendSpec) -> dict[str, Any]:
                 "WHERE ns.nspname = current_schema() AND NOT trg.tgisinternal "
                 "ORDER BY cls.relname, trg.tgname"
             )
-            triggers = [tuple(r) for r in cur.fetchall()]
+            triggers = [
+                (r[0], r[1], r[2], int(r[3]), r[4], r[5], _strip_schema(r[6], spec.schema))
+                for r in cur.fetchall()
+            ]
             cur.execute(
-                "SELECT proc.proname, proc.prosrc FROM pg_catalog.pg_proc proc "
+                "SELECT proc.proname, proc.pronargs, proc.prosecdef, lang.lanname, proc.proconfig, proc.prosrc "
+                "FROM pg_catalog.pg_proc proc "
                 "JOIN pg_catalog.pg_namespace ns ON ns.oid = proc.pronamespace "
-                "WHERE ns.nspname = current_schema() ORDER BY proc.proname"
+                "JOIN pg_catalog.pg_language lang ON lang.oid = proc.prolang "
+                "WHERE ns.nspname = current_schema() ORDER BY proc.proname, proc.pronargs"
             )
-            procs = [(r[0], _norm_ws(r[1])) for r in cur.fetchall()]
+            procs = [
+                (r[0], int(r[1]), bool(r[2]), r[3], tuple(r[4] or ()), _norm_ws(r[5]))
+                for r in cur.fetchall()
+            ]
             cur.execute("SELECT version FROM reservation_schema_migrations ORDER BY version")
             versions = [int(r[0]) for r in cur.fetchall()]
     finally:
@@ -84,6 +103,7 @@ def _introspect_pg_provider(spec: ProviderBackendSpec) -> dict[str, Any]:
     return {
         "tables": tables,
         "columns": columns,
+        "indexes": indexes,
         "constraints": constraints,
         "triggers": triggers,
         "procs": procs,
@@ -109,6 +129,20 @@ def _apply_raw_pg_scripts(spec: ProviderBackendSpec, files: tuple[str, ...]) -> 
 # ------------------------------------------------------------------ F-01: direct-session kill
 
 
+def _terminate_advisory_session(spec: ProviderBackendSpec, app_tag: str) -> int:
+    rows = exec_raw(
+        spec,
+        "SELECT a.pid, pg_terminate_backend(a.pid, 5000) "
+        "FROM pg_catalog.pg_stat_activity a "
+        "JOIN pg_catalog.pg_locks l ON l.pid = a.pid "
+        "WHERE a.application_name = ? AND a.pid <> pg_backend_pid() "
+        "AND l.locktype = 'advisory' AND l.granted",
+        (app_tag,),
+    )
+    assert len(rows) == 1 and rows[0][1] is True
+    return int(rows[0][0])
+
+
 def test_f01_pg_terminate_backend_at_response_marked_blocks_finalize_and_recovers(tmp_path: Path) -> None:
     with postgres_provider_schema() as spec:
         import psycopg  # noqa: PLC0415
@@ -123,14 +157,7 @@ def test_f01_pg_terminate_backend_at_response_marked_blocks_finalize_and_recover
 
         def kill_lease_session(point: str) -> None:
             if point == "executor.after_response_marked":
-                rows = exec_raw(
-                    spec,
-                    "SELECT pid, pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity "
-                    "WHERE application_name = ? AND pid <> pg_backend_pid()",
-                    (app_tag,),
-                )
-                assert len(rows) == 1 and rows[0][1] is True
-                terminated.append(int(rows[0][0]))
+                terminated.append(_terminate_advisory_session(spec, app_tag))
 
         log = tmp_path / "f01_resp.log"
         # Seed reservation using clean spec first, then drive execute_live_call on tagged session.
@@ -159,6 +186,7 @@ def test_f01_pg_terminate_backend_at_response_marked_blocks_finalize_and_recover
                 reservation_locator=loc, inventory_port=exec_world.inventory(),
             )
         assert len(terminated) == 1
+        assert count_lines(str(log), "dispatch") == 1
         wait_no_pg_advisory_locks(spec)
         observer = open_ledger(spec)
         row = observer.get(loc)
@@ -186,14 +214,7 @@ def test_f01_pg_terminate_backend_during_pre_dispatch_leaves_orphan_until_recove
 
         def kill_and_fail_second_check(point: str) -> None:
             if point == "executor.after_dispatch_marked":
-                rows = exec_raw(
-                    spec,
-                    "SELECT pid, pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity "
-                    "WHERE application_name = ? AND pid <> pg_backend_pid()",
-                    (app_tag,),
-                )
-                assert len(rows) == 1 and rows[0][1] is True
-                terminated.append(int(rows[0][0]))
+                terminated.append(_terminate_advisory_session(spec, app_tag))
 
         log = tmp_path / "f01_pre.log"
         # Clock mismatch on second check triggers pre_dispatch failure handler, which fails on dead lease conn.
@@ -331,7 +352,7 @@ def _insert_v1_row(spec: ProviderBackendSpec, r: Any, *, state: str, resp_digest
 # ------------------------------------------------------------------ A-05..A-09, A-16: tamper + redaction + lifecycle
 
 
-def test_pg18_tamper_trigger_truncate_and_schema_guards(tmp_path: Path) -> None:
+def test_pg18_tamper_trigger_truncate_and_schema_guards() -> None:
     with postgres_provider_schema() as spec:
         w = build_world(spec)
         loc = w.reserve()
@@ -362,6 +383,50 @@ def test_pg18_tamper_trigger_truncate_and_schema_guards(tmp_path: Path) -> None:
         with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
             open_ledger(spec_fn)
 
+    with postgres_provider_schema() as spec_con:
+        exec_raw(spec_con, "ALTER TABLE reservation DROP CONSTRAINT reservation_nonce_key")
+        with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
+            open_ledger(spec_con)
+
+    with postgres_provider_schema() as spec_when:
+        exec_raw(spec_when, "DROP TRIGGER reservation_guard ON reservation")
+        exec_raw(
+            spec_when,
+            "CREATE TRIGGER reservation_guard BEFORE UPDATE ON reservation "
+            "FOR EACH ROW WHEN (false) EXECUTE FUNCTION reservation_guard_fn()",
+        )
+        exec_raw(spec_when, "ALTER TABLE reservation ENABLE ALWAYS TRIGGER reservation_guard")
+        with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
+            open_ledger(spec_when)
+
+    with postgres_provider_schema() as spec_sp:
+        exec_raw(spec_sp, "ALTER FUNCTION reservation_guard_fn() RESET search_path")
+        with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
+            open_ledger(spec_sp)
+
+    with postgres_provider_schema() as spec_sec:
+        exec_raw(spec_sec, "ALTER FUNCTION reservation_guard_fn() SECURITY DEFINER")
+        with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
+            open_ledger(spec_sec)
+
+    with ExitStack() as stack:
+        spec_host = stack.enter_context(postgres_provider_schema())
+        spec_other = stack.enter_context(postgres_provider_schema(apply_migrations=False))
+        exec_raw(
+            spec_other,
+            "CREATE FUNCTION reservation_guard_fn() RETURNS TRIGGER LANGUAGE plpgsql "
+            "SET search_path = pg_catalog, pg_temp AS $$ BEGIN RETURN NEW; END; $$",
+        )
+        exec_raw(spec_host, "DROP TRIGGER reservation_guard ON reservation")
+        exec_raw(
+            spec_host,
+            f"CREATE TRIGGER reservation_guard BEFORE UPDATE ON reservation "
+            f"FOR EACH ROW EXECUTE FUNCTION {spec_other.schema}.reservation_guard_fn()",
+        )
+        exec_raw(spec_host, "ALTER TABLE reservation ENABLE ALWAYS TRIGGER reservation_guard")
+        with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
+            open_ledger(spec_host)
+
 
 def test_pg18_autocommit_and_dsn_redaction() -> None:
     with postgres_provider_schema() as spec:
@@ -378,15 +443,70 @@ def test_pg18_autocommit_and_dsn_redaction() -> None:
             ReservationLedger.from_connection_factory(non_autocommit_connect, POSTGRESQL_DIALECT)
         assert len(opened) == 1 and opened[0].closed
 
-        with pytest.raises(LedgerIntegrityError) as exc_info:
+        bad_dsn = psycopg.conninfo.make_conninfo(spec.target, dbname="smart_ads_missing_supersecret_db")
+        with pytest.raises(LedgerIntegrityError) as live_exc:
             ReservationLedger.from_connection_factory(
-                lambda: psycopg.connect(
-                    "postgresql://u:supersecret@127.0.0.1:1/nonexistent?connect_timeout=1", autocommit=True,
-                ),
+                lambda: psycopg.connect(bad_dsn, autocommit=True),
                 POSTGRESQL_DIALECT,
             )
-        assert "supersecret" not in str(exc_info.value)
-        assert exc_info.value.__cause__ is None
+        assert str(live_exc.value) == "reservation_ledger: storage_unavailable"
+        assert "supersecret" not in str(live_exc.value)
+        assert live_exc.value.__cause__ is None and live_exc.value.__suppress_context__ is True
+
+        def fail_with_secret() -> Any:
+            raise RuntimeError("connect failed: postgresql://u:supersecret@db/prod")
+
+        with pytest.raises(LedgerIntegrityError) as synth_exc:
+            ReservationLedger.from_connection_factory(fail_with_secret, POSTGRESQL_DIALECT)
+        assert str(synth_exc.value) == "reservation_ledger: storage_unavailable"
+        assert "supersecret" not in str(synth_exc.value)
+        assert synth_exc.value.__cause__ is None and synth_exc.value.__suppress_context__ is True
+
+
+def test_pg18_search_path_shadowing_concurrent_migrations_and_error_redaction() -> None:
+    with ExitStack() as stack:
+        spec_shadow = stack.enter_context(postgres_provider_schema(apply_migrations=False))
+        spec_real = stack.enter_context(postgres_provider_schema(apply_migrations=True))
+        import psycopg  # noqa: PLC0415
+
+        exec_raw(spec_shadow, "CREATE TABLE consumption (id INT)")
+        shadow_spec = ProviderBackendSpec("postgresql", spec_real.target, f"{spec_shadow.schema},{spec_real.schema}")
+        with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
+            verify_pg_schema(lambda: psycopg.connect(shadow_spec.target, autocommit=True, options=f"-c search_path={shadow_spec.schema}"))
+        with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
+            apply_pg_migrations(lambda: psycopg.connect(shadow_spec.target, autocommit=True, options=f"-c search_path={shadow_spec.schema}"))
+
+    with postgres_provider_schema(apply_migrations=False) as spec_race:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: apply_pg_migrations(lambda: _pg_connect(spec_race)), range(4)))
+        assert sorted(results) == [(), (), (), (20260101, 20261212)]
+
+    with postgres_provider_schema(apply_migrations=True, target_version=20260101) as spec_up_race:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            up_results = list(pool.map(lambda _: apply_pg_migrations(lambda: _pg_connect(spec_up_race)), range(4)))
+        assert sorted(up_results) == [(), (), (), (20261212,)]
+
+    with postgres_provider_schema() as spec_err:
+        w = build_world(spec_err)
+        loc = w.reserve()
+        row = w.ledger.get(loc)
+        assert row is not None
+        bad_auth = replace(row.authorization, single_use_nonce="nonce-overflow")
+        bad_auth_loc = bad_auth.locator()
+        bad_rec = replace(
+            row.record,
+            authorization_locator=bad_auth_loc,
+            authorization_receipt_digest=bad_auth_loc.content_digest,
+            single_use_nonce="nonce-overflow",
+        )
+        with pytest.raises(ClosedValidationError, match="rejected by schema constraints"):
+            w.ledger.reserve(
+                record=bad_rec,
+                authorization=bad_auth,
+                facts=replace(row.facts, authority_epoch=2**63),
+            )
+        with pytest.raises(LedgerTransitionError, match="empty phases"):
+            w.ledger.mark_in_doubt(ReservationKey(row.key.authorization_digest, row.key.nonce), reason="ambiguous_external_effect", failure_code="x", phases=())
 
 
 def test_pg18_full_lifecycle_credential_zeroization_and_active_lease_blocks_recovery(tmp_path: Path) -> None:

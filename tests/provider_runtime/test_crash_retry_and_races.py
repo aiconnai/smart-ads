@@ -38,14 +38,22 @@ def _start(spec: Path | ProviderBackendSpec, log: Path, mode: str, call_json: st
     return proc
 
 
+def _cleanup_proc(proc: Any) -> None:
+    if proc.is_alive():
+        proc.terminate()
+        proc.join(timeout=5)
+        if proc.is_alive():
+            proc.kill()
+            proc.join(timeout=5)
+    proc.close()
+
+
 def _run_one(spec: Path | ProviderBackendSpec, log: Path, mode: str, call_json: str | None = None, point: str | None = None):
     results = CTX.Queue()
     proc = _start(spec, log, mode, call_json, point, results)
     try:
         proc.join(timeout=TIMEOUT)
         if proc.is_alive():
-            proc.terminate()
-            proc.join(timeout=5)
             pytest.fail("worker did not finish")
         code = proc.exitcode
         if code == _workers.CRASH_EXIT_CODE:
@@ -55,7 +63,7 @@ def _run_one(spec: Path | ProviderBackendSpec, log: Path, mode: str, call_json: 
         except queue_module.Empty:
             return code, None
     finally:
-        proc.close()
+        _cleanup_proc(proc)
         results.close()
         results.join_thread()
 
@@ -71,10 +79,7 @@ def _run_many(spec: Path | ProviderBackendSpec, log: Path, mode: str, call_json:
         return outcomes
     finally:
         for proc in procs:
-            if proc.is_alive():
-                proc.terminate()
-                proc.join(timeout=5)
-            proc.close()
+            _cleanup_proc(proc)
         results.close()
         results.join_thread()
 

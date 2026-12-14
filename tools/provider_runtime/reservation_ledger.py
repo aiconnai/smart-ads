@@ -26,8 +26,8 @@ from smart_ads.contracts.jcs import ArtifactLocator, canonicalize_jcs
 from smart_ads.contracts.scalars import ClosedValidationError, parse_timestamp_utc_micros
 from tools.provider_runtime.backends import (
     ConnectionFactory, LedgerDialect, POSTGRESQL_DIALECT, SQLITE_DIALECT,
-    advisory_lock_key, is_integrity_or_guard_error, is_unique_violation,
-    sqlstate_of, validate_pg_connection, verify_pg_schema,
+    advisory_lock_key, is_driver_error, is_integrity_or_guard_error, is_unique_violation,
+    pg_exec, pg_unlock_and_close, sqlstate_of, validate_pg_connection, verify_pg_schema,
 )
 from tools.provider_runtime.ports import (
     LedgerIntegrityError, LedgerTransitionError, RecoveryBlockedError, ReservationConflictError,
@@ -152,25 +152,6 @@ def _expected_fingerprint(*, legacy: bool = False) -> frozenset[tuple[str, str]]
         return _schema_fingerprint(cx)
     finally:
         cx.close()
-
-
-def _is_driver_error(exc: BaseException) -> bool:
-    if isinstance(exc, ClosedValidationError):
-        return False
-    mod = type(exc).__module__
-    return sqlstate_of(exc) is not None or mod.startswith(("psycopg", "sqlite3"))
-
-
-def _pg_exec(conn: Any, sql: str, params: tuple[Any, ...] = ()) -> tuple[Any, ...] | None:
-    cur = conn.cursor()
-    try:
-        cur.execute(sql, params) if params else cur.execute(sql)
-        if cur.description is None:
-            return None
-        row = cur.fetchone()
-        return None if row is None else tuple(row)
-    finally:
-        cur.close()
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,18 +369,18 @@ class ReservationLedger:
         owns = conn_override is None
         try:
             try:
-                _pg_exec(conn, self._dialect.begin_write)
-                _pg_exec(conn, "SET LOCAL lock_timeout = '5s'")
-                _pg_exec(conn, "SET LOCAL statement_timeout = '15s'")
+                pg_exec(conn, self._dialect.begin_write)
+                pg_exec(conn, "SET LOCAL lock_timeout = '5s'")
+                pg_exec(conn, "SET LOCAL statement_timeout = '15s'")
                 yield _TxAdapter(conn, self._dialect)
                 self._fault(f"ledger.{name}.before_commit")
-                _pg_exec(conn, "COMMIT")
+                pg_exec(conn, "COMMIT")
             except BaseException as exc:
                 try:
-                    _pg_exec(conn, "ROLLBACK")
+                    pg_exec(conn, "ROLLBACK")
                 except Exception:  # noqa: BLE001 - preserve root failure
                     pass
-                if not is_integrity_or_guard_error(exc) and _is_driver_error(exc):
+                if not is_integrity_or_guard_error(exc) and is_driver_error(exc):
                     raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None
                 raise
             self._fault(f"ledger.{name}.after_commit")
@@ -411,28 +392,28 @@ class ReservationLedger:
     def _read_tx(self) -> Iterator[_TxAdapter]:
         conn = self.raw_connection()
         try:
-            if self._dialect.name == "sqlite":
-                conn.execute(self._dialect.begin_read)
-            else:
-                _pg_exec(conn, self._dialect.begin_read)
-                _pg_exec(conn, "SET LOCAL lock_timeout = '5s'")
-                _pg_exec(conn, "SET LOCAL statement_timeout = '15s'")
             try:
+                if self._dialect.name == "sqlite":
+                    conn.execute(self._dialect.begin_read)
+                else:
+                    pg_exec(conn, self._dialect.begin_read)
+                    pg_exec(conn, "SET LOCAL lock_timeout = '5s'")
+                    pg_exec(conn, "SET LOCAL statement_timeout = '15s'")
                 yield _TxAdapter(conn, self._dialect)
                 if self._dialect.name == "sqlite":
                     conn.execute("COMMIT")
                 else:
-                    _pg_exec(conn, "COMMIT")
+                    pg_exec(conn, "COMMIT")
             except BaseException as exc:
                 try:
                     if self._dialect.name == "sqlite":
                         if conn.in_transaction:
                             conn.execute("ROLLBACK")
                     else:
-                        _pg_exec(conn, "ROLLBACK")
+                        pg_exec(conn, "ROLLBACK")
                 except Exception:  # noqa: BLE001
                     pass
-                if _is_driver_error(exc):
+                if is_driver_error(exc):
                     raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None
                 raise
         finally:
@@ -458,12 +439,12 @@ class ReservationLedger:
             return
         conn = self.raw_connection()
         try:
-            _pg_exec(conn, "SET lock_timeout = '5s'")
-            _pg_exec(conn, "SELECT pg_advisory_lock_shared(%s)", (self._advisory_lock_key,))
-            _pg_exec(conn, "RESET lock_timeout")
+            pg_exec(conn, "SET lock_timeout = '5s'")
+            pg_exec(conn, "SELECT pg_advisory_lock_shared(%s)", (self._advisory_lock_key,))
+            pg_exec(conn, "RESET lock_timeout")
         except BaseException as exc:
             conn.close()
-            if _is_driver_error(exc):
+            if is_driver_error(exc):
                 raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None
             raise
         self._lease_conn = conn
@@ -475,11 +456,7 @@ class ReservationLedger:
             if self._lease_depth == 0:
                 held = self._lease_conn
                 self._lease_conn = None
-                try:
-                    _pg_exec(held, "SELECT pg_advisory_unlock_shared(%s)", (self._advisory_lock_key,))
-                except Exception:  # noqa: BLE001 - connection may have died under F-01
-                    pass
-                held.close()
+                pg_unlock_and_close(held, self._advisory_lock_key, shared=True)
 
     def reserve(
         self, *, record: AuthorizationReservationRecord, authorization: AuthorizationReceipt,
@@ -515,6 +492,8 @@ class ReservationLedger:
         except Exception as exc:
             if is_unique_violation(exc):
                 raise ReservationConflictError("reservation_ledger.reserve: pair or nonce already reserved") from None
+            if is_integrity_or_guard_error(exc):
+                raise ClosedValidationError("reservation_ledger.reserve: rejected by schema constraints") from None
             raise
         return key
 
@@ -572,6 +551,8 @@ class ReservationLedger:
         self, key: ReservationKey, *, reason: str, failure_code: str, phases: tuple[int, ...]
     ) -> None:
         """``reserved -> in_doubt`` (terminal); only from one of ``phases``."""
+        if not phases:
+            raise LedgerTransitionError("reservation_ledger.in_doubt: empty phases")
         marks = ",".join("?" for _ in phases)
         self._cas(
             "in_doubt",
@@ -678,6 +659,10 @@ class ReservationLedger:
                     raise RecoveryBlockedError("reservation_ledger.recover: executors are active") from None
                 with self._txn("recover") as cx:
                     return self._recover_in_tx(cx, min_phase)
+            except Exception as exc:
+                if is_integrity_or_guard_error(exc):
+                    raise LedgerTransitionError("reservation_ledger.recover: transition rejected by schema") from None
+                raise
             finally:
                 os.close(fd)
         return self._recover_pg(min_phase)
@@ -687,23 +672,26 @@ class ReservationLedger:
         locked = False
         try:
             try:
-                got = _pg_query_one(rec_conn, "SELECT pg_try_advisory_lock(%s)", (self._advisory_lock_key,))
+                got = pg_exec(rec_conn, "SELECT pg_try_advisory_lock(%s)", (self._advisory_lock_key,))
             except Exception as exc:
-                if _is_driver_error(exc):
+                if is_driver_error(exc):
                     raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None
                 raise
             if not got or got[0] is not True:
                 raise RecoveryBlockedError("reservation_ledger.recover: executors are active")
             locked = True
-            with self._pg_recover_txn(rec_conn) as cx:
-                return self._recover_in_tx(cx, min_phase)
+            try:
+                with self._pg_recover_txn(rec_conn) as cx:
+                    return self._recover_in_tx(cx, min_phase)
+            except Exception as exc:
+                if is_integrity_or_guard_error(exc):
+                    raise LedgerTransitionError("reservation_ledger.recover: transition rejected by schema") from None
+                raise
         finally:
             if locked:
-                try:
-                    _pg_exec(rec_conn, "SELECT pg_advisory_unlock(%s)", (self._advisory_lock_key,))
-                except Exception:  # noqa: BLE001
-                    pass
-            rec_conn.close()
+                pg_unlock_and_close(rec_conn, self._advisory_lock_key, shared=False)
+            else:
+                rec_conn.close()
 
     @contextmanager
     def _pg_recover_txn(self, conn: Any) -> Iterator[_TxAdapter]:
@@ -724,10 +712,6 @@ class ReservationLedger:
                 (key.authorization_digest, key.nonce),
             )
         return keys
-
-
-def _pg_query_one(conn: Any, sql: str, params: tuple[Any, ...]) -> tuple[Any, ...] | None:
-    return _pg_exec(conn, sql, params)
 
 
 def _hydrate(row: tuple[Any, ...]) -> ReservationRow:

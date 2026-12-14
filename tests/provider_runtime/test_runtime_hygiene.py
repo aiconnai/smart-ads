@@ -27,7 +27,7 @@ def _tree(path: Path) -> ast.AST:
 
 def test_package_files_are_discovered() -> None:
     names = {p.name for p in FILES}
-    assert {"__init__.py", "executor.py", "ports.py", "reservation_ledger.py",
+    assert {"__init__.py", "backends.py", "executor.py", "ports.py", "reservation_ledger.py",
             "reservation_service.py", "revalidation.py", "sealing.py"} <= names
 
 
@@ -86,8 +86,18 @@ def test_pg_sql_migrations_are_plain_portable_sql() -> None:
         raw = read_pg_migration_sql(fname)
         upper = raw.upper()
         assert "CREATE EXTENSION" not in upper
-        assert "NOW()" not in upper and "CLOCK_TIMESTAMP()" not in upper
+        for bad_clock in (
+            "NOW()", "NOW (", "CLOCK_TIMESTAMP", "CURRENT_TIMESTAMP", "CURRENT_DATE",
+            "CURRENT_TIME", "LOCALTIMESTAMP", "LOCALTIME", "TRANSACTION_TIMESTAMP",
+            "STATEMENT_TIMESTAMP", "TIMEOFDAY",
+        ):
+            assert bad_clock not in upper, f"{fname}: forbidden ambient clock {bad_clock}"
         assert "?" not in raw
-        assert "SET search_path = pg_catalog, pg_temp" in raw
+        blocks = raw.split("CREATE FUNCTION ")[1:]
+        assert blocks or fname != "001_initial_reservation_ledger.sql"
+        for block in blocks:
+            header = block.split("AS $$", 1)[0]
+            assert "SECURITY INVOKER" in header
+            assert "SET search_path = pg_catalog, pg_temp" in header
         for vendor in ("neon", "supabase", "fly.io", "pg_cron"):
             assert vendor not in raw.lower()

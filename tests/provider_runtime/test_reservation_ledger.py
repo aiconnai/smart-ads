@@ -353,6 +353,9 @@ def test_concurrent_processes_reserving_the_same_pair_yield_exactly_one_winner(
             if proc.is_alive():
                 proc.terminate()
                 proc.join(timeout=5)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(timeout=5)
             proc.close()
         queue.close()
         queue.join_thread()
@@ -372,3 +375,17 @@ def test_guard_prevents_skipping_claim_or_changing_pins(
 ) -> None:
     world, _, _ = _reserved(backend_spec)
     _assert_exec_integrity_error(backend_spec, f"UPDATE reservation SET {assignment}")
+
+
+def test_non_unique_reserve_constraint_is_redacted_and_empty_phases_rejected(
+    backend_spec: ProviderBackendSpec,
+) -> None:
+    world, _, row = _reserved(backend_spec)
+    bad_auth = make_authorization(world.bundle, world.call_side, nonce="nonce-bad-facts")
+    bad_rec = _build_record(bad_auth, make_clock(T_RES))
+    bad_facts = replace(row.facts, authority_digest=None)  # type: ignore[arg-type]
+    with pytest.raises(ClosedValidationError) as exc_info:
+        world.ledger.reserve(record=bad_rec, authorization=bad_auth, facts=bad_facts)
+    assert not isinstance(exc_info.value, ReservationConflictError)
+    with pytest.raises(LedgerTransitionError, match="empty phases"):
+        world.ledger.mark_in_doubt(row.key, reason=AMB, failure_code="empty_test", phases=())
