@@ -31,8 +31,15 @@ jobs:
         run: |
           set -euo pipefail
           # Only Unix sockets are shared across two independent clusters (R-07). No ports or credentials.
+          cid=""
+          cid2=""
+          socket=""
+          socket2=""
+          PG18_BIN=""
+          trap 'docker rm -f ${cid:+"$cid"} ${cid2:+"$cid2"} >/dev/null 2>&1 || true; rm -rf ${socket:+"$socket"} ${socket2:+"$socket2"} ${PG18_BIN:+"$PG18_BIN"} >/dev/null 2>&1 || true' EXIT
           socket=$(mktemp -d "$RUNNER_TEMP/pgA.XXXXXXXX")
           socket2=$(mktemp -d "$RUNNER_TEMP/pgB.XXXXXXXX")
+          PG18_BIN=$(mktemp -d "$RUNNER_TEMP/pg18bin.XXXXXXXX")
           image=postgres:18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
           cid=$(docker run --detach --rm --network none -e POSTGRES_HOST_AUTH_METHOD=trust \
             -e POSTGRES_DB="$SMART_ADS_TEST_PG_CONFIRM_DB" -v "$socket:/var/run/postgresql" \
@@ -40,7 +47,6 @@ jobs:
           cid2=$(docker run --detach --rm --network none -e POSTGRES_HOST_AUTH_METHOD=trust \
             -e POSTGRES_DB="$SMART_ADS_TEST_PG_CONFIRM_DB" -v "$socket2:/var/run/postgresql" \
             "$image" -c listen_addresses='')
-          trap 'docker rm -f "$cid" "$cid2" >/dev/null 2>&1 || true' EXIT
           for container in "$cid" "$cid2"; do
             for attempt in {1..60}; do
               if docker exec "$container" sh -c 'test "$(cat /proc/1/comm)" = postgres && pg_isready -U postgres'; then
@@ -50,8 +56,8 @@ jobs:
               sleep 1
             done
           done
-          export PG18_CID_A="$cid" PG18_CID_B="$cid2" PG18_SOCK_A="$socket" PG18_SOCK_B="$socket2" PG18_BIN="$RUNNER_TEMP/pg18bin"
-          python3 -c 'import os, pathlib; p = pathlib.Path(os.environ["PG18_BIN"]); p.mkdir(parents=True, exist_ok=True); s = """#!/usr/bin/env python3\nimport os, sys\ntool = os.path.basename(sys.argv[0])\ncid_a, cid_b = os.environ["PG18_CID_A"], os.environ["PG18_CID_B"]\nsock_a, sock_b = os.environ["PG18_SOCK_A"], os.environ["PG18_SOCK_B"]\ncid, out = cid_a, []\nfor a in sys.argv[1:]:\n    if sock_b in a: cid = cid_b; out.append(a.replace(sock_b, "/var/run/postgresql"))\n    elif sock_a in a: cid = cid_a; out.append(a.replace(sock_a, "/var/run/postgresql"))\n    else: out.append(a)\ncmd = ["docker", "exec", *(["-i"] if tool == "pg_restore" else []), cid, tool, *out]\nos.execvp("docker", cmd)\n"""; (p / "pg_dump").write_text(s); (p / "pg_dump").chmod(0o755); (p / "pg_restore").symlink_to("pg_dump")'
+          export PG18_CID_A="$cid" PG18_CID_B="$cid2" PG18_SOCK_A="$socket" PG18_SOCK_B="$socket2" PG18_BIN
+          python3 -c 'import os, pathlib; p = pathlib.Path(os.environ["PG18_BIN"]); p.mkdir(parents=True, exist_ok=True); s = """#!/usr/bin/env python3\nimport os, sys\ntool = os.path.basename(sys.argv[0])\nif tool not in {"pg_dump", "pg_restore"}:\n    sys.exit(2)\ncid_a, cid_b = os.environ["PG18_CID_A"], os.environ["PG18_CID_B"]\nsock_a, sock_b = os.environ["PG18_SOCK_A"], os.environ["PG18_SOCK_B"]\ncid, out = cid_a, []\nfor a in sys.argv[1:]:\n    if sock_b in a: cid = cid_b; out.append(a.replace(sock_b, "/var/run/postgresql"))\n    elif sock_a in a: cid = cid_a; out.append(a.replace(sock_a, "/var/run/postgresql"))\n    else: out.append(a)\ncmd = ["docker", "exec", *(["-i"] if tool == "pg_restore" else []), cid, tool, *out]\nos.execvp("docker", cmd)\n"""; (p / "pg_dump").write_text(s); (p / "pg_dump").chmod(0o755); r = p / "pg_restore"; r.unlink(missing_ok=True); r.symlink_to("pg_dump")'
           export SMART_ADS_TEST_POSTGRES_DSN="host=$socket dbname=$SMART_ADS_TEST_PG_CONFIRM_DB user=postgres connect_timeout=5"
           export SMART_ADS_TEST_POSTGRES_TARGET_DSN="host=$socket2 dbname=$SMART_ADS_TEST_PG_CONFIRM_DB user=postgres connect_timeout=5"
           export SMART_ADS_TEST_PG_BIN_DIR="$PG18_BIN"

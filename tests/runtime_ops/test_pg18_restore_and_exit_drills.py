@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
@@ -15,18 +16,19 @@ import uuid
 import pytest
 
 from smart_ads.contracts.jcs import canonicalize_jcs
+from smart_ads.contracts.scalars import ClosedValidationError
 from tests.catalog_runtime._support import BackendSpec, make_service, new_fs_world
 from tests.d4_runtime._harness import NOW, constant_clock
 from tests.governance._decomposition_b2_fixtures import DEFAULT_NOW, build_ephemeral_b2_world
 from tests.provider_runtime._support import ProviderBackendSpec, open_ledger
 from tests.provider_runtime._world import T_EXEC, T_FIN, build_world, make_clock
 from tools.catalog_runtime import POSTGRESQL_DIALECT as CAT_PG_DIALECT, CatalogLedger
-from tools.d4_runtime import RuntimeUnavailableError, admin, open_protected_runtime
+from tools.d4_runtime import NOT_INSTALLED, admin, open_protected_runtime
 from tools.governance.decomposition_runtime import Floor
-from tools.provider_runtime.backends import POSTGRESQL_DIALECT as PROV_PG_DIALECT, apply_pg_migrations
+from tools.provider_runtime.backends import apply_pg_migrations
 from tools.provider_runtime.executor import execute_live_call
 from tools.provider_runtime.ports import ReservationRefusedError
-from tools.provider_runtime.reservation_ledger import PHASE_CLAIMED, ReservationLedger
+from tools.provider_runtime.reservation_ledger import PHASE_CLAIMED
 from tools.runtime_ops import (
     RestoreVerificationError,
     SchemaInventoryDigest,
@@ -43,6 +45,8 @@ DSN_ENV = "SMART_ADS_TEST_POSTGRES_DSN"
 TARGET_DSN_ENV = "SMART_ADS_TEST_POSTGRES_TARGET_DSN"
 REQUIRE_ENV = "SMART_ADS_REQUIRE_POSTGRES"
 BIN_DIR_ENV = "SMART_ADS_TEST_PG_BIN_DIR"
+_PG18_VERSION_RE = re.compile(r"\(PostgreSQL\)\s+18(?:\.|\b)")
+_SENSITIVE_CONN_KEYS = ("host", "hostaddr", "port", "user", "password", "dbname", "passfile", "sslkey")
 
 
 def _require_or_skip(reason: str) -> None:
@@ -81,9 +85,15 @@ def _find_pg_tool(name: str) -> str:
 def _require_pg18_clis() -> tuple[str, str]:
     pg_dump = _find_pg_tool("pg_dump")
     pg_restore = _find_pg_tool("pg_restore")
-    ver = subprocess.run([pg_dump, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
-    if ver.returncode != 0 or " 18." not in ver.stdout:
-        _require_or_skip(f"PostgreSQL 18 pg_dump CLI required, got: {ver.stdout.strip()!r}")
+    for name, tool in (("pg_dump", pg_dump), ("pg_restore", pg_restore)):
+        ver = subprocess.run(
+            [tool, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, check=False,
+        )
+        if ver.returncode != 0 or _PG18_VERSION_RE.search(ver.stdout) is None:
+            _require_or_skip(
+                f"PostgreSQL 18 {name} CLI required (rc={ver.returncode}): "
+                f"stdout={ver.stdout.strip()!r} stderr={ver.stderr.strip()!r}"
+            )
     return pg_dump, pg_restore
 
 
@@ -91,6 +101,19 @@ def _make_db_dsn(psycopg: Any, base_dsn: str, dbname: str) -> str:
     params = psycopg.conninfo.conninfo_to_dict(base_dsn)
     params["dbname"] = dbname
     return psycopg.conninfo.make_conninfo(**params)
+
+
+def _redact_cli_stderr(psycopg: Any, dsn: str, stderr: bytes) -> str:
+    text = stderr.decode("utf-8", errors="replace").replace(dsn, "<redacted>")
+    try:
+        info = psycopg.conninfo.conninfo_to_dict(dsn)
+    except Exception:  # noqa: BLE001
+        info = {}
+    for key in _SENSITIVE_CONN_KEYS:
+        val = info.get(key)
+        if isinstance(val, str) and len(val) >= 2:
+            text = text.replace(val, f"<{key}>")
+    return re.sub(r"password=\S+", "password=<redacted>", text)
 
 
 def _ensure_d4_roles(psycopg: Any, dsn: str) -> None:
@@ -118,23 +141,24 @@ def _disposable_database(base_dsn: str) -> Iterator[str]:
 def _run_pg_dump_and_restore(
     *, source_dsn: str, target_dsn: str, schema: str, preserve_ownership: bool,
 ) -> None:
+    psycopg = _require_pg_module()
     pg_dump, pg_restore = _require_pg18_clis()
     dump_cmd = [pg_dump, "--format=custom", "--strict-names", f"--schema={schema}"]
-    restore_cmd = [pg_restore, "--format=custom", "--exit-on-error"]
+    restore_cmd = [pg_restore, "--format=custom", "--single-transaction", "--exit-on-error"]
     if not preserve_ownership:
         dump_cmd.extend(["--no-owner", "--no-privileges"])
         restore_cmd.extend(["--no-owner", "--no-privileges"])
     dump_cmd.append(f"--dbname={source_dsn}")
     restore_cmd.append(f"--dbname={target_dsn}")
 
-    dumped = subprocess.run(dump_cmd, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    dumped = subprocess.run(dump_cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False)
     if dumped.returncode != 0:
-        err = dumped.stderr.decode("utf-8", errors="replace").replace(source_dsn, "<redacted>")
-        pytest.fail(f"pg_dump failed for schema {schema}: {err}")
-    restored = subprocess.run(restore_cmd, input=dumped.stdout, capture_output=True, check=False)
+        err = _redact_cli_stderr(psycopg, source_dsn, dumped.stderr)
+        pytest.fail(f"pg_dump failed for schema {schema} (rc={dumped.returncode}): {err}")
+    restored = subprocess.run(restore_cmd, input=dumped.stdout, capture_output=True, timeout=120, check=False)
     if restored.returncode != 0:
-        err = restored.stderr.decode("utf-8", errors="replace").replace(target_dsn, "<redacted>")
-        pytest.fail(f"pg_restore failed for schema {schema}: {err}")
+        err = _redact_cli_stderr(psycopg, target_dsn, restored.stderr)
+        pytest.fail(f"pg_restore failed for schema {schema} (rc={restored.returncode}): {err}")
 
 
 @dataclass(frozen=True)
@@ -163,10 +187,14 @@ def _autocommit_connect(psycopg: Any, dsn: str, schema: str | None = None) -> An
 
 def _d4_role_connect(psycopg: Any, dsn: str, role: str) -> Any:
     conn = psycopg.connect(dsn, autocommit=False)
-    with conn.cursor() as cur:
-        cur.execute(f"SET ROLE {role}")
-    conn.commit()
-    return conn
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"SET ROLE {role}")
+        conn.commit()
+        return conn
+    except BaseException:
+        conn.close()
+        raise
 
 
 def _seed_all_three_runtimes(source_db_dsn: str, tmp_path: Path) -> _SeededWorld:
@@ -190,7 +218,7 @@ def _seed_all_three_runtimes(source_db_dsn: str, tmp_path: Path) -> _SeededWorld
         pins=pins,
         clock_provider=constant_clock(),
     )
-    assert d4_rt is not None
+    assert d4_rt is not NOT_INSTALLED
     head_digest = d4_world["head"][1]["content_digest"]
     assert d4_rt.compare_and_swap(
         pins.checkpoint_register, Floor(0, None, "v:1"), Floor(1, head_digest, "v:2"),
@@ -285,6 +313,7 @@ def _verify_restored_invariants(
         pins=seeded.d4_pins,
         clock_provider=constant_clock(NOW),
     )
+    assert d4_rt is not NOT_INSTALLED
     verify_d4_post_restore(
         d4_rt,
         expected_head_locator=seeded.d4_head_locator,
@@ -362,7 +391,7 @@ def test_r01_pg_dump_restore_all_three_runtimes_preserves_digests_and_invariants
         )
         assert b"host=" not in report.canonical_json()
 
-        # Probe restored DB runtime guards/CAS, then mutate 1 row and confirm parity check fails closed.
+        # Probe restored DB runtime guards/CAS, mutate 1 row, then add column drift: all must fail closed.
         _verify_restored_invariants(psycopg, dst_dsn, seeded, seeded.cat_store_root, probe_mutations=True)
         with _autocommit_connect(psycopg, dst_dsn, seeded.prov_schema) as mut_conn:
             mut_conn.execute(
@@ -371,6 +400,13 @@ def test_r01_pg_dump_restore_all_three_runtimes_preserves_digests_and_invariants
         mut_invs = _inventories_for_db(psycopg, dst_dsn, seeded)
         with pytest.raises(RestoreVerificationError, match="table count or digest mismatch"):
             verify_inventory_parity(src_invs[2], mut_invs[2])
+
+        with _autocommit_connect(psycopg, dst_dsn, seeded.prov_schema) as drift_conn:
+            drift_conn.execute("ALTER TABLE reservation ADD COLUMN extra_drift TEXT")
+        with pytest.raises(RestoreVerificationError, match="table columns missing or drifted"):
+            compute_schema_inventory(
+                lambda: _autocommit_connect(psycopg, dst_dsn), runtime_kind="provider", schema_name=seeded.prov_schema,
+            )
 
 
 def test_r06_catalog_cross_store_verification_after_restore_and_corrupted_store_fails_closed(tmp_path: Path) -> None:
@@ -430,9 +466,23 @@ def test_r06_catalog_cross_store_verification_after_restore_and_corrupted_store_
         svc_corrupt = make_service(
             BackendSpec("postgresql", dst_dsn, cat_schema), store_bad_receipt, cat_world.epoch0_loc.content_digest,
         )
-        with pytest.raises(Exception):
+        with pytest.raises(ClosedValidationError, match="SHA-256 mismatch"):
             verify_catalog_post_restore(
                 svc_corrupt, expected_head_digest=head_digest, expected_head_epoch=1, published_cut_ids=("cut:r06",),
+            )
+
+        # Corrupted head catalog object fails verify_ledger() closed.
+        store_bad_head = tmp_path / "r06_copy_bad_head"
+        shutil.copytree(store_src, store_bad_head)
+        head_file = store_bad_head / "sha256" / head_digest.removeprefix("sha256:")
+        head_file.chmod(0o600)
+        head_file.write_bytes(b"corrupted-head-bytes")
+        svc_bad_head = make_service(
+            BackendSpec("postgresql", dst_dsn, cat_schema), store_bad_head, cat_world.epoch0_loc.content_digest,
+        )
+        with pytest.raises(ClosedValidationError, match="SHA-256 mismatch"):
+            verify_catalog_post_restore(
+                svc_bad_head, expected_head_digest=head_digest, expected_head_epoch=1, published_cut_ids=("cut:r06",),
             )
 
 
