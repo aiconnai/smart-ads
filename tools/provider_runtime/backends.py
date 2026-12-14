@@ -85,7 +85,9 @@ _EXPECTED_PG_CONSTRAINTS: Final[frozenset[tuple[str, str, str]]] = frozenset({
     ("reservation", "u", "UNIQUE (nonce)"),
     ("reservation", "u", "UNIQUE (reservation_digest)"),
     ("reservation_schema_migrations", "p", "PRIMARY KEY (version)"),
-    ("restoration_quarantine", "c", "CHECK ((state = 'lifted'::text) = (reconciliation_digest IS NOT NULL AND reconciliation_json IS NOT NULL))"),
+    ("restoration_quarantine", "c", "CHECK (state = 'active'::text AND reconciliation_digest IS NULL AND "
+     "reconciliation_json IS NULL OR state = 'lifted'::text AND reconciliation_digest IS NOT NULL AND "
+     "reconciliation_json IS NOT NULL)"),
     ("restoration_quarantine", "c", "CHECK (lost_window_end_us >= restored_point_us)"),
     ("restoration_quarantine", "c", "CHECK (restored_point_us >= 0)"),
     ("restoration_quarantine", "c", "CHECK (state = ANY (ARRAY['active'::text, 'lifted'::text]))"),
@@ -97,9 +99,11 @@ _EXPECTED_PG_TRIGGERS: Final[frozenset[tuple[str, str, int, str]]] = frozenset({
     ("reservation", "reservation_no_truncate", 34, "reservation_no_delete_fn"),
     ("reservation", "dispatch_clock_guard", 19, "dispatch_clock_guard_fn"),
     ("reservation", "reservation_quarantine_guard", 7, "reservation_quarantine_guard_fn"),
+    ("reservation", "reservation_update_quarantine_guard", 19, "reservation_update_quarantine_guard_fn"),
     ("consumption", "consumption_append_only", 19, "consumption_append_only_fn"),
     ("consumption", "consumption_no_delete", 11, "consumption_append_only_fn"),
     ("consumption", "consumption_no_truncate", 34, "consumption_append_only_fn"),
+    ("consumption", "consumption_quarantine_guard", 7, "consumption_quarantine_guard_fn"),
     ("restoration_quarantine", "restoration_quarantine_guard", 19, "restoration_quarantine_guard_fn"),
     ("restoration_quarantine", "restoration_quarantine_no_delete", 11, "restoration_quarantine_no_delete_fn"),
     ("restoration_quarantine", "restoration_quarantine_no_truncate", 34, "restoration_quarantine_no_delete_fn"),
@@ -280,7 +284,7 @@ def _current_pg_schema(cur: Any) -> str:
     return name
 
 
-def _resolve_pg_schema(cur: Any, *, allow_uninstalled: bool, require_quarantine: bool) -> str:
+def _resolve_pg_core_schema(cur: Any, *, allow_uninstalled: bool) -> str:
     schema_name = _current_pg_schema(cur)
     reg_rows = _query_all(
         cur,
@@ -289,9 +293,14 @@ def _resolve_pg_schema(cur: Any, *, allow_uninstalled: bool, require_quarantine:
         "LEFT JOIN pg_catalog.pg_class c ON c.oid = pg_catalog.to_regclass(t.name) "
         "LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace",
     )
-    if not (allow_uninstalled and all(r[1] is None for r in reg_rows)):
-        if any(r[1] != schema_name or r[2] != "r" or r[3] != "p" for r in reg_rows):
-            raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
+    if allow_uninstalled and all(r[1] is None for r in reg_rows):
+        return schema_name
+    if any(r[1] != schema_name or r[2] != "r" or r[3] != "p" for r in reg_rows):
+        raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
+    return schema_name
+
+
+def _resolve_pg_quarantine_schema(cur: Any, schema_name: str, *, require_quarantine: bool) -> None:
     q_rows = _query_all(
         cur,
         "SELECT t.name, n.nspname, c.relkind::text, c.relpersistence::text "
@@ -302,9 +311,8 @@ def _resolve_pg_schema(cur: Any, *, allow_uninstalled: bool, require_quarantine:
     if require_quarantine:
         if any(r[1] != schema_name or r[2] != "r" or r[3] != "p" for r in q_rows):
             raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
-    elif any(r[1] is not None and (r[1] != schema_name or r[2] != "r" or r[3] != "p") for r in q_rows):
+    elif any(r[1] is not None for r in q_rows):
         raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
-    return schema_name
 
 
 def _installed_pg_versions(cur: Any) -> list[int]:
@@ -335,10 +343,11 @@ def apply_pg_migrations(connect: ConnectionFactory, *, target_version: int = 202
                 cur.execute("SET LOCAL statement_timeout = '30s'")
                 schema_name = _current_pg_schema(cur)
                 cur.execute("SELECT pg_catalog.pg_advisory_xact_lock(%s)", (migration_lock_key(schema_name),))
+                _resolve_pg_core_schema(cur, allow_uninstalled=True)
                 installed = _installed_pg_versions(cur)
                 if not set(installed) <= known:
                     raise LedgerIntegrityError("reservation_ledger: unknown installed migration version")
-                _resolve_pg_schema(cur, allow_uninstalled=True, require_quarantine=(20261214 in installed))
+                _resolve_pg_quarantine_schema(cur, schema_name, require_quarantine=(20261214 in installed))
                 for version, filename in PG_MIGRATIONS:
                     if version <= target_version and version not in installed:
                         cur.execute(read_pg_migration_sql(filename))
@@ -361,22 +370,30 @@ def apply_pg_migrations(connect: ConnectionFactory, *, target_version: int = 202
 def _check_pg_quarantine_index(cur: Any, schema_name: str) -> None:
     idx_rows = _query_all(
         cur,
-        "SELECT idx.indisunique, idx.indisvalid, pg_catalog.pg_get_indexdef(cls_i.oid), "
-        "pg_catalog.pg_get_expr(idx.indpred, idx.indrelid, true) "
+        "SELECT idx.indisunique, idx.indisvalid, idx.indisready, idx.indislive, "
+        "idx.indisexclusion, idx.indexprs IS NULL, idx.indnkeyatts, idx.indnatts, am.amname, "
+        "att.attnum IS NOT NULL AND idx.indkey[0] = att.attnum, "
+        "pg_catalog.pg_get_indexdef(cls_i.oid), pg_catalog.pg_get_expr(idx.indpred, idx.indrelid, true) "
         "FROM pg_catalog.pg_index idx "
         "JOIN pg_catalog.pg_class cls_t ON cls_t.oid = idx.indrelid "
         "JOIN pg_catalog.pg_namespace ns ON ns.oid = cls_t.relnamespace "
         "JOIN pg_catalog.pg_class cls_i ON cls_i.oid = idx.indexrelid "
+        "JOIN pg_catalog.pg_am am ON am.oid = cls_i.relam "
+        "LEFT JOIN pg_catalog.pg_attribute att ON att.attrelid = cls_t.oid "
+        "AND att.attname = 'state' AND NOT att.attisdropped "
         "WHERE ns.nspname = %s AND cls_t.relname = 'restoration_quarantine' "
         "AND cls_i.relname = 'one_active_restoration_quarantine'",
         (schema_name,),
     )
     if (
         len(idx_rows) != 1
-        or idx_rows[0][0] is not True
-        or idx_rows[0][1] is not True
-        or not _norm_ws(idx_rows[0][2] or "").endswith("(state) WHERE (state = 'active'::text)")
-        or _norm_ws(idx_rows[0][3] or "") != "state = 'active'::text"
+        or any(idx_rows[0][i] is not True for i in (0, 1, 2, 3, 5, 9))
+        or idx_rows[0][4] is not False
+        or idx_rows[0][6] != 1
+        or idx_rows[0][7] != 1
+        or idx_rows[0][8] != "btree"
+        or not _norm_ws(idx_rows[0][10] or "").endswith(" USING btree (state) WHERE (state = 'active'::text)")
+        or _norm_ws(idx_rows[0][11] or "") != "state = 'active'::text"
     ):
         raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
 
@@ -479,7 +496,8 @@ def verify_pg_schema(connect: ConnectionFactory) -> str:
             try:
                 cur.execute("SET LOCAL lock_timeout = '5s'")
                 cur.execute("SET LOCAL statement_timeout = '15s'")
-                schema_name = _resolve_pg_schema(cur, allow_uninstalled=False, require_quarantine=True)
+                schema_name = _resolve_pg_core_schema(cur, allow_uninstalled=False)
+                _resolve_pg_quarantine_schema(cur, schema_name, require_quarantine=True)
                 if _installed_pg_versions(cur) != [v for v, _ in PG_MIGRATIONS]:
                     raise LedgerIntegrityError("reservation_ledger: schema objects missing or tampered")
                 _check_pg_columns_and_constraints(cur, schema_name)

@@ -28,6 +28,13 @@ def _validate_non_neg_int(value: Any, *, field_name: str, minimum: int = 0) -> i
     return value
 
 
+def _validate_redacted_ts(value: Any, *, field_name: str) -> str:
+    try:
+        return validate_envelope_timestamp_utc(value, field_name=field_name)
+    except ClosedValidationError:
+        raise ClosedValidationError(f"runtime_ops.anchor: invalid {field_name}") from None
+
+
 @dataclass(frozen=True, slots=True)
 class ExternalAnchorRecord:
     """Monotonic external anchor binding catalog head, D4 floor, and ledger event chain."""
@@ -49,8 +56,8 @@ class ExternalAnchorRecord:
         _validate_non_neg_int(self.catalog_head_epoch, field_name="catalog_head_epoch")
         validate_sha256_prefixed(self.catalog_head_digest, field_name="anchor.catalog_head_digest")
         d4_epoch = _validate_non_neg_int(self.d4_floor_epoch, field_name="d4_floor_epoch")
-        if d4_epoch > 0 and self.d4_floor_head_digest is None:
-            raise ClosedValidationError("runtime_ops.anchor: d4_floor_head_digest required when d4_floor_epoch > 0")
+        if (d4_epoch == 0) != (self.d4_floor_head_digest is None):
+            raise ClosedValidationError("runtime_ops.anchor: d4_floor_head_digest required iff d4_floor_epoch > 0")
         if self.d4_floor_head_digest is not None:
             validate_sha256_prefixed(self.d4_floor_head_digest, field_name="anchor.d4_floor_head_digest")
         ev_seq = _validate_non_neg_int(self.ledger_event_seq, field_name="ledger_event_seq")
@@ -58,7 +65,7 @@ class ExternalAnchorRecord:
             raise ClosedValidationError("runtime_ops.anchor: ledger_event_digest iff ledger_event_seq > 0")
         if self.ledger_event_digest is not None:
             validate_sha256_prefixed(self.ledger_event_digest, field_name="anchor.ledger_event_digest")
-        validate_envelope_timestamp_utc(self.anchored_at_utc, field_name="anchor.anchored_at_utc")
+        _validate_redacted_ts(self.anchored_at_utc, field_name="anchor.anchored_at_utc")
         validate_sha256_prefixed(self.signature_digest, field_name="anchor.signature_digest")
 
     def to_dict(self) -> dict[str, Any]:
@@ -100,7 +107,7 @@ class ExternalAnchorPort(Protocol):
 
 
 class InMemoryExternalAnchorStore:
-    """NON-PRODUCTION reference external anchor store enforcing strict monotonicity."""
+    """NON-PRODUCTION reference external anchor store enforcing strict monotonicity; single thread per instance."""
 
     def __init__(self) -> None:
         self._records: list[ExternalAnchorRecord] = []
@@ -163,6 +170,41 @@ def _fetch_verified_anchor(
     return anchor
 
 
+def _validate_restored_anchor_inputs(
+    catalog_head_epoch: int,
+    catalog_head_digest: str,
+    d4_floor_epoch: int,
+    d4_floor_head_digest: str | None,
+    ledger_event_seq: int | None,
+    ledger_event_digest: str | None,
+    catalog_anchor_epoch_digest: str | None,
+    d4_anchor_floor_verified: bool,
+    ledger_event_anchor_seq_digest: str | None,
+) -> tuple[int, int]:
+    cat_epoch = _validate_non_neg_int(catalog_head_epoch, field_name="catalog_head_epoch")
+    validate_sha256_prefixed(catalog_head_digest, field_name="catalog_head_digest")
+    d4_epoch = _validate_non_neg_int(d4_floor_epoch, field_name="d4_floor_epoch")
+    if (d4_epoch == 0) != (d4_floor_head_digest is None):
+        raise ClosedValidationError("runtime_ops.anchor: d4_floor_head_digest required iff d4_floor_epoch > 0")
+    if d4_floor_head_digest is not None:
+        validate_sha256_prefixed(d4_floor_head_digest, field_name="d4_floor_head_digest")
+    if ledger_event_seq is not None:
+        ev_seq = _validate_non_neg_int(ledger_event_seq, field_name="ledger_event_seq")
+        if (ev_seq == 0) != (ledger_event_digest is None):
+            raise ClosedValidationError("runtime_ops.anchor: ledger_event_digest iff ledger_event_seq > 0")
+    elif ledger_event_digest is not None:
+        raise ClosedValidationError("runtime_ops.anchor: ledger_event_seq required with ledger_event_digest")
+    if ledger_event_digest is not None:
+        validate_sha256_prefixed(ledger_event_digest, field_name="ledger_event_digest")
+    if catalog_anchor_epoch_digest is not None:
+        validate_sha256_prefixed(catalog_anchor_epoch_digest, field_name="catalog_anchor_epoch_digest")
+    if type(d4_anchor_floor_verified) is not bool:
+        raise ClosedValidationError("runtime_ops.anchor: d4_anchor_floor_verified must be bool")
+    if ledger_event_anchor_seq_digest is not None:
+        validate_sha256_prefixed(ledger_event_anchor_seq_digest, field_name="ledger_event_anchor_seq_digest")
+    return cat_epoch, d4_epoch
+
+
 def verify_restored_against_external_anchor(
     *,
     anchor_port: ExternalAnchorPort,
@@ -173,31 +215,36 @@ def verify_restored_against_external_anchor(
     d4_floor_head_digest: str | None,
     ledger_event_seq: int | None = None,
     ledger_event_digest: str | None = None,
+    catalog_anchor_epoch_digest: str | None = None,
+    d4_anchor_floor_verified: bool = False,
+    ledger_event_anchor_seq_digest: str | None = None,
 ) -> ExternalAnchorRecord:
-    """Verify restored catalog, D4 floor, and event chain are not behind the external anchor (R-05)."""
-    cat_epoch = _validate_non_neg_int(catalog_head_epoch, field_name="catalog_head_epoch")
-    validate_sha256_prefixed(catalog_head_digest, field_name="catalog_head_digest")
-    d4_epoch = _validate_non_neg_int(d4_floor_epoch, field_name="d4_floor_epoch")
-    if d4_floor_head_digest is not None:
-        validate_sha256_prefixed(d4_floor_head_digest, field_name="d4_floor_head_digest")
-    if ledger_event_seq is not None:
-        _validate_non_neg_int(ledger_event_seq, field_name="ledger_event_seq")
-    if ledger_event_digest is not None:
-        validate_sha256_prefixed(ledger_event_digest, field_name="ledger_event_digest")
+    """Verify restored catalog, D4 floor, and event chain match or descend cleanly from anchor (R-05)."""
+    cat_epoch, d4_epoch = _validate_restored_anchor_inputs(
+        catalog_head_epoch, catalog_head_digest, d4_floor_epoch, d4_floor_head_digest,
+        ledger_event_seq, ledger_event_digest,
+        catalog_anchor_epoch_digest, d4_anchor_floor_verified, ledger_event_anchor_seq_digest,
+    )
     anchor = _fetch_verified_anchor(anchor_port, verifier)
     if cat_epoch < anchor.catalog_head_epoch or (
         cat_epoch == anchor.catalog_head_epoch and catalog_head_digest != anchor.catalog_head_digest
     ):
         raise ExternalAnchorError("runtime_ops.anchor: catalog head regressed behind external anchor")
+    if cat_epoch > anchor.catalog_head_epoch and catalog_anchor_epoch_digest != anchor.catalog_head_digest:
+        raise ExternalAnchorError("runtime_ops.anchor: catalog ahead of anchor without matching ancestor digest")
     if d4_epoch < anchor.d4_floor_epoch or (
         d4_epoch == anchor.d4_floor_epoch and d4_floor_head_digest != anchor.d4_floor_head_digest
     ):
         raise ExternalAnchorError("runtime_ops.anchor: d4 floor regressed behind external anchor")
+    if d4_epoch > anchor.d4_floor_epoch and not d4_anchor_floor_verified:
+        raise ExternalAnchorError("runtime_ops.anchor: d4 ahead of anchor without verified floor lineage")
     if anchor.ledger_event_seq > 0:
         if ledger_event_seq is None or ledger_event_seq < anchor.ledger_event_seq or (
             ledger_event_seq == anchor.ledger_event_seq and ledger_event_digest != anchor.ledger_event_digest
         ):
             raise ExternalAnchorError("runtime_ops.anchor: ledger_event regressed behind external anchor")
+        if ledger_event_seq > anchor.ledger_event_seq and ledger_event_anchor_seq_digest != anchor.ledger_event_digest:
+            raise ExternalAnchorError("runtime_ops.anchor: ledger_event ahead of anchor without matching ancestor digest")
     return anchor
 
 

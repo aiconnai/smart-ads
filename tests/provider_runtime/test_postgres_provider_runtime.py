@@ -6,6 +6,7 @@ from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+import uuid
 
 import pytest
 
@@ -330,6 +331,70 @@ def test_pg18_r02_three_way_schema_parity_and_populated_v1_upgrade(tmp_path: Pat
             )
 
 
+def test_pg18_r02_populated_v2_to_v3_upgrade_preserves_dispatch_clocks(tmp_path: Path) -> None:
+    with ExitStack() as stack:
+        spec_fresh = stack.enter_context(postgres_provider_schema(apply_migrations=True))
+        spec_v2 = stack.enter_context(postgres_provider_schema(apply_migrations=True, target_version=20261212))
+
+        w_con = build_world(tmp_path / "seed_v2_con.sqlite3", nonce="nonce-v2-con")
+        loc_con = w_con.reserve()
+        execute_live_call(
+            executor=w_con.executor, bundle=w_con.bundle, call_side=w_con.call_side,
+            reservation_locator=loc_con, inventory_port=w_con.inventory(),
+        )
+        row_con = w_con.ledger.get(loc_con)
+        assert row_con is not None
+        stored_con = w_con.ledger.get_consumption(row_con.key)
+        assert stored_con is not None
+
+        w_p3 = build_world(tmp_path / "seed_v2_p3.sqlite3", nonce="nonce-v2-p3")
+        loc_p3 = w_p3.reserve()
+        w_p3.executor.fetch_observations(w_p3.call_for(loc_p3))
+        row_p3 = w_p3.ledger.get(loc_p3)
+        assert row_p3 is not None and row_p3.phase == 3
+        assert row_p3.dispatch_now_us is not None and row_p3.dispatch_lower_us is not None
+
+        from smart_ads.contracts.jcs import canonicalize_jcs  # noqa: PLC0415
+
+        for row, state, resp in ((row_con, "consumed", "sha256:" + "9" * 64), (row_p3, "reserved", "sha256:" + "8" * 64)):
+            exec_raw(
+                spec_v2,
+                "INSERT INTO reservation (authorization_digest, nonce, reservation_digest, reservation_json, "
+                "authorization_json, state, phase, response_digest, authority_epoch, authority_digest, "
+                "selection_digest, fingerprint_digest, clock_lower_us, clock_now_us, dispatch_lower_us, dispatch_now_us) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    row.key.authorization_digest, row.key.nonce, row.reservation_locator.content_digest,
+                    canonicalize_jcs(row.record.to_dict()), canonicalize_jcs(row.authorization.to_dict()),
+                    state, 3, resp, row.facts.authority_epoch, row.facts.authority_digest,
+                    row.facts.selection_digest, row.facts.fingerprint_digest, row.facts.clock_lower_us,
+                    row.facts.clock_now_us, row.dispatch_lower_us, row.dispatch_now_us,
+                ),
+            )
+        exec_raw(
+            spec_v2,
+            "INSERT INTO consumption (authorization_digest, nonce, execution_digest, execution_json, "
+            "consumption_digest, consumption_json) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                row_con.key.authorization_digest, row_con.key.nonce, stored_con.execution_digest,
+                stored_con.execution_json, stored_con.consumption_digest, stored_con.consumption_json,
+            ),
+        )
+
+        with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
+            open_ledger(spec_v2)
+
+        assert apply_pg_migrations(lambda: _pg_connect(spec_v2), target_version=20261214) == (20261214,)
+        assert _introspect_pg_provider(spec_v2) == _introspect_pg_provider(spec_fresh)
+
+        ledger_v2 = open_ledger(spec_v2)
+        assert ledger_v2.get_consumption(row_con.key) == stored_con
+        migrated_p3 = ledger_v2.get(loc_p3)
+        assert migrated_p3 is not None and migrated_p3.phase == 3
+        assert migrated_p3.dispatch_now_us == row_p3.dispatch_now_us
+        assert migrated_p3.dispatch_lower_us == row_p3.dispatch_lower_us
+
+
 def _insert_v1_row(spec: ProviderBackendSpec, r: Any, *, state: str, resp_digest: str) -> None:
     from smart_ads.contracts.jcs import canonicalize_jcs  # noqa: PLC0415
 
@@ -360,7 +425,12 @@ def test_pg18_tamper_trigger_truncate_and_schema_guards() -> None:
             executor=w.executor, bundle=w.bundle, call_side=w.call_side,
             reservation_locator=loc, inventory_port=w.inventory(),
         )
-        for stmt in ("TRUNCATE TABLE consumption", "TRUNCATE TABLE reservation CASCADE"):
+        for stmt in (
+            "TRUNCATE TABLE consumption",
+            "TRUNCATE TABLE reservation CASCADE",
+            "TRUNCATE TABLE quarantined_nonce",
+            "TRUNCATE TABLE restoration_quarantine CASCADE",
+        ):
             with pytest.raises(Exception) as exc_info:
                 exec_raw(spec, stmt)
             assert is_db_integrity_error(exc_info.value)
@@ -447,6 +517,76 @@ def test_pg18_tamper_trigger_truncate_and_schema_guards() -> None:
         exec_raw(spec_unlogged, "ALTER TABLE consumption SET UNLOGGED")
         with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
             open_ledger(spec_unlogged)
+
+    # A-03 & A-04: partial unique index tamper, quarantine triggers, UNLOGGED, pre-existing table
+    with postgres_provider_schema() as spec_idx:
+        for bad_ddl in (
+            "CREATE UNIQUE INDEX one_active_restoration_quarantine ON restoration_quarantine (state)",
+            "CREATE UNIQUE INDEX one_active_restoration_quarantine ON restoration_quarantine ((1)) INCLUDE (state) WHERE state = 'active'",
+            "CREATE INDEX one_active_restoration_quarantine ON restoration_quarantine (state) WHERE state = 'active'",
+        ):
+            exec_raw(spec_idx, "DROP INDEX one_active_restoration_quarantine")
+            exec_raw(spec_idx, bad_ddl)
+            with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
+                open_ledger(spec_idx)
+
+    with postgres_provider_schema() as spec_upd_trg:
+        exec_raw(spec_upd_trg, "DROP TRIGGER reservation_update_quarantine_guard ON reservation")
+        with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
+            open_ledger(spec_upd_trg)
+
+    with postgres_provider_schema() as spec_con_trg:
+        exec_raw(spec_con_trg, "ALTER TABLE consumption DISABLE TRIGGER consumption_quarantine_guard")
+        with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
+            open_ledger(spec_con_trg)
+
+    with postgres_provider_schema() as spec_q_unlogged:
+        exec_raw(spec_q_unlogged, "ALTER TABLE quarantined_nonce SET UNLOGGED")
+        exec_raw(spec_q_unlogged, "ALTER TABLE restoration_quarantine SET UNLOGGED")
+        with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
+            open_ledger(spec_q_unlogged)
+
+    with postgres_provider_schema(apply_migrations=True, target_version=20261212) as spec_pre_q:
+        exec_raw(spec_pre_q, "CREATE TABLE restoration_quarantine (quarantine_id TEXT PRIMARY KEY)")
+        with pytest.raises(LedgerIntegrityError, match="missing or tampered"):
+            apply_pg_migrations(lambda: _pg_connect(spec_pre_q), target_version=20261214)
+
+
+def test_pg18_least_privilege_select_only_quarantine_allows_reserve() -> None:
+    import psycopg  # noqa: PLC0415
+
+    lp_role = f"smart_ads_lp_{uuid.uuid4().hex[:10]}"
+    with postgres_provider_schema() as spec:
+        exec_raw(spec, f"CREATE ROLE {lp_role} LOGIN PASSWORD 'lp_test_pw'")
+        try:
+            exec_raw(spec, f"GRANT USAGE ON SCHEMA {spec.schema} TO {lp_role}")
+            exec_raw(spec, f"GRANT SELECT, INSERT, UPDATE ON {spec.schema}.reservation TO {lp_role}")
+            exec_raw(spec, f"GRANT SELECT, INSERT ON {spec.schema}.consumption TO {lp_role}")
+            exec_raw(
+                spec,
+                f"GRANT SELECT ON {spec.schema}.restoration_quarantine, "
+                f"{spec.schema}.quarantined_nonce, {spec.schema}.reservation_schema_migrations TO {lp_role}",
+            )
+            lp_dsn = psycopg.conninfo.make_conninfo(spec.target, user=lp_role, password="lp_test_pw")
+            lp_spec = ProviderBackendSpec("postgresql", lp_dsn, spec.schema)
+            w_lp = build_world(lp_spec, nonce="nonce-lp-1")
+            loc_lp = w_lp.reserve()
+            execute_live_call(
+                executor=w_lp.executor, bundle=w_lp.bundle, call_side=w_lp.call_side,
+                reservation_locator=loc_lp, inventory_port=w_lp.inventory(),
+            )
+            row_lp = w_lp.ledger.get(loc_lp)
+            assert row_lp is not None and row_lp.state == "consumed"
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                exec_raw(
+                    lp_spec,
+                    "INSERT INTO restoration_quarantine (quarantine_id, state, restored_point_us,"
+                    " lost_window_end_us, reason_code) VALUES ('q-x', 'active', 1, 2, 'restore_quarantine')",
+                )
+        finally:
+            exec_raw(spec, f"REVOKE ALL ON ALL TABLES IN SCHEMA {spec.schema} FROM {lp_role}")
+            exec_raw(spec, f"REVOKE ALL ON SCHEMA {spec.schema} FROM {lp_role}")
+            exec_raw(spec, f"DROP ROLE IF EXISTS {lp_role}")
 
 
 def test_pg18_autocommit_and_dsn_redaction() -> None:

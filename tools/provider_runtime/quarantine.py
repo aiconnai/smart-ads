@@ -1,7 +1,7 @@
-"""Restoration quarantine state machine, signed reconciliation, and SQLite DDL (NON-PRODUCTION)."""
+"""Restoration quarantine state machine and signed reconciliation (NON-PRODUCTION)."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass
 import hashlib
 import json
@@ -12,7 +12,9 @@ from smart_ads.contracts.jcs import MAX_JCS_SAFE_INT, canonicalize_jcs
 from smart_ads.contracts.scalars import (
     ClosedValidationError,
     parse_timestamp_utc_micros,
+    require_exact_keys,
     validate_envelope_timestamp_utc,
+    validate_non_empty_str,
     validate_opaque_ref,
     validate_sha256_prefixed,
 )
@@ -20,132 +22,27 @@ from tools.provider_runtime.backends import is_integrity_or_guard_error, is_uniq
 from tools.provider_runtime.ports import LedgerIntegrityError, RestorationQuarantineError
 
 _RECONCILIATION_SCHEMA: Final[str] = "smart_ads/restoration_reconciliation/v1"
-
-SQLITE_CORE_STMTS: Final[tuple[str, ...]] = (
-    """CREATE TABLE IF NOT EXISTS reservation (
-  authorization_digest TEXT NOT NULL,
-  nonce TEXT NOT NULL,
-  reservation_digest TEXT NOT NULL UNIQUE,
-  reservation_json BLOB NOT NULL,
-  authorization_json BLOB NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('reserved','consumed','in_doubt')),
-  phase INTEGER NOT NULL CHECK (phase BETWEEN 0 AND 3),
-  in_doubt_reason TEXT CHECK (in_doubt_reason IN
-    ('pre_dispatch_freshness_failure','pre_mutation_conflict_or_drift','ambiguous_external_effect')),
-  failure_code TEXT,
-  response_digest TEXT,
-  authority_epoch INTEGER NOT NULL,
-  authority_digest TEXT NOT NULL,
-  selection_digest TEXT NOT NULL,
-  fingerprint_digest TEXT NOT NULL,
-  clock_lower_us INTEGER NOT NULL,
-  clock_now_us INTEGER NOT NULL,
-  PRIMARY KEY (authorization_digest, nonce),
-  UNIQUE (nonce),
-  CHECK ((state = 'in_doubt') = (in_doubt_reason IS NOT NULL))
-)""",
-    """CREATE TABLE IF NOT EXISTS consumption (
-  authorization_digest TEXT NOT NULL,
-  nonce TEXT NOT NULL,
-  execution_digest TEXT NOT NULL,
-  execution_json BLOB NOT NULL,
-  consumption_digest TEXT NOT NULL,
-  consumption_json BLOB NOT NULL,
-  PRIMARY KEY (authorization_digest, nonce),
-  FOREIGN KEY (authorization_digest, nonce) REFERENCES reservation (authorization_digest, nonce)
-)""",
-    """CREATE TRIGGER IF NOT EXISTS reservation_guard BEFORE UPDATE ON reservation
-BEGIN
-  SELECT RAISE(ABORT, 'reservation_terminal_immutable') WHERE OLD.state <> 'reserved';
-  SELECT RAISE(ABORT, 'reservation_identity_immutable') WHERE
-    NEW.authorization_digest <> OLD.authorization_digest OR NEW.nonce <> OLD.nonce
-    OR NEW.reservation_digest <> OLD.reservation_digest
-    OR NEW.reservation_json <> OLD.reservation_json
-    OR NEW.authorization_json <> OLD.authorization_json
-    OR NEW.authority_digest <> OLD.authority_digest OR NEW.selection_digest <> OLD.selection_digest
-    OR NEW.authority_epoch <> OLD.authority_epoch OR NEW.clock_lower_us <> OLD.clock_lower_us
-    OR NEW.clock_now_us <> OLD.clock_now_us
-    OR NEW.fingerprint_digest <> OLD.fingerprint_digest;
-  SELECT RAISE(ABORT, 'reservation_phase_skip') WHERE NEW.phase > OLD.phase + 1;
-  SELECT RAISE(ABORT, 'reservation_phase_regression') WHERE NEW.phase < OLD.phase;
-  SELECT RAISE(ABORT, 'consumed_requires_phase_3_and_consumption_row') WHERE NEW.state = 'consumed'
-    AND (OLD.phase <> 3 OR NOT EXISTS (SELECT 1 FROM consumption c
-      WHERE c.authorization_digest = NEW.authorization_digest AND c.nonce = NEW.nonce));
-END""",
-    "CREATE TRIGGER IF NOT EXISTS reservation_no_delete BEFORE DELETE ON reservation\n"
-    "BEGIN SELECT RAISE(ABORT, 'reservation_rows_are_never_deleted'); END",
-    "CREATE TRIGGER IF NOT EXISTS consumption_append_only BEFORE UPDATE ON consumption\n"
-    "BEGIN SELECT RAISE(ABORT, 'consumption_is_append_only'); END",
-    "CREATE TRIGGER IF NOT EXISTS consumption_no_delete BEFORE DELETE ON consumption\n"
-    "BEGIN SELECT RAISE(ABORT, 'consumption_is_append_only'); END",
-)
-SQLITE_SCHEMA: Final[str] = ";\n".join(SQLITE_CORE_STMTS) + ";\n"
-
-SQLITE_CLOCK_DDL: Final[tuple[str, ...]] = (
-    "ALTER TABLE reservation ADD COLUMN dispatch_now_us INTEGER",
-    "ALTER TABLE reservation ADD COLUMN dispatch_lower_us INTEGER",
-    """CREATE TRIGGER dispatch_clock_guard BEFORE UPDATE ON reservation
-    BEGIN
-      SELECT RAISE(ABORT, 'dispatch_clock_immutable') WHERE
-        (NEW.dispatch_now_us IS NOT OLD.dispatch_now_us OR NEW.dispatch_lower_us IS NOT OLD.dispatch_lower_us)
-        AND NOT (OLD.phase = 2 AND NEW.phase = 3);
-      SELECT RAISE(ABORT, 'invalid_dispatch_clock') WHERE
-        ((OLD.phase = 2 AND NEW.phase = 3) OR NEW.state = 'consumed') AND
-        (typeof(NEW.dispatch_now_us) <> 'integer' OR typeof(NEW.dispatch_lower_us) <> 'integer'
-         OR NEW.dispatch_now_us < OLD.clock_now_us OR NEW.dispatch_lower_us < OLD.clock_lower_us
-         OR NEW.dispatch_lower_us > NEW.dispatch_now_us);
-    END""",
-)
-
-SQLITE_QUARANTINE_DDL: Final[tuple[str, ...]] = (
-    """CREATE TABLE restoration_quarantine (
-  quarantine_id TEXT PRIMARY KEY,
-  state TEXT NOT NULL CHECK (state IN ('active', 'lifted')),
-  restored_point_us INTEGER NOT NULL CHECK (restored_point_us >= 0),
-  lost_window_end_us INTEGER NOT NULL CHECK (lost_window_end_us >= restored_point_us),
-  reason_code TEXT NOT NULL,
-  reconciliation_digest TEXT,
-  reconciliation_json BLOB,
-  CHECK ((state = 'lifted') = (reconciliation_digest IS NOT NULL AND reconciliation_json IS NOT NULL))
-)""",
-    "CREATE UNIQUE INDEX one_active_restoration_quarantine ON restoration_quarantine (state) WHERE state = 'active'",
-    """CREATE TABLE quarantined_nonce (
-  nonce TEXT PRIMARY KEY,
-  quarantine_id TEXT NOT NULL REFERENCES restoration_quarantine (quarantine_id),
-  authorization_digest TEXT,
-  source TEXT NOT NULL CHECK (source IN ('export_diff', 'reconciliation'))
-)""",
-    """CREATE TRIGGER restoration_quarantine_guard BEFORE UPDATE ON restoration_quarantine
-BEGIN
-  SELECT RAISE(ABORT, 'quarantine_terminal_immutable') WHERE OLD.state <> 'active';
-  SELECT RAISE(ABORT, 'quarantine_identity_immutable') WHERE
-    NEW.quarantine_id <> OLD.quarantine_id OR NEW.restored_point_us <> OLD.restored_point_us
-    OR NEW.reason_code <> OLD.reason_code;
-  SELECT RAISE(ABORT, 'quarantine_window_regression') WHERE NEW.lost_window_end_us < OLD.lost_window_end_us;
-  SELECT RAISE(ABORT, 'quarantine_invalid_transition') WHERE NEW.state <> 'lifted';
-END""",
-    "CREATE TRIGGER restoration_quarantine_no_delete BEFORE DELETE ON restoration_quarantine\n"
-    "BEGIN SELECT RAISE(ABORT, 'restoration_quarantine_append_only'); END",
-    "CREATE TRIGGER quarantined_nonce_append_only BEFORE UPDATE ON quarantined_nonce\n"
-    "BEGIN SELECT RAISE(ABORT, 'quarantined_nonce_is_append_only'); END",
-    "CREATE TRIGGER quarantined_nonce_no_delete BEFORE DELETE ON quarantined_nonce\n"
-    "BEGIN SELECT RAISE(ABORT, 'quarantined_nonce_is_append_only'); END",
-    """CREATE TRIGGER reservation_quarantine_guard BEFORE INSERT ON reservation
-BEGIN
-  SELECT RAISE(ABORT, 'restoration_quarantine_active') WHERE EXISTS (
-    SELECT 1 FROM restoration_quarantine WHERE state = 'active'
-  );
-  SELECT RAISE(ABORT, 'nonce_quarantined') WHERE EXISTS (
-    SELECT 1 FROM quarantined_nonce WHERE nonce = NEW.nonce OR authorization_digest = NEW.authorization_digest
-  );
-END""",
-)
+_RECON_KEYS: Final[frozenset[str]] = frozenset({
+    "$schema",
+    "reconciliation_id",
+    "quarantine_id",
+    "restored_point_us",
+    "lost_window_end_us",
+    "export_complete",
+    "external_export_digest",
+    "quarantined_nonces",
+    "superseded_reservation_refs",
+    "approving_principal_ref",
+    "reconciled_at_utc",
+    "signature_digest",
+})
 
 
 def _validate_non_empty_id(value: object, *, label: str) -> str:
-    if type(value) is not str or not value or value != value.strip() or any(ch.isspace() for ch in value):
-        raise ClosedValidationError(f"{label}: expected non-empty whitespace-free str")
-    return value
+    checked = validate_non_empty_str(value, field_name=label)
+    if checked != checked.strip() or any(ch.isspace() or ord(ch) <= 0x1F or 0x7F <= ord(ch) <= 0x9F for ch in checked):
+        raise ClosedValidationError(f"{label}: expected non-empty whitespace/control-free str")
+    return checked
 
 
 def _validate_reason_code(value: object, *, label: str) -> str:
@@ -228,6 +125,27 @@ class SignedReconciliation:
         validate_envelope_timestamp_utc(self.reconciled_at_utc, field_name="reconciliation.reconciled_at_utc")
         validate_sha256_prefixed(self.signature_digest, field_name="reconciliation.signature_digest")
 
+    @classmethod
+    def from_dict(cls, data: object) -> SignedReconciliation:
+        m = require_exact_keys(data, _RECON_KEYS, label="restoration_reconciliation")
+        if m["$schema"] != _RECONCILIATION_SCHEMA:
+            raise ClosedValidationError("restoration_reconciliation: schema mismatch")
+        if not isinstance(m["quarantined_nonces"], list) or not isinstance(m["superseded_reservation_refs"], list):
+            raise ClosedValidationError("restoration_reconciliation: nonce/ref arrays must be lists")
+        return cls(
+            reconciliation_id=m["reconciliation_id"],
+            quarantine_id=m["quarantine_id"],
+            restored_point_us=m["restored_point_us"],
+            lost_window_end_us=m["lost_window_end_us"],
+            export_complete=m["export_complete"],
+            external_export_digest=m["external_export_digest"],
+            quarantined_nonces=tuple(m["quarantined_nonces"]),
+            superseded_reservation_refs=tuple(m["superseded_reservation_refs"]),
+            approving_principal_ref=m["approving_principal_ref"],
+            reconciled_at_utc=m["reconciled_at_utc"],
+            signature_digest=m["signature_digest"],
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "$schema": _RECONCILIATION_SCHEMA,
@@ -258,30 +176,144 @@ class ReconciliationVerifierPort(Protocol):
     def verify_reconciliation(self, reconciliation: SignedReconciliation) -> bool: ...
 
 
-def check_quarantine_before_reserve(
-    cx: Any, dialect_name: str, *, authorization: AuthorizationReceipt, authorization_digest: str,
-) -> None:
-    """Enforce R-04 restoration quarantine, quarantined nonces, and lost-window overlap in TX."""
-    if dialect_name == "postgresql":
-        cx.execute("LOCK TABLE restoration_quarantine IN SHARE MODE")
+def _parse_lifted_reconciliation(
+    qid: str, restored_us: int, lost_end_us: int, rec_digest: Any, rec_json: Any,
+) -> SignedReconciliation:
+    if rec_json is None or rec_digest is None:
+        raise LedgerIntegrityError("reservation_ledger: lifted quarantine missing reconciliation")
+    raw = bytes(rec_json)
+    if "sha256:" + hashlib.sha256(raw).hexdigest() != rec_digest:
+        raise LedgerIntegrityError("reservation_ledger: quarantine reconciliation bytes do not verify")
+    try:
+        recon = SignedReconciliation.from_dict(json.loads(raw.decode("utf-8")))
+    except (ValueError, TypeError, KeyError, UnicodeDecodeError, ClosedValidationError):
+        raise LedgerIntegrityError("reservation_ledger: quarantine reconciliation bytes do not parse") from None
+    if recon.canonical_json() != raw or (recon.quarantine_id, recon.restored_point_us, recon.lost_window_end_us) != (
+        qid, restored_us, lost_end_us,
+    ):
+        raise LedgerIntegrityError("reservation_ledger: quarantine reconciliation column mismatch")
+    return recon
+
+
+def _load_and_verify_quarantine_rows(
+    cx: Any,
+) -> tuple[QuarantineRecord | None, tuple[QuarantineRecord, ...], tuple[SignedReconciliation, ...]]:
     rows = cx.execute(
-        "SELECT quarantine_id, state, restored_point_us, lost_window_end_us"
+        "SELECT quarantine_id, state, restored_point_us, lost_window_end_us, reason_code,"
+        " reconciliation_digest, reconciliation_json"
         " FROM restoration_quarantine ORDER BY quarantine_id",
     ).fetchall()
-    for _, state, _, _ in rows:
+    active: QuarantineRecord | None = None
+    lifted: list[QuarantineRecord] = []
+    reconciliations: list[SignedReconciliation] = []
+    for qid, state, restored_us, lost_end_us, reason, rec_digest, rec_json in rows:
         if state == "active":
-            raise RestorationQuarantineError("restoration_quarantine_active")
+            if active is not None or rec_digest is not None or rec_json is not None:
+                raise LedgerIntegrityError("reservation_ledger: invalid active quarantine row")
+            active = QuarantineRecord(qid, state, restored_us, lost_end_us, reason, None)
+        elif state == "lifted":
+            recon = _parse_lifted_reconciliation(qid, restored_us, lost_end_us, rec_digest, rec_json)
+            reconciliations.append(recon)
+            lifted.append(QuarantineRecord(qid, state, restored_us, lost_end_us, reason, rec_digest))
+        else:
+            raise LedgerIntegrityError("reservation_ledger: unknown quarantine state")
+    return active, tuple(lifted), tuple(reconciliations)
+
+
+def _acquire_pg_shared_xact_lock(cx: Any, dialect_name: str, advisory_lock_key: int | None) -> None:
+    if dialect_name == "postgresql" and advisory_lock_key is not None:
+        cx.execute("SELECT pg_catalog.pg_advisory_xact_lock_shared(?)", (advisory_lock_key,))
+
+
+def _enforce_quarantine_against_auth(
+    cx: Any, *, authorization: AuthorizationReceipt, authorization_digest: str,
+) -> None:
+    active, lifted, reconciliations = _load_and_verify_quarantine_rows(cx)
+    if active is not None:
+        raise RestorationQuarantineError("restoration_quarantine_active")
     hit = cx.execute(
         "SELECT 1 FROM quarantined_nonce WHERE nonce = ? OR authorization_digest = ?",
         (authorization.single_use_nonce, authorization_digest),
     ).fetchone()
     if hit is not None:
         raise RestorationQuarantineError("nonce_quarantined")
+    for recon in reconciliations:
+        if authorization.single_use_nonce in recon.quarantined_nonces:
+            raise RestorationQuarantineError("nonce_quarantined")
     issued_us = parse_timestamp_utc_micros(authorization.issued_at_utc, allow_whole_seconds=True)
     valid_until_us = parse_timestamp_utc_micros(authorization.valid_until_utc, allow_whole_seconds=True)
-    for _, _, restored_us, lost_end_us in rows:
-        if issued_us <= lost_end_us and valid_until_us > restored_us:
+    for rec in lifted:
+        if issued_us <= rec.lost_window_end_us and valid_until_us > rec.restored_point_us:
             raise RestorationQuarantineError("authorization_in_quarantined_window")
+
+
+def check_quarantine_before_reserve(
+    cx: Any,
+    dialect_name: str,
+    *,
+    authorization: AuthorizationReceipt,
+    authorization_digest: str,
+    advisory_lock_key: int | None,
+) -> None:
+    """Enforce R-04 restoration quarantine, quarantined nonces, and lost-window overlap in TX."""
+    _acquire_pg_shared_xact_lock(cx, dialect_name, advisory_lock_key)
+    _enforce_quarantine_against_auth(cx, authorization=authorization, authorization_digest=authorization_digest)
+
+
+def check_quarantine_for_existing_key(
+    cx: Any,
+    dialect_name: str,
+    row_lock_suffix: str,
+    *,
+    authorization_digest: str,
+    nonce: str,
+    advisory_lock_key: int | None,
+) -> None:
+    """Enforce R-04 quarantine checks on an existing reservation row before advancing/finalizing."""
+    _acquire_pg_shared_xact_lock(cx, dialect_name, advisory_lock_key)
+    row = cx.execute(
+        f"SELECT authorization_json FROM reservation WHERE authorization_digest = ? AND nonce = ?{row_lock_suffix}",
+        (authorization_digest, nonce),
+    ).fetchone()
+    if row is None:
+        active, _, _ = _load_and_verify_quarantine_rows(cx)
+        if active is not None:
+            raise RestorationQuarantineError("restoration_quarantine_active")
+        return
+    try:
+        auth = AuthorizationReceipt.from_dict(json.loads(bytes(row[0]).decode("utf-8")))
+    except (ValueError, TypeError, KeyError, UnicodeDecodeError, ClosedValidationError):
+        raise LedgerIntegrityError("reservation_ledger: stored authorization_json does not parse") from None
+    _enforce_quarantine_against_auth(cx, authorization=auth, authorization_digest=authorization_digest)
+
+
+def _validate_nonce_pairs(pairs: Iterable[tuple[str, str | None]]) -> tuple[tuple[str, str | None], ...]:
+    by_nonce: dict[str, str | None] = {}
+    for item in pairs:
+        if type(item) is not tuple or len(item) != 2:
+            raise ClosedValidationError("export_diff_nonces: expected (nonce, auth_digest) tuples")
+        nonce = _validate_nonce(item[0], label="export_diff_nonces.nonce")
+        auth_digest = None if item[1] is None else validate_sha256_prefixed(item[1], field_name="auth_digest")
+        if nonce in by_nonce:
+            existing = by_nonce[nonce]
+            if existing is not None and auth_digest is not None and existing != auth_digest:
+                raise ClosedValidationError("export_diff_nonces: conflicting authorization_digest for nonce")
+            by_nonce[nonce] = existing if existing is not None else auth_digest
+        else:
+            by_nonce[nonce] = auth_digest
+    return tuple(sorted(by_nonce.items()))
+
+
+def _insert_quarantined_nonce(cx: Any, qid: str, nonce: str, auth_digest: str | None, source: str) -> None:
+    existing = cx.execute("SELECT authorization_digest FROM quarantined_nonce WHERE nonce = ?", (nonce,)).fetchone()
+    if existing is not None and existing[0] is not None and auth_digest is not None and existing[0] != auth_digest:
+        raise ClosedValidationError("quarantine: conflicting authorization_digest for quarantined nonce")
+    cx.execute(
+        "INSERT INTO quarantined_nonce (nonce, quarantine_id, authorization_digest, source)"
+        " VALUES (?, ?, ?, ?) ON CONFLICT (nonce) DO UPDATE SET authorization_digest = excluded.authorization_digest"
+        " WHERE quarantined_nonce.authorization_digest IS NULL AND excluded.authorization_digest IS NOT NULL",
+        (nonce, qid, auth_digest, source),
+    )
 
 
 def enter_quarantine_in_tx(
@@ -301,6 +333,10 @@ def enter_quarantine_in_tx(
         raise ClosedValidationError("quarantine: lost_window_end_us < restored_point_us")
     reason = _validate_reason_code(reason_code, label="reason_code")
     checked_pairs = _validate_nonce_pairs(export_diff_nonces)
+    if cx.execute("SELECT 1 FROM restoration_quarantine WHERE state = 'active'").fetchone() is not None:
+        raise RestorationQuarantineError("quarantine_already_active")
+    if cx.execute("SELECT 1 FROM restoration_quarantine WHERE quarantine_id = ?", (qid,)).fetchone() is not None:
+        raise ClosedValidationError("quarantine: duplicate quarantine_id")
     try:
         cx.execute(
             "INSERT INTO restoration_quarantine (quarantine_id, state, restored_point_us,"
@@ -314,23 +350,8 @@ def enter_quarantine_in_tx(
             raise ClosedValidationError("quarantine: rejected by schema constraints") from None
         raise
     for nonce, auth_digest in checked_pairs:
-        cx.execute(
-            "INSERT INTO quarantined_nonce (nonce, quarantine_id, authorization_digest, source)"
-            " VALUES (?, ?, ?, 'export_diff') ON CONFLICT (nonce) DO NOTHING",
-            (nonce, qid, auth_digest),
-        )
+        _insert_quarantined_nonce(cx, qid, nonce, auth_digest, "export_diff")
     return QuarantineRecord(qid, "active", restored, lost_end, reason, None)
-
-
-def _validate_nonce_pairs(pairs: Iterable[tuple[str, str | None]]) -> tuple[tuple[str, str | None], ...]:
-    out: list[tuple[str, str | None]] = []
-    for item in pairs:
-        if type(item) is not tuple or len(item) != 2:
-            raise ClosedValidationError("export_diff_nonces: expected (nonce, auth_digest) tuples")
-        nonce = _validate_nonce(item[0], label="export_diff_nonces.nonce")
-        auth_digest = None if item[1] is None else validate_sha256_prefixed(item[1], field_name="auth_digest")
-        out.append((nonce, auth_digest))
-    return tuple(out)
 
 
 def _verify_reconciliation_sig(
@@ -344,21 +365,37 @@ def _verify_reconciliation_sig(
         raise RestorationQuarantineError("reconciliation_signature_invalid") from None
 
 
-def lift_quarantine_in_tx(
-    cx: Any,
+def prepare_verified_lift(
     *,
     quarantine_id: str,
     reconciliation: SignedReconciliation,
     verifier: ReconciliationVerifierPort,
     authenticated_clock_us: int,
-) -> QuarantineRecord:
-    """Verify signed reconciliation and move active quarantine to lifted."""
+) -> tuple[str, SignedReconciliation, int, bytes, str]:
+    """Validate and cryptographically verify reconciliation outside locks/transactions (ADR-0002 §3.1)."""
     qid = _validate_non_empty_id(quarantine_id, label="quarantine_id")
     if not isinstance(reconciliation, SignedReconciliation):
         raise ClosedValidationError("reconciliation: SignedReconciliation required")
     if not isinstance(verifier, ReconciliationVerifierPort):
         raise ClosedValidationError("verifier: ReconciliationVerifierPort required")
     clock_us = _validate_us(authenticated_clock_us, label="authenticated_clock_us")
+    if reconciliation.quarantine_id != qid or reconciliation.lost_window_end_us > clock_us:
+        raise RestorationQuarantineError("reconciliation_window_mismatch")
+    _verify_reconciliation_sig(verifier, reconciliation)
+    rec_bytes = reconciliation.canonical_json()
+    rec_digest = "sha256:" + hashlib.sha256(rec_bytes).hexdigest()
+    return qid, reconciliation, clock_us, rec_bytes, rec_digest
+
+
+def lift_quarantine_in_tx(
+    cx: Any,
+    *,
+    qid: str,
+    reconciliation: SignedReconciliation,
+    rec_bytes: bytes,
+    rec_digest: str,
+) -> QuarantineRecord:
+    """Persist a pre-verified signed reconciliation and move active quarantine to lifted."""
     row = cx.execute(
         "SELECT quarantine_id, state, restored_point_us, lost_window_end_us, reason_code"
         " FROM restoration_quarantine WHERE quarantine_id = ? AND state = 'active'",
@@ -366,16 +403,8 @@ def lift_quarantine_in_tx(
     ).fetchone()
     if row is None:
         raise RestorationQuarantineError("quarantine_not_active")
-    if (
-        reconciliation.quarantine_id != qid
-        or reconciliation.restored_point_us != row[2]
-        or reconciliation.lost_window_end_us < row[3]
-        or reconciliation.lost_window_end_us > clock_us
-    ):
+    if reconciliation.restored_point_us != row[2] or reconciliation.lost_window_end_us < row[3]:
         raise RestorationQuarantineError("reconciliation_window_mismatch")
-    _verify_reconciliation_sig(verifier, reconciliation)
-    rec_bytes = reconciliation.canonical_json()
-    rec_digest = "sha256:" + hashlib.sha256(rec_bytes).hexdigest()
     moved = cx.execute(
         "UPDATE restoration_quarantine SET state = 'lifted', lost_window_end_us = ?,"
         " reconciliation_digest = ?, reconciliation_json = ?"
@@ -385,35 +414,12 @@ def lift_quarantine_in_tx(
     if moved != 1:
         raise RestorationQuarantineError("quarantine_not_active")
     for nonce in reconciliation.quarantined_nonces:
-        cx.execute(
-            "INSERT INTO quarantined_nonce (nonce, quarantine_id, authorization_digest, source)"
-            " VALUES (?, ?, NULL, 'reconciliation') ON CONFLICT (nonce) DO NOTHING",
-            (nonce, qid),
-        )
+        _insert_quarantined_nonce(cx, qid, nonce, None, "reconciliation")
     return QuarantineRecord(qid, "lifted", row[2], reconciliation.lost_window_end_us, row[4], rec_digest)
 
 
 def read_quarantine_status_in_tx(cx: Any) -> RestorationQuarantineStatus:
     """Read and digest-verify all restoration_quarantine rows plus quarantined nonce count."""
-    rows = cx.execute(
-        "SELECT quarantine_id, state, restored_point_us, lost_window_end_us, reason_code,"
-        " reconciliation_digest, reconciliation_json"
-        " FROM restoration_quarantine ORDER BY quarantine_id",
-    ).fetchall()
-    active: QuarantineRecord | None = None
-    lifted: list[QuarantineRecord] = []
-    for qid, state, restored_us, lost_end_us, reason, rec_digest, rec_json in rows:
-        if state == "lifted":
-            if rec_json is None or rec_digest is None:
-                raise LedgerIntegrityError("reservation_ledger: lifted quarantine missing reconciliation")
-            raw = bytes(rec_json)
-            if "sha256:" + hashlib.sha256(raw).hexdigest() != rec_digest:
-                raise LedgerIntegrityError("reservation_ledger: quarantine reconciliation bytes do not verify")
-            json.loads(raw)
-        rec = QuarantineRecord(qid, state, restored_us, lost_end_us, reason, rec_digest)
-        if state == "active":
-            active = rec
-        else:
-            lifted.append(rec)
+    active, lifted, _ = _load_and_verify_quarantine_rows(cx)
     count_row = cx.execute("SELECT COUNT(*) FROM quarantined_nonce").fetchone()
-    return RestorationQuarantineStatus(active, tuple(lifted), int(count_row[0]) if count_row else 0)
+    return RestorationQuarantineStatus(active, lifted, int(count_row[0]) if count_row else 0)

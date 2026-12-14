@@ -84,9 +84,7 @@ def _make_actors(ledger: Any, *, nonce: str, issued: str) -> tuple[Any, LiveRese
     return bundle, svc, exe
 
 
-def test_r04_pg18_restore_at_t_after_post_t_consumption_blocks_pre_t_auth_even_with_incomplete_export(
-    tmp_path: Path,
-) -> None:
+def test_r04_pg18_restore_at_t_after_post_t_consumption_blocks_pre_t_auth_even_with_incomplete_export() -> None:
     base_dsn = _require_dsn(DSN_ENV)
     _require_pg18_clis()
     psycopg = _require_pg_module()
@@ -99,12 +97,17 @@ def test_r04_pg18_restore_at_t_after_post_t_consumption_blocks_pre_t_auth_even_w
             conn.execute(f"CREATE SCHEMA {ev_schema}")
         apply_pg_migrations(lambda: _autocommit_connect(psycopg, src_dsn, prov_schema))
         install_ledger_event_schema(lambda: _autocommit_connect(psycopg, src_dsn, ev_schema))
+        ev1 = append_ledger_event(
+            lambda: _autocommit_connect(psycopg, src_dsn, ev_schema),
+            runtime_kind="provider", event_type="reservation_created", entity_ref="res:pre-t",
+            nonce="nonce-pre-t-seed", recorded_at_utc="2026-11-11T14:58:00Z",
+        )
 
         # Dump database at instant T BEFORE pre-T authorization is consumed.
         _run_pg_dump_and_restore(source_dsn=src_dsn, target_dsn=dst_dsn, schema=prov_schema, preserve_ownership=False)
         _run_pg_dump_and_restore(source_dsn=src_dsn, target_dsn=dst_dsn, schema=ev_schema, preserve_ownership=False)
 
-        # On live DB after T: consume pre-T authorization AND record external event (and test incomplete export).
+        # On live DB after T: consume pre-T authorization AND record multi-event post-T chain.
         src_ledger = open_ledger(ProviderBackendSpec("postgresql", src_dsn, prov_schema))
         bundle_pre, svc_pre, exe_pre = _make_actors(
             src_ledger, nonce="nonce-r04-pre-t", issued="2026-11-11T14:58:00Z",
@@ -115,18 +118,27 @@ def test_r04_pg18_restore_at_t_after_post_t_consumption_blocks_pre_t_auth_even_w
             executor=exe_pre, bundle=bundle_pre, call_side="operational", reservation_locator=loc_pre,
             inventory_port=_app.SpyInventoryPort(_app._make_expected_inventory(registry_snapshot_locator=loc_inv)),
         )
-        append_ledger_event(
+        ev2 = append_ledger_event(
+            lambda: _autocommit_connect(psycopg, src_dsn, ev_schema),
+            runtime_kind="provider", event_type="reservation_claimed", entity_ref=loc_pre.content_digest,
+            nonce="nonce-r04-pre-t", recorded_at_utc="2026-11-11T15:00:01Z",
+        )
+        ev3 = append_ledger_event(
             lambda: _autocommit_connect(psycopg, src_dsn, ev_schema),
             runtime_kind="provider", event_type="reservation_consumed", entity_ref=loc_pre.content_digest,
             nonce="nonce-r04-pre-t", recorded_at_utc="2026-11-11T15:00:02Z",
         )
         exported_full = export_ledger_events(lambda: _autocommit_connect(psycopg, src_dsn, ev_schema))
+        assert exported_full == (ev1, ev2, ev3)
+        assert export_ledger_events(lambda: _autocommit_connect(psycopg, src_dsn, ev_schema), after_seq=1) == (ev2, ev3)
         restored_ev = export_ledger_events(lambda: _autocommit_connect(psycopg, dst_dsn, ev_schema))
-        assert diff_external_export(exported_full, restored_ev).lost_window_nonces == ("nonce-r04-pre-t",)
+        diff = diff_external_export(exported_full, restored_ev)
+        assert diff.common_prefix_seq == 1 and diff.missing_from_restored == (ev2, ev3)
+        assert diff.lost_window_nonces == ("nonce-r04-pre-t",)
 
         # On restored DB (at T): enter quarantine WITHOUT exported nonces (simulating incomplete export!),
         # confirm new reservations fail closed, lift with signed reconciliation referencing old reservation,
-        # confirm pre-T authorization STILL fails closed, and confirm fresh post-window authorization succeeds!
+        # confirm pre-T authorizations (both exact and unseen nonces) fail closed, and test digest-level blocking!
         dst_ledger = open_ledger(ProviderBackendSpec("postgresql", dst_dsn, prov_schema))
         dst_ledger.enter_restoration_quarantine(
             quarantine_id="q-pg18-r04", restored_point_us=_T_RESTORE, lost_window_end_us=_LOST_END,
@@ -153,10 +165,11 @@ def test_r04_pg18_restore_at_t_after_post_t_consumption_blocks_pre_t_auth_even_w
             quarantine_id="q-pg18-r04", reconciliation=recon, verifier=_PassReconVerifier(), authenticated_clock_us=T_RES,
         )
 
-        # Replay of pre-T authorization MUST FAIL CLOSED even with empty export_diff/quarantined_nonces!
-        _, svc_replay, _ = _make_actors(dst_ledger, nonce="nonce-r04-pre-t-unseen", issued="2026-11-11T14:58:00Z")
-        with pytest.raises(ReservationRefusedError, match="authorization_in_quarantined_window"):
-            svc_replay.reserve_admitted_call(admitted_collection_locator=bundle_pre.locator, call_side="operational")
+        # Replay of BOTH exact consumed pre-T auth/nonce and unseen pre-T auth FAIL CLOSED even with empty export_diff!
+        for pre_nonce in ("nonce-r04-pre-t", "nonce-r04-pre-t-unseen"):
+            _, svc_replay, _ = _make_actors(dst_ledger, nonce=pre_nonce, issued="2026-11-11T14:58:00Z")
+            with pytest.raises(ReservationRefusedError, match="authorization_in_quarantined_window"):
+                svc_replay.reserve_admitted_call(admitted_collection_locator=bundle_pre.locator, call_side="operational")
 
         # Fresh post-window human authorization with new nonce succeeds cleanly on PG 18.
         bundle_new, svc_new, exe_new = _make_actors(
@@ -170,6 +183,36 @@ def test_r04_pg18_restore_at_t_after_post_t_consumption_blocks_pre_t_auth_even_w
             ),
         )
         assert dst_ledger.get(loc_new).state == "consumed" and fin.execution_locator
+
+        # Non-None auth_digest in export_diff_nonces blocks matching authorization even under a distinct nonce label.
+        b_dig, g3_dig = make_bundle("operational_read")
+        auth_dig = make_authorization(
+            b_dig, "operational", nonce="nonce-distinct-pg18",
+            issued="2026-11-11T15:00:06Z", valid_until="2026-11-11T15:30:00Z",
+        )
+        dst_ledger.enter_restoration_quarantine(
+            quarantine_id="q-pg18-digest", restored_point_us=_T_RESTORE, lost_window_end_us=_LOST_END,
+            export_diff_nonces=(("nonce-export-alias", auth_dig.locator().content_digest),),
+        )
+        dst_ledger.lift_restoration_quarantine(
+            quarantine_id="q-pg18-digest",
+            reconciliation=SignedReconciliation(
+                reconciliation_id="rec-pg18-digest", quarantine_id="q-pg18-digest",
+                restored_point_us=_T_RESTORE, lost_window_end_us=_LOST_END, export_complete=True,
+                external_export_digest="sha256:" + "6" * 64, quarantined_nonces=(),
+                superseded_reservation_refs=(), approving_principal_ref="principal:ops-1",
+                reconciled_at_utc="2026-11-11T15:00:08Z", signature_digest="sha256:" + "7" * 64,
+            ),
+            verifier=_PassReconVerifier(), authenticated_clock_us=T_RES,
+        )
+        clock_d = ScriptedClock(make_clock(T_RES), make_clock(T_EXEC), make_clock(T_FIN))
+        svc_dig = LiveReservationService(
+            ledger=dst_ledger, bundles=StaticBundles(b_dig),
+            authorizations=StaticAuthorizations(operational=auth_dig),
+            clock_port=clock_d, selection_port=ScriptedSelection(g3_dig), authority_port=ScriptedAuthority(HEAD0),
+        )
+        with pytest.raises(ReservationRefusedError, match="nonce_quarantined"):
+            svc_dig.reserve_admitted_call(admitted_collection_locator=b_dig.locator, call_side="operational")
 
 
 def test_r05_pg18_restored_catalog_head_or_d4_floor_behind_external_anchor_fails_closed(tmp_path: Path) -> None:
@@ -196,10 +239,6 @@ def test_r05_pg18_restored_catalog_head_or_d4_floor_behind_external_anchor_fails
             pins=pins, clock_provider=constant_clock(),
         )
         head_digest = d4_world["head"][1]["content_digest"]
-        d4_rt.compare_and_swap(
-            pins.checkpoint_register, Floor(0, None, "v:1"), Floor(1, head_digest, "v:2"),
-            pins.head_register, d4_world["head"][1],
-        )
 
         cat_schema = f"cat_r05_{uuid.uuid4().hex[:10]}"
         ev_schema = f"ev_r05_{uuid.uuid4().hex[:10]}"
@@ -224,11 +263,15 @@ def test_r05_pg18_restored_catalog_head_or_d4_floor_behind_external_anchor_fails
             recorded_at_utc="2026-12-14T00:00:00Z",
         )
 
-        # Dump epoch 1 before advancing source catalog to epoch 2
+        # Dump epoch 1 (with D4 floor at epoch 0) before advancing all 3 stores post-dump.
         _run_pg_dump_and_restore(source_dsn=src_dsn, target_dsn=dst_dsn, schema="smart_ads_d4", preserve_ownership=True)
         _run_pg_dump_and_restore(source_dsn=src_dsn, target_dsn=dst_dsn, schema=cat_schema, preserve_ownership=False)
         _run_pg_dump_and_restore(source_dsn=src_dsn, target_dsn=dst_dsn, schema=ev_schema, preserve_ownership=False)
 
+        assert d4_rt.compare_and_swap(
+            pins.checkpoint_register, Floor(0, None, "v:1"), Floor(1, head_digest, "v:2"),
+            pins.head_register, d4_world["head"][1],
+        ) is True
         gen2 = second_generation(cat_world, cut1[1], cut1[3], tag="r05-2")
         cut2 = cat_svc.commit_partition_cut(
             cut_id="cut:r05-2", cas_linearization_id="lin:r05-2", committed_at_utc="2026-12-14T00:01:00Z",
@@ -243,7 +286,38 @@ def test_r05_pg18_restored_catalog_head_or_d4_floor_behind_external_anchor_fails
 
         store = InMemoryExternalAnchorStore()
         store.publish_anchor(ExternalAnchorRecord(
-            anchor_id="anchor:epoch2", anchor_seq=1,
+            anchor_id="anchor:epoch1", anchor_seq=1,
+            catalog_head_epoch=1, catalog_head_digest=cut1[1].content_digest,
+            d4_floor_epoch=0, d4_floor_head_digest=None,
+            ledger_event_seq=ev1.event_seq, ledger_event_digest=ev1.event_digest,
+            anchored_at_utc="2026-12-14T00:00:05Z", signature_digest="sha256:" + "b" * 64,
+        ))
+        src_rep = cat_svc.reconcile()
+        _, src_floor = d4_rt.read_checkpoint(pins.checkpoint_register)
+        src_events = export_ledger_events(lambda: _autocommit_connect(psycopg, src_dsn, ev_schema))
+        # Ahead of epoch-1 anchor requires matching ancestor digests & D4 floor lineage
+        with pytest.raises(ExternalAnchorError, match="catalog ahead of anchor"):
+            verify_restored_against_external_anchor(
+                anchor_port=store, verifier=_PassAnchorVerifier(),
+                catalog_head_epoch=src_rep.head_epoch, catalog_head_digest=src_rep.head_digest,
+                d4_floor_epoch=src_floor.epoch, d4_floor_head_digest=src_floor.head_digest,
+                ledger_event_seq=src_events[-1].event_seq, ledger_event_digest=src_events[-1].event_digest,
+                catalog_anchor_epoch_digest="sha256:" + "f" * 64,
+                d4_anchor_floor_verified=True,
+                ledger_event_anchor_seq_digest=ev1.event_digest,
+            )
+        verify_restored_against_external_anchor(
+            anchor_port=store, verifier=_PassAnchorVerifier(),
+            catalog_head_epoch=src_rep.head_epoch, catalog_head_digest=src_rep.head_digest,
+            d4_floor_epoch=src_floor.epoch, d4_floor_head_digest=src_floor.head_digest,
+            ledger_event_seq=src_events[-1].event_seq, ledger_event_digest=src_events[-1].event_digest,
+            catalog_anchor_epoch_digest=cut1[1].content_digest,
+            d4_anchor_floor_verified=True,
+            ledger_event_anchor_seq_digest=ev1.event_digest,
+        )
+
+        store.publish_anchor(ExternalAnchorRecord(
+            anchor_id="anchor:epoch2", anchor_seq=2,
             catalog_head_epoch=2, catalog_head_digest=cut2[1].content_digest,
             d4_floor_epoch=1, d4_floor_head_digest=head_digest,
             ledger_event_seq=ev2.event_seq, ledger_event_digest=ev2.event_digest,
@@ -258,23 +332,36 @@ def test_r05_pg18_restored_catalog_head_or_d4_floor_behind_external_anchor_fails
         )
         _, dst_floor = dst_d4.read_checkpoint(pins.checkpoint_register)
         dst_events = export_ledger_events(lambda: _autocommit_connect(psycopg, dst_dsn, ev_schema))
-        assert dst_rep.head_epoch == 1 and dst_events == (ev1,)
+        assert dst_rep.head_epoch == 1 and dst_floor.epoch == 0 and dst_events == (ev1,)
 
+        # All 3 regression branches fail independently against epoch-2 anchor
         with pytest.raises(ExternalAnchorError, match="catalog head regressed"):
             verify_restored_against_external_anchor(
                 anchor_port=store, verifier=_PassAnchorVerifier(),
                 catalog_head_epoch=dst_rep.head_epoch, catalog_head_digest=dst_rep.head_digest,
+                d4_floor_epoch=src_floor.epoch, d4_floor_head_digest=src_floor.head_digest,
+                ledger_event_seq=src_events[-1].event_seq, ledger_event_digest=src_events[-1].event_digest,
+            )
+        with pytest.raises(ExternalAnchorError, match="d4 floor regressed"):
+            verify_restored_against_external_anchor(
+                anchor_port=store, verifier=_PassAnchorVerifier(),
+                catalog_head_epoch=src_rep.head_epoch, catalog_head_digest=src_rep.head_digest,
                 d4_floor_epoch=dst_floor.epoch, d4_floor_head_digest=dst_floor.head_digest,
+                ledger_event_seq=src_events[-1].event_seq, ledger_event_digest=src_events[-1].event_digest,
+            )
+        with pytest.raises(ExternalAnchorError, match="ledger_event regressed"):
+            verify_restored_against_external_anchor(
+                anchor_port=store, verifier=_PassAnchorVerifier(),
+                catalog_head_epoch=src_rep.head_epoch, catalog_head_digest=src_rep.head_digest,
+                d4_floor_epoch=src_floor.epoch, d4_floor_head_digest=src_floor.head_digest,
                 ledger_event_seq=dst_events[-1].event_seq, ledger_event_digest=dst_events[-1].event_digest,
             )
 
-        # Matching state (source at epoch 2) passes cleanly
-        src_rep = cat_svc.reconcile()
-        src_events = export_ledger_events(lambda: _autocommit_connect(psycopg, src_dsn, ev_schema))
+        # Matching state (source at epoch 2, floor 1, seq 2) passes cleanly
         verify_restored_against_external_anchor(
             anchor_port=store, verifier=_PassAnchorVerifier(),
             catalog_head_epoch=src_rep.head_epoch, catalog_head_digest=src_rep.head_digest,
-            d4_floor_epoch=dst_floor.epoch, d4_floor_head_digest=dst_floor.head_digest,
+            d4_floor_epoch=src_floor.epoch, d4_floor_head_digest=src_floor.head_digest,
             ledger_event_seq=src_events[-1].event_seq, ledger_event_digest=src_events[-1].event_digest,
         )
 
@@ -312,6 +399,7 @@ def test_pg18_ledger_event_append_only_triggers_and_a19_observability_snapshot(t
                 "UPDATE ledger_event SET entity_ref = 'tampered'",
                 "DELETE FROM ledger_event",
                 "TRUNCATE TABLE ledger_event",
+                "INSERT INTO ledger_event VALUES (3, 'provider', 'reservation_created', 'res:x', NULL, '2026-12-14T00:00:10Z', 'sha256:" + "0" * 64 + "', 'sha256:" + "1" * 64 + "')",
                 "INSERT INTO ledger_event VALUES (4, 'provider', 'reservation_created', 'res:x', NULL, '2026-12-14T00:00:10Z', 'sha256:" + "0" * 64 + "', 'sha256:" + "1" * 64 + "')",
             ):
                 with pytest.raises(psycopg.errors.CheckViolation):
@@ -320,6 +408,19 @@ def test_pg18_ledger_event_append_only_triggers_and_a19_observability_snapshot(t
             with pytest.raises(LedgerEventError, match="triggers missing or tampered"):
                 verify_ledger_event_schema(lambda: _autocommit_connect(psycopg, db_dsn, ev_schema))
             pconn.execute("ALTER TABLE ledger_event ENABLE ALWAYS TRIGGER ledger_event_append_only")
+
+            pconn.execute(
+                "CREATE TRIGGER extra_tamper_trg BEFORE INSERT ON ledger_event "
+                "FOR EACH ROW WHEN (true) EXECUTE FUNCTION ledger_event_chain_guard_fn()",
+            )
+            with pytest.raises(LedgerEventError, match="triggers missing or tampered"):
+                verify_ledger_event_schema(lambda: _autocommit_connect(psycopg, db_dsn, ev_schema))
+            pconn.execute("DROP TRIGGER extra_tamper_trg ON ledger_event")
+
+            pconn.execute("ALTER TABLE ledger_event DROP CONSTRAINT ledger_event_pkey")
+            with pytest.raises(LedgerEventError, match="constraints missing or tampered"):
+                verify_ledger_event_schema(lambda: _autocommit_connect(psycopg, db_dsn, ev_schema))
+            pconn.execute("ALTER TABLE ledger_event ADD CONSTRAINT ledger_event_pkey PRIMARY KEY (event_seq)")
 
         # Seed provider + catalog and collect §6 observability snapshot without leaking any sensitive string.
         apply_pg_migrations(lambda: _autocommit_connect(psycopg, db_dsn, prov_schema))
@@ -345,7 +446,7 @@ def test_pg18_ledger_event_append_only_triggers_and_a19_observability_snapshot(t
         _, gen = cat_world.build_genesis_generation(tag="obs")
         cat_svc = make_service(BackendSpec("postgresql", db_dsn, cat_schema), tmp_path / "obs_cat_store", cat_world.epoch0_loc.content_digest)
         cat_svc.install_genesis()
-        cat_svc.commit_partition_cut(
+        cut1_obs = cat_svc.commit_partition_cut(
             cut_id="cut:obs-1", cas_linearization_id="lin:obs-1", committed_at_utc="2026-12-14T00:00:00Z",
             expected_old_catalog_locator=cat_world.epoch0_loc, expected_old_catalog_epoch=0,
             generation_manifest_locator=gen, new_catalog_id="catalog:obs-1", genesis_record_locator=cat_world.genesis_loc,
@@ -363,3 +464,41 @@ def test_pg18_ledger_event_append_only_triggers_and_a19_observability_snapshot(t
         raw_out = sink.canonical_json()
         for sensitive in (b"obs-con", b"obs-id", b"host=", b"dbname=", b"tenant:", b"campaign:", b"restore_drill_"):
             assert sensitive not in raw_out
+
+        # Open a genuine cut intent and verify A-19 triggers alert on open_cut_intent_total == 1
+        gen2_obs = second_generation(cat_world, cut1_obs[1], cut1_obs[3], tag="obs-2")
+
+        def _fail_after_intent(point: str) -> None:
+            if point == "after_intent":
+                raise RuntimeError("simulated_crash_after_intent")
+
+        cat_intent_svc = make_service(
+            BackendSpec("postgresql", db_dsn, cat_schema), tmp_path / "obs_cat_store",
+            cat_world.epoch0_loc.content_digest, hook=_fail_after_intent,
+        )
+        with pytest.raises(Exception):
+            cat_intent_svc.commit_partition_cut(
+                cut_id="cut:obs-2", cas_linearization_id="lin:obs-2", committed_at_utc="2026-12-14T00:06:00Z",
+                expected_old_catalog_locator=cut1_obs[1], expected_old_catalog_epoch=1,
+                generation_manifest_locator=gen2_obs, new_catalog_id="catalog:obs-2",
+            )
+        sink2 = InMemoryRedactedSink()
+        collect_pg_observability_snapshot(
+            lambda: _autocommit_connect(psycopg, db_dsn),
+            provider_schema=prov_schema, catalog_schema=cat_schema,
+            observed_at_utc="2026-12-14T00:07:00Z", sink=sink2,
+        )
+        vals2 = {dict(r.labels).get("state", r.signal_name): r.value for r in sink2.records()}
+        assert vals2 == {"reserved": 0, "consumed": 1, "in_doubt": 1, "open_cut_intent_total": 1}
+        assert {r.signal_name for r in sink2.alerts()} == {"reservation_state_total", "open_cut_intent_total"}
+        raw_out2 = sink2.canonical_json()
+        for sensitive in (b"obs-con", b"obs-id", b"cut:obs", b"host=", b"dbname=", b"tenant:", b"campaign:"):
+            assert sensitive not in raw_out2
+
+        # Tampering after_seq=1 anchor row is caught by export_ledger_events
+        with _autocommit_connect(psycopg, db_dsn, ev_schema) as pconn:
+            pconn.execute("ALTER TABLE ledger_event DISABLE TRIGGER ledger_event_append_only")
+            pconn.execute("UPDATE ledger_event SET entity_ref = 'res:tampered' WHERE event_seq = 1")
+            pconn.execute("ALTER TABLE ledger_event ENABLE ALWAYS TRIGGER ledger_event_append_only")
+        with pytest.raises(LedgerEventError, match="event digest mismatch"):
+            export_ledger_events(lambda: _autocommit_connect(psycopg, db_dsn, ev_schema), after_seq=1)

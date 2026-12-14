@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-import math
 from typing import Any, Final, Protocol, runtime_checkable
 
 from smart_ads.contracts.jcs import MAX_JCS_SAFE_INT, canonicalize_jcs
@@ -38,8 +37,9 @@ class SignalSpec:
     metric_type: str
     allowed_labels: dict[str, frozenset[str]]
     alert_policy: str
-    alert_threshold: float | int | None = None
+    alert_threshold: int | None = None
     alert_label_match: tuple[str, str] | None = None
+    alert_on_label: tuple[str, str] | None = None
 
 
 SIGNAL_CATALOG: Final[dict[str, SignalSpec]] = {
@@ -81,14 +81,28 @@ SIGNAL_CATALOG: Final[dict[str, SignalSpec]] = {
     "pin_divergence_total": SignalSpec("pin_divergence_total", "counter", {"runtime_kind": frozenset({"d4"})}, "any_occurrence", alert_threshold=1),
     "db_commit_latency_ms": SignalSpec("db_commit_latency_ms", "histogram", {"runtime_kind": frozenset({"d4", "catalog", "provider"})}, "preserve_60s_margin", alert_threshold=5000),
     "db_reactivation_latency_ms": SignalSpec("db_reactivation_latency_ms", "histogram", {"runtime_kind": frozenset({"d4", "catalog", "provider"})}, "preserve_60s_margin", alert_threshold=5000),
-    "backup_export_age_seconds": SignalSpec("backup_export_age_seconds", "gauge", {"status": frozenset({"ok", "failed"})}, "above_rpo_target", alert_threshold=3600),
+    "backup_export_age_seconds": SignalSpec(
+        "backup_export_age_seconds", "gauge", {"status": frozenset({"ok", "failed"})},
+        "above_rpo_target", alert_threshold=3600, alert_on_label=("status", "failed"),
+    ),
     "restore_drill_age_seconds": SignalSpec(
         "restore_drill_age_seconds", "gauge",
         {"drill_id": frozenset({"R-01", "R-02", "R-03", "R-04", "R-05", "R-06", "R-07"})},
         "above_agreed_interval", alert_threshold=604800,
     ),
-    "cross_store_verification_event": SignalSpec("cross_store_verification_event", "event", {"status": frozenset({"clean", "diverged"})}, "any_divergence", alert_threshold=1, alert_label_match=("status", "diverged")),
+    "cross_store_verification_event": SignalSpec(
+        "cross_store_verification_event", "event", {"status": frozenset({"clean", "diverged"})},
+        "any_divergence", alert_threshold=None, alert_on_label=("status", "diverged"),
+    ),
 }
+
+
+def _compute_alert_triggered(spec: SignalSpec, value: int, label_dict: Mapping[str, str]) -> bool:
+    if spec.alert_on_label is not None and label_dict.get(spec.alert_on_label[0]) == spec.alert_on_label[1]:
+        return True
+    label_ok = spec.alert_label_match is None or label_dict.get(spec.alert_label_match[0]) == spec.alert_label_match[1]
+    threshold_ok = spec.alert_threshold is not None and value >= spec.alert_threshold
+    return bool(label_ok and threshold_ok)
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,11 +111,14 @@ class ObservabilityRecord:
 
     signal_name: str
     metric_type: str
-    value: int | float
+    value: int
     labels: tuple[tuple[str, str], ...]
     observed_at_utc: str
     alert_triggered: bool
     alert_policy: str
+
+    def __post_init__(self) -> None:
+        validate_observability_record(self)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -154,32 +171,49 @@ def _check_clean_text(text: Any, *, field_name: str) -> str:
     return text
 
 
-def validate_observability_record(record: ObservabilityRecord) -> ObservabilityRecord:
-    """Reject any non-allowlisted signal, label, non-finite number, or sensitive substring."""
-    if not isinstance(record, ObservabilityRecord):
-        raise RedactionViolationError("runtime_ops.obs: ObservabilityRecord required")
-    spec = SIGNAL_CATALOG.get(record.signal_name)
-    if spec is None or record.metric_type != spec.metric_type or record.alert_policy != spec.alert_policy:
-        raise RedactionViolationError("runtime_ops.obs: unknown or mismatched signal spec")
-    if type(record.value) is bool or not isinstance(record.value, (int, float)):
-        raise RedactionViolationError("runtime_ops.obs: numeric value required")
-    if isinstance(record.value, float) and not math.isfinite(record.value):
-        raise RedactionViolationError("runtime_ops.obs: non-finite float rejected")
-    if record.value < 0 or (type(record.value) is int and record.value > MAX_JCS_SAFE_INT):
-        raise RedactionViolationError("runtime_ops.obs: value out of allowed range")
-    validate_envelope_timestamp_utc(record.observed_at_utc, field_name="obs.observed_at_utc")
-    label_dict = dict(record.labels)
-    if len(label_dict) != len(record.labels) or set(label_dict) != set(spec.allowed_labels):
+def _validate_redacted_timestamp(value: Any, *, field_name: str) -> str:
+    try:
+        return validate_envelope_timestamp_utc(value, field_name=field_name)
+    except ClosedValidationError:
+        raise RedactionViolationError(f"runtime_ops.obs: invalid timestamp {field_name}") from None
+
+
+def _validate_labels(spec: SignalSpec, labels: Any) -> dict[str, str]:
+    if type(labels) is not tuple:
+        raise RedactionViolationError("runtime_ops.obs: labels must be an immutable tuple")
+    for entry in labels:
+        if type(entry) is not tuple or len(entry) != 2 or type(entry[0]) is not str or type(entry[1]) is not str:
+            raise RedactionViolationError("runtime_ops.obs: label entries must be (str, str) tuples")
+    if tuple(sorted(labels)) != labels:
+        raise RedactionViolationError("runtime_ops.obs: labels must be sorted")
+    label_dict = dict(labels)
+    if len(label_dict) != len(labels) or set(label_dict) != set(spec.allowed_labels):
         raise RedactionViolationError("runtime_ops.obs: label keys mismatch allowlist")
-    for key, val in record.labels:
+    for key, val in labels:
         _check_clean_text(key, field_name="label_key")
         if key.lower() in _FORBIDDEN_LABEL_KEYS:
             raise RedactionViolationError("runtime_ops.obs: forbidden sensitive label key")
         _check_clean_text(val, field_name="label_value")
         if val not in spec.allowed_labels[key]:
             raise RedactionViolationError("runtime_ops.obs: label value outside allowlist")
+    return label_dict
+
+
+def validate_observability_record(record: ObservabilityRecord) -> ObservabilityRecord:
+    """Reject any non-allowlisted signal, label, non-JCS-safe value, or forged alert flag."""
+    if not isinstance(record, ObservabilityRecord):
+        raise RedactionViolationError("runtime_ops.obs: ObservabilityRecord required")
+    spec = SIGNAL_CATALOG.get(record.signal_name)
+    if spec is None or record.metric_type != spec.metric_type or record.alert_policy != spec.alert_policy:
+        raise RedactionViolationError("runtime_ops.obs: unknown or mismatched signal spec")
+    if type(record.value) is not int or not (0 <= record.value <= MAX_JCS_SAFE_INT):
+        raise RedactionViolationError("runtime_ops.obs: JCS-safe non-negative int value required")
+    _validate_redacted_timestamp(record.observed_at_utc, field_name="obs.observed_at_utc")
+    label_dict = _validate_labels(spec, record.labels)
     if type(record.alert_triggered) is not bool:
         raise RedactionViolationError("runtime_ops.obs: alert_triggered must be bool")
+    if record.alert_triggered is not _compute_alert_triggered(spec, record.value, label_dict):
+        raise RedactionViolationError("runtime_ops.obs: alert_triggered mismatches policy")
     return record
 
 
@@ -187,7 +221,7 @@ def emit_runtime_signal(
     sink: ObservabilitySinkPort,
     *,
     signal_name: str,
-    value: int | float,
+    value: int,
     labels: Mapping[str, str],
     observed_at_utc: str,
 ) -> ObservabilityRecord:
@@ -203,25 +237,25 @@ def emit_runtime_signal(
         if type(key) is not str or key.lower() in _FORBIDDEN_LABEL_KEYS:
             raise RedactionViolationError("runtime_ops.obs: forbidden sensitive label key")
         _check_clean_text(val, field_name="label_value")
-    ordered_labels = tuple(sorted((k, v) for k, v in labels.items()))
-    label_ok = spec.alert_label_match is None or labels.get(spec.alert_label_match[0]) == spec.alert_label_match[1]
-    threshold_ok = (
-        spec.alert_threshold is not None
-        and type(value) is not bool
-        and isinstance(value, (int, float))
-        and value >= spec.alert_threshold
-    )
+    if type(value) is not int or not (0 <= value <= MAX_JCS_SAFE_INT):
+        raise RedactionViolationError("runtime_ops.obs: JCS-safe non-negative int value required")
+    label_dict = dict(labels)
+    ordered_labels = tuple(sorted((k, v) for k, v in label_dict.items()))
     record = ObservabilityRecord(
         signal_name=signal_name,
         metric_type=spec.metric_type,
         value=value,
         labels=ordered_labels,
         observed_at_utc=observed_at_utc,
-        alert_triggered=bool(label_ok and threshold_ok),
+        alert_triggered=_compute_alert_triggered(spec, value, label_dict),
         alert_policy=spec.alert_policy,
     )
-    validate_observability_record(record)
-    sink.emit(record)
+    try:
+        sink.emit(record)
+    except (ClosedValidationError, RuntimeOpsError):
+        raise
+    except Exception:  # noqa: BLE001 - redact external sink errors
+        raise RuntimeOpsError("runtime_ops.obs: sink_unavailable") from None
     return record
 
 
@@ -268,10 +302,14 @@ def collect_pg_observability_snapshot(
     sink: ObservabilitySinkPort,
 ) -> tuple[ObservabilityRecord, ...]:
     """Query PostgreSQL 18 reservation and catalog intent counts and emit redacted §6 signals."""
+    if not isinstance(sink, ObservabilitySinkPort):
+        raise ClosedValidationError("runtime_ops.obs: ObservabilitySinkPort required")
     prov = _validate_pg_ident(provider_schema)
     cat = _validate_pg_ident(catalog_schema)
-    validate_envelope_timestamp_utc(observed_at_utc, field_name="obs.observed_at_utc")
+    _validate_redacted_timestamp(observed_at_utc, field_name="obs.observed_at_utc")
     counts, open_intents = _query_pg_observability_counts(connect, prov, cat)
+    if not set(counts) <= {"reserved", "consumed", "in_doubt"}:
+        raise RedactionViolationError("runtime_ops.obs: unexpected reservation state")
     emitted = [
         emit_runtime_signal(
             sink, signal_name="reservation_state_total", value=counts.get(st, 0),

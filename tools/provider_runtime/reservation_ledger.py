@@ -35,9 +35,11 @@ from tools.provider_runtime.ports import (
 )
 from tools.provider_runtime.quarantine import (
     QuarantineRecord, ReconciliationVerifierPort, RestorationQuarantineStatus,
+    SignedReconciliation, check_quarantine_before_reserve, check_quarantine_for_existing_key,
+    enter_quarantine_in_tx, lift_quarantine_in_tx, prepare_verified_lift, read_quarantine_status_in_tx,
+)
+from tools.provider_runtime.sqlite_ddl import (
     SQLITE_CLOCK_DDL, SQLITE_CORE_STMTS, SQLITE_QUARANTINE_DDL, SQLITE_SCHEMA,
-    SignedReconciliation, check_quarantine_before_reserve, enter_quarantine_in_tx,
-    lift_quarantine_in_tx, read_quarantine_status_in_tx,
 )
 
 _T = TypeVar("_T")
@@ -423,7 +425,11 @@ class ReservationLedger:
         try:
             with self._txn("reserve") as cx:
                 check_quarantine_before_reserve(
-                    cx, self._dialect.name, authorization=authorization, authorization_digest=key.authorization_digest,
+                    cx,
+                    self._dialect.name,
+                    authorization=authorization,
+                    authorization_digest=key.authorization_digest,
+                    advisory_lock_key=self._advisory_lock_key,
                 )
                 cx.execute(
                     "INSERT INTO reservation (authorization_digest, nonce, reservation_digest,"
@@ -457,11 +463,22 @@ class ReservationLedger:
             row = cx.execute(f"SELECT {_RESERVATION_COLS} FROM reservation WHERE {where}", params).fetchone()  # noqa: S608
         return None if row is None else _hydrate(row)
 
-    def _cas(self, name: str, sql: str, params: tuple[object, ...]) -> None:
+    def _cas(self, name: str, sql: str, params: tuple[object, ...], *, key: ReservationKey | None = None) -> None:
         try:
             with self._txn(name) as cx:
+                if key is not None:
+                    check_quarantine_for_existing_key(
+                        cx,
+                        self._dialect.name,
+                        self._dialect.row_lock_suffix,
+                        authorization_digest=key.authorization_digest,
+                        nonce=key.nonce,
+                        advisory_lock_key=self._advisory_lock_key,
+                    )
                 if cx.execute(sql, params).rowcount != 1:
                     raise LedgerTransitionError(f"reservation_ledger.{name}: row not in expected state")
+        except (RestorationQuarantineError, LedgerIntegrityError):
+            raise
         except Exception as exc:
             if is_integrity_or_guard_error(exc):
                 raise LedgerTransitionError(f"reservation_ledger.{name}: transition rejected by schema") from None
@@ -484,6 +501,7 @@ class ReservationLedger:
             "UPDATE reservation SET phase = 3, response_digest = ?, dispatch_now_us = ?, dispatch_lower_us = ?"
             " WHERE authorization_digest = ? AND nonce = ? AND state = 'reserved' AND phase = 2",
             (response_digest, dispatch_now_us, dispatch_lower_us, key.authorization_digest, key.nonce),
+            key=key,
         )
 
     def _advance(self, name: str, key: ReservationKey, source: int, target: int) -> None:
@@ -492,6 +510,7 @@ class ReservationLedger:
             "UPDATE reservation SET phase = ? WHERE authorization_digest = ? AND nonce = ?"
             " AND state = 'reserved' AND phase = ?",
             (target, key.authorization_digest, key.nonce, source),
+            key=key,
         )
 
     def mark_in_doubt(
@@ -541,6 +560,14 @@ class ReservationLedger:
         """One transaction: append consumption row, then ``reserved(phase 3) -> consumed``."""
         try:
             with self._txn("finalize") as cx:
+                check_quarantine_for_existing_key(
+                    cx,
+                    self._dialect.name,
+                    self._dialect.row_lock_suffix,
+                    authorization_digest=key.authorization_digest,
+                    nonce=key.nonce,
+                    advisory_lock_key=self._advisory_lock_key,
+                )
                 stored = cx.execute(
                     f"SELECT {_RESERVATION_COLS} FROM reservation "
                     f"WHERE authorization_digest = ? AND nonce = ?{self._dialect.row_lock_suffix}",
@@ -567,6 +594,8 @@ class ReservationLedger:
                 ).rowcount
                 if moved != 1:
                     raise LedgerTransitionError("reservation_ledger.finalize: row not in expected state")
+        except (RestorationQuarantineError, LedgerIntegrityError):
+            raise
         except Exception as exc:
             if is_integrity_or_guard_error(exc):
                 raise LedgerTransitionError("reservation_ledger.finalize: transition rejected by schema") from None
@@ -630,14 +659,16 @@ class ReservationLedger:
         authenticated_clock_us: int,
     ) -> QuarantineRecord:
         """Verify signed reconciliation and lift an active quarantine under exclusive lease."""
+        qid, checked_recon, _, rec_bytes, rec_digest = prepare_verified_lift(
+            quarantine_id=quarantine_id,
+            reconciliation=reconciliation,
+            verifier=verifier,
+            authenticated_clock_us=authenticated_clock_us,
+        )
         return self._run_exclusive_tx(
             "lift_quarantine",
             lambda cx: lift_quarantine_in_tx(
-                cx,
-                quarantine_id=quarantine_id,
-                reconciliation=reconciliation,
-                verifier=verifier,
-                authenticated_clock_us=authenticated_clock_us,
+                cx, qid=qid, reconciliation=checked_recon, rec_bytes=rec_bytes, rec_digest=rec_digest,
             ),
         )
 
@@ -653,7 +684,7 @@ class ReservationLedger:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    raise RecoveryBlockedError("reservation_ledger.recover: executors are active") from None
+                    raise RecoveryBlockedError(f"reservation_ledger.{name}: executors are active") from None
                 with self._txn(name) as cx:
                     return action(cx)
             except (RestorationQuarantineError, ClosedValidationError):
@@ -677,7 +708,7 @@ class ReservationLedger:
                     raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None
                 raise
             if not got or got[0] is not True:
-                raise RecoveryBlockedError("reservation_ledger.recover: executors are active")
+                raise RecoveryBlockedError(f"reservation_ledger.{name}: executors are active")
             locked = True
             try:
                 with self._pg_exclusive_txn(name, rec_conn) as cx:

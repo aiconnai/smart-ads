@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from smart_ads.contracts.scalars import ClosedValidationError
 from tests.provider_runtime._fakes import (
     FakeCredentials,
     FakeTransportFactory,
@@ -27,6 +28,7 @@ from tools.provider_runtime.ports import (
     RecoveryBlockedError,
     ReservationRefusedError,
 )
+from tools.provider_runtime.reservation_ledger import ReservationKey
 
 _T_RESTORE = us("2026-11-11T15:00:00Z")
 _LOST_END = us("2026-11-11T15:00:05Z")
@@ -87,12 +89,12 @@ def _service_and_executor(
     )
     exe = LiveProviderExecutor(
         ledger=ledger, bundles=bundles, clock_port=clock, selection_port=selection, authority_port=authority,
-        credential_port=FakeCredentials(), transport_factory=FakeTransportFactory(batch=build_world_batch(bundle)),
+        credential_port=FakeCredentials(), transport_factory=FakeTransportFactory(batch=build_world_batch()),
     )
     return bundle, auth, svc, exe
 
 
-def build_world_batch(bundle):
+def build_world_batch():
     from tests.unit import test_application_and_ports as _app  # noqa: PLC0415
 
     return _app._make_default_live_batch()
@@ -189,19 +191,30 @@ def test_r04_incomplete_export_still_blocks_pre_t_valid_auth_and_allows_post_win
             authenticated_clock_us=T_RES,
         )
 
-    # Lift with incomplete export (`export_complete=False`, empty `quarantined_nonces`) referencing superseded old reservation
+    # Lift with incomplete export (`export_complete=False`) referencing reconciled nonce and superseded old reservation
     rec = _make_reconciliation(
         quarantine_id="q-r04",
         export_complete=False,
         quarantined_nonces=("nonce-reconciled-1",),
         superseded_refs=("reservation-old-consumed",),
     )
+    with ledger.shared_lease():
+        with pytest.raises(RecoveryBlockedError, match="reservation_ledger.lift_quarantine: executors are active"):
+            ledger.lift_restoration_quarantine(
+                quarantine_id="q-r04", reconciliation=rec, verifier=_BoolVerifier(True), authenticated_clock_us=T_RES,
+            )
     lifted = ledger.lift_restoration_quarantine(
         quarantine_id="q-r04", reconciliation=rec, verifier=_BoolVerifier(True), authenticated_clock_us=T_RES,
     )
     assert lifted.state == "lifted" and lifted.reconciliation_digest == rec.digest()
     status = ledger.quarantine_status()
     assert status.active is None and status.lifted == (lifted,) and status.quarantined_nonce_count == 2
+
+    # Duplicate lifted quarantine_id rejected
+    with pytest.raises(ClosedValidationError, match="duplicate quarantine_id"):
+        ledger.enter_restoration_quarantine(
+            quarantine_id="q-r04", restored_point_us=_T_RESTORE, lost_window_end_us=_LOST_END,
+        )
 
     # Post-lift update / reopen rejected by trigger
     with pytest.raises(Exception) as exc_reopen:
@@ -217,14 +230,25 @@ def test_r04_incomplete_export_still_blocks_pre_t_valid_auth_and_allows_post_win
             admitted_collection_locator=pre_t_auth.subject.admitted_collection_locator, call_side="operational",
         )
 
-    # 2) Authorization issued AFTER window end BUT reusing quarantined nonce MUST FAIL CLOSED!
-    _, q_nonce_auth, q_nonce_svc, _ = _service_and_executor(
-        ledger, nonce="nonce-observed-in-export", issued="2026-11-11T15:00:06Z",
-    )
-    with pytest.raises(ReservationRefusedError, match="nonce_quarantined"):
-        q_nonce_svc.reserve_admitted_call(
-            admitted_collection_locator=q_nonce_auth.subject.admitted_collection_locator, call_side="operational",
+    # 2) Both export-diff and reconciliation quarantined nonces MUST FAIL CLOSED (app + raw SQL INSERT)!
+    for bad_nonce in ("nonce-observed-in-export", "nonce-reconciled-1"):
+        _, q_nonce_auth, q_nonce_svc, _ = _service_and_executor(
+            ledger, nonce=bad_nonce, issued="2026-11-11T15:00:06Z",
         )
+        with pytest.raises(ReservationRefusedError, match="nonce_quarantined"):
+            q_nonce_svc.reserve_admitted_call(
+                admitted_collection_locator=q_nonce_auth.subject.admitted_collection_locator, call_side="operational",
+            )
+        with pytest.raises(Exception) as exc_raw_nonce:
+            exec_raw(
+                backend_spec,
+                "INSERT INTO reservation (authorization_digest, nonce, reservation_digest, reservation_json,"
+                " authorization_json, state, phase, authority_epoch, authority_digest, selection_digest,"
+                " fingerprint_digest, clock_lower_us, clock_now_us) VALUES (?,?,?,?,?, 'reserved', 0, ?,?,?,?,?,?)",
+                ("sha256:" + "9" * 64, bad_nonce, "sha256:" + "8" * 64, b"{}", b"{}", 1, "sha256:" + "2" * 64,
+                 "sha256:" + "3" * 64, "sha256:" + "4" * 64, 1, 2),
+            )
+        assert is_db_integrity_error(exc_raw_nonce.value)
 
     # 3) Fresh human authorization issued strictly AFTER lost_window_end_us with fresh nonce SUCCEEDS end-to-end!
     bundle_ok, auth_ok, svc_ok, exe_ok = _service_and_executor(
@@ -257,3 +281,169 @@ def test_tampered_quarantine_reconciliation_fails_closed(backend_spec: ProviderB
     exec_raw(backend_spec, "UPDATE restoration_quarantine SET reconciliation_json = ?", (b"{}",))
     with pytest.raises(LedgerIntegrityError, match="reconciliation bytes do not verify"):
         ledger.quarantine_status()
+
+
+def test_pre_existing_reservations_blocked_under_quarantine_and_recover_allowed(
+    backend_spec: ProviderBackendSpec,
+) -> None:
+    ledger = open_ledger(backend_spec)
+    rows: list[tuple[ReservationKey, object, object]] = []
+    for i in range(5):
+        b_i, a_i, s_i, e_i = _service_and_executor(ledger, nonce=f"nonce-pre-{i}", issued="2026-11-11T14:59:00Z")
+        s_i.reserve_admitted_call(admitted_collection_locator=b_i.locator, call_side="operational")
+        rows.append((ReservationKey(a_i.locator().content_digest, a_i.single_use_nonce), b_i, e_i))
+
+    # Advance k1..k3 across phases before restore quarantine starts
+    k0, k1, k2, k3, k4 = (r[0] for r in rows)
+    ledger.claim(k1)
+    ledger.claim(k2)
+    ledger.mark_dispatch_started(k2)
+    ledger.claim(k3)
+    ledger.mark_dispatch_started(k3)
+    ledger.mark_response_received(
+        k3, response_digest="sha256:" + "5" * 64, dispatch_now_us=T_EXEC, dispatch_lower_us=T_EXEC - 1,
+    )
+
+    ledger.enter_restoration_quarantine(
+        quarantine_id="q-a01-active", restored_point_us=_T_RESTORE, lost_window_end_us=_LOST_END,
+    )
+
+    # All forward transitions + execute_live_call fail closed under active quarantine
+    with pytest.raises(RestorationQuarantineError, match="restoration_quarantine_active"):
+        ledger.claim(k0)
+    with pytest.raises(RestorationQuarantineError, match="restoration_quarantine_active"):
+        execute_live_call(
+            executor=rows[0][2], bundle=rows[0][1], call_side="operational",  # type: ignore[arg-type]
+            reservation_locator=ledger.get_by_key(k0).reservation_locator,  # type: ignore[union-attr]
+            inventory_port=build_world(backend_spec, nonce="nonce-inv-0").inventory(),
+        )
+    with pytest.raises(RestorationQuarantineError, match="restoration_quarantine_active"):
+        ledger.mark_dispatch_started(k1)
+    with pytest.raises(RestorationQuarantineError, match="restoration_quarantine_active"):
+        ledger.mark_response_received(
+            k2, response_digest="sha256:" + "6" * 64, dispatch_now_us=T_EXEC, dispatch_lower_us=T_EXEC - 1,
+        )
+    with pytest.raises(RestorationQuarantineError, match="restoration_quarantine_active"):
+        ledger.finalize_consumed(k3, execution_json=b"{}", consumption_json=b"{}")
+
+    # Raw SQL forward UPDATE / consumption INSERT blocked while in_doubt recovery succeeds
+    with pytest.raises(Exception) as exc_upd:
+        exec_raw(backend_spec, "UPDATE reservation SET phase = 1 WHERE nonce = ?", (k0.nonce,))
+    assert is_db_integrity_error(exc_upd.value)
+    with pytest.raises(Exception) as exc_con:
+        exec_raw(
+            backend_spec,
+            "INSERT INTO consumption (authorization_digest, nonce, execution_digest,"
+            " execution_json, consumption_digest, consumption_json) VALUES (?,?,?,?,?,?)",
+            (k3.authorization_digest, k3.nonce, "sha256:" + "e" * 64, b"{}", "sha256:" + "c" * 64, b"{}"),
+        )
+    assert is_db_integrity_error(exc_con.value)
+
+    ledger.mark_in_doubt(k0, reason="ambiguous_external_effect", failure_code="quarantine_close", phases=(0,))
+    recovered = ledger.recover(include_unclaimed=False)
+    assert set(recovered) >= {k1, k2, k3}
+
+    # Lifted quarantine STILL blocks advancing pre-existing row k4 whose issued_at fell in the lost window
+    ledger.lift_restoration_quarantine(
+        quarantine_id="q-a01-active",
+        reconciliation=_make_reconciliation(quarantine_id="q-a01-active"),
+        verifier=_BoolVerifier(True),
+        authenticated_clock_us=T_RES,
+    )
+    with pytest.raises(RestorationQuarantineError, match="authorization_in_quarantined_window"):
+        ledger.claim(k4)
+
+
+def test_quarantine_column_tamper_partial_check_and_nonce_backfill(
+    backend_spec: ProviderBackendSpec,
+) -> None:
+    import hashlib
+
+    ledger = open_ledger(backend_spec)
+    # SignedReconciliation validation & partial-reconciliation DB CHECK constraint
+    with pytest.raises(ClosedValidationError, match="lost_window_end_us < restored_point_us"):
+        _make_reconciliation(lost_window_end_us=_T_RESTORE - 1)
+    with pytest.raises(ClosedValidationError, match="strictly sorted and unique"):
+        _make_reconciliation(quarantined_nonces=("n-b", "n-a"))
+    with pytest.raises(ClosedValidationError, match="strictly sorted and unique"):
+        _make_reconciliation(superseded_refs=("r-1", "r-1"))
+    with pytest.raises(ClosedValidationError, match="schema mismatch"):
+        SignedReconciliation.from_dict({"$schema": "wrong/v1", **_make_reconciliation().to_dict()} | {"$schema": "wrong/v1"})
+
+    for bad_sql, bad_params in (
+        (
+            "INSERT INTO restoration_quarantine (quarantine_id, state, restored_point_us,"
+            " lost_window_end_us, reason_code, reconciliation_digest) VALUES (?, 'active', ?, ?, 'restore_quarantine', ?)",
+            ("q-bad-1", _T_RESTORE, _LOST_END, "sha256:" + "1" * 64),
+        ),
+        (
+            "INSERT INTO restoration_quarantine (quarantine_id, state, restored_point_us,"
+            " lost_window_end_us, reason_code) VALUES (?, 'lifted', ?, ?, 'restore_quarantine')",
+            ("q-bad-2", _T_RESTORE, _LOST_END),
+        ),
+    ):
+        with pytest.raises(Exception) as exc_chk:
+            exec_raw(backend_spec, bad_sql, bad_params)
+        assert is_db_integrity_error(exc_chk.value)
+
+    # Nonce NULL -> non-NULL backfill, conflict rejection, and authorization_digest matching on distinct nonce
+    dig_a = "sha256:" + "a" * 64
+    dig_b = "sha256:" + "b" * 64
+    ledger.enter_restoration_quarantine(
+        quarantine_id="q-bf-1", restored_point_us=_T_RESTORE, lost_window_end_us=_LOST_END,
+        export_diff_nonces=(("nonce-backfill", None),),
+    )
+    ledger.lift_restoration_quarantine(
+        quarantine_id="q-bf-1", reconciliation=_make_reconciliation(quarantine_id="q-bf-1"),
+        verifier=_BoolVerifier(True), authenticated_clock_us=T_RES,
+    )
+    b_distinct, auth_distinct, svc_distinct, _ = _service_and_executor(
+        ledger, nonce="nonce-distinct-label", issued="2026-11-11T15:00:06Z",
+    )
+    auth_distinct_digest = auth_distinct.locator().content_digest
+    ledger.enter_restoration_quarantine(
+        quarantine_id="q-bf-2", restored_point_us=_T_RESTORE, lost_window_end_us=_LOST_END,
+        export_diff_nonces=(("nonce-backfill", dig_a), ("other-nonce-name", auth_distinct_digest)),
+    )
+    ledger.lift_restoration_quarantine(
+        quarantine_id="q-bf-2", reconciliation=_make_reconciliation(quarantine_id="q-bf-2"),
+        verifier=_BoolVerifier(True), authenticated_clock_us=T_RES,
+    )
+    with pytest.raises(ReservationRefusedError, match="nonce_quarantined"):
+        svc_distinct.reserve_admitted_call(admitted_collection_locator=b_distinct.locator, call_side="operational")
+    with pytest.raises(ClosedValidationError, match="conflicting authorization_digest"):
+        ledger.enter_restoration_quarantine(
+            quarantine_id="q-bf-3", restored_point_us=_T_RESTORE, lost_window_end_us=_LOST_END,
+            export_diff_nonces=(("nonce-backfill", dig_b),),
+        )
+    with pytest.raises(Exception) as exc_upd_dig:
+        exec_raw(backend_spec, "UPDATE quarantined_nonce SET authorization_digest = ? WHERE nonce = 'nonce-backfill'", (dig_b,))
+    assert is_db_integrity_error(exc_upd_dig.value)
+
+    # Column tamper with valid reconciliation JSON + digest mismatch on column AND malformed JSON with matching sha256
+    if backend_spec.kind == "sqlite":
+        exec_raw(backend_spec, "DROP TRIGGER restoration_quarantine_guard")
+    else:
+        exec_raw(backend_spec, "ALTER TABLE restoration_quarantine DISABLE TRIGGER restoration_quarantine_guard")
+    exec_raw(backend_spec, "UPDATE restoration_quarantine SET restored_point_us = ? WHERE quarantine_id = 'q-bf-1'", (_T_RESTORE - 10,))
+    with pytest.raises(LedgerIntegrityError, match="reconciliation column mismatch"):
+        ledger.quarantine_status()
+    b_ok, _, svc_ok, _ = _service_and_executor(ledger, nonce="nonce-blocked-on-tamper", issued="2026-11-11T15:00:06Z")
+    with pytest.raises(LedgerIntegrityError, match="reconciliation column mismatch"):
+        svc_ok.reserve_admitted_call(admitted_collection_locator=b_ok.locator, call_side="operational")
+
+    bad_json = b"{not-json-secret"
+    bad_dig = "sha256:" + hashlib.sha256(bad_json).hexdigest()
+    exec_raw(
+        backend_spec,
+        "UPDATE restoration_quarantine SET restored_point_us = ?, reconciliation_digest = ?, reconciliation_json = ?"
+        " WHERE quarantine_id = 'q-bf-1'",
+        (_T_RESTORE, bad_dig, bad_json),
+    )
+    with pytest.raises(LedgerIntegrityError, match="reconciliation bytes do not parse") as parse_exc:
+        ledger.quarantine_status()
+    assert "secret" not in str(parse_exc.value)
+
+    # Trigger tampering is caught on reopen (open_ledger)
+    with pytest.raises(LedgerIntegrityError, match="schema objects missing or tampered"):
+        open_ledger(backend_spec)

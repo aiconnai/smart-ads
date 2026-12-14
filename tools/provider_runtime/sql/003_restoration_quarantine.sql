@@ -6,7 +6,10 @@ CREATE TABLE restoration_quarantine (
     reason_code TEXT NOT NULL,
     reconciliation_digest TEXT,
     reconciliation_json BYTEA,
-    CHECK ((state = 'lifted') = (reconciliation_digest IS NOT NULL AND reconciliation_json IS NOT NULL))
+    CHECK (
+        (state = 'active' AND reconciliation_digest IS NULL AND reconciliation_json IS NULL)
+        OR (state = 'lifted' AND reconciliation_digest IS NOT NULL AND reconciliation_json IS NOT NULL)
+    )
 );
 
 CREATE UNIQUE INDEX one_active_restoration_quarantine
@@ -60,11 +63,78 @@ SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
+    IF TG_OP = 'UPDATE'
+       AND OLD.authorization_digest IS NULL
+       AND NEW.authorization_digest IS NOT NULL
+       AND NEW.nonce IS NOT DISTINCT FROM OLD.nonce
+       AND NEW.quarantine_id IS NOT DISTINCT FROM OLD.quarantine_id
+       AND NEW.source IS NOT DISTINCT FROM OLD.source THEN
+        RETURN NEW;
+    END IF;
     RAISE EXCEPTION 'quarantined_nonce_is_append_only' USING ERRCODE = '23514';
 END;
 $$ LANGUAGE plpgsql;
 
 CREATE FUNCTION reservation_quarantine_guard_fn()
+RETURNS TRIGGER
+SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    has_active BOOLEAN;
+    is_quarantined BOOLEAN;
+BEGIN
+    EXECUTE format(
+        'SELECT EXISTS (SELECT 1 FROM %I.restoration_quarantine WHERE state = ''active'')',
+        TG_TABLE_SCHEMA
+    ) INTO has_active;
+    IF has_active THEN
+        RAISE EXCEPTION 'restoration_quarantine_active' USING ERRCODE = '23514';
+    END IF;
+    EXECUTE format(
+        'SELECT EXISTS (SELECT 1 FROM %I.quarantined_nonce WHERE nonce = $1 OR authorization_digest = $2)',
+        TG_TABLE_SCHEMA
+    ) INTO is_quarantined
+    USING NEW.nonce, NEW.authorization_digest;
+    IF is_quarantined THEN
+        RAISE EXCEPTION 'nonce_quarantined' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE FUNCTION reservation_update_quarantine_guard_fn()
+RETURNS TRIGGER
+SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    has_active BOOLEAN;
+    is_quarantined BOOLEAN;
+BEGIN
+    IF NEW.state = 'in_doubt' AND NEW.phase = OLD.phase THEN
+        RETURN NEW;
+    END IF;
+    EXECUTE format(
+        'SELECT EXISTS (SELECT 1 FROM %I.restoration_quarantine WHERE state = ''active'')',
+        TG_TABLE_SCHEMA
+    ) INTO has_active;
+    IF has_active THEN
+        RAISE EXCEPTION 'restoration_quarantine_active' USING ERRCODE = '23514';
+    END IF;
+    EXECUTE format(
+        'SELECT EXISTS (SELECT 1 FROM %I.quarantined_nonce WHERE nonce = $1 OR authorization_digest = $2 OR nonce = $3 OR authorization_digest = $4)',
+        TG_TABLE_SCHEMA
+    ) INTO is_quarantined
+    USING NEW.nonce, NEW.authorization_digest, OLD.nonce, OLD.authorization_digest;
+    IF is_quarantined THEN
+        RAISE EXCEPTION 'nonce_quarantined' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE FUNCTION consumption_quarantine_guard_fn()
 RETURNS TRIGGER
 SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp
@@ -133,5 +203,17 @@ BEFORE INSERT ON reservation
 FOR EACH ROW EXECUTE FUNCTION reservation_quarantine_guard_fn();
 
 ALTER TABLE reservation ENABLE ALWAYS TRIGGER reservation_quarantine_guard;
+
+CREATE TRIGGER reservation_update_quarantine_guard
+BEFORE UPDATE ON reservation
+FOR EACH ROW EXECUTE FUNCTION reservation_update_quarantine_guard_fn();
+
+ALTER TABLE reservation ENABLE ALWAYS TRIGGER reservation_update_quarantine_guard;
+
+CREATE TRIGGER consumption_quarantine_guard
+BEFORE INSERT ON consumption
+FOR EACH ROW EXECUTE FUNCTION consumption_quarantine_guard_fn();
+
+ALTER TABLE consumption ENABLE ALWAYS TRIGGER consumption_quarantine_guard;
 
 INSERT INTO reservation_schema_migrations (version) VALUES (20261214);
