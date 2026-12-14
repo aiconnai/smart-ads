@@ -256,6 +256,21 @@ class DurableCatalogTransactionService:
         return locator, catalog
 
     # ------------------------------------------------------------------ commit & cut readback
+    def _read_cut_bundle(
+        self, cut_id: str, request_digest: str | None = None,
+    ) -> tuple[CutRow | None, tuple[CellRow | None, list[CutRow], dict[str, str]] | None]:
+        with self._ledger.transaction(write=False) as tx:
+            row = tx.get_cut(cut_id)
+            if (
+                row is not None
+                and row.state == "committed"
+                and row.cell_ref == self._cell_ref
+                and (request_digest is None or row.request_digest == request_digest)
+            ):
+                snap = (tx.get_cell(self._cell_ref), tx.committed_cuts(self._cell_ref), tx.consumption(self._cell_ref))
+                return row, snap
+            return row, None
+
     def observe_cut(
         self, *, cut_id: str, request_digest: str, expected_intent: CutRow | None = None,
     ) -> ReadbackObservation[CutRow | CutResult | None]:
@@ -265,31 +280,37 @@ class DurableCatalogTransactionService:
         if type(request_digest) is not str or not request_digest:
             raise ClosedValidationError("request_digest: expected a non-empty string")
         return observe_once(
-            lambda: self._ledger.read_cut(cut_id),
-            lambda row: self._classify_cut_row(row, request_digest, expected_intent),
+            lambda: self._read_cut_bundle(cut_id, request_digest),
+            lambda bundle: self._classify_cut_bundle(bundle, request_digest, expected_intent),
         )
 
-    def _classify_cut_row(
-        self, row: CutRow | None, request_digest: str, expected_intent: CutRow | None,
+    def _classify_cut_bundle(
+        self,
+        bundle: tuple[CutRow | None, tuple[CellRow | None, list[CutRow], dict[str, str]] | None],
+        request_digest: str,
+        expected_intent: CutRow | None,
     ) -> ReadbackObservation[CutRow | CutResult | None]:
+        row, snapshot = bundle
         if row is None:
             return ReadbackObservation(ReadbackOutcome.NOT_APPLIED, None)
         if row.request_digest != request_digest or row.state == "abandoned":
             return ReadbackObservation(ReadbackOutcome.DIVERGENT, row)
         if row.state == "intent":
+            if row.cell_ref != self._cell_ref:
+                raise LedgerTamperError("catalog_ledger: intent cut belongs to another cell")
             if expected_intent is not None and row != expected_intent:
                 return ReadbackObservation(ReadbackOutcome.DIVERGENT, row)
             return ReadbackObservation(ReadbackOutcome.PENDING, row)
         if row.state == "committed":
-            return ReadbackObservation(ReadbackOutcome.APPLIED, self._verified_committed_cut(row))
+            return ReadbackObservation(ReadbackOutcome.APPLIED, self._verified_committed_cut(row, snapshot))
         raise LedgerTamperError("catalog_ledger: unexpected cut state")
 
     def _observe_cut_after_failure(
         self, cut_id: str, request_digest: str, exc: BaseException, *, expected_intent: CutRow | None = None,
     ) -> ReadbackObservation[CutRow | CutResult | None]:
-        def read_or_pending() -> CutRow | None:
+        def read_or_pending() -> tuple[CutRow | None, tuple[CellRow | None, list[CutRow], dict[str, str]] | None]:
             try:
-                return self._ledger.read_cut(cut_id)
+                return self._read_cut_bundle(cut_id, request_digest)
             except Exception:  # noqa: BLE001 - redact driver/OS readback failure behind AmbiguousCutPending
                 raise AmbiguousCutPending(
                     f"dataset_catalog_cas: cut {cut_id} outcome unknown ({_describe(exc)}) and the ledger is "
@@ -298,7 +319,7 @@ class DurableCatalogTransactionService:
 
         return observe_once(
             read_or_pending,
-            lambda row: self._classify_cut_row(row, request_digest, expected_intent),
+            lambda bundle: self._classify_cut_bundle(bundle, request_digest, expected_intent),
         )
 
     def commit_partition_cut(
@@ -366,10 +387,15 @@ class DurableCatalogTransactionService:
             f"dataset_catalog_cas: cut {plan.request.cut_id} was not recorded ({_describe(exc)}); safe to retry"
         ) from None
 
-    def _verified_committed_cut(self, row: CutRow) -> CutResult:
+    def _verified_committed_cut(
+        self, row: CutRow, snapshot: tuple[CellRow | None, list[CutRow], dict[str, str]] | None = None,
+    ) -> CutResult:
         if row.cell_ref != self._cell_ref:
             raise LedgerTamperError("catalog_ledger: committed cut belongs to another cell")
-        cell, cuts, consumption, _ = self._ledger.snapshot(self._cell_ref)
+        if snapshot is None:
+            cell, cuts, consumption, _ = self._ledger.snapshot(self._cell_ref)
+        else:
+            cell, cuts, consumption = snapshot
         verify_cell_chain(self._require_cell(cell), cuts, consumption)
         if row not in cuts:
             raise LedgerTamperError("catalog_ledger: committed cut missing from verified chain")
@@ -454,7 +480,9 @@ class DurableCatalogTransactionService:
         self._fault("after_commit")
 
     def _resolve(self, plan: _CutPlan, exc: BaseException) -> CutResult:
-        obs = self._observe_cut_after_failure(plan.request.cut_id, plan.request_digest, exc)
+        obs = self._observe_cut_after_failure(
+            plan.request.cut_id, plan.request_digest, exc, expected_intent=plan.intent_row(),
+        )
         if obs.outcome is ReadbackOutcome.APPLIED:
             return obs.evidence  # type: ignore[return-value]
         if obs.outcome is ReadbackOutcome.PENDING:
@@ -468,10 +496,10 @@ class DurableCatalogTransactionService:
     def _publication_cut(self, cut_id: str) -> tuple[CutRow, CutResult]:
         if type(cut_id) is not str or not cut_id:
             raise ClosedValidationError("publication.cut_id: expected a non-empty string")
-        cut = self._ledger.read_cut(cut_id)
+        cut, snapshot = self._read_cut_bundle(cut_id)
         if cut is None or cut.state != "committed":
             raise LedgerError("catalog_ledger: snapshot publication requires a committed cut")
-        return cut, self._verified_committed_cut(cut)
+        return cut, self._verified_committed_cut(cut, snapshot)
 
     def publish_dataset_snapshot(
         self, *, cut_id: str, snapshot_id: str, created_at: str, integrity: P1Integrity | None = None,
