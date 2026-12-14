@@ -125,7 +125,7 @@ def overlap(a: tuple[float, ...], b: tuple[float, ...]) -> bool:
         ("P09_N5", {"Sim": "P09_N6", "Não": "P09_XDoubt"}),
         ("P09_N7", {"Sim": "P09_N8", "Não": "P09_XDoubt"}),
         ("P09_N9", {"Sim": "P09_N10", "Não": "P09_Read"}),
-        ("P09_Confirm", {"Sim": "P09_N10", "Não": "P09_XDoubt"}),
+        ("P09_Confirm", {"Idêntico": "P09_N10", "Ausente ou ilegível": "P09_XDoubt", "Divergente": "P09_XDivergent"}),
         ("P10_N2", {"Sim": "P10_N8", "Integridade": "P10_Xerr", "Não": "P10_N3"}),
         ("P10_N4", {
             "Sucesso": "P10_N5", "TX1 incerta": "P10_ReadIntent",
@@ -137,7 +137,7 @@ def overlap(a: tuple[float, ...], b: tuple[float, ...]) -> bool:
         }),
         ("P10_Same", {"Sim": "P10_N8", "Integridade": "P10_Xerr", "Não": "P10_X4"}),
         ("P10_N7", {"Sim": "P10_N8", "Não": "P10_B"}),
-        ("P10_K", {"Confirmado": "P10_N8", "Pendente ou ilegível": "P10_Xk", "Erro ou integridade": "P10_Xerr"}),
+        ("P10_K", {"Confirmado": "P10_N8", "Pendente ou ilegível": "P10_Xk", "Integridade": "P10_Xerr", "Abandonado ou ausente": "P10_XFail"}),
         ("P11_N2", {"Sim": "P11_N3", "Não": "P11_XGateway"}),
         ("P11_N3", {"Campanha": "P11_N4", "Achados": "P11_N5", "Resumo": "P11_N6", "Outro": "P11_XGateway"}),
         ("P11_N8", {"Sim": "P11_N9", "Não": "P11_XGateway"}),
@@ -205,7 +205,8 @@ def test_batch_recording_cannot_be_bypassed() -> None:
     for route in routes(p9):
         if "P09_Read" in route:
             ordered(route, "P09_N8", "P09_N9", "P09_Read", "P09_Confirm", route[-1])
-            assert route[-1] in {"P09_N10", "P09_XDoubt"}
+            assert route[-1] in {"P09_N10", "P09_XDoubt", "P09_XDivergent"}
+    assert "consumed" in p9.nodes["P09_XDivergent"].attrib["name"].lower()
     for route in ending(p9, "P09_X2"):
         assert not {"P09_N3", "P09_Recorded", "P09_N8"} & set(route)
 
@@ -408,7 +409,7 @@ def test_equivalent_ends_share_one_terminal(end: str, name: str, sources: set[st
         ("P05_N7", {"P05_N8"}, ("avaliar", "achados", "certificação")),
         ("P06_N1", {"P06_N2"}, ("leitor", "política", "assinaturas", "registro privado")),
         ("P06_N5", {"P06_N6", "P06_N7"}, ("inventários", "escopo", "achados", "grafo", "relatórios")),
-        ("P10_N5", {"P10_N6"}, ("gravar", "reler objetos", "CAS (TX2)")),
+        ("P10_N5", {"P10_N6"}, ("gravar", "reler objetos", "íntegros", "CAS (TX2)")),
         ("P13_N1", {"P13_N2"}, ("localizador", "snapshot", "Parquet", "histórico de gerações")),
         ("P13_N4", {"P13_N5", "P13_N6", "P13_N7"}, ("manifestos", "partição", "tamanho", "SHA-256", "datas", "digest lógico", "contagem")),
     ],
