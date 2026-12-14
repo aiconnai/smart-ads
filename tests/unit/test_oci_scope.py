@@ -24,6 +24,15 @@ def git(repo: Path, *args: str) -> bytes:
     ("docs/adr/ADR-0001-example.md", "true"),
     (".github/workflows/gov1-etapa11-oci.yml", "true"),
     ("docs/new-guide.md", "false"),
+    ("docs/bpmn/smart-ads.bpmn", "false"),
+    ("docs/bpmn/smart-ads.pdf", "false"),
+    ("docs/bpmn/campanhas.bpmn", "false"),
+    ("docs/bpmn/campanhas.pdf", "false"),
+    ("docs/bpmn/helper.py", "true"),
+    ("docs/bpmn/script.sh", "true"),
+    ("docs/adr/diagram.pdf", "true"),
+    ("docs/governance/artifact.pdf", "true"),
+    ("docs/bpmn-extra/diagram.bpmn", "true"),
     ("new-build-tool.sh", "true"),
 ])
 def test_oci_scope_uses_paths_on_both_sides_of_a_rename(
