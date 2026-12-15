@@ -553,10 +553,10 @@ def test_pg18_tamper_trigger_truncate_and_schema_guards() -> None:
 
 
 def test_pg18_least_privilege_select_only_quarantine_allows_reserve() -> None:
-    import psycopg  # noqa: PLC0415
-
-    lp_role = f"smart_ads_lp_{uuid.uuid4().hex[:10]}"
     with postgres_provider_schema() as spec:
+        import psycopg  # noqa: PLC0415
+
+        lp_role = f"smart_ads_lp_{uuid.uuid4().hex[:10]}"
         exec_raw(spec, f"CREATE ROLE {lp_role} LOGIN PASSWORD 'lp_test_pw'")
         try:
             exec_raw(spec, f"GRANT USAGE ON SCHEMA {spec.schema} TO {lp_role}")
