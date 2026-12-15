@@ -1,0 +1,27 @@
+# syntax=docker/dockerfile:1
+FROM docker.io/library/python:3.12-slim-bookworm@sha256:0f086103b026048cc50cb5da25ec435c023c5241a83fc44daea593377abc61c4
+
+LABEL org.opencontainers.image.title="smart-ads-mcp-runtime"
+LABEL org.opencontainers.image.description="NON-PRODUCTION stateless MCP read runtime wrapper outside the smart_ads wheel"
+LABEL smart_ads.runtime_mode="mcp_runtime_non_production"
+LABEL smart_ads.effect_authorized="false"
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONNOUSERSITE=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+
+COPY --chown=0:0 dist/*.whl /tmp/wheelhouse/
+COPY --chown=0:0 --chmod=0755 tools/mcp_runtime /app/tools/mcp_runtime
+
+RUN chmod -R go-w /app/tools/mcp_runtime && \
+    python3 -m pip install --no-deps --no-cache-dir /tmp/wheelhouse/*.whl && \
+    rm -rf /tmp/wheelhouse
+
+USER 65532:65532
+EXPOSE 8080
+STOPSIGNAL SIGTERM
+
+ENTRYPOINT ["python3", "-I", "/app/tools/mcp_runtime/__main__.py"]
