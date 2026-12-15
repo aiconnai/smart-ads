@@ -14,6 +14,11 @@ from smart_ads.ports.cell_runtime import ResolvedGate3SelectionState
 from smart_ads.reconciliation.bundle_common import CERTIFICATION_7B_RECORD_SCHEMA
 from smart_ads.reconciliation.bundle_record import Certification7BRecord
 from smart_ads.reconciliation.bundle_verify import verify_certification_7b_record
+from tools.governance.decomposition_fs import (
+    atomic_write_b2_json_out,
+    read_regular_file_nofollow_bytes,
+    validate_dir_nofollow,
+)
 
 _MAX_PARAMS_BYTES: Final[int] = 4 * 1024 * 1024
 _FORBIDDEN_KEY_NAMES: Final[frozenset[str]] = frozenset(
@@ -49,6 +54,8 @@ def build_gate3_selection_draft(params: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(params, Mapping):
         raise ClosedValidationError("cert7b_cli: params must be Mapping")
     _reject_private_keys(params)
+    if "$schema" in params and params["$schema"] != SELECTION_RECEIPT_SCHEMA:
+        raise ClosedValidationError("cert7b_cli: unexpected $schema")
     if "integrity" in params:
         raise ClosedValidationError("cert7b_cli: unsigned draft cannot include integrity")
     body = dict(params)
@@ -75,9 +82,11 @@ def build_and_verify_7b_record(
     if signer is not None:
         if not callable(signer):
             raise ClosedValidationError("cert7b_cli: signer must be callable or None")
+        if "integrity" in body:
+            raise ClosedValidationError("cert7b_cli: integrity already present when signer provided")
         integ = signer(CERTIFICATION_7B_RECORD_SCHEMA, body)
-        if type(integ) is not P1Integrity:
-            raise ClosedValidationError("cert7b_cli: signer must return P1Integrity")
+        if type(integ) is not P1Integrity or integ.content_digest is None or integ.signature_base64 is None:
+            raise ClosedValidationError("cert7b_cli: signer must return signed P1Integrity")
         body["integrity"] = integ.to_dict()
     record = Certification7BRecord.from_dict(body, require_signed=require_signed)
     args = dict(verify_args)
@@ -92,12 +101,16 @@ def build_and_verify_7b_record(
 
 
 def _read_regular_json_object(path_str: str) -> dict[str, Any]:
-    path = Path(path_str)
-    if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
-        raise ClosedValidationError("cert7b_cli: params path must be non-symlink regular file")
-    if path.stat().st_size > _MAX_PARAMS_BYTES:
-        raise ClosedValidationError("cert7b_cli: params file exceeds 4 MiB limit")
-    raw = path.read_bytes()
+    try:
+        path = Path(path_str)
+        validate_dir_nofollow(path.parent, label="params.parent")
+        if path.is_symlink() or path.lstat().st_size > _MAX_PARAMS_BYTES:
+            raise ClosedValidationError("cert7b_cli: params must be regular file <= 4 MiB")
+        raw = read_regular_file_nofollow_bytes(path_str, label="params")
+    except ClosedValidationError:
+        raise
+    except (ValueError, OSError) as exc:
+        raise ClosedValidationError(f"cert7b_cli: invalid params path ({exc})") from None
     if len(raw) > _MAX_PARAMS_BYTES:
         raise ClosedValidationError("cert7b_cli: params file exceeds 4 MiB limit")
     parsed = loads_strict_json(raw)
@@ -107,16 +120,14 @@ def _read_regular_json_object(path_str: str) -> dict[str, Any]:
     return parsed
 
 
-def _write_result_bytes(data: bytes, *, out_path: str | None, allow_overwrite: bool) -> int:
+def _write_result_doc(doc: Mapping[str, Any], *, out_path: str | None, allow_overwrite: bool) -> int:
     if out_path is None:
-        sys.stdout.write(data.decode("utf-8") + "\n")
+        sys.stdout.write(canonicalize_jcs(doc).decode("utf-8") + "\n")
         return 0
-    out = Path(out_path)
-    if out.parent.is_symlink() or out.is_symlink():
-        raise ClosedValidationError("cert7b_cli: out path cannot traverse or be symlink")
-    if out.exists() and not allow_overwrite:
-        raise ClosedValidationError("cert7b_cli: out file already exists without --allow-overwrite")
-    out.write_bytes(data + b"\n")
+    try:
+        atomic_write_b2_json_out(out_path, doc, allow_overwrite=allow_overwrite)
+    except (ValueError, OSError, UnicodeError) as exc:
+        raise ClosedValidationError(f"cert7b_cli: cannot write output ({exc})") from None
     return 0
 
 
@@ -142,7 +153,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "effect_authorized": False,
                 "record_locator": loc.to_dict(),
             }
-        return _write_result_bytes(canonicalize_jcs(doc), out_path=args.out, allow_overwrite=bool(args.allow_overwrite))
-    except ClosedValidationError as exc:
+        return _write_result_doc(doc, out_path=args.out, allow_overwrite=bool(args.allow_overwrite))
+    except (ClosedValidationError, ValueError, OSError) as exc:
         sys.stderr.write(f"error: {exc}\n")
         return 2

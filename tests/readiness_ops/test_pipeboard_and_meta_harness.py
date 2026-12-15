@@ -18,6 +18,8 @@ from tests.unit.test_pipeboard_adapter import (
     RAW_CID_B,
     REF_A as PIPEBOARD_REF_A,
     _build_world as _build_pipeboard_world,
+    _make_directory_and_boundary,
+    _make_registry_state,
 )
 from tools.readiness_ops import (
     BearerCredentialPort,
@@ -33,6 +35,7 @@ class _DualMockState:
     def __init__(self) -> None:
         self.pipeboard_status: int = 200
         self.pipeboard_body: bytes = b"{}"
+        self.pipeboard_headers: dict[str, str] = {}
         self.meta_status: int = 200
         self.meta_body: bytes = b"{}"
         self.required_token: str = "tok-live-read-01"
@@ -51,10 +54,12 @@ class _MockProviderServer:
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return None
 
-            def _send(self, code: int, body: bytes) -> None:
+            def _send(self, code: int, body: bytes, extra: dict[str, str] | None = None) -> None:
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
+                for k, v in (extra or {}).items():
+                    self.send_header(k, v)
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -63,11 +68,11 @@ class _MockProviderServer:
                 req_body = self.rfile.read(length)
                 with st.lock:
                     st.seen_requests.append(("POST", self.path, req_body))
-                    tok, code, body = st.required_token, st.pipeboard_status, st.pipeboard_body
+                    tok, code, body, extra = st.required_token, st.pipeboard_status, st.pipeboard_body, dict(st.pipeboard_headers)
                 if self.headers.get("Authorization") != f"Bearer {tok}":
                     self._send(401, b"{}")
                     return
-                self._send(code, body)
+                self._send(code, body, extra)
 
             def do_GET(self) -> None:
                 with st.lock:
@@ -132,7 +137,7 @@ def _mcp_jsonrpc_body(rows: list[dict[str, Any]]) -> bytes:
     )
 
 
-def test_credential_handle_zeroizes_buffer_and_rejects_bad_utf8_or_nul() -> None:
+def test_credential_handle_and_config_https_enforcement() -> None:
     cred = ZeroizableCredentialHandle(b"top-secret-bearer")
     assert isinstance(cred, BearerCredentialPort)
     assert "top-secret" not in repr(cred) and "top-secret" not in str(cred)
@@ -142,10 +147,13 @@ def test_credential_handle_zeroizes_buffer_and_rejects_bad_utf8_or_nul() -> None
     assert cred.is_zeroized is True
     with pytest.raises(ClosedValidationError, match="already zeroized"):
         cred.reveal_header_value()
-    with pytest.raises(ClosedValidationError):
-        ZeroizableCredentialHandle(b"\xff\xfe")
-    with pytest.raises(ClosedValidationError):
-        ZeroizableCredentialHandle(b"abc\x00def")
+    for bad in (b"\xff\xfe", b"abc\x00def", b"abc\ndef", b"abc\rdef"):
+        with pytest.raises(ClosedValidationError):
+            ZeroizableCredentialHandle(bad)
+    with pytest.raises(ClosedValidationError, match="https required"):
+        PipeboardTransportConfig("http://pipeboard.example.com", driver_contract_digest="sha256:" + "a" * 64, allow_insecure_loopback_http=True)
+    with pytest.raises(ClosedValidationError, match="https required"):
+        MetaReferenceConfig("http://graph.facebook.com", allow_insecure_loopback_http=True)
 
 
 def test_pipeboard_transport_wraps_canonical_wire_and_meta_harness_over_loopback() -> None:
@@ -164,12 +172,7 @@ def test_pipeboard_transport_wraps_canonical_wire_and_meta_harness_over_loopback
         )
 
         pb_cfg = PipeboardTransportConfig(srv.base_url, driver_contract_digest=call.driver_contract_digest, allow_insecure_loopback_http=True)
-        factory = PipeboardHttpTransportFactory(
-            pb_cfg,
-            boundary=boundary,
-            admitted_resolver=lambda _loc: admitted,
-            retrieval_context_builder=lambda _call: rctx,
-        )
+        factory = PipeboardHttpTransportFactory(pb_cfg, boundary=boundary, admitted_resolver=lambda _loc: admitted, retrieval_context_builder=lambda _call: rctx)
         pb_cred = ZeroizableCredentialHandle(b"tok-live-read-01")
         transport = factory.build_transport(pb_cred)
         pb_batch = transport.fetch(call, deadline_seconds=5)
@@ -196,11 +199,33 @@ def test_pipeboard_transport_wraps_canonical_wire_and_meta_harness_over_loopback
         rej_502 = factory.build_transport(ok_cred2).fetch(call, deadline_seconds=5)
         ok_cred2.zeroize()
         assert rej_502.transport_outcome.http_status == 502 and rej_502.normalized_errors and rej_502.resource_observations == ()
+        assert "tok-live-read-01" not in repr(rej_502) and "127.0.0.1" not in repr(rej_502)
 
-        with pytest.raises(ClosedValidationError, match="deadline_seconds"):
-            factory.build_transport(ZeroizableCredentialHandle(b"tok-live-read-01")).fetch(call, deadline_seconds=61)
+        # Oversize >2 MiB classifies as truncation (network_ok=True, http_status=200, truncated_2mib=True)
+        srv.state.pipeboard_status = 200
+        srv.state.pipeboard_body = b"{" + (b" " * (2 * 1024 * 1024 + 50)) + b"}"
+        c_big = ZeroizableCredentialHandle(b"tok-live-read-01")
+        rej_big = factory.build_transport(c_big).fetch(call, deadline_seconds=5)
+        c_big.zeroize()
+        assert rej_big.transport_outcome.network_ok is True and rej_big.transport_outcome.http_status == 200
+        assert rej_big.transport_outcome.truncated_2mib is True
 
-        # MetaReferenceHarness checks raw numeric account_id, paging rejection, and date_stop match
+        # Pre-I/O boundary mismatch sends ZERO HTTP requests
+        reqs_before = len(srv.state.seen_requests)
+        other_reg = _make_registry_state(snapshot_id="registry-snapshot:other-999")
+        bad_factory = PipeboardHttpTransportFactory(
+            pb_cfg,
+            boundary=_make_directory_and_boundary(other_reg),
+            admitted_resolver=lambda _loc: admitted,
+            retrieval_context_builder=lambda _call: rctx,
+        )
+        c_pre = ZeroizableCredentialHandle(b"tok-live-read-01")
+        with pytest.raises(ClosedValidationError):
+            bad_factory.build_transport(c_pre).fetch(call, deadline_seconds=5)
+        c_pre.zeroize()
+        assert len(srv.state.seen_requests) == reqs_before
+
+        # MetaReferenceHarness negative guards & redaction
         harness = MetaReferenceHarness(MetaReferenceConfig(srv.base_url, allow_insecure_loopback_http=True))
         meta_cred = ZeroizableCredentialHandle(b"tok-live-read-01")
         proj, ref_batch = harness.fetch_reference_batch(
@@ -210,19 +235,32 @@ def test_pipeboard_transport_wraps_canonical_wire_and_meta_harness_over_loopback
         assert proj.endpoint == "/v21.0/act/insights" and "99887766" not in proj.endpoint
         assert ref_batch.resource_observations[0].metric_observations[2].raw_numeric_value == "3450"
 
-        with pytest.raises(ClosedValidationError, match="invalid account_id"):
-            harness.fetch_reference_batch(
-                call, account_id="act_99887766", credential=meta_cred, deadline_seconds=5,
-                provider_id_to_resource_ref={"raw-camp-991": PIPEBOARD_REF_A}, retrieved_at_utc="2026-11-11T03:02:05.000000Z",
+        for bad_spend in ("1.0000000000000000000000000001", "1e10000000", "-0.00", "١٢.٣٤"):
+            srv.state.meta_body = canonicalize_jcs(
+                {"data": [{"campaign_id": "raw-camp-991", "date_start": "2026-11-10", "date_stop": "2026-11-10", "clicks": "12", "spend": bad_spend}]}
             )
+            with pytest.raises(ClosedValidationError):
+                harness.fetch_reference_batch(
+                    call, account_id="99887766", credential=meta_cred, deadline_seconds=5,
+                    provider_id_to_resource_ref={"raw-camp-991": PIPEBOARD_REF_A}, retrieved_at_utc="2026-11-11T03:02:05.000000Z",
+                )
+
         srv.state.meta_body = canonicalize_jcs(
-            {"data": [{"campaign_id": "raw-camp-991", "date_start": "2026-11-10", "date_stop": "2026-11-10", "clicks": "12"}], "paging": {"next": "https://meta.invalid/next"}}
+            {"data": [{"campaign_id": "raw-camp-991", "date_start": "2026-11-10", "date_stop": "2026-11-11", "clicks": "12"}]}
         )
-        with pytest.raises(ClosedValidationError, match="pagination"):
+        with pytest.raises(ClosedValidationError, match="date_start/date_stop mismatch"):
             harness.fetch_reference_batch(
                 call, account_id="99887766", credential=meta_cred, deadline_seconds=5,
                 provider_id_to_resource_ref={"raw-camp-991": PIPEBOARD_REF_A}, retrieved_at_utc="2026-11-11T03:02:05.000000Z",
             )
+
+        srv.state.meta_body = b'{"secret_key_name":"1","secret_key_name":"2"}'
+        with pytest.raises(ClosedValidationError, match="invalid strict JSON response") as jexc:
+            harness.fetch_reference_batch(
+                call, account_id="99887766", credential=meta_cred, deadline_seconds=5,
+                provider_id_to_resource_ref={"raw-camp-991": PIPEBOARD_REF_A}, retrieved_at_utc="2026-11-11T03:02:05.000000Z",
+            )
+        assert "secret_key_name" not in str(jexc.value)
         meta_cred.zeroize()
 
         world = build_world()

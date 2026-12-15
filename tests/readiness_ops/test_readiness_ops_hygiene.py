@@ -34,12 +34,15 @@ ALLOWED_TOP_LEVEL = frozenset(
     }
 )
 ALLOWED_TOOLS_PREFIXES = (
-    "tools.readiness_ops",
+    "tools.readiness_ops.",
     "tools.d4_runtime.",
     "tools.governance.",
     "tools.provider_runtime.",
 )
-FORBIDDEN_TIME_ATTRS = frozenset({"now", "utcnow", "today", "fromtimestamp", "utcfromtimestamp", "astimezone"})
+EXACT_TOOLS_MODULES = frozenset({"tools.readiness_ops"})
+FORBIDDEN_TIME_ATTRS = frozenset(
+    {"now", "utcnow", "today", "fromtimestamp", "utcfromtimestamp", "astimezone", "time", "time_ns", "gmtime", "localtime"}
+)
 
 
 def _tree(path: Path) -> ast.AST:
@@ -89,7 +92,9 @@ def test_readiness_ops_isolation_rules(path: Path) -> None:
         for top, module in pairs:
             assert top in ALLOWED_TOP_LEVEL, f"{path.name}: import {module!r} not allowlisted"
             if top == "tools":
-                assert module.startswith(ALLOWED_TOOLS_PREFIXES), f"{path.name}: forbidden tools import {module!r}"
+                assert module in EXACT_TOOLS_MODULES or module.startswith(ALLOWED_TOOLS_PREFIXES), (
+                    f"{path.name}: forbidden tools import {module!r}"
+                )
         if isinstance(node, ast.Attribute):
             assert node.attr not in FORBIDDEN_TIME_ATTRS, f"{path.name}: ambient clock .{node.attr}"
         if isinstance(node, ast.Name):

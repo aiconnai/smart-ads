@@ -18,6 +18,7 @@ from smart_ads.ports.cell_runtime import ClockAttestation, ClockAttestationPort,
 from smart_ads.ports.consumer import P1SignatureVerifierPort
 from smart_ads.ports.storage import CellObjectStorePort
 from tools.governance.decomposition_runtime import ClockInterval
+from tools.readiness_ops.pipeboard_transport import _set_resp_socket_timeout
 
 _CLOCK_DOMAIN_PREFIX: Final[str] = ADR_P1_DOMAIN_PREFIXES[ClockAttestation.SCHEMA]
 _KEY_REG_SCHEMA: Final[str] = "smart_ads/key_authorization_registry/v1"
@@ -134,8 +135,7 @@ class SignedHttpClockAdapter:
             rem = deadline - time.monotonic()
             if rem <= 0.0:
                 raise AuthenticatedClockError("clock_adapter: deadline exceeded during read")
-            if conn.sock is not None:
-                conn.sock.settimeout(rem)
+            _set_resp_socket_timeout(conn, resp, rem)
             piece = resp.read1(_CLOCK_CHUNK_BYTES)
             if not piece:
                 return b"".join(chunks)
@@ -146,6 +146,7 @@ class SignedHttpClockAdapter:
 
     def _fetch_attestation_bytes(self) -> bytes:
         conn: http.client.HTTPConnection | None = None
+        resp: http.client.HTTPResponse | None = None
         try:
             headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
             if self._token_supplier is not None:
@@ -168,6 +169,11 @@ class SignedHttpClockAdapter:
         except Exception as exc:  # noqa: BLE001 - never leak endpoint URL, host, token, or OS internals
             raise AuthenticatedClockError(f"clock_adapter: transport failure ({type(exc).__name__})") from None
         finally:
+            if resp is not None:
+                try:
+                    resp.close()
+                except Exception:  # noqa: BLE001
+                    pass
             if conn is not None:
                 try:
                     conn.close()

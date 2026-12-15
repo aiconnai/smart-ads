@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from smart_ads.contracts import ArtifactLocator, ClosedValidationError, canonicalize_jcs
+from smart_ads.contracts import ArtifactLocator, ClosedValidationError, P1Integrity, canonicalize_jcs
 from smart_ads.contracts.gate3 import Gate3SelectionReceipt
 from smart_ads.reconciliation.bundle_common import CERTIFICATION_7B_RECORD_SCHEMA
 from tests.unit._bundle_7b_world import build_world
@@ -62,10 +62,12 @@ def _sample_gate3_params() -> dict[str, Any]:
     }
 
 
-def test_cert7b_cli_builds_canonical_19_member_gate3_draft_and_rejects_keys_or_symlinks(tmp_path: Path) -> None:
+def test_cert7b_cli_builds_canonical_19_member_gate3_draft_and_blocks_ancestor_symlinks(tmp_path: Path) -> None:
     params = _sample_gate3_params()
-    params_path = tmp_path / "gate3_params.json"
-    out_path = tmp_path / "gate3_draft.json"
+    real_dir = tmp_path / "real" / "sub"
+    real_dir.mkdir(parents=True)
+    params_path = real_dir / "gate3_params.json"
+    out_path = real_dir / "gate3_draft.json"
     params_path.write_bytes(canonicalize_jcs(params))
 
     assert cert7b_main(["build-gate3-selection", "--params", str(params_path), "--out", str(out_path)]) == 0
@@ -74,11 +76,16 @@ def test_cert7b_cli_builds_canonical_19_member_gate3_draft_and_rejects_keys_or_s
     assert parsed.selected_meta_api_version == "v21.0"
 
     assert cert7b_main(["build-gate3-selection", "--params", str(params_path), "--out", str(out_path)]) == 2
+    assert cert7b_main(["build-gate3-selection", "--params", str(params_path), "--out", str(real_dir)]) == 2
 
-    sym = tmp_path / "sym_params.json"
-    sym.symlink_to(params_path)
-    assert cert7b_main(["build-gate3-selection", "--params", str(sym)]) == 2
+    # Ancestor symlink traversal (depth >= 2) blocked on both --params and --out
+    sym_root = tmp_path / "symdir"
+    sym_root.symlink_to(tmp_path / "real")
+    assert cert7b_main(["build-gate3-selection", "--params", str(sym_root / "sub" / "gate3_params.json")]) == 2
+    assert cert7b_main(["build-gate3-selection", "--params", str(params_path), "--out", str(sym_root / "sub" / "out2.json")]) == 2
 
+    with pytest.raises(ClosedValidationError, match="unexpected \\$schema"):
+        build_gate3_selection_draft({**params, "$schema": "smart_ads/gate3_selection_receipt/v99"})
     with pytest.raises(ClosedValidationError, match="forbidden"):
         build_gate3_selection_draft({**params, "Private_Key": "deadbeef"})
     with pytest.raises(ClosedValidationError, match="forbidden"):
@@ -98,10 +105,16 @@ def test_build_and_verify_7b_record_round_trips_and_validates_signer_and_args(tm
     assert rec.bundle_outcome == "verified"
     assert rec_loc.artifact_type == CERTIFICATION_7B_RECORD_SCHEMA
 
-    with pytest.raises(ClosedValidationError, match="P1Integrity"):
+    unsigned_integ = P1Integrity(
+        key_id="key:ed25519:" + "1" * 64,
+        key_registry_snapshot_locator=ArtifactLocator.from_digest("smart_ads/key_authorization_registry/v1", "sha256:" + "8" * 64),
+    )
+    with pytest.raises(ClosedValidationError, match="signed P1Integrity"):
         build_and_verify_7b_record(
-            record_payload=rec_dict, verify_args=verify_args,
-            gate3_selection=world.kwargs["gate3_selection"], signer=lambda _s, _b: "bad",  # type: ignore[arg-type,return-value]
+            record_payload={k: v for k, v in rec_dict.items() if k != "integrity"},
+            verify_args=verify_args,
+            gate3_selection=world.kwargs["gate3_selection"],
+            signer=lambda _s, _b: unsigned_integ,
         )
     with pytest.raises(ClosedValidationError, match="invalid verification args"):
         build_and_verify_7b_record(

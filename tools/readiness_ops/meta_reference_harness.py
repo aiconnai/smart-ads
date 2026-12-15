@@ -29,6 +29,7 @@ _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", ":
 _API_VER_RE: Final[re.Pattern[str]] = re.compile(r"\Av[0-9]+(?:\.[0-9]+)*\Z")
 _ACCOUNT_ID_RE: Final[re.Pattern[str]] = re.compile(r"\A[1-9][0-9]{5,31}\Z")
 _INT_STR_RE: Final[re.Pattern[str]] = re.compile(r"\A(0|[1-9][0-9]{0,18})\Z")
+_SPEND_STR_RE: Final[re.Pattern[str]] = re.compile(r"\A(0|[1-9][0-9]{0,16})(?:\.[0-9]{1,2})?\Z")
 _METRIC_MAP: Final[dict[str, str]] = {
     "metric:clicks_v1": "clicks",
     "metric:impressions_v1": "impressions",
@@ -77,8 +78,8 @@ class MetaReferenceConfig:
 
 
 def _decimal_minor_units(raw_spend: object) -> str:
-    if type(raw_spend) is not str or not raw_spend or any(ch.isspace() for ch in raw_spend):
-        raise ClosedValidationError("meta_reference: spend must be canonical string")
+    if type(raw_spend) is not str or _SPEND_STR_RE.fullmatch(raw_spend) is None:
+        raise ClosedValidationError("meta_reference: spend must match canonical ASCII decimal string")
     try:
         dec = Decimal(raw_spend)
         if not dec.is_finite() or dec < 0:
@@ -204,6 +205,7 @@ class MetaReferenceHarness:
         qs = f"level={projection.resource_level}&fields=campaign_id,date_start,date_stop,{','.join(projection.metrics)}&limit=100&time_increment=1&time_range={quote(tr, safe='')}"
         path = f"{self._prefix}/{self._config.selected_meta_api_version}/act_{account_id}/insights?{qs}"
         conn: http.client.HTTPConnection | None = None
+        resp: http.client.HTTPResponse | None = None
         try:
             timeout = max(0.01, deadline - time.monotonic())
             conn = (
@@ -227,6 +229,11 @@ class MetaReferenceHarness:
         except Exception as exc:  # noqa: BLE001 - never leak endpoint URL, host, token, or account id
             raise ClosedValidationError(f"meta_reference: request failed ({type(exc).__name__})") from None
         finally:
+            if resp is not None:
+                try:
+                    resp.close()
+                except Exception:  # noqa: BLE001
+                    pass
             if conn is not None:
                 try:
                     conn.close()
@@ -275,7 +282,10 @@ def _parse_meta_insights_json(
     currency: str,
     api_version: str,
 ) -> ProviderObservationBatch:
-    doc = loads_strict_json(raw)
+    try:
+        doc = loads_strict_json(raw)
+    except ClosedValidationError:
+        raise ClosedValidationError("meta_reference: invalid strict JSON response") from None
     if type(doc) is not dict:
         raise ClosedValidationError("meta_reference: expected JSON object response")
     _check_paging_single_page(doc)

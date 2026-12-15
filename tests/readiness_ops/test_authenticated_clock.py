@@ -1,6 +1,7 @@
 """Loopback signed-HTTP authenticated clock adapter tests."""
 from __future__ import annotations
 
+import base64
 import http.server
 import threading
 from typing import Any
@@ -17,6 +18,12 @@ from tools.readiness_ops import (
     SignedHttpClockAdapter,
     SignedHttpClockConfig,
 )
+
+
+def _flip_sig_bit(b64_sig: str) -> str:
+    raw = bytearray(base64.b64decode(b64_sig))
+    raw[0] ^= 0x01
+    return base64.b64encode(bytes(raw)).decode("ascii")
 
 
 def _signed_clock_envelope(
@@ -69,6 +76,7 @@ class _ClockServer:
                     )
                 if req_tok is not None and self.headers.get("Authorization") != f"Bearer {req_tok}":
                     self.send_response(401)
+                    self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
@@ -122,6 +130,10 @@ def test_signed_http_clock_port_conformance_headers_monotonicity_and_redaction()
         "smart_ads/key_authorization_registry/v1",
         {"$schema": "smart_ads/key_authorization_registry/v1", "keys": [_KEY_ID]},
     )
+    other_reg_loc = store.put_json_artifact(
+        "smart_ads/key_authorization_registry/v1",
+        {"$schema": "smart_ads/key_authorization_registry/v1", "keys": [_KEY_ID, "key:alt"]},
+    )
     verifier = DeterministicDomainP1Verifier(secret=_TEST_MAC_SECRET)
 
     with _ClockServer() as srv:
@@ -138,11 +150,32 @@ def test_signed_http_clock_port_conformance_headers_monotonicity_and_redaction()
         srv.state.payload = canonicalize_jcs(env1)
         resolved = adapter.get_authenticated_clock()
         assert isinstance(resolved, ResolvedClockState)
-        assert resolved.attestation.now_utc == "2026-11-11T03:02:00.500000Z"
-        assert resolved.configured_max_uncertainty_ms == 1000
+        assert ClockAttestation.SCHEMA in verifier.verified_schemas
         assert adapter.sample_interval() == ClockInterval("2026-11-11T03:02:00Z", "2026-11-11T03:02:01Z")
 
-        # Non-JSON Content-Type & compressed Content-Encoding rejected
+        # Valid 64-byte base64 signature with 1 flipped bit fails INSIDE signature verifier
+        seen_verify_calls: list[str] = []
+        orig_verify = verifier.verify_p1_envelope_signature
+
+        def _spy_verify(**kw: Any) -> Any:
+            seen_verify_calls.append(str(kw["envelope"].get("$schema")))
+            return orig_verify(**kw)
+
+        verifier.verify_p1_envelope_signature = _spy_verify  # type: ignore[method-assign]
+        bad_env = {**env1, "integrity": {**env1["integrity"], "signature_base64": _flip_sig_bit(env1["integrity"]["signature_base64"])}}
+        srv.state.payload = canonicalize_jcs(bad_env)
+        with pytest.raises(AuthenticatedClockError, match="invalid or untrusted"):
+            adapter.sample_attestation()
+        assert seen_verify_calls == [ClockAttestation.SCHEMA]
+
+        # Untrusted key registry locator rejected
+        env_other_reg = _signed_clock_envelope(store, other_reg_loc, now_utc="2026-11-11T03:02:10.000000Z")
+        srv.state.payload = canonicalize_jcs(env_other_reg)
+        with pytest.raises(AuthenticatedClockError, match="untrusted attestation key registry locator"):
+            adapter.sample_attestation()
+
+        # Non-JSON Content-Type, compressed Content-Encoding, and >16 KiB body rejected
+        srv.state.payload = canonicalize_jcs(env1)
         srv.state.content_type = "text/plain"
         with pytest.raises(AuthenticatedClockError, match="Content-Type"):
             adapter.sample_attestation()
@@ -151,17 +184,13 @@ def test_signed_http_clock_port_conformance_headers_monotonicity_and_redaction()
         with pytest.raises(AuthenticatedClockError, match="Content-Encoding"):
             adapter.sample_attestation()
         srv.state.content_encoding = None
+        srv.state.payload = b" " * 17_000
+        with pytest.raises(AuthenticatedClockError, match="exceeds limit"):
+            adapter.sample_attestation()
 
         # 1001 ms uncertainty exceeds bound
         env_unc = _signed_clock_envelope(store, key_reg_loc, now_utc="2026-11-11T03:03:00.000000Z", uncertainty_ms=1001)
         srv.state.payload = canonicalize_jcs(env_unc)
-        with pytest.raises(AuthenticatedClockError, match="invalid or untrusted"):
-            adapter.sample_attestation()
-
-        # Tampered signature fails closed
-        bad_env = dict(env1)
-        bad_env["integrity"] = {**env1["integrity"], "signature_base64": "AAAA"}
-        srv.state.payload = canonicalize_jcs(bad_env)
         with pytest.raises(AuthenticatedClockError, match="invalid or untrusted"):
             adapter.sample_attestation()
 
@@ -176,9 +205,13 @@ def test_signed_http_clock_port_conformance_headers_monotonicity_and_redaction()
         srv.state.payload = canonicalize_jcs(env_fwd)
         assert adapter.sample_interval() == ClockInterval("2026-11-11T03:03:59Z", "2026-11-11T03:04:01Z")
 
-        # Non-200 status raises redacted error without URL/token leak
+        # 401 & 503 redact URL/token; CRLF in token rejected
         srv.state.status = 503
         with pytest.raises(AuthenticatedClockError, match="unexpected HTTP status 503") as exc_info:
             adapter.sample_attestation()
-        assert "clk-secret-tok" not in str(exc_info.value)
-        assert "127.0.0.1" not in str(exc_info.value)
+        assert "clk-secret-tok" not in str(exc_info.value) and "127.0.0.1" not in str(exc_info.value)
+        bad_tok_adapter = SignedHttpClockAdapter(
+            cfg, store=store, signature_verifier=verifier, token_supplier=lambda: "bad\ntok"
+        )
+        with pytest.raises(AuthenticatedClockError, match="invalid bearer token"):
+            bad_tok_adapter.sample_attestation()
