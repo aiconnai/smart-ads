@@ -3,7 +3,7 @@
 - **Status:** Ratificado (decisões `D1`–`D8` e escolhas do contrato `7B` ratificadas em `2026-12-15`; nenhuma operação ao vivo nem prontidão para produção autorizadas — `effect_authorized: false`).
 - **Data da proposta:** 2026-12-11
 - **Data da ratificação:** 2026-12-15
-- **Snapshot de referência:** `main` @ `606a8ba` (PRs `#59`–`#64`)
+- **Snapshot de referência:** `main` @ `606a8ba` (adaptadores PostgreSQL 18 e prontidão implementados fora do wheel nos PRs `#45`–`#64`)
 - **Escopo:** persistência linearizável e hospedagem do runtime do Read Plane
 - **Relação com o ADR-0001:** complementa o [ADR-0001](ADR-0001-smart-ads-read-gateway.md). Não o altera e não relaxa nenhuma regra dele. Em caso de conflito, o ADR-0001 prevalece.
 - **Hospedagem ratificada (D1):** Fly.io (aplicação sem estado em `gru` — São Paulo) e Neon (PostgreSQL 18 em `aws-sa-east-1` — São Paulo, conexão direta sem `-pooler`), condicionada aos ensaios da seção 9 em ambiente descartável da oferta real.
@@ -15,18 +15,18 @@
 
 ## 1. Contexto
 
-O ADR-0001 exige estado durável e linearizável em quatro pontos, mas o repositório só entrega implementações em memória ou em arquivo local, de caráter não produtivo (inventário na seção 2):
+O ADR-0001 exige estado durável e linearizável em quatro pontos. Na data da proposta inicial (`2026-12-11`), o repositório só entregava implementações em memória ou em arquivo local de caráter não produtivo — lacuna hoje coberta pelos adaptadores PostgreSQL 18 fora do wheel inventariados na seção 2:
 
 1. **CAS do catálogo global de datasets.** O head do catálogo, o conjunto de genesis consumidos e o corte pendente vivem na memória do processo.
 2. **Reserva única de efeito.** O ADR-0001 §12.4 reserva `(authorization_receipt_digest, single_use_nonce)` por CAS. Os estados `consumed` e `in_doubt` são terminais, sem expiração, liberação, reset ou retry automático.
 3. **Revalidação imediata antes do I/O.** O ADR-0001 §5.3 exige duas checagens independentes de frescor do Gate 3, a segunda depois da materialização da credencial e antes de qualquer socket.
-4. **Registradores protegidos do D4.** A interface `ProtectedRuntime` exige CAS atômico que compara o floor e o head, mais um relógio autenticado. O docstring dela diz que nenhum adaptador de produção é entregue.
+4. **Registradores protegidos do D4.** A interface `ProtectedRuntime` exige CAS atômico que compara o floor e o head, mais um relógio autenticado, sendo proibida a declaração de adaptador de produção sem pins e infraestrutura alvo verificados.
 
-Este ADR propõe uma topologia de transações PostgreSQL que satisfaz essas regras e avalia Fly.io e Neon como candidatos para hospedá-la.
+Este ADR define a topologia de transações PostgreSQL que satisfaz essas regras e ratifica Fly.io e Neon como hospedagem alvo nas condições da seção 4 e da seção 11.
 
 ## 2. Inventário público (snapshot `main` @ `606a8ba`)
 
-Inventário atualizado até o commit `606a8ba` (PRs `#59`–`#64` mesclados em `main`). A existência de instalações privadas e cerimônias assinadas com chaves reais requer confirmação separada.
+Inventário atualizado até o commit `606a8ba` (PRs `#45`–`#64` mesclados em `main`). A existência de instalações privadas e cerimônias assinadas com chaves reais requer confirmação separada.
 
 ### 2.1 O que existe
 
@@ -36,14 +36,14 @@ Inventário atualizado até o commit `606a8ba` (PRs `#59`–`#64` mesclados em `
 | Fronteira do wheel | `tests/contract/test_packaging_boundary.py` | Exige o conjunto exato de módulos, dependências vazias e ausência de `tools`/`tooling` no wheel. |
 | Portas de armazenamento | `src/smart_ads/ports/storage.py` | `CellObjectStorePort`, `EnumerableCellObjectStorePort`, `ParquetLandingCodecPort`, `DuckDbEnginePort`. |
 | Armazenamentos de objetos | `src/smart_ads/adapters/storage/object_store.py` | `InMemoryCellObjectStore` e `FilesystemCellObjectStore`. |
-| CAS do catálogo (núcleo puro + adaptador PG 18) | `src/smart_ads/application/curation_pipeline.py`, `tools/catalog_runtime/` | `GlobalDatasetCatalogService` em memória e adaptador PostgreSQL 18 fora do wheel com migrações SQL versionadas e paridade `R-02` (`#59`). |
-| Registros e ledger de efeito PG 18 | `src/smart_ads/contracts/effects.py`, `tools/provider_runtime/` | `AuthorizationReservationRecord`, executor/ledger PG 18 em conexão direta com `pg_advisory_lock_shared`/`pg_try_advisory_lock` (`D5`), `F-01`, `R-02` (`#60`) e quarentena de restauração `R-04` (`003_restoration_quarantine.sql`, `#62`). |
-| Porta de provedor e transportes ao vivo (não produtivo) | `src/smart_ads/ports/provider.py`, `tools/readiness_ops/pipeboard_transport.py`, `meta_reference_harness.py` | Contrato zero-I/O no wheel; transporte Pipeboard JSON-RPC/MCP com credencial zerável (`ZeroizableCredentialHandle`), harness Meta de referência 7B e CLI `cert7b_cli` fora do wheel (`#64`). |
-| Registradores protegidos do D4 e relógio assinado | `tools/governance/decomposition_runtime.py`, `tools/d4_runtime/`, `tools/readiness_ops/` | `PostgresProtectedRuntime` (`000_roles.sql`, `001_schema.sql`), `A-13` multiprocesso e `A-16`/`F-03` (`#59`), além de `SignedHttpClockAdapter` (`ClockAttestationPort`) e `verified_d4_admin` com `Ed25519D4Verifier` (`#64`). |
-| Operação de saída, âncoras externas e observabilidade | `tools/runtime_ops/`, `tests/runtime_ops/` | Runbook `EXIT-AND-RESTORE-RUNBOOK.md`, drills `R-01`, `R-06`, `R-07` (`#61`), âncoras monotônicas `R-05`, `ledger_event` hash-encadeado (`001_ledger_event.sql`) e sinais redigidos `A-19` (`#62`). |
-| Plano de serviço MCP e imagem OCI de aplicação | `tools/mcp_runtime/`, `tests/mcp_runtime/` | Troca atômica do ponteiro de snapshot servido (`001_served_snapshot_pointer.sql`), object store remoto HTTP, servidor HTTP e `Containerfile` OCI v1.1 não-root (`65532:65532`) fora do wheel (`#63`). |
+| CAS do catálogo (núcleo puro + adaptador PG 18) | `src/smart_ads/application/curation_pipeline.py`, `tools/catalog_runtime/` | `GlobalDatasetCatalogService` em memória e adaptador PostgreSQL 18 fora do wheel introduzido no `#46` (readback no `#58`; migrações SQL versionadas e paridade `R-02` no `#59`). |
+| Registros e ledger de efeito PG 18 | `src/smart_ads/contracts/effects.py`, `tools/provider_runtime/` | `AuthorizationReservationRecord`, executor/ledger PG 18 introduzido no `#47` em conexão direta com `pg_advisory_lock_shared`/`pg_try_advisory_lock` (`D5`), `F-01`, `R-02` (`#60`) e quarentena de restauração `R-04` (`tools/provider_runtime/sql/003_restoration_quarantine.sql`, `#62`). |
+| Porta de provedor e transportes ao vivo (não produtivo) | `src/smart_ads/ports/provider.py`, `tools/readiness_ops/pipeboard_transport.py`, `tools/readiness_ops/meta_reference_harness.py`, `tools/readiness_ops/cert7b_cli.py` | Contrato zero-I/O no wheel; transporte Pipeboard JSON-RPC/MCP com credencial zerável (`ZeroizableCredentialHandle`), harness Meta de referência 7B e CLI `cert7b_cli` fora do wheel (`#64`). |
+| Registradores protegidos do D4 e relógio assinado | `tools/governance/decomposition_runtime.py`, `tools/d4_runtime/`, `tools/readiness_ops/` | `PostgresProtectedRuntime` (`tools/d4_runtime/sql/000_roles.sql`, `tools/d4_runtime/sql/001_schema.sql`) introduzido no `#45`, `A-13` multiprocesso e `A-16`/`F-03` (`#59`), além de `SignedHttpClockAdapter` (`ClockAttestationPort`) e `verified_d4_admin` com `Ed25519D4Verifier` (`#64`). |
+| Operação de saída, âncoras externas e observabilidade | `tools/runtime_ops/`, `tests/runtime_ops/` | Runbook `tools/runtime_ops/EXIT-AND-RESTORE-RUNBOOK.md`, drills `R-01`, `R-06`, `R-07` (`#61`), âncoras monotônicas `R-05`, `ledger_event` hash-encadeado (`tools/runtime_ops/sql/001_ledger_event.sql`) e sinais redigidos `A-19` (`#62`). |
+| Plano de serviço MCP e imagem OCI de aplicação | `tools/mcp_runtime/`, `tests/mcp_runtime/` | Troca atômica do ponteiro de snapshot servido (`tools/mcp_runtime/sql/001_served_snapshot_pointer.sql`), object store remoto HTTP, servidor HTTP e `tools/mcp_runtime/Containerfile` OCI v1.1 não-root (`65532:65532`) fora do wheel (`#63`). |
 | Recibo de admissão publicado | `docs/governance/stage4-5/params/decomposition_admission.out` | Identifica a cerimônia local publicada como `local_file_runtime_non_production`, com `effect_authorized: false`. |
-| CI (unitário, DuckDB, OCI e PostgreSQL 18.6) | `.github/workflows/` | `pytest.yml` (4 shards), `gov1-etapa11-oci.yml` e `runtime-postgres.yml` (serviço PostgreSQL `18.6` com `psycopg==3.3.10` instalado fora do wheel). |
+| CI (unitário, DuckDB, OCI e PostgreSQL 18.6) | `.github/workflows/`, `tools/d4_runtime/ci-postgres.txt` | `pytest.yml` (4 shards), `gov1-etapa11-oci.yml` e `runtime-postgres.yml` (serviço PostgreSQL `18.6` com `psycopg==3.3.10` pinado em `tools/d4_runtime/ci-postgres.txt`, fora do wheel). |
 | Imagem OCI de governança 7A | `tools/governance/gov1_oci_image.py` | Layout OCI offline e determinístico para o sandbox 7A. |
 
 ### 2.2 O que ainda não existe
@@ -57,9 +57,9 @@ Inventário atualizado até o commit `606a8ba` (PRs `#59`–`#64` mesclados em `
 
 - O ADR-0001 §13.2 ainda declara `Implementation: NOT STARTED`, enquanto o repositório contém `src/` e `tools/`. Este ADR não resolve a divergência e não a usa como premissa.
 - Alterações em `docs/adr/` entram no escopo do job OCI (`tools/ci/oci_scope.py`). O merge deste ADR deve esperar esse resultado.
-- Conforme `D7` ratificado, os adaptadores PostgreSQL (`tools/*_runtime`, `tools/runtime_ops`, `tools/readiness_ops`) vivem fora de `src/smart_ads/`, mantendo `pyproject.toml` (`dependencies = []`) e `uv.lock` inalterados. O driver `psycopg==3.3.10` é pinado e instalado apenas no ambiente de execução/CI e na imagem OCI da aplicação.
+- Conforme `D7` ratificado, os adaptadores PostgreSQL (`tools/*_runtime`, `tools/runtime_ops`, `tools/readiness_ops`) vivem fora de `src/smart_ads/`, mantendo `pyproject.toml` (`dependencies = []`) e `uv.lock` inalterados. O driver `psycopg==3.3.10` encontra-se pinado hoje em `tools/d4_runtime/ci-postgres.txt` para o CI (`.github/workflows/runtime-postgres.yml`); `tools/mcp_runtime/Containerfile` ainda não instala driver PostgreSQL nem inclui os adaptadores de banco, devendo qualquer imagem OCI que venha a acessar PostgreSQL pinar o driver externamente ao wheel.
 
-## 3. Decisão proposta
+## 3. Decisão arquitetural
 
 ### 3.1 Princípios
 
@@ -80,9 +80,9 @@ Inventário atualizado até o commit `606a8ba` (PRs `#59`–`#64` mesclados em `
 - `lock_timeout` e `statement_timeout` obrigatórios em toda sessão do ledger. Estouro é erro fechado.
 - O papel de aplicação não tem DDL, `DELETE` nem `UPDATE` nas tabelas append-only. Os esquemas ficam sob um papel de migração separado.
 
-### 3.3 Esboço de esquema
+### 3.3 Esboço lógico de esquema
 
-Ilustrativo, não é migração. Tipos e nomes finais saem da PR que implementar o adaptador. SQL padrão, sem extensões.
+Esboço lógico ilustrativo do modelo transacional (SQL padrão, sem extensões); os esquemas SQL versionados estão implementados fora do wheel em `tools/*_runtime/sql/` e `tools/runtime_ops/sql/`.
 
 ```sql
 -- Catálogo
@@ -167,11 +167,11 @@ reserved --UPDATE ... WHERE state='reserved' (1 linha)--> in_doubt (+ razão)
 4. **Marcar o início.** Na sessão que mantém a trava, executar `UPDATE reservation SET dispatch_started=true WHERE authorization_digest=$1 AND single_use_nonce=$2 AND state='reserved' AND NOT dispatch_started`. Exigir uma linha e commit confirmado. Perda da sessão, ambiguidade ou mudança de autoridade interrompe a execução. Revalidar a autorização após a espera e imediatamente antes de construir o transporte.
 5. **Despachar uma única vez.** Qualquer erro depois da construção do transporte grava `in_doubt / ambiguous_external_effect`, sem retry.
 6. **Finalizar.** Uma transação grava o recibo de execução, o registro de consumo e a transição `reserved → consumed`, com exatamente uma linha afetada. Zero linhas significa estado inesperado: o executor falha fechado e reporta ambiguidade.
-7. **Recuperação.** `recover()` converte `reserved` órfão em `in_doubt` e exige que nenhum executor ainda esteja vivo. Mecanismo proposto: executores seguram um advisory lock compartilhado de sessão durante o ciclo da reserva, e `recover()` exige o lock exclusivo. Isso obriga o caminho do ledger a usar **conexões diretas**, sem pooler em modo transação. A perda da sessão do lock conta como perda do worker: o executor não finaliza, e quem converte o estado é `recover()`. Alternativa se a restrição de conexão direta não puder ser cumprida: tabela de leases com token de fencing (D5).
+7. **Recuperação.** `recover()` converte `reserved` órfão em `in_doubt` e exige que nenhum executor ainda esteja vivo. Mecanismo ratificado (`D5`): executores seguram um advisory lock compartilhado de sessão (`pg_advisory_lock_shared` / `pg_try_advisory_lock`) durante o ciclo da reserva, e `recover()` exige o lock exclusivo. Isso obriga o caminho do ledger a usar **conexões diretas** (endpoint sem `-pooler`), proibido pooler em modo transação. A perda da sessão do lock conta como perda do worker (`ambiguous_external_effect` com `failure_code='worker_loss_recovered'`, `D6`): o executor não finaliza, e quem converte o estado é `recover()`. Tabela de leases com token de fencing permanece apenas como contingência futura caso a restrição de conexão direta venha a ser revertida em novo ADR.
 
 ### 3.6 Topologia 3 — registradores protegidos do D4
 
-A proposta cobre `configuration_bytes`, `installation_authority`, `authenticated_clock`, `read_head`, `observe_head_and_clock`, `read_checkpoint` e `compare_and_swap`. A extensão para a etapa 5 registra o head de decomposição em linha própria e exige CAS conjunto com o head de chaves e o floor esperados. Uma implementação limitada à admissão não pode declarar essa extensão disponível.
+Cobre `configuration_bytes`, `installation_authority`, `authenticated_clock`, `read_head`, `observe_head_and_clock`, `read_checkpoint` e `compare_and_swap`. A extensão para a etapa 5 registra o head de decomposição em linha própria e exige CAS conjunto com o head de chaves e o floor esperados. Uma implementação limitada à admissão não pode declarar essa extensão disponível.
 
 - **CAS.** Na mesma transação travar o head com `FOR SHARE` e o checkpoint com `FOR UPDATE`. Comparar o locator completo do head e o floor anterior (época, digest e versão). Divergência devolve `False` sem escrita. Validar a época e o digest novos contra o head. O banco incrementa a versão e o adaptador a expõe como texto opaco, ignorando `new.version`.
 - **Floor monotônico.** O epoch nunca regride. Mesmo epoch com digest diferente é rejeitado. Reforçado por gatilho opcional.
@@ -183,7 +183,7 @@ A proposta cobre `configuration_bytes`, `installation_authority`, `authenticated
 
 Restaurar o banco para um instante anterior apaga reservas e consumos posteriores a esse instante. Um nonce já usado para um efeito externo voltaria a parecer livre. Isso contradiz o ADR-0001 §12.4 e é o risco mais sério deste desenho.
 
-Regras propostas:
+Regras normativas:
 
 1. Toda restauração (PITR, `pg_restore` ou failover com perda de transações) abre uma **quarentena de restauração**. O ledger só volta a aceitar reservas depois de uma reconciliação assinada.
 2. Quarentenar toda autorização cujo uso possa ter ocorrido no intervalo perdido, inclusive as emitidas antes do ponto restaurado e ainda válidas nele. A ausência em exportação periódica não comprova ausência de uso. Sem prova independente completa, manter o bloqueio. Uma nova autorização humana exige nonce novo e reconciliação assinada que referencie a reserva antiga, sem reabri-la.
@@ -223,15 +223,15 @@ Condição obrigatória de aceitação: antes de qualquer uso operacional ou pro
 | --- | --- | --- | --- | --- |
 | R1 | Restauração reabre nonces ou regride o head (seção 3.7) | Efeito externo repetido. Quebra do §12.4. | Quarentena, âncoras externas, export encadeado, drill R-04/R-05 | Implementado (`#61`, `#62`) e verificado em PG 18.6 (`R-04`–`R-06`); pendente `R-03` em Neon |
 | R2 | Partida a frio do banco | A margem de validade de 60 s pode se esgotar antes do despacho. | Desabilitar `scale-to-zero` no plano pago Neon + rechecagem antes do transporte. | Mitigado por política (`D1`/`§4.2`) e 2ª checagem; medição de latência pendente em `gru`↔`aws-sa-east-1` |
-| R3 | Pooler em modo transação quebra advisory locks de sessão | Recuperação insegura | Conexão direta obrigatória sem `-pooler` no ledger (`D5`). | Mitigado no código (`tools/provider_runtime/`) e documentado em `§4.2` |
+| R3 | Pooler em modo transação quebra advisory locks de sessão | Recuperação insegura | Conexão direta obrigatória sem `-pooler` no ledger (`D5`). | Advisory lock implementado em `tools/provider_runtime/` (`D5`); exclusão de `-pooler` imposta por configuração operacional (`§4.2`, `tools/provider_runtime/README.md`), sem bloqueio sintático por hostname |
 | R4 | Failover ou reinício derruba sessões durante um dispatch | Executores ficam sem lock. Estado ambíguo. | Perda de sessão equivale a perda de worker. Só `recover()` converte. Teste F-01. | Verificado em PG 18.6 (`F-01`, `#60`) |
-| R5 | Commit ambíguo da TX2 do catálogo | Cliente sem resposta, estado incerto | Reler em conexão nova e `AmbiguousCutPending`. `reconcile`. | Verificado em PG 18.6 (`tools/catalog_runtime/`, `#59`) |
-| R6 | Retries por conflito de serialização ou deadlock | Repetição indevida atravessando um efeito | Retry só em transações sem efeito externo. Ordem de travas fixa. | Verificado (`#59`, `#60`) |
+| R5 | Commit ambíguo da TX2 do catálogo | Cliente sem resposta, estado incerto | Reler em conexão nova e `AmbiguousCutPending`. `reconcile`. | Verificado em PG 18.6 (`tests/catalog_runtime/test_crash_and_reconcile.py`, `#46`, `#58`) |
+| R6 | Retries por conflito de serialização ou deadlock | Repetição indevida atravessando um efeito | Retry só em transações sem efeito externo. Ordem de travas fixa. | `READ COMMITTED` e ausência de retry atravessando efeito externo verificados (`#46`, `#47`, `#60`); injeção sintética de `40001`/`40P01` ainda não exercitada (`tx_retryable_failure_total` em `tools/runtime_ops/observability.py`) |
 | R7 | Leitura de autoridade em réplica atrasada | Head obsoleto aceito | Autoridade só no primário. Nenhuma leitura de réplica no caminho. | Verificado no desenho e adaptadores |
 | R8 | Residência de dados e LGPD/GDPR (o ADR-0001 já reconhece que zero payload não elimina essas obrigações) | Não conformidade | O esquema guarda só digests, nonces e estados; região Brasil (`sa-east-1`/`gru`) e retenção de `365 dias` definidas em `D8`. | Região e retenção ratificadas (`D8`); revisão formal de privacidade pendente antes de produção |
-| R9 | Lock-in de fornecedor | Saída cara | Seção 7 + drill portátil `R-07` entre dois clusters PG 18 distintos. | Verificado em dois clusters PG 18.6 (`#61`, `EXIT-AND-RESTORE-RUNBOOK.md`) |
-| R10 | Segredos de conexão em repositório, logs ou imagem | Vazamento | Injeção por porta, zeragem (`ZeroizableCredentialHandle`), redação de erros e papéis mínimos. | Verificado em CI (`#59`–`#64`) |
-| R11 | Relógio do banco usado por engano como autoridade | Decisão de frescor falsa | Proibido (princípio 5). `SignedHttpClockAdapter` + revisão estática. | Verificado em PG 18.6 e higiene (`#59`, `#64`) |
+| R9 | Lock-in de fornecedor | Saída cara | Seção 7 + drill portátil `R-07` entre dois clusters PG 18 distintos. | Verificado em dois clusters PG 18.6 (`#61`, `tools/runtime_ops/EXIT-AND-RESTORE-RUNBOOK.md`) |
+| R10 | Segredos de conexão em repositório, logs ou imagem | Vazamento | Injeção por porta, zeragem (`ZeroizableCredentialHandle`), redação de erros e papéis mínimos. | Verificado em CI (`#45`–`#47`, `#59`–`#64`) |
+| R11 | Relógio do banco usado por engano como autoridade | Decisão de frescor falsa | Proibido (princípio 5). `SignedHttpClockAdapter` + revisão estática. | Verificado em PG 18.6 e testes estáticos de ausência de `now()`/`clock_timestamp()` (`#45`, `#60`, `#62`–`#64`) |
 | R12 | Mudança de dependência quebra a fronteira do wheel | Falha do `test_packaging_boundary` | Adaptadores e driver `psycopg` mantidos fora de `src/smart_ads/` (`D7`). | Verificado no CI (`test_packaging_boundary` verde) |
 | R13 | Divergência entre ledger e object store | Head aponta para objeto ausente | Verificação cruzada periódica (`R-06`) e no teste de restauração. | Verificado em PG 18.6 (`R-06`, `#61`) |
 
@@ -263,7 +263,7 @@ Auditoria: a tabela `ledger_event` é append-only e registra cada transição co
 2. **Protocolo padrão.** Conexão pelo protocolo PostgreSQL, sem API específica de hospedagem no caminho de dados.
 3. **Imagem OCI portátil** para a aplicação, sem dependência do orquestrador (`tools/mcp_runtime/Containerfile`, não-root `65532:65532`).
 4. **Configuração injetada** por portas, sem variáveis de ambiente lidas pelo código do ledger.
-5. **Runbook de saída** (a escrever e ensaiar): dump lógico e restauração em qualquer PostgreSQL compatível, conferência por contagem e digest de cada tabela, congelamento de escrita, troca de pins e quarentena de restauração (seção 3.7) antes de reabrir.
+5. **Runbook de saída** (escrito em `tools/runtime_ops/EXIT-AND-RESTORE-RUNBOOK.md` e ensaiado em dois clusters PG 18.6 no `R-07`; reensaiar contra Neon descartável): dump lógico e restauração em qualquer PostgreSQL compatível, conferência por contagem e digest de cada tabela, congelamento de escrita, troca de pins e quarentena de restauração (seção 3.7) antes de reabrir.
 6. **Backup em conta separada.** Dump lógico recorrente para destino fora da conta do fornecedor primário, com credenciais independentes. Isso protege contra perda da conta e é o insumo do ensaio de saída.
 7. **Compatibilidade de versão.** O piso de versão major compatível é a decisão D2. Só PostgreSQL 18 é alvo de teste neste ADR. Outras versões não foram validadas.
 
@@ -299,14 +299,14 @@ Todos executam apenas em PostgreSQL 18 descartável. Nenhum toca produção.
 | ID | Cenário | Critério de aprovação | Estado (`main` @ `606a8ba`) |
 | --- | --- | --- | --- |
 | R-01 | `pg_dump` e `pg_restore` para um PostgreSQL 18 novo | Contagem e digest por tabela idênticos. Invariantes da seção 3 verdadeiras. | **Verificado em PG 18.6 descartável** (`tests/runtime_ops/test_pg18_restore_and_exit_drills.py`, `#61`) |
-| R-02 | Esquema reconstruído só pelas migrações SQL, em banco vazio | Esquema igual ao do banco migrado incrementalmente. | **Verificado em PG 18.6 descartável** (`tests/catalog_runtime/test_schema_migrations.py`, `test_postgres_provider_runtime.py`, `#59`, `#60`) |
+| R-02 | Esquema reconstruído só pelas migrações SQL, em banco vazio | Esquema igual ao do banco migrado incrementalmente. | **Verificado em PG 18.6 descartável** (`tests/catalog_runtime/test_schema_migrations.py`, `tests/provider_runtime/test_postgres_provider_runtime.py`, `#59`, `#60`) |
 | R-03 | PITR gerenciado para um instante `T` em ambiente isolado (Neon) | Estado igual ao observado em `T`. RPO medido e registrado (`<= 5 min`). | **Pendente** — executar em projeto Neon descartável autorizado |
-| R-04 | Restaurar em T após consumo de autorização emitida antes de T e usada depois | Bloquear o nonce e exigir reconciliação assinada, inclusive quando a exportação estiver incompleta. | **Verificado em PG 18.6 descartável** (`tests/provider_runtime/test_restoration_quarantine.py`, `test_pg18_quarantine_anchors_and_obs.py`, `#62`) |
+| R-04 | Restaurar em T após consumo de autorização emitida antes de T e usada depois | Bloquear o nonce e exigir reconciliação assinada, inclusive quando a exportação estiver incompleta. | **Verificado em PG 18.6 descartável** (`tests/provider_runtime/test_restoration_quarantine.py`, `tests/runtime_ops/test_pg18_quarantine_anchors_and_obs.py`, `#62`) |
 | R-05 | Restauração com head do catálogo anterior à âncora externa | Falha fechada. | **Verificado em PG 18.6 descartável** (`tests/runtime_ops/test_pg18_quarantine_anchors_and_obs.py`, `#62`) |
 | R-06 | Verificação cruzada ledger × object store após restauração | Todo head resolve para objetos com digests verificados. | **Verificado em PG 18.6 descartável** (`tests/runtime_ops/test_pg18_restore_and_exit_drills.py`, `#61`) |
 | R-07 | Ensaio de saída entre dois PostgreSQL de origens diferentes | Runbook executável sem recurso proprietário. RTO medido (`<= 30 min`). | **Verificado em dois clusters PG 18.6** (`tests/runtime_ops/test_pg18_restore_and_exit_drills.py`, `#61`) |
 | F-01 | Queda de sessão ou failover durante dispatch (simulado) | Estado final `in_doubt`. Um único dispatch. Nenhum retry. | **Verificado em PG 18.6 descartável** (`tests/provider_runtime/test_postgres_provider_runtime.py`, `#60`) |
-| F-02 | Commit ambíguo da TX2 do catálogo | Releitura resolve para `committed` ou `AmbiguousCutPending`. Sem estado parcial. | **Verificado em PG 18.6 descartável** (`tests/catalog_runtime/`, `#59`) |
+| F-02 | Commit ambíguo da TX2 do catálogo | Releitura resolve para `committed` ou `AmbiguousCutPending`. Sem estado parcial. | **Verificado em PG 18.6 descartável** (`tests/catalog_runtime/test_crash_and_reconcile.py`, `tests/catalog_runtime/test_cut_readback.py`, `#46`, `#58`) |
 | F-03 | Corrupção intencional de linha do ledger | Falha fechada na leitura. | **Verificado em PG 18.6 descartável** (`tests/d4_runtime/test_d4_runtime_postgres_integration.py`, `#59`) |
 
 Parâmetros ratificados (`D4`): `PITR >= 7 dias`, `RPO <= 5 min` (com export externo de `ledger_event` a cada `1 min`), `RTO <= 30 min` e drill mensal. Restrição mantida: para reservas e consumos, um commit confirmado perdido na restauração nunca pode ser tratado como inexistente (seção 3.7).
@@ -317,28 +317,28 @@ Evidência em CI/local refere-se exclusivamente a ambiente descartável (`NON-PR
 
 | ID | Requisito | Referência | Evidência exigida | Estado (`main` @ `606a8ba`) |
 | --- | --- | --- | --- | --- |
-| A-01 | Exatamente um corte vence a corrida pelo mesmo head. O epoch sobe 1. | ADR-0001 §6.3 | Teste concorrente multiprocesso | **Verificado** (`tests/catalog_runtime/`, PG 18.6, `#59`) |
-| A-02 | Genesis usado uma única vez, entre processos e reinícios | `curation_pipeline.py` | Teste multiprocesso com reinício | **Verificado** (`tests/catalog_runtime/`, PG 18.6, `#59`) |
-| A-03 | Crash em cada ponto de falha não deixa estado parcial. Retry diferente é rejeitado. Retry idêntico completa. | Seção 3.4 | Teste com falha injetada | **Verificado** (`tests/catalog_runtime/` e `tests/provider_runtime/`, PG 18.6, `#59`, `#60`) |
-| A-04 | Recibo byte a byte igual ao do serviço em memória e verificável | `curation_pipeline.py` | Teste de paridade | **Verificado** (`tests/catalog_runtime/`, PG 18.6, `#59`) |
-| A-05 | Par `(autorização, nonce)` nunca reutilizado depois de `consumed` ou `in_doubt` | ADR-0001 §12.4 | Teste multiprocesso | **Verificado** (`tests/provider_runtime/`, PG 18.6, `#60`) |
-| A-06 | Falha na primeira checagem: contadores zero e nenhuma reserva. Falha na segunda: `in_doubt`, transporte, socket e RPC zero. | ADR-0001 §5.3 | Teste de contadores | **Verificado** (`tests/provider_runtime/`, PG 18.6, `#60`) |
-| A-07 | Limites de tempo ±1 µs e incerteza de 1001 ms rejeitados | ADR-0001 §5.3 | Teste de fronteira | **Verificado** (`tests/provider_runtime/` e `tests/readiness_ops/`, `#60`, `#64`) |
-| A-08 | Kill após dispatch termina em `in_doubt` com dispatch igual a 1 | ADR-0001 §12.4 | Teste com falha injetada | **Verificado** (`tests/provider_runtime/`, PG 18.6, `#60`) |
-| A-09 | Credencial sempre zerada e ausente de mensagens de erro | R10 | Teste de redação | **Verificado** (`tests/provider_runtime/` e `tests/readiness_ops/`, `#60`, `#64`) |
-| A-10 | CAS do registrador: versão correta com head obsoleto devolve `False` e não grava | `ProtectedRuntime` | Suíte de conformidade contra o runtime local e o novo | **Verificado** (`tests/d4_runtime/`, PG 18.6, `#59`) |
-| A-11 | Floor monotônico. Mesmo epoch com outro digest rejeitado. Sobrevive a reinício. | `ProtectedRuntime` | Suíte de conformidade | **Verificado** (`tests/d4_runtime/`, PG 18.6, `#59`) |
-| A-12 | Recuo, expiração e incerteza excessiva do relógio rejeitados | `ProtectedRuntime` | Suíte de conformidade | **Verificado** (`tests/d4_runtime/` e `tests/readiness_ops/`, PG 18.6, `#59`, `#64`) |
-| A-13 | CAS de N processos devolve `True` exatamente uma vez | `ProtectedRuntime` | Teste multiprocesso | **Verificado** (`tests/d4_runtime/_workers.py`, PG 18.6, `#59`) |
-| A-14 | Pins divergentes ou portas ausentes interrompem a instalação sem fallback local. | Seção 3.6 | Teste de instalação | **Verificado** (`tests/d4_runtime/` e `tests/readiness_ops/`, `#59`, `#64`) |
-| A-15 | `AdmissionVerifier` roda de ponta a ponta com as fixtures B2 existentes | `decomposition_runtime.py` | Teste de integração | **Verificado** (`tests/d4_runtime/` e `tests/readiness_ops/`, PG 18.6, `#59`, `#64`) |
-| A-16 | Ledger adulterado falha fechado | Seção 3.1 | Teste de adulteração | **Verificado** (`tests/d4_runtime/` e `tests/provider_runtime/`, PG 18.6, `#59`, `#60`) |
+| A-01 | Exatamente um corte vence a corrida pelo mesmo head. O epoch sobe 1. | ADR-0001 §6.3 | Teste concorrente multiprocesso | **Verificado** (`tests/catalog_runtime/test_concurrent_processes.py`, PG 18.6, `#46`) |
+| A-02 | Genesis usado uma única vez, entre processos e reinícios | `curation_pipeline.py` | Teste multiprocesso com reinício | **Verificado** (`tests/catalog_runtime/test_genesis_and_compat.py`, PG 18.6, `#46`) |
+| A-03 | Crash em cada ponto de falha não deixa estado parcial. Retry diferente é rejeitado. Retry idêntico completa. | Seção 3.4 | Teste com falha injetada | **Verificado** (`tests/catalog_runtime/test_crash_and_reconcile.py` e `tests/provider_runtime/test_postgres_provider_runtime.py`, PG 18.6, `#46`, `#60`) |
+| A-04 | Recibo byte a byte igual ao do serviço em memória e verificável | `curation_pipeline.py` | Teste de paridade | **Verificado** (`tests/catalog_runtime/test_genesis_and_compat.py`, PG 18.6, `#46`) |
+| A-05 | Par `(autorização, nonce)` nunca reutilizado depois de `consumed` ou `in_doubt` | ADR-0001 §12.4 | Teste multiprocesso | **Verificado** (`tests/provider_runtime/test_postgres_provider_runtime.py`, PG 18.6, `#60`) |
+| A-06 | Falha na primeira checagem: contadores zero e nenhuma reserva. Falha na segunda: `in_doubt`, transporte, socket e RPC zero. | ADR-0001 §5.3 | Teste de contadores | **Verificado** (`ExternalIOCounters` completos e ausência de linha em `tests/provider_runtime/test_live_lifecycle.py` [SQLite, `#47`]; logs `credential`/`build`/`dispatch == 0` na 1ª e `in_doubt` + `(0, 0, 0)` na 2ª em `tests/provider_runtime/test_postgres_provider_runtime.py` [PG 18.6, `#60`]) |
+| A-07 | Limites de tempo ±1 µs e incerteza de 1001 ms rejeitados | ADR-0001 §5.3 | Teste de fronteira | **Verificado** (`tests/provider_runtime/test_revalidation_equations.py` [`#47`] e `tests/readiness_ops/test_authenticated_clock.py` [`#64`]) |
+| A-08 | Kill após dispatch termina em `in_doubt` com dispatch igual a 1 | ADR-0001 §12.4 | Teste com falha injetada | **Verificado** (`tests/provider_runtime/test_postgres_provider_runtime.py`, PG 18.6, `#60`) |
+| A-09 | Credencial sempre zerada e ausente de mensagens de erro | R10 | Teste de redação | **Verificado** (`tests/provider_runtime/` [`#47`, `#60`] e `tests/readiness_ops/test_pipeboard_and_meta_harness.py` [`#64`]) |
+| A-10 | CAS do registrador: versão correta com head obsoleto devolve `False` e não grava | `ProtectedRuntime` | Suíte de conformidade contra o runtime local e o novo | **Verificado** (`tests/d4_runtime/test_d4_runtime_conformance.py`, PG 18.6, `#45`) |
+| A-11 | Floor monotônico. Mesmo epoch com outro digest rejeitado. Sobrevive a reinício. | `ProtectedRuntime` | Suíte de conformidade | **Verificado** (`tests/d4_runtime/test_d4_runtime_conformance.py`, PG 18.6, `#45`) |
+| A-12 | Recuo, expiração e incerteza excessiva do relógio rejeitados | `ProtectedRuntime` | Suíte de conformidade | **Verificado** (`tests/d4_runtime/test_d4_runtime_conformance.py` [`#45`] e `tests/readiness_ops/test_postgres_verified_d4_admin.py` [`#64`], PG 18.6) |
+| A-13 | CAS de N processos devolve `True` exatamente uma vez | `ProtectedRuntime` | Teste multiprocesso | **Verificado** (`tests/d4_runtime/test_d4_runtime_postgres_integration.py` com helper `_workers.py`, PG 18.6, `#59`) |
+| A-14 | Pins divergentes ou portas ausentes interrompem a instalação sem fallback local. | Seção 3.6 | Teste de instalação | **Verificado** (`tests/d4_runtime/test_d4_runtime_adapter.py` [`#45`] e `tests/readiness_ops/test_verified_d4_admin_unit.py` [`#64`]) |
+| A-15 | `AdmissionVerifier` roda de ponta a ponta com as fixtures B2 existentes | `decomposition_runtime.py` | Teste de integração | **Verificado** (`tests/d4_runtime/test_d4_runtime_conformance.py`, PG 18.6, `#45`) |
+| A-16 | Ledger adulterado falha fechado | Seção 3.1 | Teste de adulteração | **Verificado** (`tests/catalog_runtime/test_tamper_and_store_integrity.py` [`#46`], `tests/d4_runtime/test_d4_runtime_postgres_integration.py` [`#59`] e `tests/provider_runtime/test_postgres_provider_runtime.py` [`#60`], PG 18.6) |
 | A-17 | Restauração: R-01 a R-07 aprovados | Seção 9 | Relatório com saída bruta | **Parcial** (`R-01`, `R-02`, `R-04`–`R-07` verificados em PG 18.6; `R-03` pendente em Neon descartável) |
-| A-18 | Falhas F-01 a F-03 aprovadas | Seção 9 | Relatório com saída bruta | **Verificado** (`F-01`–`F-03` em PG 18.6 descartável, `#59`, `#60`) |
-| A-19 | Observabilidade da seção 6 emitida sem dado sensível | Seção 6 | Revisão e teste de redação | **Verificado** (`tests/runtime_ops/`, PG 18.6, `#62`) |
+| A-18 | Falhas F-01 a F-03 aprovadas | Seção 9 | Relatório com saída bruta | **Parcial documental** (`F-01`–`F-03` executam em PG 18.6 no CI [`#46`, `#58`, `#59`, `#60`]; captura de relatório bruto pendente junto ao ensaio em Neon descartável) |
+| A-19 | Observabilidade da seção 6 emitida sem dado sensível | Seção 6 | Revisão e teste de redação | **Verificado** (16 sinais/alertas da §6 verificados em `tests/runtime_ops/test_external_anchor_ledger_events_and_obs_unit.py` e 2 contadores vivos do DB em `tests/runtime_ops/test_pg18_quarantine_anchors_and_obs.py`, PG 18.6, `#62`) |
 | A-20 | Fornecedores confirmados com URL e data de consulta, sem preço neste ADR | Seções 4 e 8 | Registro documental | **Confirmado documentalmente em `2026-12-15`** (validação em Neon descartável pendente) |
-| A-21 | Adaptador fora do wheel. `test_packaging_boundary` e teste de completude do tooling inalterados e verdes. | R12 | Execução da suíte completa | **Verificado em CI** (`test_packaging_boundary` + tooling + higiene verdes) |
-| A-22 | `effect_authorized: false` e docstrings "non-production" preservados nos adaptadores locais | README | Revisão | **Verificado em CI** (testes de higiene em `tests/*_runtime`, `runtime_ops`, `readiness_ops`) |
+| A-21 | Adaptador fora do wheel. `test_packaging_boundary` e teste de completude do tooling inalterados e verdes. | R12 | Execução da suíte completa | **Verificado em CI** (`test_packaging_boundary` + `test_ratified_tooling_completeness` verdes) |
+| A-22 | `effect_authorized: false` e docstrings "non-production" preservados nos adaptadores locais | README | Revisão | **Verificado em CI** (adaptadores locais em `tests/governance/test_decomposition_d4_and_local_runtime.py` e `test_decomposition_runtime.py`; higiene `NON-PRODUCTION` / `effect_authorized: false` nos novos pacotes em `tests/*_runtime`, `tests/runtime_ops`, `tests/mcp_runtime`, `tests/readiness_ops`) |
 
 Nenhuma linha desta matriz autoriza efeito, implantação ou uso em produção. Concluí-la não torna o runtime pronto para produção sem cerimônia assinada offline, revisão formal de privacidade e autorização humana posterior.
 
@@ -354,17 +354,23 @@ Todas as decisões abaixo foram ratificadas em `2026-12-15`:
 | D4 | RPO e RTO alvo, janela de PITR e frequência de drills | **PITR >= 7 dias**, **RPO <= 5 min** (export de `ledger_event` a cada **1 min**), **RTO <= 30 min** e **drill mensal de restauração**. | **Ratificado** |
 | D5 | Advisory lock em conexão direta ou tabela de leases com fencing | **`pg_advisory_lock` de sessão em conexão direta** (endpoint sem `-pooler`; pooler em modo transação proibido no caminho do ledger). | **Ratificado** |
 | D6 | Razão de `in_doubt` para perda de worker antes de `dispatch_started` | **`ambiguous_external_effect`** (`failure_code='worker_loss_recovered'`), preservando o enum fechado do ADR-0001. | **Ratificado** |
-| D7 | Empacotamento do driver PostgreSQL vs. fronteira do wheel | **Driver `psycopg` fora do wheel `smart_ads`**: `pyproject.toml` (`dependencies = []`) e `uv.lock` permanecem intocados; driver pinado separadamente em CI (`runtime-postgres.yml`) e na imagem OCI da aplicação. | **Ratificado** |
+| D7 | Empacotamento do driver PostgreSQL vs. fronteira do wheel | **Driver `psycopg` fora do wheel `smart_ads`**: `pyproject.toml` (`dependencies = []`) e `uv.lock` permanecem intocados; `psycopg==3.3.10` é pinado hoje em `tools/d4_runtime/ci-postgres.txt` para o CI (`runtime-postgres.yml`) e, prospectivamente, em qualquer imagem OCI que acesse PostgreSQL. | **Ratificado** |
 | D8 | Região, retenção de logs e conformidade LGPD/GDPR | **Região primária Brasil (`sa-east-1` / `gru`)** e **retenção de auditoria/logs de 365 dias** sob **LGPD** (ledger grava apenas digests, nonces e referências opacas, zero payload/credencial/PII; revisão formal de privacidade obrigatória antes de produção). | **Ratificado** |
 
 ### 11.1 Escolhas ratificadas do contrato 7B (`src/smart_ads/reconciliation/bundle_7b.py`)
 
-Também foram ratificadas em `2026-12-15` as 5 escolhas atualmente implementadas em `src/smart_ads/reconciliation/bundle_7b.py` (mantendo `src/smart_ads/` e o ADR-0001 inalterados):
-1. Ordenação fixa de `required_metrics`: `[impressions, clicks, spend]`.
-2. Schema e gramática fechados de `native_request_projection/v1`: caminho sem autoridade/query e sem IDs numéricos (`/(vX.Y|nome)`).
-3. `native_request_digest`: SHA-256 JCS sobre o objeto completo incluindo `integrity` quando presente.
-4. Revalidação estrutural em memória via `from_dict(to_dict())` mantendo códigos de erro determinísticos em casos de adulteração.
-5. Confiança externa na seleção do Gate 3 em `verify_certification_7b_record` para os 6 campos de versão/proveniência de código/fonte e `certification_fingerprint_digest` declarados pela seleção assinada.
+Foram ratificadas em `2026-12-15` todas as **6 decisões em aberto** explicitadas em `src/smart_ads/reconciliation/bundle_7b.py` (mantendo `src/smart_ads/` e o ADR-0001 inalterados):
+1. Ordenação fixa de `REQUIRED_7B_METRICS`: `("metric:impressions_v1", "metric:clicks_v1", "metric:spend_v1")` (atalho `[impressions, clicks, spend]`).
+2. Schema e gramática fechados de `native_request_projection/v1`: nomes dos membros e endpoint restrito a `\A(?:/(?:v[0-9]+(?:\.[0-9]+)*|[a-z][a-z_-]*))+\Z` (sem autoridade, query ou IDs numéricos).
+3. `native_request_digest`: SHA-256 JCS sobre `to_dict()` completo, incluindo `integrity` quando presente.
+4. `collection_result/v1` parcial levanta `collection_result_incomplete` em vez de devolver valor de falha.
+5. `X(f)` para `fact_projection_digest` é o fato normalizado completo.
+6. Revalidação em memória por referência (`from_dict(to_dict())`) mantida em vez de re-parse via bytes canônicos (`from_dict(loads(canonicalize_jcs(to_dict())))`) para preservar os códigos de erro determinísticos em casos de adulteração.
+
+Limites de confiança externa reconhecidos no escopo de `bundle_7b.py` (não verificados por ausência de evidência resolvida nessa entrada):
+- `wheel_digest`, `reference_workload_binary_digest`, `reference_code_digest` e `reference_run_digest` têm verificação restrita à gramática;
+- em `verify_certification_7b_record`, além dos 5 campos comparados com `ResolvedGate3SelectionState`, os 6 campos declarados no fingerprint (`selected_meta_api_version`, `reference_client_identity_digest`, `official_source_locators_digest`, `parser_code_digest`, `adapter_code_digest`, `mapping_rules_digest`) e `certification_fingerprint_digest` são aceitos conforme a seleção Gate 3 assinada (sem fórmula no ADR para esse digest);
+- conteúdos internos de `effect_proof/v1` não são modelados além dos dois locators, de sua distinção e dos locators de resultado.
 
 ## 12. Fora de escopo
 
@@ -375,7 +381,7 @@ Este ADR registra arquitetura de infraestrutura e ratifica as decisões `D1`–`
 ```text
 ADR status:                    RATIFICADO (D1-D8 e 7B em 2026-12-15; sem autorização de produção)
 Hospedagem (Fly.io, Neon):     RATIFICADA (gru + aws-sa-east-1; validação R-03 em Neon pendente)
-Adaptadores PG 18 + readiness: IMPLEMENTADOS FORA DO WHEEL (PRs #59-#64 em main @ 606a8ba; NON-PRODUCTION)
+Adaptadores PG 18 + readiness: IMPLEMENTADOS FORA DO WHEEL (PRs #45-#64 em main @ 606a8ba; NON-PRODUCTION)
 Testes da seção 9 e 10:        VERIFICADOS EM PG 18.6 DESCARTÁVEL (R-03 em Neon descartável pendente)
 Operações ao vivo:             NÃO AUTORIZADAS / NÃO EXECUTADAS (effect_authorized: false)
 Prontidão para produção:       NÃO DECLARADA
