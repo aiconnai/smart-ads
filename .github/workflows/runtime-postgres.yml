@@ -66,4 +66,5 @@ jobs:
           if [[ -d tests/provider_runtime ]]; then suites+=(tests/provider_runtime); fi
           if [[ -d tests/runtime_ops ]]; then suites+=(tests/runtime_ops); fi
           if [[ -d tests/mcp_runtime ]]; then suites+=(tests/mcp_runtime); fi
+          if [[ -d tests/readiness_ops ]]; then suites+=(tests/readiness_ops); fi
           python3 -m pytest -q -W error -p no:cacheprovider "${suites[@]}"

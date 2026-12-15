@@ -1,0 +1,212 @@
+"""Loopback HTTP tests for Pipeboard transport, credential zeroization, and Meta reference harness."""
+from __future__ import annotations
+
+import http.server
+import threading
+from typing import Any
+
+import pytest
+
+from smart_ads.contracts import ArtifactLocator, ClosedValidationError, canonicalize_jcs
+from smart_ads.contracts.schemas import AdmittedCollection, CanonicalQueryContract
+from smart_ads.ports.provider import AdmittedProviderCall
+from tests.unit._bundle_7b_builders import CLICKS, IMPRESSIONS, REF_A, SPEND, canonical_query, default_profiles
+from tests.unit._bundle_7b_world import build_world
+from tools.readiness_ops import (
+    MetaReferenceConfig,
+    MetaReferenceHarness,
+    PipeboardHttpTransportFactory,
+    PipeboardTransportConfig,
+    ZeroizableCredentialHandle,
+)
+
+
+class _DualMockState:
+    def __init__(self) -> None:
+        self.pipeboard_status: int = 200
+        self.pipeboard_body: bytes = b"{}"
+        self.meta_status: int = 200
+        self.meta_body: bytes = b"{}"
+        self.required_token: str = "tok-live-read-01"
+        self.seen_paths: list[str] = []
+        self.lock = threading.Lock()
+
+
+class _MockProviderServer:
+    def __init__(self) -> None:
+        self.state = _DualMockState()
+        st = self.state
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return None
+
+            def _send(self, code: int, body: bytes) -> None:
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                _ = self.rfile.read(length)
+                with st.lock:
+                    st.seen_paths.append(("POST", self.path))
+                    tok, code, body = st.required_token, st.pipeboard_status, st.pipeboard_body
+                if self.headers.get("Authorization") != f"Bearer {tok}":
+                    self._send(401, b"{}")
+                    return
+                self._send(code, body)
+
+            def do_GET(self) -> None:
+                with st.lock:
+                    st.seen_paths.append(("GET", self.path))
+                    tok, code, body = st.required_token, st.meta_status, st.meta_body
+                if self.headers.get("Authorization") != f"Bearer {tok}":
+                    self._send(401, b"{}")
+                    return
+                self._send(code, body)
+
+        class _Srv(http.server.ThreadingHTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        self._httpd = _Srv(("127.0.0.1", 0), _Handler)
+        self._thread: threading.Thread | None = None
+
+    @property
+    def base_url(self) -> str:
+        host, port = self._httpd.server_address[:2]
+        return f"http://{host}:{port}"
+
+    def __enter__(self) -> _MockProviderServer:
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+
+
+def _sample_call() -> AdmittedProviderCall:
+    q = canonical_query()
+    admitted_loc = ArtifactLocator.from_digest(AdmittedCollection.SCHEMA, "sha256:" + "a" * 64)
+    res_loc = ArtifactLocator.from_digest("smart_ads/authorization_reservation_record/v1", "sha256:" + "b" * 64)
+    return AdmittedProviderCall(
+        admitted_collection_locator=admitted_loc,
+        admitted_collection_digest=admitted_loc.content_digest,
+        call_side="candidate",
+        driver_id="pipeboard_hosted",
+        driver_contract_digest="sha256:" + "c" * 64,
+        canonical_query=q,
+        reservation_locator=res_loc,
+    )
+
+
+def test_credential_handle_zeroizes_buffer_and_blocks_reuse() -> None:
+    cred = ZeroizableCredentialHandle(b"top-secret-bearer")
+    assert "top-secret" not in repr(cred)
+    assert "top-secret" not in str(cred)
+    assert cred.reveal_header_value() == "Bearer top-secret-bearer"
+    cred.zeroize()
+    cred.zeroize()
+    assert cred.is_zeroized is True
+    with pytest.raises(ClosedValidationError, match="already zeroized"):
+        cred.reveal_header_value()
+
+
+def test_pipeboard_transport_and_independent_meta_harness_over_loopback() -> None:
+    call = _sample_call()
+    with _MockProviderServer() as srv:
+        srv.state.pipeboard_body = canonicalize_jcs({
+            "observed_capabilities": ["cap:campaign-basic-v1"],
+            "retrieval_context": {
+                "retrieved_at_utc": "2026-11-11T03:02:00.000000Z",
+                "source_observation_ref": "observation:pipeboard-01",
+                "adapter_version": "pipeboard-http-1",
+                "semantic_version": "phase1-v1",
+            },
+            "resource_observations": [
+                {
+                    "resource_ref": REF_A,
+                    "metric_date": "2026-11-10",
+                    "metric_observations": [
+                        {"metric_semantic_ref": IMPRESSIONS, "presence_status": "observed", "value_type": "int64_count", "raw_numeric_value": "200", "unit": "count", "currency": None},
+                        {"metric_semantic_ref": CLICKS, "presence_status": "observed", "value_type": "int64_count", "raw_numeric_value": "12", "unit": "count", "currency": None},
+                        {"metric_semantic_ref": SPEND, "presence_status": "observed", "value_type": "int64_minor_currency", "raw_numeric_value": "3450", "unit": "minor_currency", "currency": "BRL"},
+                    ],
+                }
+            ],
+        })
+        srv.state.meta_body = canonicalize_jcs({
+            "data": [
+                {"campaign_id": "raw-camp-991", "date_start": "2026-11-10", "impressions": "200", "clicks": "12", "spend": "34.50"}
+            ]
+        })
+
+        pb_cfg = PipeboardTransportConfig(
+            srv.base_url,
+            driver_contract_digest=call.driver_contract_digest,
+            allow_insecure_loopback_http=True,
+        )
+        factory = PipeboardHttpTransportFactory(pb_cfg)
+        pb_cred = ZeroizableCredentialHandle(b"tok-live-read-01")
+        transport = factory.build_transport(pb_cred)
+        pb_batch = transport.fetch(call, deadline_seconds=5)
+        transport.close()
+        pb_cred.zeroize()
+        assert pb_batch.io_counters.provider_rpc_calls == 1
+        assert pb_batch.resource_observations[0].metric_observations[2].raw_numeric_value == "3450"
+
+        meta_cfg = MetaReferenceConfig(srv.base_url, allow_insecure_loopback_http=True)
+        harness = MetaReferenceHarness(meta_cfg)
+        meta_cred = ZeroizableCredentialHandle(b"tok-live-read-01")
+        proj, ref_batch = harness.fetch_reference_batch(
+            call,
+            account_id="99887766",
+            credential=meta_cred,
+            deadline_seconds=5,
+            provider_id_to_resource_ref={"raw-camp-991": REF_A},
+            retrieved_at_utc="2026-11-11T03:02:05.000000Z",
+        )
+        meta_cred.zeroize()
+        assert proj.endpoint == "/v21.0/act/insights"
+        assert "99887766" not in proj.endpoint
+        assert ref_batch.resource_observations[0].metric_observations[2].raw_numeric_value == "3450"
+
+        # Verify error redaction (URL + token absent from exception text) on both 401 and 502
+        bad_cred = ZeroizableCredentialHandle(b"secret-tok-abc")
+        t2 = factory.build_transport(bad_cred)
+        with pytest.raises(ClosedValidationError, match="unexpected HTTP status 401") as exc_info:
+            t2.fetch(call, deadline_seconds=5)
+        assert "secret-tok-abc" not in str(exc_info.value)
+        assert "127.0.0.1" not in str(exc_info.value)
+        bad_cred.zeroize()
+
+        srv.state.pipeboard_status = 502
+        ok_cred2 = ZeroizableCredentialHandle(b"tok-live-read-01")
+        t3 = factory.build_transport(ok_cred2)
+        with pytest.raises(ClosedValidationError, match="unexpected HTTP status 502") as exc_info2:
+            t3.fetch(call, deadline_seconds=5)
+        assert "tok-live-read-01" not in str(exc_info2.value)
+        assert "127.0.0.1" not in str(exc_info2.value)
+        ok_cred2.zeroize()
+
+        # Reconcile real candidate vs reference outputs through bundle_7b
+        world = build_world()
+        rec_out = harness.reconcile_candidate_vs_reference(
+            candidate_result=world.kwargs["candidate_result"],
+            reference_result=world.kwargs["reference_result"],
+            tolerance_profiles=default_profiles(),
+            gate3_selection_locator=world.kwargs["gate3_selection"].locator,
+            canonical_query_contract=CanonicalQueryContract.from_dict(world.record["canonical_query_contract"]),
+            authorized_certification_scope=world.kwargs["gate3_selection"].authorized_certification_scope,
+            migration_run_context_locator=world.kwargs["migration_run_context_locator"],
+        )
+        assert rec_out.bundle_outcome == "verified"
