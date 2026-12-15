@@ -485,3 +485,11 @@ def test_forged_stored_authorization_bytes_cannot_bypass_lifted_quarantine_windo
     )
     with pytest.raises(LedgerIntegrityError, match="stored authorization bytes do not verify"):
         ledger.claim(k)
+    if backend_spec.kind == "sqlite":
+        exec_raw(
+            backend_spec,
+            "UPDATE reservation SET authorization_json = ? WHERE authorization_digest = ? AND nonce = ?",
+            ("{}", k.authorization_digest, k.nonce),
+        )
+        with pytest.raises(LedgerIntegrityError, match="stored authorization bytes do not verify"):
+            ledger.claim(k)

@@ -261,6 +261,8 @@ def check_quarantine_before_reserve(
 
 
 def _verify_and_parse_stored_auth(raw_obj: Any, *, authorization_digest: str, nonce: str) -> AuthorizationReceipt:
+    if not isinstance(raw_obj, (bytes, bytearray, memoryview)):
+        raise LedgerIntegrityError("reservation_ledger: stored authorization bytes do not verify")
     raw = bytes(raw_obj)
     if "sha256:" + hashlib.sha256(raw).hexdigest() != authorization_digest:
         raise LedgerIntegrityError("reservation_ledger: stored authorization bytes do not verify")
