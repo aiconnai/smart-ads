@@ -8,19 +8,22 @@ import hashlib
 import http.client
 import math
 import threading
+import time
 from typing import Any, Final
 from urllib.parse import urlsplit
 
-from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, loads_strict_json
+from smart_ads.contracts.jcs import ADR_P1_DOMAIN_PREFIXES, ArtifactLocator, canonicalize_jcs, loads_strict_json
 from smart_ads.contracts.scalars import ClosedValidationError, parse_timestamp_utc_micros
-from smart_ads.ports.cell_runtime import ClockAttestation
+from smart_ads.ports.cell_runtime import ClockAttestation, ClockAttestationPort, ResolvedClockState
 from smart_ads.ports.consumer import P1SignatureVerifierPort
 from smart_ads.ports.storage import CellObjectStorePort
 from tools.governance.decomposition_runtime import ClockInterval
 
 _CLOCK_DOMAIN_PREFIX: Final[str] = ADR_P1_DOMAIN_PREFIXES[ClockAttestation.SCHEMA]
+_KEY_REG_SCHEMA: Final[str] = "smart_ads/key_authorization_registry/v1"
 _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", "::1"})
 _MAX_CLOCK_RESPONSE_BYTES: Final[int] = 16_384
+_CLOCK_CHUNK_BYTES: Final[int] = 4096
 _MICROSECONDS_PER_SECOND: Final[int] = 1_000_000
 _UNIX_EPOCH: Final[datetime.datetime] = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 
@@ -78,8 +81,11 @@ class SignedHttpClockConfig:
             or self.timeout_seconds <= 0.0
         ):
             raise AuthenticatedClockError("clock_adapter: timeout_seconds must be positive finite")
-        if self.pinned_key_registry_locator is not None and type(self.pinned_key_registry_locator) is not ArtifactLocator:
-            raise AuthenticatedClockError("clock_adapter: pinned_key_registry_locator must be ArtifactLocator or None")
+        if self.pinned_key_registry_locator is not None and (
+            type(self.pinned_key_registry_locator) is not ArtifactLocator
+            or self.pinned_key_registry_locator.artifact_type != _KEY_REG_SCHEMA
+        ):
+            raise AuthenticatedClockError("clock_adapter: pinned_key_registry_locator must reference key registry")
 
 
 class SignedHttpClockAdapter:
@@ -111,16 +117,44 @@ class SignedHttpClockAdapter:
         self._lock = threading.Lock()
         self._last_lower_us: int | None = None
 
+    def _read_clock_body(
+        self, conn: http.client.HTTPConnection, resp: http.client.HTTPResponse, *, deadline: float
+    ) -> bytes:
+        if int(resp.status) != 200:
+            raise AuthenticatedClockError(f"clock_adapter: unexpected HTTP status {resp.status}")
+        ctype = (resp.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            raise AuthenticatedClockError("clock_adapter: unexpected Content-Type")
+        cenc = (resp.getheader("Content-Encoding") or "").strip().lower()
+        if cenc not in {"", "identity"}:
+            raise AuthenticatedClockError("clock_adapter: unsupported Content-Encoding")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                raise AuthenticatedClockError("clock_adapter: deadline exceeded during read")
+            if conn.sock is not None:
+                conn.sock.settimeout(rem)
+            piece = resp.read1(_CLOCK_CHUNK_BYTES)
+            if not piece:
+                return b"".join(chunks)
+            total += len(piece)
+            if total > _MAX_CLOCK_RESPONSE_BYTES:
+                raise AuthenticatedClockError("clock_adapter: attestation response exceeds limit")
+            chunks.append(piece)
+
     def _fetch_attestation_bytes(self) -> bytes:
         conn: http.client.HTTPConnection | None = None
         try:
-            headers = {"Accept": "application/json"}
+            headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
             if self._token_supplier is not None:
                 tok = self._token_supplier()
                 if type(tok) is not str or not tok or any(c in tok for c in ("\r", "\n")):
                     raise AuthenticatedClockError("clock_adapter: invalid bearer token")
                 headers["Authorization"] = f"Bearer {tok}"
-            timeout = float(self._config.timeout_seconds)
+            deadline = time.monotonic() + float(self._config.timeout_seconds)
+            timeout = max(0.01, deadline - time.monotonic())
             conn = (
                 http.client.HTTPSConnection(self._host, self._port, timeout=timeout)
                 if self._scheme == "https"
@@ -128,12 +162,7 @@ class SignedHttpClockAdapter:
             )
             conn.request("GET", self._path, headers=headers)
             resp = conn.getresponse()
-            if int(resp.status) != 200:
-                raise AuthenticatedClockError(f"clock_adapter: unexpected HTTP status {resp.status}")
-            raw = resp.read(_MAX_CLOCK_RESPONSE_BYTES + 1)
-            if len(raw) > _MAX_CLOCK_RESPONSE_BYTES:
-                raise AuthenticatedClockError("clock_adapter: attestation response exceeds limit")
-            return raw
+            return self._read_clock_body(conn, resp, deadline=deadline)
         except AuthenticatedClockError:
             raise
         except Exception as exc:  # noqa: BLE001 - never leak endpoint URL, host, token, or OS internals
@@ -178,6 +207,17 @@ class SignedHttpClockAdapter:
         return ClockInterval(
             lower_utc=_micros_to_utc_second(now_us - unc_us, ceil=False),
             upper_utc=_micros_to_utc_second(now_us + unc_us, ceil=True),
+        )
+
+
+    def get_authenticated_clock(self) -> ResolvedClockState:
+        """Implement ``ClockAttestationPort`` returning verified ``ResolvedClockState``."""
+        att = self.sample_attestation()
+        loc = ArtifactLocator.for_canonical_bytes(ClockAttestation.SCHEMA, canonicalize_jcs(att.to_dict()))
+        return ResolvedClockState(
+            locator=loc,
+            attestation=att,
+            configured_max_uncertainty_ms=self._config.max_uncertainty_ms,
         )
 
 

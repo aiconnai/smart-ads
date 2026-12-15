@@ -9,7 +9,7 @@ import pytest
 
 from smart_ads.adapters.storage import InMemoryCellObjectStore
 from smart_ads.contracts import ArtifactLocator, canonicalize_jcs
-from smart_ads.ports.cell_runtime import ClockAttestation
+from smart_ads.ports.cell_runtime import ClockAttestation, ClockAttestationPort, ResolvedClockState
 from tests._signed_read import DeterministicDomainP1Verifier, _KEY_ID, _TEST_MAC_SECRET, _put_signed_env
 from tools.governance.decomposition_runtime import ClockInterval
 from tools.readiness_ops import (
@@ -45,6 +45,8 @@ class _ClockHttpState:
     def __init__(self) -> None:
         self.payload: bytes = b"{}"
         self.status: int = 200
+        self.content_type: str = "application/json"
+        self.content_encoding: str | None = None
         self.required_token: str | None = None
         self.lock = threading.Lock()
 
@@ -62,14 +64,18 @@ class _ClockServer:
 
             def do_GET(self) -> None:
                 with st.lock:
-                    status, body, req_tok = st.status, st.payload, st.required_token
+                    status, body, ctype, cenc, req_tok = (
+                        st.status, st.payload, st.content_type, st.content_encoding, st.required_token
+                    )
                 if req_tok is not None and self.headers.get("Authorization") != f"Bearer {req_tok}":
                     self.send_response(401)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
                 self.send_response(status)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", ctype)
+                if cenc is not None:
+                    self.send_header("Content-Encoding", cenc)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -98,16 +104,19 @@ class _ClockServer:
             self._thread.join(timeout=5.0)
 
 
-def test_clock_config_rejects_non_loopback_http_and_bad_uncertainty() -> None:
+def test_clock_config_rejects_non_loopback_http_bad_uncertainty_and_wrong_registry_type() -> None:
     with pytest.raises(AuthenticatedClockError, match="https required"):
         SignedHttpClockConfig("http://clock.example.com/att", allow_insecure_loopback_http=True)
     with pytest.raises(AuthenticatedClockError, match="https required"):
         SignedHttpClockConfig("http://127.0.0.1:8080/att", allow_insecure_loopback_http=False)
     with pytest.raises(AuthenticatedClockError, match="max_uncertainty_ms"):
         SignedHttpClockConfig("https://clock.example.com/att", max_uncertainty_ms=1001)
+    bad_loc = ArtifactLocator.from_digest("smart_ads/other/v1", "sha256:" + "1" * 64)
+    with pytest.raises(AuthenticatedClockError, match="must reference key registry"):
+        SignedHttpClockConfig("https://clock.example.com/att", pinned_key_registry_locator=bad_loc)
 
 
-def test_signed_http_clock_verifies_signatures_bounds_monotonicity_and_redacts_errors() -> None:
+def test_signed_http_clock_port_conformance_headers_monotonicity_and_redaction() -> None:
     store = InMemoryCellObjectStore()
     key_reg_loc = store.put_json_artifact(
         "smart_ads/key_authorization_registry/v1",
@@ -118,26 +127,33 @@ def test_signed_http_clock_verifies_signatures_bounds_monotonicity_and_redacts_e
     with _ClockServer() as srv:
         srv.state.required_token = "clk-secret-tok"
         cfg = SignedHttpClockConfig(
-            srv.url,
-            max_uncertainty_ms=1000,
-            allow_insecure_loopback_http=True,
-            pinned_key_registry_locator=key_reg_loc,
+            srv.url, max_uncertainty_ms=1000, allow_insecure_loopback_http=True, pinned_key_registry_locator=key_reg_loc
         )
         adapter = SignedHttpClockAdapter(
             cfg, store=store, signature_verifier=verifier, token_supplier=lambda: "clk-secret-tok"
         )
+        assert isinstance(adapter, ClockAttestationPort)
 
-        env1 = _signed_clock_envelope(
-            store, key_reg_loc, now_utc="2026-11-11T03:02:00.500000Z", uncertainty_ms=500
-        )
+        env1 = _signed_clock_envelope(store, key_reg_loc, now_utc="2026-11-11T03:02:00.500000Z", uncertainty_ms=500)
         srv.state.payload = canonicalize_jcs(env1)
-        interval = adapter.sample_interval()
-        assert interval == ClockInterval("2026-11-11T03:02:00Z", "2026-11-11T03:02:01Z")
+        resolved = adapter.get_authenticated_clock()
+        assert isinstance(resolved, ResolvedClockState)
+        assert resolved.attestation.now_utc == "2026-11-11T03:02:00.500000Z"
+        assert resolved.configured_max_uncertainty_ms == 1000
+        assert adapter.sample_interval() == ClockInterval("2026-11-11T03:02:00Z", "2026-11-11T03:02:01Z")
+
+        # Non-JSON Content-Type & compressed Content-Encoding rejected
+        srv.state.content_type = "text/plain"
+        with pytest.raises(AuthenticatedClockError, match="Content-Type"):
+            adapter.sample_attestation()
+        srv.state.content_type = "application/json"
+        srv.state.content_encoding = "gzip"
+        with pytest.raises(AuthenticatedClockError, match="Content-Encoding"):
+            adapter.sample_attestation()
+        srv.state.content_encoding = None
 
         # 1001 ms uncertainty exceeds bound
-        env_unc = _signed_clock_envelope(
-            store, key_reg_loc, now_utc="2026-11-11T03:03:00.000000Z", uncertainty_ms=1001
-        )
+        env_unc = _signed_clock_envelope(store, key_reg_loc, now_utc="2026-11-11T03:03:00.000000Z", uncertainty_ms=1001)
         srv.state.payload = canonicalize_jcs(env_unc)
         with pytest.raises(AuthenticatedClockError, match="invalid or untrusted"):
             adapter.sample_attestation()
@@ -149,18 +165,14 @@ def test_signed_http_clock_verifies_signatures_bounds_monotonicity_and_redacts_e
         with pytest.raises(AuthenticatedClockError, match="invalid or untrusted"):
             adapter.sample_attestation()
 
-        # Backward jump below previous lower bound fails monotonicity
-        env_back = _signed_clock_envelope(
-            store, key_reg_loc, now_utc="2026-11-11T03:01:30.000000Z", uncertainty_ms=200
-        )
+        # Backward jump fails monotonicity
+        env_back = _signed_clock_envelope(store, key_reg_loc, now_utc="2026-11-11T03:01:30.000000Z", uncertainty_ms=200)
         srv.state.payload = canonicalize_jcs(env_back)
         with pytest.raises(AuthenticatedClockError, match="regressed monotonically"):
             adapter.sample_attestation()
 
         # Forward jump with 1000 ms boundary uncertainty succeeds
-        env_fwd = _signed_clock_envelope(
-            store, key_reg_loc, now_utc="2026-11-11T03:04:00.000000Z", uncertainty_ms=1000
-        )
+        env_fwd = _signed_clock_envelope(store, key_reg_loc, now_utc="2026-11-11T03:04:00.000000Z", uncertainty_ms=1000)
         srv.state.payload = canonicalize_jcs(env_fwd)
         assert adapter.sample_interval() == ClockInterval("2026-11-11T03:03:59Z", "2026-11-11T03:04:01Z")
 

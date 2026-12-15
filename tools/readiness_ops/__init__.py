@@ -17,6 +17,7 @@ from tools.readiness_ops.meta_reference_harness import (
     MetaReferenceHarness,
 )
 from tools.readiness_ops.pipeboard_transport import (
+    BearerCredentialPort,
     PipeboardHttpTransport,
     PipeboardHttpTransportFactory,
     PipeboardTransportConfig,
@@ -25,6 +26,7 @@ from tools.readiness_ops.pipeboard_transport import (
 from tools.readiness_ops.verified_d4_admin import (
     CallableD4Verifier,
     D4EnvelopeVerifierPort,
+    Ed25519D4Verifier,
     VerifiedAdminError,
     verified_install_installation,
     verified_publish_key_state,
@@ -32,8 +34,10 @@ from tools.readiness_ops.verified_d4_admin import (
 
 __all__ = [
     "AuthenticatedClockError",
+    "BearerCredentialPort",
     "CallableD4Verifier",
     "D4EnvelopeVerifierPort",
+    "Ed25519D4Verifier",
     "MetaReferenceConfig",
     "MetaReferenceHarness",
     "PipeboardHttpTransport",

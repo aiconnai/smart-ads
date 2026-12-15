@@ -1,4 +1,4 @@
-"""PG 18 integration tests for ``verified_d4_admin`` and ``SignedHttpClockAdapter`` + ``PostgresProtectedRuntime``."""
+"""PG 18 integration tests for ``verified_d4_admin`` + ``SignedHttpClockAdapter`` + ``PostgresProtectedRuntime``."""
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -23,11 +23,10 @@ from tests.governance._decomposition_b2_fixtures import (
 from tests.readiness_ops.test_authenticated_clock import _ClockServer, _signed_clock_envelope
 from tools.d4_runtime import PostgresProtectedRuntime, admin
 from tools.governance.decomposition_d4_builders import build_current_key_state, build_key_state_checkpoint
-from tools.governance.decomposition_runtime import CHECKPOINT, HEAD, STATE
+from tools.governance.decomposition_runtime import CHECKPOINT, HEAD, STATE, Floor
 from tools.governance.jcs import canonicalize
 from tools.governance.locator import make_locator
 from tools.readiness_ops import (
-    CallableD4Verifier,
     SignedHttpClockAdapter,
     SignedHttpClockConfig,
     VerifiedAdminError,
@@ -94,11 +93,6 @@ def _role_conn(psycopg: Any, dsn: str, role: str) -> Any:
     return conn
 
 
-def _verify_envelope_sig(envelope: dict[str, Any], profile: dict[str, Any], config: dict[str, Any], store: Any) -> None:
-    if "tampered" in str(envelope.get("integrity", {}).get("signature_base64", "")):
-        raise VerifiedAdminError("verified_d4_admin: invalid envelope signature")
-
-
 def test_pg18_verified_d4_admin_and_signed_http_clock_end_to_end(tmp_path: Path) -> None:
     with _pg_d4_schema() as (dsn, psycopg):
         world = build_ephemeral_b2_world(tmp_path, checkpoint_epoch=0)
@@ -112,99 +106,100 @@ def test_pg18_verified_d4_admin_and_signed_http_clock_end_to_end(tmp_path: Path)
         state_loc = world["state"][1]
 
         obj_store = InMemoryCellObjectStore()
-        obj_store.put_bytes(canonicalize(head_obj))
-        obj_store.put_bytes(canonicalize(ckpt_obj))
-        verifier = CallableD4Verifier(_verify_envelope_sig)
+        for key in ("registry", "state", "head", "checkpoint"):
+            obj_store.put_bytes(canonicalize(world[key][0]))
 
         admin_conn = _role_conn(psycopg, dsn, "smart_ads_d4_admin")
         try:
-            # 1. Tampered config bytes fail BEFORE touching PG
             with pytest.raises(VerifiedAdminError, match="configuration_digest"):
                 verified_install_installation(
                     admin_conn, pins=pins, config_bytes=b"{}", store=obj_store,
-                    head_locator=head_loc, checkpoint_locator=ckpt_loc, envelope_verifier=verifier,
+                    head_locator=head_loc, checkpoint_locator=ckpt_loc,
                 )
             with psycopg.connect(dsn) as chk:
                 assert chk.execute("SELECT count(*) FROM smart_ads_d4.installation").fetchone()[0] == 0
 
-            # 2. Tampered head signature fails BEFORE touching PG
-            bad_head = {**head_obj, "integrity": {**head_obj["integrity"], "signature_base64": "tampered-sig"}}
+            bad_head = {**head_obj, "integrity": {**head_obj["integrity"], "signature_base64": "AAAA"}}
             bad_head_loc = make_locator(bad_head["$schema"], canonicalize(bad_head))
             obj_store.put_bytes(canonicalize(bad_head))
-            with pytest.raises(VerifiedAdminError, match="invalid envelope signature"):
+            with pytest.raises(VerifiedAdminError):
                 verified_install_installation(
                     admin_conn, pins=pins, config_bytes=config_bytes, store=obj_store,
-                    head_locator=bad_head_loc, checkpoint_locator=ckpt_loc, envelope_verifier=verifier,
+                    head_locator=bad_head_loc, checkpoint_locator=ckpt_loc,
                 )
             with psycopg.connect(dsn) as chk:
                 assert chk.execute("SELECT count(*) FROM smart_ads_d4.installation").fetchone()[0] == 0
 
-            # 3. Valid verified install succeeds
-            h_ep, f_ep = verified_install_installation(
+            assert verified_install_installation(
                 admin_conn, pins=pins, config_bytes=config_bytes, store=obj_store,
-                head_locator=head_loc, checkpoint_locator=ckpt_loc, envelope_verifier=verifier,
-                last_clock_lower_utc=DEFAULT_NOW,
-            )
-            assert (h_ep, f_ep) == (1, 0)
+                head_locator=head_loc, checkpoint_locator=ckpt_loc, last_clock_lower_utc=DEFAULT_NOW,
+            ) == (1, 0)
 
-            # 4. Publish valid Epoch 2 state, head & checkpoint via verified_publish_key_state
-            common = {
-                "trust_anchor_id": world["config"]["trust_anchor_id"],
-                "cell_id": pins.cell_id,
-                "issued_at_utc": DEFAULT_ISSUED,
-                "valid_until_utc": DEFAULT_UNTIL,
-                "maximum_age_seconds": 600,
-                "signer_key_id": anchor_kid,
-            }
-            state2_u = build_current_key_state(
-                {**common, "epoch": 2, "registry_locator": world["registry"][1], "predecessor_state_locator": state_loc},
-                store=store,
+            clk_store = InMemoryCellObjectStore()
+            key_reg_loc = clk_store.put_json_artifact(
+                "smart_ads/key_authorization_registry/v1",
+                {"$schema": "smart_ads/key_authorization_registry/v1", "keys": [_KEY_ID]},
             )
-            _state2, state2_loc = sign_and_put(store, state2_u, profiles[STATE]["domain_prefix"], anchor_priv)
-            head2_u = build_current_key_state_head(
-                {**common, "epoch": 2, "current_state_locator": state2_loc, "predecessor_head_locator": head_loc},
-                store=store,
-            )
-            head2, head2_loc = sign_and_put(store, head2_u, profiles[HEAD]["domain_prefix"], anchor_priv)
-            ckpt2_u = build_key_state_checkpoint(
-                {**common, "highest_seen_epoch": 2, "head_digest": head2_loc["content_digest"]}
-            )
-            ckpt2, ckpt2_loc = sign_and_put(store, ckpt2_u, profiles[CHECKPOINT]["domain_prefix"], anchor_priv)
-            obj_store.put_bytes(canonicalize(head2))
-            obj_store.put_bytes(canonicalize(ckpt2))
-            assert verified_publish_key_state(
-                admin_conn, pins=pins, config_bytes=config_bytes, store=obj_store,
-                expected_head_locator=head_loc, new_head_locator=head2_loc,
-                new_checkpoint_locator=ckpt2_loc, envelope_verifier=verifier,
-            ) is True
+            p1_verifier = DeterministicDomainP1Verifier(secret=_TEST_MAC_SECRET)
+            with _ClockServer() as clk_srv:
+                clk_srv.state.payload = canonicalize_jcs(
+                    _signed_clock_envelope(clk_store, key_reg_loc, now_utc="2026-11-11T03:02:00.000000Z", uncertainty_ms=500)
+                )
+                clock_adapter = SignedHttpClockAdapter(
+                    SignedHttpClockConfig(
+                        clk_srv.url, allow_insecure_loopback_http=True, pinned_key_registry_locator=key_reg_loc
+                    ),
+                    store=clk_store,
+                    signature_verifier=p1_verifier,
+                )
+                runtime = PostgresProtectedRuntime(
+                    lambda: _role_conn(psycopg, dsn, "smart_ads_d4_runtime"),
+                    pins,
+                    clock_provider=clock_adapter.sample_interval,
+                    clock_mode="signed_http_clock_non_production",
+                )
+                _ckpt0, floor0 = runtime.read_checkpoint(pins.checkpoint_register)
+                assert floor0.epoch == 0
+                floor1 = Floor(epoch=1, head_digest=head_loc["content_digest"], version="v:next")
+                assert runtime.compare_and_swap(pins.checkpoint_register, floor0, floor1, pins.head_register, head_loc) is True
+                assert runtime.read_checkpoint(pins.checkpoint_register)[1].epoch == 1
+
+                common = {
+                    "trust_anchor_id": world["config"]["trust_anchor_id"],
+                    "cell_id": pins.cell_id,
+                    "issued_at_utc": DEFAULT_ISSUED,
+                    "valid_until_utc": DEFAULT_UNTIL,
+                    "maximum_age_seconds": 600,
+                    "signer_key_id": anchor_kid,
+                }
+                state2_u = build_current_key_state(
+                    {**common, "epoch": 2, "registry_locator": world["registry"][1], "predecessor_state_locator": state_loc},
+                    store=store,
+                )
+                state2, state2_loc = sign_and_put(store, state2_u, profiles[STATE]["domain_prefix"], anchor_priv)
+                head2_u = build_current_key_state_head(
+                    {**common, "epoch": 2, "current_state_locator": state2_loc, "predecessor_head_locator": head_loc},
+                    store=store,
+                )
+                head2, head2_loc = sign_and_put(store, head2_u, profiles[HEAD]["domain_prefix"], anchor_priv)
+                ckpt2_u = build_key_state_checkpoint(
+                    {**common, "highest_seen_epoch": 2, "head_digest": head2_loc["content_digest"]}
+                )
+                ckpt2, ckpt2_loc = sign_and_put(store, ckpt2_u, profiles[CHECKPOINT]["domain_prefix"], anchor_priv)
+                obj_store.put_bytes(canonicalize(state2))
+                obj_store.put_bytes(canonicalize(head2))
+                obj_store.put_bytes(canonicalize(ckpt2))
+                assert verified_publish_key_state(
+                    admin_conn, pins=pins, config_bytes=config_bytes, store=obj_store,
+                    expected_head_locator=head_loc, new_head_locator=head2_loc, new_checkpoint_locator=ckpt2_loc,
+                ) is True
+
+                clk_srv.state.payload = canonicalize_jcs(
+                    _signed_clock_envelope(clk_store, key_reg_loc, now_utc="2026-11-11T03:03:00.000000Z", uncertainty_ms=500)
+                )
+                observed_head, interval = runtime.observe_head_and_clock(pins.head_register)
+                assert observed_head["content_digest"] == head2_loc["content_digest"]
+                assert interval.lower_utc == "2026-11-11T03:02:59Z"
+                assert runtime.read_checkpoint(pins.checkpoint_register)[1].epoch == 2
         finally:
             admin_conn.close()
-
-        # 5. Wire SignedHttpClockAdapter directly into PostgresProtectedRuntime on PG 18.6!
-        clk_store = InMemoryCellObjectStore()
-        key_reg_loc = clk_store.put_json_artifact(
-            "smart_ads/key_authorization_registry/v1",
-            {"$schema": "smart_ads/key_authorization_registry/v1", "keys": [_KEY_ID]},
-        )
-        p1_verifier = DeterministicDomainP1Verifier(secret=_TEST_MAC_SECRET)
-        with _ClockServer() as clk_srv:
-            clk_srv.state.payload = canonicalize_jcs(
-                _signed_clock_envelope(clk_store, key_reg_loc, now_utc="2026-11-11T03:02:00.000000Z", uncertainty_ms=500)
-            )
-            clock_adapter = SignedHttpClockAdapter(
-                SignedHttpClockConfig(
-                    clk_srv.url, allow_insecure_loopback_http=True, pinned_key_registry_locator=key_reg_loc
-                ),
-                store=clk_store,
-                signature_verifier=p1_verifier,
-            )
-            runtime = PostgresProtectedRuntime(
-                lambda: _role_conn(psycopg, dsn, "smart_ads_d4_runtime"),
-                pins,
-                clock_provider=clock_adapter.sample_interval,
-                clock_mode="signed_http_clock_non_production",
-            )
-            observed_head, interval = runtime.observe_head_and_clock(pins.head_register)
-            assert observed_head["content_digest"] == head2_loc["content_digest"]
-            assert interval.lower_utc == "2026-11-11T03:01:59Z"
-            assert runtime.read_checkpoint(pins.checkpoint_register)[1].epoch == 2

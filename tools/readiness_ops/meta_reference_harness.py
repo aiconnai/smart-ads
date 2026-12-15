@@ -3,21 +3,17 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException
 import http.client
 import re
 import time
 from typing import Any, Final
 from urllib.parse import quote, urlsplit
 
-from smart_ads.contracts.jcs import ArtifactLocator, canonicalize_jcs, loads_strict_json
+from smart_ads.contracts.gate3 import MAXIMUM_PROVIDER_DISPATCH_DEADLINE_SECONDS
+from smart_ads.contracts.jcs import MAX_JCS_SAFE_INT, ArtifactLocator, canonicalize_jcs, loads_strict_json
 from smart_ads.contracts.scalars import ClosedValidationError
-from smart_ads.contracts.schemas import (
-    CanonicalQueryContract,
-    CollectionResult,
-    RetrievalContext,
-    TransportOutcome,
-)
+from smart_ads.contracts.schemas import CanonicalQueryContract, CollectionResult, RetrievalContext, TransportOutcome
 from smart_ads.ports.provider import (
     AdmittedProviderCall,
     ExternalIOCounters,
@@ -27,11 +23,12 @@ from smart_ads.ports.provider import (
 )
 from smart_ads.reconciliation.bundle_native import NativeRequestProjection
 from smart_ads.reconciliation.bundle_reconcile import Reconciliation7BResult, reconcile_7b_fact_sets
-from tools.readiness_ops.pipeboard_transport import ZeroizableCredentialHandle, _read_resp_with_deadline
+from tools.readiness_ops.pipeboard_transport import BearerCredentialPort, _read_resp_with_deadline
 
 _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", "::1"})
 _API_VER_RE: Final[re.Pattern[str]] = re.compile(r"\Av[0-9]+(?:\.[0-9]+)*\Z")
-_ACCOUNT_ID_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9A-Za-z_]{3,64}\Z")
+_ACCOUNT_ID_RE: Final[re.Pattern[str]] = re.compile(r"\A[1-9][0-9]{5,31}\Z")
+_INT_STR_RE: Final[re.Pattern[str]] = re.compile(r"\A(0|[1-9][0-9]{0,18})\Z")
 _METRIC_MAP: Final[dict[str, str]] = {
     "metric:clicks_v1": "clicks",
     "metric:impressions_v1": "impressions",
@@ -84,20 +81,39 @@ def _decimal_minor_units(raw_spend: object) -> str:
         raise ClosedValidationError("meta_reference: spend must be canonical string")
     try:
         dec = Decimal(raw_spend)
-    except InvalidOperation:
+        if not dec.is_finite() or dec < 0:
+            raise ClosedValidationError("meta_reference: non-finite or negative spend")
+        scaled = dec * Decimal("100")
+        if scaled != scaled.to_integral_value():
+            raise ClosedValidationError("meta_reference: spend precision exceeds 2 decimal places")
+        val = int(scaled)
+    except DecimalException:
         raise ClosedValidationError("meta_reference: malformed spend decimal") from None
-    if not dec.is_finite() or dec < 0:
-        raise ClosedValidationError("meta_reference: non-finite or negative spend")
-    scaled = dec * Decimal("100")
-    if scaled != scaled.to_integral_value():
-        raise ClosedValidationError("meta_reference: spend precision exceeds 2 decimal places")
-    return str(int(scaled))
+    if val > MAX_JCS_SAFE_INT:
+        raise ClosedValidationError("meta_reference: spend exceeds safe integer bound")
+    return str(val)
 
 
 def _nonneg_int_str(raw_val: object, *, field_name: str) -> str:
-    if type(raw_val) is not str or not raw_val.isdigit():
-        raise ClosedValidationError(f"meta_reference: {field_name} must be ASCII digits string")
-    return str(int(raw_val))
+    if type(raw_val) is not str or _INT_STR_RE.fullmatch(raw_val) is None:
+        raise ClosedValidationError(f"meta_reference: {field_name} must be canonical ASCII digits")
+    val = int(raw_val, 10)
+    if val > MAX_JCS_SAFE_INT:
+        raise ClosedValidationError(f"meta_reference: {field_name} exceeds safe integer bound")
+    return str(val)
+
+
+def _validate_id_map(id_map: object) -> Mapping[str, str]:
+    if not isinstance(id_map, Mapping) or not id_map:
+        raise ClosedValidationError("meta_reference: provider_id_to_resource_ref must be non-empty Mapping")
+    refs: list[str] = []
+    for k, v in id_map.items():
+        if type(k) is not str or not k or type(v) is not str or not v:
+            raise ClosedValidationError("meta_reference: invalid provider_id_to_resource_ref entry")
+        refs.append(v)
+    if len(refs) != len(set(refs)):
+        raise ClosedValidationError("meta_reference: duplicate resource_ref in id_map")
+    return id_map
 
 
 class MetaReferenceHarness:
@@ -118,6 +134,12 @@ class MetaReferenceHarness:
         if type(call) is not AdmittedProviderCall:
             raise ClosedValidationError("meta_reference: expected AdmittedProviderCall")
         q = call.canonical_query
+        if q.currency != currency:
+            raise ClosedValidationError("meta_reference: currency mismatch with canonical_query")
+        if q.date_range.start_date != q.date_range.end_date:
+            raise ClosedValidationError("meta_reference: phase-1 reference harness requires single admitted day")
+        if not set(q.metric_semantic_refs).issubset(_METRIC_MAP):
+            raise ClosedValidationError("meta_reference: unsupported metric_semantic_ref")
         native_metrics = tuple(sorted(_METRIC_MAP[m] for m in q.metric_semantic_refs))
         ver = self._config.selected_meta_api_version
         return NativeRequestProjection(
@@ -139,7 +161,7 @@ class MetaReferenceHarness:
         call: AdmittedProviderCall,
         *,
         account_id: str,
-        credential: ZeroizableCredentialHandle,
+        credential: BearerCredentialPort,
         deadline_seconds: int,
         provider_id_to_resource_ref: Mapping[str, str],
         retrieved_at_utc: str,
@@ -148,18 +170,19 @@ class MetaReferenceHarness:
         """Fetch raw Graph Insights, verify bounds, and project to ``ProviderObservationBatch``."""
         if type(account_id) is not str or _ACCOUNT_ID_RE.fullmatch(account_id) is None:
             raise ClosedValidationError("meta_reference: invalid account_id")
-        if type(credential) is not ZeroizableCredentialHandle:
-            raise ClosedValidationError("meta_reference: expected ZeroizableCredentialHandle")
-        if type(deadline_seconds) is not int or not (1 <= deadline_seconds <= 300):
+        if not isinstance(credential, BearerCredentialPort):
+            raise ClosedValidationError("meta_reference: expected BearerCredentialPort")
+        if type(deadline_seconds) is not int or not (1 <= deadline_seconds <= MAXIMUM_PROVIDER_DISPATCH_DEADLINE_SECONDS):
             raise ClosedValidationError("meta_reference: invalid deadline_seconds")
-        projection = self.project_native_request(
-            call, resource_refs=tuple(provider_id_to_resource_ref.values()), currency=currency
+        checked_map = _validate_id_map(provider_id_to_resource_ref)
+        projection = self.project_native_request(call, resource_refs=tuple(checked_map.values()), currency=currency)
+        raw = self._get_insights_bytes(
+            call, account_id=account_id, projection=projection, credential=credential, deadline_seconds=deadline_seconds
         )
-        raw = self._get_insights_bytes(call, account_id=account_id, projection=projection, credential=credential, deadline_seconds=deadline_seconds)
         batch = _parse_meta_insights_json(
             raw,
             call=call,
-            id_map=provider_id_to_resource_ref,
+            id_map=checked_map,
             retrieved_at_utc=retrieved_at_utc,
             currency=currency,
             api_version=self._config.selected_meta_api_version,
@@ -172,31 +195,33 @@ class MetaReferenceHarness:
         *,
         account_id: str,
         projection: NativeRequestProjection,
-        credential: ZeroizableCredentialHandle,
+        credential: BearerCredentialPort,
         deadline_seconds: int,
     ) -> bytes:
         deadline = time.monotonic() + float(deadline_seconds)
         auth_val = credential.reveal_header_value()
         tr = canonicalize_jcs({"since": call.canonical_query.date_range.start_date, "until": call.canonical_query.date_range.end_date}).decode("utf-8")
-        qs = (
-            f"level={projection.resource_level}&fields=campaign_id,date_start,{','.join(projection.metrics)}"
-            f"&time_increment=1&time_range={quote(tr, safe='')}"
-        )
+        qs = f"level={projection.resource_level}&fields=campaign_id,date_start,date_stop,{','.join(projection.metrics)}&limit=100&time_increment=1&time_range={quote(tr, safe='')}"
         path = f"{self._prefix}/{self._config.selected_meta_api_version}/act_{account_id}/insights?{qs}"
         conn: http.client.HTTPConnection | None = None
         try:
-            timeout = max(0.05, deadline - time.monotonic())
+            timeout = max(0.01, deadline - time.monotonic())
             conn = (
                 http.client.HTTPSConnection(self._host, self._port, timeout=timeout)
                 if self._scheme == "https"
                 else http.client.HTTPConnection(self._host, self._port, timeout=timeout)
             )
-            conn.request("GET", path, headers={"Accept": "application/json", "Authorization": auth_val})
+            conn.request("GET", path, headers={"Accept": "application/json", "Accept-Encoding": "identity", "Authorization": auth_val})
             resp = conn.getresponse()
-            raw = _read_resp_with_deadline(resp, deadline=deadline, max_bytes=self._config.max_response_bytes)
             if int(resp.status) != 200:
                 raise ClosedValidationError(f"meta_reference: unexpected HTTP status {resp.status}")
-            return raw
+            ctype = (resp.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                raise ClosedValidationError("meta_reference: unexpected Content-Type")
+            cenc = (resp.getheader("Content-Encoding") or "").strip().lower()
+            if cenc not in {"", "identity"}:
+                raise ClosedValidationError("meta_reference: unsupported Content-Encoding")
+            return _read_resp_with_deadline(resp, deadline=deadline, max_bytes=self._config.max_response_bytes, conn=conn)
         except ClosedValidationError:
             raise
         except Exception as exc:  # noqa: BLE001 - never leak endpoint URL, host, token, or account id
@@ -231,6 +256,16 @@ class MetaReferenceHarness:
         )
 
 
+def _check_paging_single_page(doc: Mapping[str, Any]) -> None:
+    if not set(doc.keys()).issubset({"data", "paging"}) or not isinstance(doc.get("data"), list):
+        raise ClosedValidationError("meta_reference: expected JSON object with closed 'data'/'paging' keys")
+    if "paging" not in doc or doc["paging"] is None:
+        return
+    paging = doc["paging"]
+    if type(paging) is not dict or paging.get("next") not in (None, "") or paging.get("previous") not in (None, ""):
+        raise ClosedValidationError("meta_reference: non-empty pagination continuation rejected")
+
+
 def _parse_meta_insights_json(
     raw: bytes,
     *,
@@ -241,22 +276,26 @@ def _parse_meta_insights_json(
     api_version: str,
 ) -> ProviderObservationBatch:
     doc = loads_strict_json(raw)
-    if not isinstance(doc, dict) or not isinstance(doc.get("data"), list):
-        raise ClosedValidationError("meta_reference: expected JSON object with 'data' array")
+    if type(doc) is not dict:
+        raise ClosedValidationError("meta_reference: expected JSON object response")
+    _check_paging_single_page(doc)
+    admitted_day = call.canonical_query.date_range.start_date
     resources: list[SanitizedResourceObservation] = []
     seen_pairs: set[tuple[str, str]] = set()
     for row in doc["data"]:
-        if not isinstance(row, dict):
+        if type(row) is not dict:
             raise ClosedValidationError("meta_reference: data element must be JSON object")
-        cid, mdate = row.get("campaign_id"), row.get("date_start")
-        if type(cid) is not str or cid not in id_map or type(mdate) is not str:
-            raise ClosedValidationError("meta_reference: unmapped campaign_id or invalid date_start")
+        cid = row.get("campaign_id")
+        if type(cid) is not str or cid not in id_map:
+            raise ClosedValidationError("meta_reference: unmapped campaign_id")
+        if row.get("date_start") != admitted_day or row.get("date_stop") != admitted_day:
+            raise ClosedValidationError("meta_reference: row date_start/date_stop mismatch")
         res_ref = id_map[cid]
-        if (res_ref, mdate) in seen_pairs:
+        if (res_ref, admitted_day) in seen_pairs:
             raise ClosedValidationError("meta_reference: duplicate observation pair")
-        seen_pairs.add((res_ref, mdate))
+        seen_pairs.add((res_ref, admitted_day))
         metrics = tuple(_convert_metric(metric_ref, row, currency=currency) for metric_ref in call.canonical_query.metric_semantic_refs)
-        resources.append(SanitizedResourceObservation(res_ref, mdate, metrics))
+        resources.append(SanitizedResourceObservation(res_ref, admitted_day, metrics))
     ctx = RetrievalContext(retrieved_at_utc, "observation:meta-ref-01", f"meta-reference:{api_version}", "phase1-v1")
     t_out = TransportOutcome(True, 200, True, True, False, True, False, False, False, False, False)
     return ProviderObservationBatch((), ctx, t_out, tuple(resources), (), ExternalIOCounters(0, 0, 1, 1))

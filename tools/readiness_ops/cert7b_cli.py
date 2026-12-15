@@ -7,58 +7,56 @@ from pathlib import Path
 import sys
 from typing import Any, Final
 
+from smart_ads.contracts.gate3 import MAXIMUM_AGE_SECONDS, SELECTION_RECEIPT_SCHEMA, Gate3SelectionReceipt
 from smart_ads.contracts.jcs import ArtifactLocator, P1Integrity, canonicalize_jcs, loads_strict_json
 from smart_ads.contracts.scalars import ClosedValidationError
 from smart_ads.ports.cell_runtime import ResolvedGate3SelectionState
-from smart_ads.reconciliation.bundle_common import CERTIFICATION_7B_RECORD_SCHEMA, GATE3_SELECTION_SCHEMA
-from smart_ads.reconciliation.bundle_executions import Gate3CertificationFingerprint
+from smart_ads.reconciliation.bundle_common import CERTIFICATION_7B_RECORD_SCHEMA
 from smart_ads.reconciliation.bundle_record import Certification7BRecord
 from smart_ads.reconciliation.bundle_verify import verify_certification_7b_record
 
-_FORBIDDEN_KEY_FIELDS: Final[frozenset[str]] = frozenset(
-    {"private_key", "private_key_pem", "private_key_base64", "private_key_path", "signing_key", "secret_key"}
+_MAX_PARAMS_BYTES: Final[int] = 4 * 1024 * 1024
+_FORBIDDEN_KEY_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        "private_key",
+        "private_key_pem",
+        "private_key_base64",
+        "private_key_path",
+        "priv_pem",
+        "signing_key",
+        "signer_key_pem",
+        "secret_key",
+    }
 )
 
 
 def _reject_private_keys(obj: Any) -> None:
     if isinstance(obj, Mapping):
         for k, v in obj.items():
-            if str(k) in _FORBIDDEN_KEY_FIELDS:
+            low = str(k).lower()
+            if low in _FORBIDDEN_KEY_NAMES or "private_key" in low or "secret_key" in low:
                 raise ClosedValidationError(f"cert7b_cli: forbidden key field {k!r}")
             _reject_private_keys(v)
     elif isinstance(obj, (list, tuple)):
         for item in obj:
             _reject_private_keys(item)
+    elif isinstance(obj, str) and "PRIVATE KEY" in obj and "BEGIN " in obj:
+        raise ClosedValidationError("cert7b_cli: forbidden private key material")
 
 
 def build_gate3_selection_draft(params: Mapping[str, Any]) -> dict[str, Any]:
-    """Build an unsigned ``smart_ads/gate3_selection_receipt/v1`` draft (requires offline human signature)."""
+    """Build an unsigned ``smart_ads/gate3_selection_receipt/v1`` 19-member envelope."""
     if not isinstance(params, Mapping):
         raise ClosedValidationError("cert7b_cli: params must be Mapping")
     _reject_private_keys(params)
-    fp = Gate3CertificationFingerprint.from_dict(params.get("certification_fingerprint"))
-    run_loc = ArtifactLocator.from_dict(
-        params.get("migration_run_context_locator"),
-        expected_type="smart_ads/migration_run_context/v1",
-    )
-    reg_loc = ArtifactLocator.from_dict(
-        params.get("registry_snapshot_locator"),
-        expected_type="smart_ads/private_registry_snapshot/v1",
-    )
-    role = params.get("selection_role")
-    if role not in {"certification", "operational_renewal"}:
-        raise ClosedValidationError("cert7b_cli: invalid selection_role")
-    payload: dict[str, Any] = {
-        "$schema": GATE3_SELECTION_SCHEMA,
-        "selection_role": role,
-        "authorized_certification_scope": fp.authorized_certification_scope,
-        "migration_run_context_locator": run_loc.to_dict(),
-        "registry_snapshot_locator": reg_loc.to_dict(),
-        "certification_fingerprint": fp.to_dict(),
-        "effect_authorized": False,
-        "status": "draft_requires_offline_human_signature",
-    }
-    return payload
+    if "integrity" in params:
+        raise ClosedValidationError("cert7b_cli: unsigned draft cannot include integrity")
+    body = dict(params)
+    body["$schema"] = SELECTION_RECEIPT_SCHEMA
+    body.setdefault("selection_status", "selected")
+    body.setdefault("maximum_age_seconds", MAXIMUM_AGE_SECONDS)
+    receipt = Gate3SelectionReceipt.from_dict(body, require_signed=False)
+    return receipt.to_dict()
 
 
 def build_and_verify_7b_record(
@@ -70,24 +68,39 @@ def build_and_verify_7b_record(
     require_signed: bool = False,
 ) -> tuple[Certification7BRecord, ArtifactLocator]:
     """Parse (optionally sign via injected port) and run full ``verify_certification_7b_record``."""
+    if not isinstance(record_payload, Mapping) or not isinstance(verify_args, Mapping):
+        raise ClosedValidationError("cert7b_cli: record_payload and verify_args must be Mapping")
     _reject_private_keys(record_payload)
     body = dict(record_payload)
     if signer is not None:
         if not callable(signer):
             raise ClosedValidationError("cert7b_cli: signer must be callable or None")
-        body["integrity"] = signer(CERTIFICATION_7B_RECORD_SCHEMA, body).to_dict()
+        integ = signer(CERTIFICATION_7B_RECORD_SCHEMA, body)
+        if type(integ) is not P1Integrity:
+            raise ClosedValidationError("cert7b_cli: signer must return P1Integrity")
+        body["integrity"] = integ.to_dict()
     record = Certification7BRecord.from_dict(body, require_signed=require_signed)
     args = dict(verify_args)
     args["gate3_selection"] = gate3_selection
-    verify_certification_7b_record(record, **args, require_signed=require_signed)
+    try:
+        verify_certification_7b_record(record, **args, require_signed=require_signed)
+    except ClosedValidationError:
+        raise
+    except (TypeError, KeyError, ValueError) as exc:
+        raise ClosedValidationError(f"cert7b_cli: invalid verification args ({exc})") from None
     return record, ArtifactLocator.for_canonical_bytes(CERTIFICATION_7B_RECORD_SCHEMA, canonicalize_jcs(record.to_dict()))
 
 
 def _read_regular_json_object(path_str: str) -> dict[str, Any]:
     path = Path(path_str)
-    if path.is_symlink() or not path.is_file():
+    if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
         raise ClosedValidationError("cert7b_cli: params path must be non-symlink regular file")
-    parsed = loads_strict_json(path.read_bytes())
+    if path.stat().st_size > _MAX_PARAMS_BYTES:
+        raise ClosedValidationError("cert7b_cli: params file exceeds 4 MiB limit")
+    raw = path.read_bytes()
+    if len(raw) > _MAX_PARAMS_BYTES:
+        raise ClosedValidationError("cert7b_cli: params file exceeds 4 MiB limit")
+    parsed = loads_strict_json(raw)
     if type(parsed) is not dict:
         raise ClosedValidationError("cert7b_cli: params must decode to JSON object")
     _reject_private_keys(parsed)
@@ -99,8 +112,8 @@ def _write_result_bytes(data: bytes, *, out_path: str | None, allow_overwrite: b
         sys.stdout.write(data.decode("utf-8") + "\n")
         return 0
     out = Path(out_path)
-    if out.is_symlink():
-        raise ClosedValidationError("cert7b_cli: out path cannot be symlink")
+    if out.parent.is_symlink() or out.is_symlink():
+        raise ClosedValidationError("cert7b_cli: out path cannot traverse or be symlink")
     if out.exists() and not allow_overwrite:
         raise ClosedValidationError("cert7b_cli: out file already exists without --allow-overwrite")
     out.write_bytes(data + b"\n")
@@ -111,7 +124,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for offline Gate 3 draft and 7B record validation."""
     parser = argparse.ArgumentParser(prog="smart-ads-cert7b")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("build-gate3-draft", "verify-7b-draft"):
+    for name in ("build-gate3-selection", "validate-7b-shape"):
         p = sub.add_parser(name)
         p.add_argument("--params", required=True)
         p.add_argument("--out", default=None)
@@ -119,12 +132,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
         params = _read_regular_json_object(args.params)
-        if args.command == "build-gate3-draft":
+        if args.command == "build-gate3-selection":
             doc = build_gate3_selection_draft(params)
         else:
             rec = Certification7BRecord.from_dict(params, require_signed=False)
             loc = ArtifactLocator.for_canonical_bytes(CERTIFICATION_7B_RECORD_SCHEMA, canonicalize_jcs(rec.to_dict()))
-            doc = {"status": "draft_schema_verified", "effect_authorized": False, "record_locator": loc.to_dict()}
+            doc = {
+                "status": "shape_only_not_full_7b_verification",
+                "effect_authorized": False,
+                "record_locator": loc.to_dict(),
+            }
         return _write_result_bytes(canonicalize_jcs(doc), out_path=args.out, allow_overwrite=bool(args.allow_overwrite))
     except ClosedValidationError as exc:
         sys.stderr.write(f"error: {exc}\n")

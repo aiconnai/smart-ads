@@ -2,17 +2,25 @@
 from __future__ import annotations
 
 import http.server
+import json
 import threading
 from typing import Any
 
 import pytest
 
-from smart_ads.contracts import ArtifactLocator, ClosedValidationError, canonicalize_jcs
+from smart_ads.contracts import ArtifactLocator, ClosedValidationError, RetrievalContext, canonicalize_jcs
 from smart_ads.contracts.schemas import AdmittedCollection, CanonicalQueryContract
 from smart_ads.ports.provider import AdmittedProviderCall
-from tests.unit._bundle_7b_builders import CLICKS, IMPRESSIONS, REF_A, SPEND, canonical_query, default_profiles
+from tests.unit._bundle_7b_builders import default_profiles
 from tests.unit._bundle_7b_world import build_world
+from tests.unit.test_pipeboard_adapter import (
+    RAW_CID_A,
+    RAW_CID_B,
+    REF_A as PIPEBOARD_REF_A,
+    _build_world as _build_pipeboard_world,
+)
 from tools.readiness_ops import (
+    BearerCredentialPort,
     MetaReferenceConfig,
     MetaReferenceHarness,
     PipeboardHttpTransportFactory,
@@ -28,7 +36,7 @@ class _DualMockState:
         self.meta_status: int = 200
         self.meta_body: bytes = b"{}"
         self.required_token: str = "tok-live-read-01"
-        self.seen_paths: list[str] = []
+        self.seen_requests: list[tuple[str, str, bytes]] = []
         self.lock = threading.Lock()
 
 
@@ -52,9 +60,9 @@ class _MockProviderServer:
 
             def do_POST(self) -> None:
                 length = int(self.headers.get("Content-Length") or "0")
-                _ = self.rfile.read(length)
+                req_body = self.rfile.read(length)
                 with st.lock:
-                    st.seen_paths.append(("POST", self.path))
+                    st.seen_requests.append(("POST", self.path, req_body))
                     tok, code, body = st.required_token, st.pipeboard_status, st.pipeboard_body
                 if self.headers.get("Authorization") != f"Bearer {tok}":
                     self._send(401, b"{}")
@@ -63,7 +71,7 @@ class _MockProviderServer:
 
             def do_GET(self) -> None:
                 with st.lock:
-                    st.seen_paths.append(("GET", self.path))
+                    st.seen_requests.append(("GET", self.path, b""))
                     tok, code, body = st.required_token, st.meta_status, st.meta_body
                 if self.headers.get("Authorization") != f"Bearer {tok}":
                     self._send(401, b"{}")
@@ -94,111 +102,129 @@ class _MockProviderServer:
             self._thread.join(timeout=5.0)
 
 
-def _sample_call() -> AdmittedProviderCall:
-    q = canonical_query()
-    admitted_loc = ArtifactLocator.from_digest(AdmittedCollection.SCHEMA, "sha256:" + "a" * 64)
+def _live_pipeboard_fixture() -> tuple[Any, AdmittedCollection, AdmittedProviderCall]:
+    _reg_state, boundary, _ports, _req, _fix_call, bundle = _build_pipeboard_world()
+    admitted = bundle.admitted
+    adm_loc = ArtifactLocator.for_canonical_bytes(AdmittedCollection.SCHEMA, canonicalize_jcs(admitted.to_dict()))
     res_loc = ArtifactLocator.from_digest("smart_ads/authorization_reservation_record/v1", "sha256:" + "b" * 64)
-    return AdmittedProviderCall(
-        admitted_collection_locator=admitted_loc,
-        admitted_collection_digest=admitted_loc.content_digest,
+    call = AdmittedProviderCall(
+        admitted_collection_locator=adm_loc,
+        admitted_collection_digest=adm_loc.content_digest,
         call_side="candidate",
-        driver_id="pipeboard_hosted",
-        driver_contract_digest="sha256:" + "c" * 64,
-        canonical_query=q,
+        driver_id=admitted.driver_id,
+        driver_contract_digest=admitted.driver_contract_digest,
+        canonical_query=admitted.canonical_query_contract,
         reservation_locator=res_loc,
+    )
+    return boundary, admitted, call
+
+
+def _mcp_jsonrpc_body(rows: list[dict[str, Any]]) -> bytes:
+    return canonicalize_jcs(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "content": [{"type": "text", "text": canonicalize_jcs({"data": rows}).decode("utf-8")}],
+                "isError": False,
+            },
+        }
     )
 
 
-def test_credential_handle_zeroizes_buffer_and_blocks_reuse() -> None:
+def test_credential_handle_zeroizes_buffer_and_rejects_bad_utf8_or_nul() -> None:
     cred = ZeroizableCredentialHandle(b"top-secret-bearer")
-    assert "top-secret" not in repr(cred)
-    assert "top-secret" not in str(cred)
+    assert isinstance(cred, BearerCredentialPort)
+    assert "top-secret" not in repr(cred) and "top-secret" not in str(cred)
     assert cred.reveal_header_value() == "Bearer top-secret-bearer"
     cred.zeroize()
     cred.zeroize()
     assert cred.is_zeroized is True
     with pytest.raises(ClosedValidationError, match="already zeroized"):
         cred.reveal_header_value()
+    with pytest.raises(ClosedValidationError):
+        ZeroizableCredentialHandle(b"\xff\xfe")
+    with pytest.raises(ClosedValidationError):
+        ZeroizableCredentialHandle(b"abc\x00def")
 
 
-def test_pipeboard_transport_and_independent_meta_harness_over_loopback() -> None:
-    call = _sample_call()
+def test_pipeboard_transport_wraps_canonical_wire_and_meta_harness_over_loopback() -> None:
+    boundary, admitted, call = _live_pipeboard_fixture()
+    rctx = RetrievalContext("2026-11-11T03:02:00.000000Z", "observation:pipeboard-01", "pipeboard-http-1", "phase1-v1")
+
     with _MockProviderServer() as srv:
-        srv.state.pipeboard_body = canonicalize_jcs({
-            "observed_capabilities": ["cap:campaign-basic-v1"],
-            "retrieval_context": {
-                "retrieved_at_utc": "2026-11-11T03:02:00.000000Z",
-                "source_observation_ref": "observation:pipeboard-01",
-                "adapter_version": "pipeboard-http-1",
-                "semantic_version": "phase1-v1",
-            },
-            "resource_observations": [
-                {
-                    "resource_ref": REF_A,
-                    "metric_date": "2026-11-10",
-                    "metric_observations": [
-                        {"metric_semantic_ref": IMPRESSIONS, "presence_status": "observed", "value_type": "int64_count", "raw_numeric_value": "200", "unit": "count", "currency": None},
-                        {"metric_semantic_ref": CLICKS, "presence_status": "observed", "value_type": "int64_count", "raw_numeric_value": "12", "unit": "count", "currency": None},
-                        {"metric_semantic_ref": SPEND, "presence_status": "observed", "value_type": "int64_minor_currency", "raw_numeric_value": "3450", "unit": "minor_currency", "currency": "BRL"},
-                    ],
-                }
-            ],
-        })
-        srv.state.meta_body = canonicalize_jcs({
-            "data": [
-                {"campaign_id": "raw-camp-991", "date_start": "2026-11-10", "impressions": "200", "clicks": "12", "spend": "34.50"}
+        srv.state.pipeboard_body = _mcp_jsonrpc_body(
+            [
+                {"campaign_id": RAW_CID_A, "date_start": "2026-11-10", "date_stop": "2026-11-10", "clicks": "12", "impressions": "200", "spend": "34.50"},
+                {"campaign_id": RAW_CID_B, "date_start": "2026-11-10", "date_stop": "2026-11-10", "clicks": "0", "impressions": "0", "spend": "0"},
             ]
-        })
-
-        pb_cfg = PipeboardTransportConfig(
-            srv.base_url,
-            driver_contract_digest=call.driver_contract_digest,
-            allow_insecure_loopback_http=True,
         )
-        factory = PipeboardHttpTransportFactory(pb_cfg)
+        srv.state.meta_body = canonicalize_jcs(
+            {"data": [{"campaign_id": "raw-camp-991", "date_start": "2026-11-10", "date_stop": "2026-11-10", "impressions": "200", "clicks": "12", "spend": "34.50"}]}
+        )
+
+        pb_cfg = PipeboardTransportConfig(srv.base_url, driver_contract_digest=call.driver_contract_digest, allow_insecure_loopback_http=True)
+        factory = PipeboardHttpTransportFactory(
+            pb_cfg,
+            boundary=boundary,
+            admitted_resolver=lambda _loc: admitted,
+            retrieval_context_builder=lambda _call: rctx,
+        )
         pb_cred = ZeroizableCredentialHandle(b"tok-live-read-01")
         transport = factory.build_transport(pb_cred)
         pb_batch = transport.fetch(call, deadline_seconds=5)
-        transport.close()
         pb_cred.zeroize()
         assert pb_batch.io_counters.provider_rpc_calls == 1
-        assert pb_batch.resource_observations[0].metric_observations[2].raw_numeric_value == "3450"
+        obs_a = [obs for obs in pb_batch.resource_observations if obs.resource_ref == PIPEBOARD_REF_A][0]
+        assert obs_a.metric_observations[2].raw_numeric_value == "3450"
+        with pytest.raises(ClosedValidationError, match="already closed"):
+            transport.fetch(call, deadline_seconds=5)
 
-        meta_cfg = MetaReferenceConfig(srv.base_url, allow_insecure_loopback_http=True)
-        harness = MetaReferenceHarness(meta_cfg)
-        meta_cred = ZeroizableCredentialHandle(b"tok-live-read-01")
-        proj, ref_batch = harness.fetch_reference_batch(
-            call,
-            account_id="99887766",
-            credential=meta_cred,
-            deadline_seconds=5,
-            provider_id_to_resource_ref={"raw-camp-991": REF_A},
-            retrieved_at_utc="2026-11-11T03:02:05.000000Z",
-        )
-        meta_cred.zeroize()
-        assert proj.endpoint == "/v21.0/act/insights"
-        assert "99887766" not in proj.endpoint
-        assert ref_batch.resource_observations[0].metric_observations[2].raw_numeric_value == "3450"
+        wire_req = json.loads(srv.state.seen_requests[0][2].decode("utf-8"))
+        assert wire_req["jsonrpc"] == "2.0" and wire_req["method"] == "tools/call"
+        assert wire_req["params"]["arguments"]["object_id"] == "act_5544332211"
 
-        # Verify error redaction (URL + token absent from exception text) on both 401 and 502
+        # 401 and 502 return sanitized rejection batches without leaking secret token or URL
         bad_cred = ZeroizableCredentialHandle(b"secret-tok-abc")
-        t2 = factory.build_transport(bad_cred)
-        with pytest.raises(ClosedValidationError, match="unexpected HTTP status 401") as exc_info:
-            t2.fetch(call, deadline_seconds=5)
-        assert "secret-tok-abc" not in str(exc_info.value)
-        assert "127.0.0.1" not in str(exc_info.value)
+        rej_401 = factory.build_transport(bad_cred).fetch(call, deadline_seconds=5)
         bad_cred.zeroize()
+        assert rej_401.transport_outcome.http_status == 401 and rej_401.normalized_errors and rej_401.resource_observations == ()
+        assert "secret-tok-abc" not in repr(rej_401) and "127.0.0.1" not in repr(rej_401)
 
         srv.state.pipeboard_status = 502
         ok_cred2 = ZeroizableCredentialHandle(b"tok-live-read-01")
-        t3 = factory.build_transport(ok_cred2)
-        with pytest.raises(ClosedValidationError, match="unexpected HTTP status 502") as exc_info2:
-            t3.fetch(call, deadline_seconds=5)
-        assert "tok-live-read-01" not in str(exc_info2.value)
-        assert "127.0.0.1" not in str(exc_info2.value)
+        rej_502 = factory.build_transport(ok_cred2).fetch(call, deadline_seconds=5)
         ok_cred2.zeroize()
+        assert rej_502.transport_outcome.http_status == 502 and rej_502.normalized_errors and rej_502.resource_observations == ()
 
-        # Reconcile real candidate vs reference outputs through bundle_7b
+        with pytest.raises(ClosedValidationError, match="deadline_seconds"):
+            factory.build_transport(ZeroizableCredentialHandle(b"tok-live-read-01")).fetch(call, deadline_seconds=61)
+
+        # MetaReferenceHarness checks raw numeric account_id, paging rejection, and date_stop match
+        harness = MetaReferenceHarness(MetaReferenceConfig(srv.base_url, allow_insecure_loopback_http=True))
+        meta_cred = ZeroizableCredentialHandle(b"tok-live-read-01")
+        proj, ref_batch = harness.fetch_reference_batch(
+            call, account_id="99887766", credential=meta_cred, deadline_seconds=5,
+            provider_id_to_resource_ref={"raw-camp-991": PIPEBOARD_REF_A}, retrieved_at_utc="2026-11-11T03:02:05.000000Z",
+        )
+        assert proj.endpoint == "/v21.0/act/insights" and "99887766" not in proj.endpoint
+        assert ref_batch.resource_observations[0].metric_observations[2].raw_numeric_value == "3450"
+
+        with pytest.raises(ClosedValidationError, match="invalid account_id"):
+            harness.fetch_reference_batch(
+                call, account_id="act_99887766", credential=meta_cred, deadline_seconds=5,
+                provider_id_to_resource_ref={"raw-camp-991": PIPEBOARD_REF_A}, retrieved_at_utc="2026-11-11T03:02:05.000000Z",
+            )
+        srv.state.meta_body = canonicalize_jcs(
+            {"data": [{"campaign_id": "raw-camp-991", "date_start": "2026-11-10", "date_stop": "2026-11-10", "clicks": "12"}], "paging": {"next": "https://meta.invalid/next"}}
+        )
+        with pytest.raises(ClosedValidationError, match="pagination"):
+            harness.fetch_reference_batch(
+                call, account_id="99887766", credential=meta_cred, deadline_seconds=5,
+                provider_id_to_resource_ref={"raw-camp-991": PIPEBOARD_REF_A}, retrieved_at_utc="2026-11-11T03:02:05.000000Z",
+            )
+        meta_cred.zeroize()
+
         world = build_world()
         rec_out = harness.reconcile_candidate_vs_reference(
             candidate_result=world.kwargs["candidate_result"],

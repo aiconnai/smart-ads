@@ -96,6 +96,8 @@ def test_readiness_ops_isolation_rules(path: Path) -> None:
             assert node.id not in {"eval", "exec", "compile", "__import__", "open"}, (
                 f"{path.name}: forbidden builtin {node.id}"
             )
+        if isinstance(node, ast.Attribute) and node.attr == "environ":
+            raise AssertionError(f"{path.name}: os.environ read forbidden")
 
 
 def test_wheel_sources_never_import_readiness_ops() -> None:
