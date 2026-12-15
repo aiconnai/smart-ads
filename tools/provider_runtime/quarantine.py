@@ -260,6 +260,19 @@ def check_quarantine_before_reserve(
     _enforce_quarantine_against_auth(cx, authorization=authorization, authorization_digest=authorization_digest)
 
 
+def _verify_and_parse_stored_auth(raw_obj: Any, *, authorization_digest: str, nonce: str) -> AuthorizationReceipt:
+    raw = bytes(raw_obj)
+    if "sha256:" + hashlib.sha256(raw).hexdigest() != authorization_digest:
+        raise LedgerIntegrityError("reservation_ledger: stored authorization bytes do not verify")
+    try:
+        auth = AuthorizationReceipt.from_dict(json.loads(raw.decode("utf-8")))
+    except (ValueError, TypeError, KeyError, UnicodeDecodeError, ClosedValidationError):
+        raise LedgerIntegrityError("reservation_ledger: stored authorization_json does not parse") from None
+    if canonicalize_jcs(auth.to_dict()) != raw or auth.single_use_nonce != nonce:
+        raise LedgerIntegrityError("reservation_ledger: stored authorization row inconsistent")
+    return auth
+
+
 def check_quarantine_for_existing_key(
     cx: Any,
     dialect_name: str,
@@ -280,10 +293,7 @@ def check_quarantine_for_existing_key(
         if active is not None:
             raise RestorationQuarantineError("restoration_quarantine_active")
         return
-    try:
-        auth = AuthorizationReceipt.from_dict(json.loads(bytes(row[0]).decode("utf-8")))
-    except (ValueError, TypeError, KeyError, UnicodeDecodeError, ClosedValidationError):
-        raise LedgerIntegrityError("reservation_ledger: stored authorization_json does not parse") from None
+    auth = _verify_and_parse_stored_auth(row[0], authorization_digest=authorization_digest, nonce=nonce)
     _enforce_quarantine_against_auth(cx, authorization=auth, authorization_digest=authorization_digest)
 
 

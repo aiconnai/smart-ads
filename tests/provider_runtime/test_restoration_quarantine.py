@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from smart_ads.contracts.jcs import canonicalize_jcs
 from smart_ads.contracts.scalars import ClosedValidationError
 from tests.provider_runtime._fakes import (
     FakeCredentials,
@@ -447,3 +448,40 @@ def test_quarantine_column_tamper_partial_check_and_nonce_backfill(
     # Trigger tampering is caught on reopen (open_ledger)
     with pytest.raises(LedgerIntegrityError, match="schema objects missing or tampered"):
         open_ledger(backend_spec)
+
+
+def test_forged_stored_authorization_bytes_cannot_bypass_lifted_quarantine_window(
+    backend_spec: ProviderBackendSpec,
+) -> None:
+    ledger = open_ledger(backend_spec)
+    bundle, auth, svc, _ = _service_and_executor(ledger, nonce="nonce-forge-pre-t", issued="2026-11-11T14:59:00Z")
+    svc.reserve_admitted_call(admitted_collection_locator=bundle.locator, call_side="operational")
+    k = ReservationKey(auth.locator().content_digest, auth.single_use_nonce)
+
+    ledger.enter_restoration_quarantine(
+        quarantine_id="q-forge", restored_point_us=_T_RESTORE, lost_window_end_us=_LOST_END,
+    )
+    ledger.lift_restoration_quarantine(
+        quarantine_id="q-forge",
+        reconciliation=_make_reconciliation(quarantine_id="q-forge"),
+        verifier=_BoolVerifier(True),
+        authenticated_clock_us=T_RES,
+    )
+    with pytest.raises(RestorationQuarantineError, match="authorization_in_quarantined_window"):
+        ledger.claim(k)
+
+    # Overwrite stored receipt bytes with a forged post-window receipt; authorization_digest column is unchanged.
+    forged = make_authorization(
+        bundle, "operational", nonce=k.nonce, issued="2026-11-11T15:00:06Z", valid_until="2026-11-11T15:30:00Z",
+    )
+    if backend_spec.kind == "sqlite":
+        exec_raw(backend_spec, "DROP TRIGGER reservation_guard")
+    else:
+        exec_raw(backend_spec, "ALTER TABLE reservation DISABLE TRIGGER reservation_guard")
+    exec_raw(
+        backend_spec,
+        "UPDATE reservation SET authorization_json = ? WHERE authorization_digest = ? AND nonce = ?",
+        (canonicalize_jcs(forged.to_dict()), k.authorization_digest, k.nonce),
+    )
+    with pytest.raises(LedgerIntegrityError, match="stored authorization bytes do not verify"):
+        ledger.claim(k)

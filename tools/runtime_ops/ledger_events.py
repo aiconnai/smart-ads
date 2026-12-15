@@ -219,6 +219,11 @@ def _require_permanent_pg_schema(cur: Any) -> str:
     return _validate_pg_ident(schema_name)
 
 
+def _ledger_event_lock_key(schema_name: str) -> int:
+    lock_dig = hashlib.sha256(f"smart_ads/runtime_ops/ledger_event/v1|{schema_name}".encode("utf-8")).digest()
+    return int.from_bytes(lock_dig[:8], "big", signed=True)
+
+
 def install_ledger_event_schema(connect: Callable[[], Any]) -> None:
     """Install ``ledger_event`` table and append-only triggers in the active permanent schema."""
     conn = _validate_autocommit_conn(connect)
@@ -230,8 +235,7 @@ def install_ledger_event_schema(connect: Callable[[], Any]) -> None:
                 cur.execute("SET LOCAL lock_timeout = '5s'")
                 cur.execute("SET LOCAL statement_timeout = '30s'")
                 schema_name = _require_permanent_pg_schema(cur)
-                lock_dig = hashlib.sha256(f"smart_ads/runtime_ops/ledger_event/v1|{schema_name}".encode("utf-8")).digest()
-                cur.execute("SELECT pg_catalog.pg_advisory_xact_lock(%s)", (int.from_bytes(lock_dig[:8], "big", signed=True),))
+                cur.execute("SELECT pg_catalog.pg_advisory_xact_lock(%s)", (_ledger_event_lock_key(schema_name),))
                 cur.execute("SELECT n.nspname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = pg_catalog.to_regclass('ledger_event')")
                 if cur.fetchone() is not None:
                     raise LedgerEventError("runtime_ops.ledger_event: table already exists or shadowed")
@@ -358,7 +362,7 @@ def _insert_next_ledger_event(
     recorded_at_utc: str,
 ) -> LedgerEventRecord:
     cur.execute("SET LOCAL search_path = pg_catalog")
-    cur.execute(f'LOCK TABLE "{schema_name}"."ledger_event" IN EXCLUSIVE MODE')  # noqa: S608
+    cur.execute("SELECT pg_catalog.pg_advisory_xact_lock(%s)", (_ledger_event_lock_key(schema_name),))
     cur.execute(f'SELECT event_seq, event_digest FROM "{schema_name}"."ledger_event" ORDER BY event_seq DESC LIMIT 1')  # noqa: S608
     prev = cur.fetchone()
     seq = 1 if prev is None else int(prev[0]) + 1
@@ -385,7 +389,7 @@ def append_ledger_event(
     recorded_at_utc: str,
     nonce: str | None = None,
 ) -> LedgerEventRecord:
-    """Append one hash-chained event under table EXCLUSIVE lock."""
+    """Append one hash-chained event under a per-schema transaction advisory lock (``SELECT, INSERT`` only)."""
     if runtime_kind not in _RUNTIME_KINDS or event_type not in _EVENT_TYPES:
         raise ClosedValidationError("runtime_ops.ledger_event: unknown runtime_kind or event_type")
     checked_ref = _validate_ref(entity_ref, field_name="entity_ref")

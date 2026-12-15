@@ -502,3 +502,50 @@ def test_pg18_ledger_event_append_only_triggers_and_a19_observability_snapshot(t
             pconn.execute("ALTER TABLE ledger_event ENABLE ALWAYS TRIGGER ledger_event_append_only")
         with pytest.raises(LedgerEventError, match="event digest mismatch"):
             export_ledger_events(lambda: _autocommit_connect(psycopg, db_dsn, ev_schema), after_seq=1)
+
+
+def _exercise_select_insert_only_ledger_event_role(psycopg: Any, lp_dsn: str, ev_schema: str) -> None:
+    ev1 = append_ledger_event(
+        lambda: _autocommit_connect(psycopg, lp_dsn, ev_schema),
+        runtime_kind="provider", event_type="reservation_created", entity_ref="res:lp-1",
+        nonce="nonce-lp-1", recorded_at_utc="2026-12-14T00:00:00Z",
+    )
+    ev2 = append_ledger_event(
+        lambda: _autocommit_connect(psycopg, lp_dsn, ev_schema),
+        runtime_kind="provider", event_type="reservation_claimed", entity_ref="res:lp-1",
+        nonce="nonce-lp-1", recorded_at_utc="2026-12-14T00:00:01Z",
+    )
+    assert (ev1.event_seq, ev2.event_seq, ev2.prev_event_digest) == (1, 2, ev1.event_digest)
+    assert export_ledger_events(lambda: _autocommit_connect(psycopg, lp_dsn, ev_schema)) == (ev1, ev2)
+    with _autocommit_connect(psycopg, lp_dsn, ev_schema) as lp_conn:
+        for bad_sql in (
+            "UPDATE ledger_event SET entity_ref = 'res:tampered'",
+            "DELETE FROM ledger_event",
+            "TRUNCATE TABLE ledger_event",
+        ):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                lp_conn.execute(bad_sql)
+
+
+def test_pg18_ledger_event_append_and_export_under_select_insert_only_role() -> None:
+    """ADR-0002 §3.2: append-only role with only SELECT, INSERT must append (no table EXCLUSIVE lock)."""
+    base_dsn = _require_dsn(DSN_ENV)
+    psycopg = _require_pg_module()
+
+    with _disposable_database(base_dsn) as db_dsn:
+        ev_schema = f"ev_lp_{uuid.uuid4().hex[:10]}"
+        lp_role = f"smart_ads_lp_ev_{uuid.uuid4().hex[:10]}"
+        with _autocommit_connect(psycopg, db_dsn) as conn:
+            conn.execute(f"CREATE SCHEMA {ev_schema}")
+        install_ledger_event_schema(lambda: _autocommit_connect(psycopg, db_dsn, ev_schema))
+        with _autocommit_connect(psycopg, db_dsn) as admin_conn:
+            admin_conn.execute(f"CREATE ROLE {lp_role} LOGIN PASSWORD 'lp_ev_pw'")
+            try:
+                admin_conn.execute(f"GRANT USAGE ON SCHEMA {ev_schema} TO {lp_role}")
+                admin_conn.execute(f"GRANT SELECT, INSERT ON {ev_schema}.ledger_event TO {lp_role}")
+                lp_dsn = psycopg.conninfo.make_conninfo(db_dsn, user=lp_role, password="lp_ev_pw")
+                _exercise_select_insert_only_ledger_event_role(psycopg, lp_dsn, ev_schema)
+            finally:
+                admin_conn.execute(f"REVOKE ALL ON ALL TABLES IN SCHEMA {ev_schema} FROM {lp_role}")
+                admin_conn.execute(f"REVOKE ALL ON SCHEMA {ev_schema} FROM {lp_role}")
+                admin_conn.execute(f"DROP ROLE IF EXISTS {lp_role}")
