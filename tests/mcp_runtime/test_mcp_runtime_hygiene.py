@@ -4,6 +4,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -27,6 +29,7 @@ ALLOWED_TOP_LEVEL = frozenset(
         "hashlib",
         "http",
         "io",
+        "math",
         "pathlib",
         "re",
         "sqlite3",
@@ -168,9 +171,24 @@ def test_containerfile_and_readme_are_vendor_neutral_and_non_root() -> None:
     assert 'smart_ads.effect_authorized="false"' in cf
     assert 'smart_ads.runtime_mode="mcp_runtime_non_production"' in cf
     assert "NON-PRODUCTION" in cf
+    assert 'ENTRYPOINT ["python3", "-I", "/app/tools/mcp_runtime/__main__.py"]' in cf
     readme = (PACKAGE / "README.md").read_text(encoding="utf-8")
     assert "NON-PRODUCTION" in readme
     assert "effect_authorized: false" in readme
     for text in (cf.lower(), readme.lower()):
         for vendor in ("neon", "fly.io", "supabase", "aws", "cloudflare", "password=", "secret="):
             assert vendor not in text
+
+
+def test_unconfigured_entrypoint_fails_closed_under_isolated_python() -> None:
+    proc = subprocess.run(
+        [sys.executable, "-I", str(PACKAGE / "__main__.py")],
+        cwd=str(ROOT),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 2
+    assert '"effect_authorized":false' in proc.stderr
+    assert '"status":"unconfigured"' in proc.stderr

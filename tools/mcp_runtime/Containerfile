@@ -23,4 +23,4 @@ USER 65532:65532
 EXPOSE 8080
 STOPSIGNAL SIGTERM
 
-ENTRYPOINT ["python3", "-I", "-m", "tools.mcp_runtime"]
+ENTRYPOINT ["python3", "-I", "/app/tools/mcp_runtime/__main__.py"]

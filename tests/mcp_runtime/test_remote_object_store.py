@@ -23,6 +23,10 @@ def test_http_transport_rejects_plain_http_for_non_loopback_and_secrets_in_url()
         HttpClientRemoteTransport("https://user:secret@objects.example.com")
     with pytest.raises(ClosedValidationError, match="query"):
         HttpClientRemoteTransport("https://objects.example.com?token=abc")
+    with pytest.raises(ClosedValidationError, match="invalid base_url syntax") as port_exc:
+        HttpClientRemoteTransport("https://secret-host.internal:badport")
+    assert "badport" not in str(port_exc.value)
+    assert "secret-host" not in str(port_exc.value)
 
 
 def test_remote_object_store_put_get_has_idempotent_json_and_zero_delete() -> None:
@@ -85,16 +89,34 @@ def test_remote_object_store_fails_closed_on_tamper_collision_redirect_oversize_
             store.get_bytes(ref)
         srv.state.oversize_hex = None
 
+        # Expected-size 0 against 404 or error body returns missing/status instead of size-limit misattribution
+        missing_ref = "cell-object:sha256:" + "0" * 64
+        with pytest.raises(ClosedValidationError, match="missing object"):
+            store.get_bytes(missing_ref, expected_size_bytes=0)
+
         # Redirects are never followed
         srv.state.redirect_all = True
         with pytest.raises(ClosedValidationError, match="unexpected GET status 302"):
             store.get_bytes(ref)
         srv.state.redirect_all = False
 
-        # Read-only store rejects PUT without contacting server for writes
+        # Read-only store rejects PUT without issuing HTTP requests
+        reqs_before = len(srv.state.requests)
         ro_store = RemoteHttpCellObjectStore(transport, read_only=True)
         with pytest.raises(ClosedValidationError, match="read_only"):
             ro_store.put_bytes(b"abc")
+        assert len(srv.state.requests) == reqs_before
+
+        # Token supplier raising secret text is redacted inside transport.request
+        failing_tok = HttpClientRemoteTransport(
+            srv.base_url,
+            allow_insecure_loopback_http=True,
+            token_supplier=lambda: (_ for _ in ()).throw(RuntimeError("vault-secret-leak")),
+        )
+        tok_store = RemoteHttpCellObjectStore(failing_tok)
+        with pytest.raises(ClosedValidationError, match="transport error") as tok_exc:
+            tok_store.has_object(ref)
+        assert "vault-secret-leak" not in str(tok_exc.value)
 
     # Closed server connection raises redacted transport error without host/port/token leakage
     transport_dead = HttpClientRemoteTransport(

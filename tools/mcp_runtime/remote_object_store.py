@@ -1,10 +1,11 @@
 """Immutable content-addressed HTTP/S CellObjectStorePort adapter (NON-PRODUCTION)."""
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import http.client
+import math
 import re
 from typing import Any, Final, Protocol, runtime_checkable
 from urllib.parse import urlsplit
@@ -22,7 +23,7 @@ from smart_ads.ports.storage import CellObjectStorePort
 _DEFAULT_MAX_OBJECT_BYTES: Final[int] = 32 * 1024 * 1024
 _READ_CHUNK_BYTES: Final[int] = 65_536
 _SHA256_REF_RE: Final[re.Pattern[str]] = re.compile(r"\Acell-object:sha256:([0-9a-f]{64})\Z")
-_PREFIX_RE: Final[re.Pattern[str]] = re.compile(r"\A/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\Z|\A\Z")
+_PREFIX_RE: Final[re.Pattern[str]] = re.compile(r"\A/(?!\.\.?/)[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\Z|\A\Z")
 _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
@@ -56,7 +57,11 @@ def _validate_base_url(base_url: str, *, allow_insecure_loopback_http: bool) -> 
         raise ClosedValidationError("remote_object_store: base_url must be non-empty str")
     if type(allow_insecure_loopback_http) is not bool:
         raise ClosedValidationError("remote_object_store: allow_insecure_loopback_http must be bool")
-    parsed = urlsplit(base_url)
+    try:
+        parsed = urlsplit(base_url)
+        port = parsed.port
+    except ValueError:
+        raise ClosedValidationError("remote_object_store: invalid base_url syntax") from None
     if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
         raise ClosedValidationError("remote_object_store: userinfo, query, and fragment forbidden in base_url")
     host = parsed.hostname
@@ -65,9 +70,9 @@ def _validate_base_url(base_url: str, *, allow_insecure_loopback_http: bool) -> 
     if parsed.scheme == "http" and not (allow_insecure_loopback_http and host in _LOOPBACK_HOSTS):
         raise ClosedValidationError("remote_object_store: https required for non-loopback object store")
     base_path = parsed.path.rstrip("/")
-    if not _PREFIX_RE.fullmatch(base_path):
+    if not _PREFIX_RE.fullmatch(base_path) or any(seg in {".", ".."} for seg in base_path.split("/") if seg):
         raise ClosedValidationError("remote_object_store: invalid base_url path")
-    return parsed.scheme, host, parsed.port, base_path
+    return parsed.scheme, host, port, base_path
 
 
 class HttpClientRemoteTransport(RemoteHttpTransportPort):
@@ -116,9 +121,10 @@ class HttpClientRemoteTransport(RemoteHttpTransportPort):
         max_response_bytes: int,
     ) -> RemoteHttpResponse:
         full_path = f"{self._base_path}{path}"
-        req_headers = self._build_headers(headers)
-        conn = self._open_conn(timeout_seconds)
+        conn: http.client.HTTPConnection | None = None
         try:
+            req_headers = self._build_headers(headers)
+            conn = self._open_conn(timeout_seconds)
             conn.request(method, full_path, body=body, headers=req_headers)
             resp = conn.getresponse()
             raw = _read_bounded_response(resp, method=method, max_response_bytes=max_response_bytes)
@@ -129,10 +135,11 @@ class HttpClientRemoteTransport(RemoteHttpTransportPort):
         except Exception as exc:  # noqa: BLE001 - never expose URL, host, token, or OS internals
             raise ClosedValidationError(f"remote_object_store: transport error ({type(exc).__name__})") from None
         finally:
-            try:
-                conn.close()
-            except Exception:  # noqa: BLE001
-                pass
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
 
 def _read_bounded_response(resp: http.client.HTTPResponse, *, method: str, max_response_bytes: int) -> bytes:
@@ -182,12 +189,22 @@ class RemoteHttpCellObjectStore(CellObjectStorePort):
     ) -> None:
         if not isinstance(transport, RemoteHttpTransportPort):
             raise ClosedValidationError("remote_object_store: expected RemoteHttpTransportPort")
-        if type(path_prefix) is not str or not _PREFIX_RE.fullmatch(path_prefix.rstrip("/")):
+        clean_prefix = path_prefix.rstrip("/")
+        if (
+            type(path_prefix) is not str
+            or not _PREFIX_RE.fullmatch(clean_prefix)
+            or any(seg in {".", ".."} for seg in clean_prefix.split("/") if seg)
+        ):
             raise ClosedValidationError("remote_object_store: invalid path_prefix")
         if type(read_only) is not bool:
             raise ClosedValidationError("remote_object_store: read_only must be bool")
-        if not isinstance(timeout_seconds, (int, float)) or type(timeout_seconds) is bool or timeout_seconds <= 0:
-            raise ClosedValidationError("remote_object_store: timeout_seconds must be positive")
+        if (
+            not isinstance(timeout_seconds, (int, float))
+            or type(timeout_seconds) is bool
+            or not math.isfinite(float(timeout_seconds))
+            or timeout_seconds <= 0
+        ):
+            raise ClosedValidationError("remote_object_store: timeout_seconds must be positive finite")
         if type(max_object_bytes) is not int or not (64 <= max_object_bytes <= 268_435_456):
             raise ClosedValidationError("remote_object_store: invalid max_object_bytes")
         self._transport = transport
@@ -232,14 +249,13 @@ class RemoteHttpCellObjectStore(CellObjectStorePort):
 
     def get_bytes(self, object_ref: str, *, expected_size_bytes: int | None = None) -> bytes:
         _, digest_hex, exp_size = _parse_ref(object_ref, expected_size_bytes)
-        limit = self._max_bytes if exp_size is None else min(self._max_bytes, exp_size)
         resp = self._transport.request(
             "GET",
             self._object_path(digest_hex),
             headers={"Accept": "application/octet-stream"},
             body=None,
             timeout_seconds=self._timeout,
-            max_response_bytes=limit,
+            max_response_bytes=self._max_bytes,
         )
         if resp.status == 404:
             raise ClosedValidationError("remote_object_store: missing object")
@@ -277,7 +293,7 @@ class RemoteHttpCellObjectStore(CellObjectStorePort):
         return locator
 
     def get_json_artifact(self, locator: ArtifactLocator) -> dict[str, Any]:
-        if not isinstance(locator, ArtifactLocator):
+        if type(locator) is not ArtifactLocator:
             raise ClosedValidationError("remote_object_store.get_json_artifact: expected ArtifactLocator")
         raw = self.get_bytes(locator.object_ref)
         parsed = loads_strict_json(raw)

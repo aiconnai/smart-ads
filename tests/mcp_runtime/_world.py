@@ -1,7 +1,7 @@
 """Remote-store signed campaign world helper for atomic swap, server, and PG 18 tests."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 from smart_ads.application import GlobalDatasetCatalogService
@@ -30,7 +30,6 @@ from tests._campaign_provider import (
 )
 from tests._signed_read import (
     CAMPAIGN_CAPABILITY,
-    INITIAL_READ,
     METRICS,
     PINNA_SCOPE,
     ReadTimeline,
@@ -170,9 +169,17 @@ def query_via_handler(reader: McpReadHandlerPort) -> McpWireOutcome:
     return handle_mcp_request_bytes(build_mcp_query_wire(), default_runtime_context(), handler=reader)
 
 
+def extract_epoch_bundle(payload: dict[str, Any]) -> tuple[str, str, dict[str, str]]:
+    """Return ``(snapshot_digest, snapshot_object_ref, metric_values_by_semantic_ref)`` for torn-read checks."""
+    res = payload["result"]
+    snap_dig = str(res["dataset_snapshot_digest"])
+    snap_ref = str(res["dataset_snapshot_locator"]["object_ref"])
+    metrics = {str(r["fact_key"]["metric_semantic_ref"]): str(r["raw_numeric_value"]) for r in res["rows"]}
+    return snap_dig, snap_ref, metrics
+
+
 def extract_clicks(payload: dict[str, Any]) -> str:
-    rows = payload["result"]["rows"]
-    for row in rows:
-        if row["fact_key"]["metric_semantic_ref"] == "metric:clicks_v1":
-            return str(row["raw_numeric_value"])
-    raise KeyError("metric:clicks_v1 missing")
+    _, _, metrics = extract_epoch_bundle(payload)
+    if "metric:clicks_v1" not in metrics:
+        raise KeyError("metric:clicks_v1 missing")
+    return metrics["metric:clicks_v1"]

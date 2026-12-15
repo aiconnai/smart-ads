@@ -5,8 +5,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
 import http.server
+import math
+import re
 import threading
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Final, Protocol, runtime_checkable
 
 from smart_ads.contracts.jcs import canonicalize_jcs
 from smart_ads.contracts.scalars import ClosedValidationError
@@ -14,6 +16,8 @@ from smart_ads.transports.mcp.delegation import McpRuntimeContext
 from smart_ads.transports.mcp.gateway import handle_mcp_request_bytes
 from smart_ads.transports.mcp.protocol import MAX_MCP_BODY_BYTES
 from tools.mcp_runtime.atomic_swap import AtomicMcpReadService
+
+_ASCII_DIGITS_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9]+\Z")
 
 
 @runtime_checkable
@@ -42,9 +46,10 @@ class McpHttpServerConfig:
         if (
             not isinstance(self.read_timeout_seconds, (int, float))
             or type(self.read_timeout_seconds) is bool
+            or not math.isfinite(float(self.read_timeout_seconds))
             or self.read_timeout_seconds <= 0
         ):
-            raise ClosedValidationError("McpHttpServerConfig.read_timeout_seconds must be positive")
+            raise ClosedValidationError("McpHttpServerConfig.read_timeout_seconds must be positive finite")
 
 
 def _json_error_bytes(code: str, status: int) -> bytes:
@@ -60,15 +65,26 @@ class _McpRequestHandler(http.server.BaseHTTPRequestHandler):
         service: AtomicMcpReadService,
         resolver: McpContextResolverPort,
         max_request_bytes: int,
+        read_timeout_seconds: float,
         **kwargs: Any,
     ) -> None:
         self._service = service
         self._resolver = resolver
         self._max_request_bytes = max_request_bytes
+        self.timeout = read_timeout_seconds
         super().__init__(*args, **kwargs)
 
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - suppress raw header/path stderr logs
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return None
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        if getattr(self, "request_version", None) in (None, "HTTP/0.9"):
+            self.request_version = "HTTP/1.1"
+        self._send_json(int(code), _json_error_bytes("http_error", int(code)))
+
+    def handle_expect_100(self) -> bool:
+        self._send_json(417, _json_error_bytes("expectation_failed", 417))
+        return False
 
     def _send_json(self, status: int, body: bytes) -> None:
         self.close_connection = True
@@ -89,6 +105,9 @@ class _McpRequestHandler(http.server.BaseHTTPRequestHandler):
         code = 200 if status_snap.ready else 503
         self._send_json(code, canonicalize_jcs(status_snap.to_dict()))
 
+    def do_HEAD(self) -> None:
+        self.do_GET()
+
     def do_POST(self) -> None:
         if self.path != "/mcp":
             self._send_json(404, _json_error_bytes("not_found", 404))
@@ -101,29 +120,32 @@ class _McpRequestHandler(http.server.BaseHTTPRequestHandler):
         self._dispatch_mcp(body)
 
     def _read_bounded_body(self) -> tuple[bytes | None, tuple[int, str] | None]:
-        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-        if ctype != "application/json":
+        ctypes = self.headers.get_all("Content-Type") or []
+        if len(ctypes) != 1 or ctypes[0].split(";", 1)[0].strip().lower() != "application/json":
             return None, (415, "unsupported_media_type")
-        if self.headers.get("Transfer-Encoding"):
+        if self.headers.get_all("Transfer-Encoding"):
             return None, (400, "chunked_encoding_forbidden")
-        raw_len = self.headers.get("Content-Length")
-        if raw_len is None:
+        lengths = self.headers.get_all("Content-Length") or []
+        if not lengths:
             return None, (411, "content_length_required")
-        try:
-            length = int(raw_len)
-        except ValueError:
+        if len(lengths) > 1 or not _ASCII_DIGITS_RE.fullmatch(lengths[0]):
             return None, (400, "invalid_content_length")
-        if length < 0:
-            return None, (400, "invalid_content_length")
+        length = int(lengths[0])
         if length > self._max_request_bytes:
             return None, (413, "payload_too_large")
-        body = self.rfile.read(length)
+        try:
+            body = self.rfile.read(length)
+        except Exception:  # noqa: BLE001 - socket timeout or truncated peer stream
+            return None, (408, "request_timeout")
         if len(body) != length:
             return None, (400, "truncated_body")
         return body, None
 
     def _dispatch_mcp(self, body: bytes) -> None:
-        headers_map = {k.lower(): v for k, v in self.headers.items()}
+        headers_map = _collect_unique_headers(self.headers)
+        if headers_map is None:
+            self._send_json(403, _json_error_bytes("duplicate_header_forbidden", 403))
+            return
         try:
             ctx = self._resolver.resolve(headers_map)
             if type(ctx) is not McpRuntimeContext:
@@ -138,11 +160,23 @@ class _McpRequestHandler(http.server.BaseHTTPRequestHandler):
             return
         self._send_json(200, outcome.wire_bytes)
 
-    def do_PUT(self) -> None:
+    def _method_not_allowed(self) -> None:
         self._send_json(405, _json_error_bytes("method_not_allowed", 405))
 
-    def do_DELETE(self) -> None:
-        self._send_json(405, _json_error_bytes("method_not_allowed", 405))
+    do_PUT = _method_not_allowed
+    do_DELETE = _method_not_allowed
+    do_PATCH = _method_not_allowed
+    do_OPTIONS = _method_not_allowed
+
+
+def _collect_unique_headers(raw_headers: Any) -> dict[str, str] | None:
+    out: dict[str, str] = {}
+    for key, val in raw_headers.items():
+        low = str(key).lower()
+        if low in out:
+            return None
+        out[low] = str(val)
+    return out
 
 
 class _BoundedHttpServer(http.server.ThreadingHTTPServer):
@@ -171,10 +205,12 @@ class McpHttpServer:
             service=service,
             resolver=resolver,
             max_request_bytes=cfg.max_request_bytes,
+            read_timeout_seconds=cfg.read_timeout_seconds,
         )
         self._httpd = _BoundedHttpServer((cfg.host, cfg.port), handler_cls)
-        self._httpd.timeout = cfg.read_timeout_seconds
+        self._lifecycle_lock = threading.Lock()
         self._thread: threading.Thread | None = None
+        self._closed = False
 
     @property
     def server_address(self) -> tuple[str, int]:
@@ -187,19 +223,27 @@ class McpHttpServer:
         return f"http://{host}:{port}"
 
     def start_in_background(self) -> McpHttpServer:
-        if self._thread is not None:
+        with self._lifecycle_lock:
+            if self._closed:
+                raise ClosedValidationError("McpHttpServer: already shutdown")
+            if self._thread is not None:
+                return self
+            thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+            thread.start()
+            self._thread = thread
             return self
-        thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
-        thread.start()
-        self._thread = thread
-        return self
 
     def shutdown(self) -> None:
-        self._httpd.shutdown()
-        self._httpd.server_close()
-        if self._thread is not None:
-            self._thread.join(timeout=5.0)
+        with self._lifecycle_lock:
+            if self._closed:
+                return
+            self._closed = True
+            thread = self._thread
             self._thread = None
+        if thread is not None:
+            self._httpd.shutdown()
+            thread.join(timeout=5.0)
+        self._httpd.server_close()
 
     def __enter__(self) -> McpHttpServer:
         return self.start_in_background()

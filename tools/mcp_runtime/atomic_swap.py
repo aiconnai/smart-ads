@@ -132,12 +132,19 @@ class AtomicMcpReadService(McpReadHandlerPort):
         return VerifiedStoreMcpReadHandler(index), index.active_snapshot.catalog_epoch, cat_loc
 
     def _swap_in_memory(
-        self, pointer: ServedSnapshotPointer, handler: VerifiedStoreMcpReadHandler, cat_loc: ArtifactLocator
+        self,
+        pointer: ServedSnapshotPointer,
+        handler: VerifiedStoreMcpReadHandler,
+        cat_loc: ArtifactLocator,
+        *,
+        allow_ahead_noop: bool = False,
     ) -> ServedSnapshotPointer:
         with self._lock:
             current = self._active
             if current is not None:
                 if pointer.served_epoch < current.pointer.served_epoch:
+                    if allow_ahead_noop:
+                        return current.pointer
                     raise ServedPointerRegressionError("mcp_runtime: in-memory active epoch regression blocked")
                 if pointer.served_epoch == current.pointer.served_epoch:
                     if pointer == current.pointer:
@@ -192,15 +199,17 @@ class AtomicMcpReadService(McpReadHandlerPort):
         summary_report_entries: Sequence[Any] = (),
     ) -> ServedSnapshotPointer | None:
         """Follow the durable active pointer on a stateless reader instance without shared local disk."""
-        pointer = self._pointer_store.read_pointer(self._cell_ref)
         current = self._active_bundle()
+        pointer = self._pointer_store.read_pointer(self._cell_ref)
         if pointer is None:
             if current is not None:
                 raise ServedPointerRegressionError("mcp_runtime: durable pointer disappeared below active epoch")
-            return None
+            latest = self._active_bundle()
+            return None if latest is None else latest.pointer
         self._check_not_regressed(pointer.served_epoch, pointer=pointer)
-        if current is not None and pointer == current.pointer:
-            return current.pointer
+        latest = self._active_bundle()
+        if latest is not None and pointer == latest.pointer:
+            return latest.pointer
         handler, built_epoch, cat_loc = self._build_verified_handler(
             snapshot_locator=pointer.snapshot_locator,
             registry_locator=pointer.registry_locator,
@@ -210,7 +219,7 @@ class AtomicMcpReadService(McpReadHandlerPort):
         )
         if built_epoch != pointer.served_epoch:
             raise ClosedValidationError("mcp_runtime: pointer served_epoch disagrees with verified snapshot")
-        return self._swap_in_memory(pointer, handler, cat_loc)
+        return self._swap_in_memory(pointer, handler, cat_loc, allow_ahead_noop=True)
 
     def handle(self, request: AdmittedMcpRequest) -> Mapping[str, Any]:
         """Execute an admitted query against an immutable snapshot captured outside the swap lock."""

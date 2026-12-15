@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
+import math
 from pathlib import Path
 import sqlite3
 from typing import Any, Final
@@ -15,7 +16,10 @@ from smart_ads.contracts.scalars import (
     validate_opaque_ref,
     validate_sha256_prefixed,
 )
+from smart_ads.domain.catalog import DatasetSnapshot
+from smart_ads.domain.registry import PrivateRegistrySnapshot
 from tools.mcp_runtime.pointer_verify import (
+    PointerSchemaVerificationError,
     open_validated_autocommit_conn,
     quiet_close,
     quiet_rollback,
@@ -136,23 +140,46 @@ POSTGRESQL_POINTER_DIALECT: Final[PointerDialect] = PointerDialect(
 )
 
 
+_SQLITE_TABLES: Final[frozenset[str]] = frozenset({"served_snapshot_pointer", "served_snapshot_history"})
+_SQLITE_TRIGGERS: Final[frozenset[str]] = frozenset({
+    "served_pointer_monotonic_guard",
+    "served_pointer_no_delete",
+    "served_history_no_update",
+    "served_history_no_delete",
+})
+_REGRESSION_MARKERS: Final[tuple[str, ...]] = (
+    "monotonic_guard",
+    "served_pointer_cell_immutable",
+    "served_pointer_epoch_non_monotonic",
+    "served_pointer_version_drift",
+)
+
+
 def sqlite_pointer_connection_factory(path: Path | str, *, busy_timeout_seconds: float = 30.0) -> ConnectionFactory:
     """Return a factory of autocommit SQLite connections (WAL + synchronous=FULL + foreign_keys=ON)."""
     if not isinstance(path, (str, Path)) or not str(path):
         raise ClosedValidationError("sqlite_pointer_connection_factory: path must be a non-empty str or Path")
-    if type(busy_timeout_seconds) is not float or busy_timeout_seconds <= 0.0:
-        raise ClosedValidationError("sqlite_pointer_connection_factory: busy_timeout_seconds must be positive float")
+    if (
+        type(busy_timeout_seconds) is not float
+        or not math.isfinite(busy_timeout_seconds)
+        or busy_timeout_seconds <= 0.0
+    ):
+        raise ClosedValidationError("sqlite_pointer_connection_factory: busy_timeout_seconds must be positive finite float")
     target = str(path)
 
     def connect() -> sqlite3.Connection:
         conn = sqlite3.connect(target, timeout=busy_timeout_seconds, isolation_level=None)
-        cur = conn.cursor()
         try:
-            for pragma in ("PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA foreign_keys=ON"):
-                cur.execute(pragma)
-                cur.fetchall()
-        finally:
-            cur.close()
+            cur = conn.cursor()
+            try:
+                for pragma in ("PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA foreign_keys=ON"):
+                    cur.execute(pragma)
+                    cur.fetchall()
+            finally:
+                cur.close()
+        except BaseException:
+            quiet_close(conn)
+            raise
         return conn
 
     return connect
@@ -303,8 +330,8 @@ def _decode_pointer_row(row: Sequence[Any]) -> ServedSnapshotPointer:
             raise ServedPointerTamperError("mcp_runtime.served_pointer: invalid pointer_version")
         if not all(type(x) is str for x in (snap_json, reg_json, inv_json)):
             raise ServedPointerTamperError("mcp_runtime.served_pointer: non-text JSON payload")
-        snap_loc = ArtifactLocator.from_dict(loads_strict_json(snap_json.encode("utf-8")))
-        reg_loc = ArtifactLocator.from_dict(loads_strict_json(reg_json.encode("utf-8")))
+        snap_loc = ArtifactLocator.from_dict(loads_strict_json(snap_json.encode("utf-8")), expected_type=DatasetSnapshot.SCHEMA)
+        reg_loc = ArtifactLocator.from_dict(loads_strict_json(reg_json.encode("utf-8")), expected_type=PrivateRegistrySnapshot.SCHEMA)
         pairs = _parse_inventories_json(inv_json)
         recomputed_inv_json, recomputed_inv_dig = _inventories_payload_and_digest(pairs)
         validate_sha256_prefixed(snap_dig, field_name="snapshot_digest")
@@ -320,7 +347,9 @@ def _decode_pointer_row(row: Sequence[Any]) -> ServedSnapshotPointer:
         pointer_version=version, promoted_at_utc=checked_at,
     )
     if (
-        snap_loc.content_digest != snap_dig or reg_loc.content_digest != reg_dig
+        canonicalize_jcs(snap_loc.to_dict()).decode("utf-8") != snap_json
+        or canonicalize_jcs(reg_loc.to_dict()).decode("utf-8") != reg_json
+        or snap_loc.content_digest != snap_dig or reg_loc.content_digest != reg_dig
         or recomputed_inv_json != inv_json or recomputed_inv_dig != inv_dig or expected_ptr_dig != ptr_dig
     ):
         raise ServedPointerTamperError("mcp_runtime.served_pointer: digest mismatch on pointer readback")
@@ -403,26 +432,46 @@ class ServedSnapshotPointerStore:
         msg = str(exc).lower()
         if "no such table" in msg or "undefinedtable" in type(exc).__name__.lower() or "does not exist" in msg:
             raise ServedPointerNotInstalledError("mcp_runtime.served_pointer: schema not installed") from None
-        if "monotonic_guard" in msg:
+        if any(marker in msg for marker in _REGRESSION_MARKERS):
             raise ServedPointerRegressionError("mcp_runtime.served_pointer: database trigger blocked regression") from None
         raise ServedPointerError(f"mcp_runtime.served_pointer: backend error ({type(exc).__name__})") from None
+
+    def _install_sqlite(self, cur: Any) -> bool:
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('served_snapshot_pointer', 'served_snapshot_history')")
+        tables = {r[0] for r in cur.fetchall()}
+        cur.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
+        triggers = {r[0] for r in cur.fetchall()} & _SQLITE_TRIGGERS
+        if not tables and not triggers:
+            for stmt in _split_sqlite_ddl(_SQLITE_DDL):
+                cur.execute(stmt)
+            return True
+        if tables == _SQLITE_TABLES and triggers == _SQLITE_TRIGGERS:
+            return False
+        raise ServedPointerTamperError("mcp_runtime.served_pointer: partial or tampered sqlite schema")
+
+    def _install_postgres(self, cur: Any, schema_name: str) -> bool:
+        cur.execute("SELECT pg_catalog.set_config('search_path', %s, true)", (schema_name,))
+        cur.execute(
+            "SELECT c.relname FROM pg_catalog.pg_class c "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = %s AND c.relname IN ('served_snapshot_pointer', 'served_snapshot_history')",
+            (schema_name,),
+        )
+        present = {r[0] for r in cur.fetchall()}
+        if not present:
+            cur.execute(read_pointer_sql())
+            return True
+        if present == _SQLITE_TABLES:
+            verify_pointer_pg_schema_in_cursor(cur)
+            return False
+        raise PointerSchemaVerificationError("mcp_runtime.served_pointer: partial schema detected")
 
     def install_schema(self) -> bool:
         """Install served_snapshot_pointer and served_snapshot_history if absent. Returns True if created."""
         def _apply(cur: Any, schema_name: str) -> bool:
             if self._dialect.name == "sqlite":
-                cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='served_snapshot_pointer'")
-                if cur.fetchone() is not None:
-                    return False
-                for stmt in _split_sqlite_ddl(_SQLITE_DDL):
-                    cur.execute(stmt)
-                return True
-            cur.execute("SELECT pg_catalog.to_regclass('served_snapshot_pointer')")
-            if cur.fetchone()[0] is not None:
-                return False
-            cur.execute("SELECT pg_catalog.set_config('search_path', %s, true)", (schema_name,))
-            cur.execute(read_pointer_sql())
-            return True
+                return self._install_sqlite(cur)
+            return self._install_postgres(cur, schema_name)
 
         return bool(self._run_tx(write=True, schema_lock_cell="__install__", fn=_apply))
 
@@ -463,8 +512,13 @@ class ServedSnapshotPointerStore:
         checked_cell = validate_opaque_ref(cell_ref, field_name="cell_ref", expected_prefix="cell")
         if type(served_epoch) is not int or not (1 <= served_epoch <= MAX_JCS_SAFE_INT):
             raise ClosedValidationError("served_epoch: expected int >= 1")
-        if not isinstance(snapshot_locator, ArtifactLocator) or not isinstance(registry_locator, ArtifactLocator):
-            raise ClosedValidationError("snapshot_locator and registry_locator must be ArtifactLocator")
+        if (
+            type(snapshot_locator) is not ArtifactLocator
+            or snapshot_locator.artifact_type != DatasetSnapshot.SCHEMA
+            or type(registry_locator) is not ArtifactLocator
+            or registry_locator.artifact_type != PrivateRegistrySnapshot.SCHEMA
+        ):
+            raise ClosedValidationError("snapshot_locator and registry_locator must be typed ArtifactLocators")
         checked_at = validate_envelope_timestamp_utc(promoted_at_utc, field_name="promoted_at_utc")
         pairs = canonicalize_scope_inventories(scope_inventory_locators)
         inv_json, inv_dig = _inventories_payload_and_digest(pairs)
@@ -583,6 +637,7 @@ class ServedSnapshotPointerStore:
 
         def _list(cur: Any, schema_name: str) -> tuple[ServedPointerHistoryRow, ...]:
             hist_tbl = f'"{schema_name}"."served_snapshot_history"' if schema_name else "served_snapshot_history"
+            ptr_tbl = f'"{schema_name}"."served_snapshot_pointer"' if schema_name else "served_snapshot_pointer"
             cur.execute(
                 self._dialect.sql(
                     f"SELECT cell_ref, served_epoch, snapshot_digest, registry_digest, inventories_digest, "  # noqa: S608
@@ -591,9 +646,44 @@ class ServedSnapshotPointerStore:
                 ),
                 (checked_cell,),
             )
-            return tuple(_decode_history_row(r) for r in cur.fetchall())
+            history = tuple(_decode_history_row(r) for r in cur.fetchall())
+            cur.execute(
+                self._dialect.sql(
+                    f"SELECT cell_ref, served_epoch, snapshot_locator_json, snapshot_digest, "  # noqa: S608
+                    f"registry_locator_json, registry_digest, inventories_json, inventories_digest, "
+                    f"pointer_version, pointer_digest, promoted_at_utc FROM {ptr_tbl} WHERE cell_ref = ?"
+                ),
+                (checked_cell,),
+            )
+            ptr_row = cur.fetchone()
+            _verify_history_sequence(history, None if ptr_row is None else _decode_pointer_row(ptr_row))
+            return history
 
         return tuple(self._run_tx(write=False, schema_lock_cell=None, fn=_list))
+
+
+def _verify_history_sequence(
+    history: tuple[ServedPointerHistoryRow, ...],
+    pointer: ServedSnapshotPointer | None,
+) -> None:
+    if pointer is None:
+        if history:
+            raise ServedPointerTamperError("mcp_runtime.served_pointer: history exists without active pointer")
+        return
+    if not history:
+        raise ServedPointerTamperError("mcp_runtime.served_pointer: active pointer missing history")
+    prev_epoch = 0
+    for idx, entry in enumerate(history):
+        if entry.pointer_version != idx + 1 or entry.served_epoch <= prev_epoch:
+            raise ServedPointerTamperError("mcp_runtime.served_pointer: non-monotonic history sequence")
+        prev_epoch = entry.served_epoch
+    tail = history[-1]
+    if (
+        tail.served_epoch != pointer.served_epoch
+        or tail.pointer_version != pointer.pointer_version
+        or tail.pointer_digest != pointer.pointer_digest
+    ):
+        raise ServedPointerTamperError("mcp_runtime.served_pointer: pointer diverges from latest history entry")
 
 
 def _split_sqlite_ddl(ddl: str) -> tuple[str, ...]:
