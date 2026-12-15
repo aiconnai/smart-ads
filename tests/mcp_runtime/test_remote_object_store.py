@@ -17,6 +17,11 @@ from tools.mcp_runtime.remote_object_store import (
 def test_http_transport_rejects_plain_http_for_non_loopback_and_secrets_in_url() -> None:
     with pytest.raises(ClosedValidationError, match="https required"):
         HttpClientRemoteTransport("http://objects.example.com", allow_insecure_loopback_http=True)
+    with pytest.raises(ClosedValidationError, match="invalid path_prefix"):
+        RemoteHttpCellObjectStore(
+            HttpClientRemoteTransport("https://objects.example.com"),
+            path_prefix=None,  # type: ignore[arg-type]
+        )
     with pytest.raises(ClosedValidationError, match="https required"):
         HttpClientRemoteTransport("http://127.0.0.1:8080", allow_insecure_loopback_http=False)
     with pytest.raises(ClosedValidationError, match="userinfo"):

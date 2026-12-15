@@ -8,6 +8,7 @@ import http.server
 import math
 import re
 import threading
+import time
 from typing import Any, Final, Protocol, runtime_checkable
 
 from smart_ads.contracts.jcs import canonicalize_jcs
@@ -18,6 +19,7 @@ from smart_ads.transports.mcp.protocol import MAX_MCP_BODY_BYTES
 from tools.mcp_runtime.atomic_swap import AtomicMcpReadService
 
 _ASCII_DIGITS_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9]+\Z")
+_BODY_CHUNK_BYTES: Final[int] = 16_384
 
 
 @runtime_checkable
@@ -35,6 +37,7 @@ class McpHttpServerConfig:
     port: int = 0
     max_request_bytes: int = MAX_MCP_BODY_BYTES
     read_timeout_seconds: float = 10.0
+    max_concurrent_requests: int = 64
 
     def __post_init__(self) -> None:
         if type(self.host) is not str or not self.host:
@@ -50,6 +53,8 @@ class McpHttpServerConfig:
             or self.read_timeout_seconds <= 0
         ):
             raise ClosedValidationError("McpHttpServerConfig.read_timeout_seconds must be positive finite")
+        if type(self.max_concurrent_requests) is not int or not (1 <= self.max_concurrent_requests <= 4096):
+            raise ClosedValidationError("McpHttpServerConfig.max_concurrent_requests out of bounds")
 
 
 def _json_error_bytes(code: str, status: int) -> bytes:
@@ -66,20 +71,32 @@ class _McpRequestHandler(http.server.BaseHTTPRequestHandler):
         resolver: McpContextResolverPort,
         max_request_bytes: int,
         read_timeout_seconds: float,
+        request_slots: threading.Semaphore,
         **kwargs: Any,
     ) -> None:
         self._service = service
         self._resolver = resolver
         self._max_request_bytes = max_request_bytes
-        self.timeout = read_timeout_seconds
+        self._read_timeout = float(read_timeout_seconds)
+        self._request_slots = request_slots
+        self.timeout = self._read_timeout
         super().__init__(*args, **kwargs)
+
+    def handle(self) -> None:
+        if not self._request_slots.acquire(blocking=False):
+            self.request_version = "HTTP/1.1"
+            self.command = "GET"
+            self._send_json(503, _json_error_bytes("server_busy", 503))
+            return
+        try:
+            super().handle()
+        finally:
+            self._request_slots.release()
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return None
 
     def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
-        if getattr(self, "request_version", None) in (None, "HTTP/0.9"):
-            self.request_version = "HTTP/1.1"
         self._send_json(int(code), _json_error_bytes("http_error", int(code)))
 
     def handle_expect_100(self) -> bool:
@@ -87,6 +104,8 @@ class _McpRequestHandler(http.server.BaseHTTPRequestHandler):
         return False
 
     def _send_json(self, status: int, body: bytes) -> None:
+        if getattr(self, "request_version", None) in (None, "HTTP/0.9"):
+            self.request_version = "HTTP/1.1"
         self.close_connection = True
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -94,7 +113,7 @@ class _McpRequestHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
         self.end_headers()
-        if self.command != "HEAD":
+        if getattr(self, "command", None) != "HEAD":
             self.wfile.write(body)
 
     def do_GET(self) -> None:
@@ -105,8 +124,7 @@ class _McpRequestHandler(http.server.BaseHTTPRequestHandler):
         code = 200 if status_snap.ready else 503
         self._send_json(code, canonicalize_jcs(status_snap.to_dict()))
 
-    def do_HEAD(self) -> None:
-        self.do_GET()
+    do_HEAD = do_GET
 
     def do_POST(self) -> None:
         if self.path != "/mcp":
@@ -133,13 +151,7 @@ class _McpRequestHandler(http.server.BaseHTTPRequestHandler):
         length = int(lengths[0])
         if length > self._max_request_bytes:
             return None, (413, "payload_too_large")
-        try:
-            body = self.rfile.read(length)
-        except Exception:  # noqa: BLE001 - socket timeout or truncated peer stream
-            return None, (408, "request_timeout")
-        if len(body) != length:
-            return None, (400, "truncated_body")
-        return body, None
+        return _read_exact_with_deadline(self.connection, self.rfile, length, self._read_timeout)
 
     def _dispatch_mcp(self, body: bytes) -> None:
         headers_map = _collect_unique_headers(self.headers)
@@ -167,6 +179,31 @@ class _McpRequestHandler(http.server.BaseHTTPRequestHandler):
     do_DELETE = _method_not_allowed
     do_PATCH = _method_not_allowed
     do_OPTIONS = _method_not_allowed
+
+
+def _read_exact_with_deadline(
+    connection: Any,
+    rfile: Any,
+    length: int,
+    timeout_seconds: float,
+) -> tuple[bytes | None, tuple[int, str] | None]:
+    deadline = time.monotonic() + timeout_seconds
+    chunks: list[bytes] = []
+    remaining = length
+    while remaining > 0:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None, (408, "request_timeout")
+        try:
+            connection.settimeout(left)
+            piece = rfile.read1(min(_BODY_CHUNK_BYTES, remaining))
+        except Exception:  # noqa: BLE001 - socket timeout or aborted stream
+            return None, (408, "request_timeout")
+        if not piece:
+            return None, (400, "truncated_body")
+        chunks.append(piece)
+        remaining -= len(piece)
+    return b"".join(chunks), None
 
 
 def _collect_unique_headers(raw_headers: Any) -> dict[str, str] | None:
@@ -206,6 +243,7 @@ class McpHttpServer:
             resolver=resolver,
             max_request_bytes=cfg.max_request_bytes,
             read_timeout_seconds=cfg.read_timeout_seconds,
+            request_slots=threading.Semaphore(cfg.max_concurrent_requests),
         )
         self._httpd = _BoundedHttpServer((cfg.host, cfg.port), handler_cls)
         self._lifecycle_lock = threading.Lock()

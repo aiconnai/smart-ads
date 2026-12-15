@@ -109,7 +109,7 @@ def test_oci_layout_rejects_symlinks_traversal_root_user_secrets_and_gzip_bomb(t
         sym = tarfile.TarInfo("app/sym")
         sym.type = tarfile.SYMTYPE
         sym.linkname = "/etc/passwd"
-        sym.uid = sym.gid = 65532
+        sym.uid = sym.gid = 0
         tf.addfile(sym)
     raw_sym_tar = buf.getvalue()
     gz_sym = io.BytesIO()
@@ -128,12 +128,12 @@ def test_oci_layout_rejects_symlinks_traversal_root_user_secrets_and_gzip_bomb(t
     with pytest.raises(ClosedValidationError, match="non-symlink directory"):
         verify_mcp_app_oci_layout(link_dir)
 
-    # 5. Root User and sensitive env rejected end-to-end even with valid SHA-256 manifest
+    # 5. Root User and sensitive/non-allowlisted env rejected end-to-end even with valid SHA-256 manifest
     valid_tar = io.BytesIO()
     with tarfile.open(fileobj=valid_tar, mode="w") as tf:
         ti = tarfile.TarInfo("app/ok.py")
         ti.size = 1
-        ti.uid = ti.gid = 65532
+        ti.uid = ti.gid = 0
         ti.mode = 0o644
         tf.addfile(ti, io.BytesIO(b"x"))
     raw_ok = valid_tar.getvalue()
@@ -175,7 +175,7 @@ def test_oci_layout_rejects_symlinks_traversal_root_user_secrets_and_gzip_bomb(t
             "config": {
                 "User": "65532:65532",
                 "ExposedPorts": {"8080/tcp": {}},
-                "Env": ["DB_PASSWORD=nope"],
+                "Env": ["API_KEY=nope"],
                 "Entrypoint": ["python3", "-I", "/app/tools/mcp_runtime/__main__.py"],
                 "StopSignal": "SIGTERM",
                 "Labels": {"smart_ads.runtime_mode": "mcp_runtime_non_production", "smart_ads.effect_authorized": "false"},
@@ -185,6 +185,51 @@ def test_oci_layout_rejects_symlinks_traversal_root_user_secrets_and_gzip_bomb(t
     )
     with pytest.raises(ClosedValidationError, match="sensitive or invalid Env"):
         verify_mcp_app_oci_layout(secret_env_dir)
+
+    for bad_key in ("²/tcp", "٨٠٨٠/tcp", "99999/tcp"):
+        bad_port_dir = tmp_path / f"oci_port_{abs(hash(bad_key))}"
+        _repack_valid_oci_layout(
+            bad_port_dir,
+            layer_gz=gz_ok.getvalue(),
+            diff_id=ok_diff,
+            config_override={
+                "architecture": "amd64",
+                "os": "linux",
+                "config": {
+                    "User": "65532:65532",
+                    "ExposedPorts": {bad_key: {}},
+                    "Env": ["PYTHONDONTWRITEBYTECODE=1"],
+                    "Entrypoint": ["python3", "-I", "/app/tools/mcp_runtime/__main__.py"],
+                    "StopSignal": "SIGTERM",
+                    "Labels": {"smart_ads.runtime_mode": "mcp_runtime_non_production", "smart_ads.effect_authorized": "false"},
+                },
+                "rootfs": {"type": "layers", "diff_ids": [ok_diff]},
+            },
+        )
+        with pytest.raises(ClosedValidationError, match="invalid ExposedPorts"):
+            verify_mcp_app_oci_layout(bad_port_dir)
+
+    bad_entry_dir = tmp_path / "oci_shell_entry"
+    _repack_valid_oci_layout(
+        bad_entry_dir,
+        layer_gz=gz_ok.getvalue(),
+        diff_id=ok_diff,
+        config_override={
+            "architecture": "amd64",
+            "os": "linux",
+            "config": {
+                "User": "65532:65532",
+                "ExposedPorts": {"8080/tcp": {}},
+                "Env": ["PYTHONDONTWRITEBYTECODE=1"],
+                "Entrypoint": ["sh", "-c", "id"],
+                "StopSignal": "SIGTERM",
+                "Labels": {"smart_ads.runtime_mode": "mcp_runtime_non_production", "smart_ads.effect_authorized": "false"},
+            },
+            "rootfs": {"type": "layers", "diff_ids": [ok_diff]},
+        },
+    )
+    with pytest.raises(ClosedValidationError, match="invalid Entrypoint"):
+        verify_mcp_app_oci_layout(bad_entry_dir)
 
     # 6. Oversized uncompressed gzip bomb fails closed cleanly
     bomb_gz = io.BytesIO()

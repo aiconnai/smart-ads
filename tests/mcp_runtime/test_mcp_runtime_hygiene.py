@@ -36,6 +36,7 @@ ALLOWED_TOP_LEVEL = frozenset(
         "sys",
         "tarfile",
         "threading",
+        "time",
         "typing",
         "urllib",
         "smart_ads",
@@ -168,6 +169,8 @@ def test_wheel_sources_never_import_mcp_runtime() -> None:
 def test_containerfile_and_readme_are_vendor_neutral_and_non_root() -> None:
     cf = (PACKAGE / "Containerfile").read_text(encoding="utf-8")
     assert "USER 65532:65532" in cf
+    assert "COPY --chown=0:0" in cf
+    assert "chmod -R go-w /app/tools/mcp_runtime" in cf
     assert 'smart_ads.effect_authorized="false"' in cf
     assert 'smart_ads.runtime_mode="mcp_runtime_non_production"' in cf
     assert "NON-PRODUCTION" in cf

@@ -23,6 +23,8 @@ _NONROOT_USER: Final[str] = "65532:65532"
 _SENSITIVE_ENV_TOKENS: Final[tuple[str, ...]] = ("PASSWORD=", "SECRET=", "TOKEN=", "DATABASE_URL=", "DSN=", "PRIVATE_KEY=")
 _RUNTIME_MODE: Final[str] = "mcp_runtime_non_production"
 _ENTRY_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9_-][A-Za-z0-9._-]*(?:/[A-Za-z0-9._-]+)*\Z")
+_PORT_TCP_RE: Final[re.Pattern[str]] = re.compile(r"\A([0-9]{1,5})/tcp\Z")
+_SAFE_ENV_KEYS: Final[frozenset[str]] = frozenset({"PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "PYTHONNOUSERSITE", "PATH"})
 _MAX_LAYER_UNCOMPRESSED_BYTES: Final[int] = 32 * 1024 * 1024
 _READ_CHUNK_BYTES: Final[int] = 65_536
 _DEFAULT_ENTRYPOINT: Final[tuple[str, ...]] = ("python3", "-I", "/app/tools/mcp_runtime/__main__.py")
@@ -77,8 +79,8 @@ def _build_deterministic_layer_tar_gz(entries: Mapping[str, bytes], *, executabl
             info = tarfile.TarInfo(name=rel_path)
             info.size = len(payload)
             info.mode = 0o755 if rel_path in executable_paths else 0o644
-            info.uid, info.gid = 65532, 65532
-            info.uname, info.gname = "nonroot", "nonroot"
+            info.uid, info.gid = 0, 0
+            info.uname, info.gname = "root", "root"
             info.mtime = 0
             tf.addfile(info, io.BytesIO(payload))
     raw_tar = tar_buf.getvalue()
@@ -101,11 +103,15 @@ def _write_regular_file(path: Path, payload: bytes) -> None:
     path.write_bytes(payload)
 
 
-def _read_regular_file(path: Path, label: str) -> bytes:
+def _read_regular_file(path: Path, label: str, *, max_bytes: int = _MAX_LAYER_UNCOMPRESSED_BYTES) -> bytes:
     if path.is_symlink() or not path.is_file():
         raise ClosedValidationError(f"oci_layout: missing or symlink {label}")
     try:
+        if path.lstat().st_size > max_bytes:
+            raise ClosedValidationError(f"oci_layout: {label} exceeds max blob size")
         return path.read_bytes()
+    except ClosedValidationError:
+        raise
     except OSError:
         raise ClosedValidationError(f"oci_layout: unreadable {label}") from None
 
@@ -212,7 +218,13 @@ def _verify_config_doc(config: Mapping[str, Any], *, expected_diff_id: str) -> t
     if not isinstance(labels, dict) or labels.get("smart_ads.effect_authorized") != "false" or labels.get("smart_ads.runtime_mode") != _RUNTIME_MODE:
         raise ClosedValidationError("oci_layout: missing NON-PRODUCTION or effect_authorized=false label")
     env = cfg.get("Env")
-    if not isinstance(env, list) or any(type(e) is not str or any(tok in e.upper() for tok in _SENSITIVE_ENV_TOKENS) for e in env):
+    if not isinstance(env, list) or any(
+        type(e) is not str
+        or "=" not in e
+        or e.split("=", 1)[0] not in _SAFE_ENV_KEYS
+        or any(tok in e.upper() for tok in _SENSITIVE_ENV_TOKENS)
+        for e in env
+    ):
         raise ClosedValidationError("oci_layout: sensitive or invalid Env entry")
     if rootfs.get("type") != "layers" or rootfs.get("diff_ids") != [expected_diff_id]:
         raise ClosedValidationError("oci_layout: diff_id mismatch against layer tarball")
@@ -220,12 +232,19 @@ def _verify_config_doc(config: Mapping[str, Any], *, expected_diff_id: str) -> t
     if not isinstance(exposed, dict) or len(exposed) != 1:
         raise ClosedValidationError("oci_layout: expected exactly one ExposedPorts key")
     port_key = next(iter(exposed))
-    if not port_key.endswith("/tcp") or not port_key[:-4].isdigit() or not (1 <= int(port_key[:-4]) <= 65_535):
+    m_port = _PORT_TCP_RE.fullmatch(port_key) if type(port_key) is str else None
+    if m_port is None or not (1 <= int(m_port.group(1)) <= 65_535):
         raise ClosedValidationError("oci_layout: invalid ExposedPorts key")
     entrypoint = cfg.get("Entrypoint")
-    if not isinstance(entrypoint, list) or not entrypoint or not all(type(x) is str and x for x in entrypoint):
+    if (
+        not isinstance(entrypoint, list)
+        or len(entrypoint) < 2
+        or not all(type(x) is str and x for x in entrypoint)
+        or entrypoint[0] != "python3"
+        or "-I" not in entrypoint[1:]
+    ):
         raise ClosedValidationError("oci_layout: invalid Entrypoint")
-    return tuple(entrypoint), int(port_key[:-4])
+    return tuple(entrypoint), int(m_port.group(1))
 
 
 def _decompress_gzip_bounded(layer_gz: bytes) -> bytes:
@@ -259,10 +278,10 @@ def _verify_layer_gz(layer_gz: bytes) -> str:
                 seen.add(cleaned)
                 if member.issym() or member.islnk() or not member.isreg():
                     raise ClosedValidationError("oci_layout: only regular files allowed in layer tar")
-                if member.mode & 0o7000:
-                    raise ClosedValidationError("oci_layout: special mode bits forbidden in layer tar")
-                if member.uid != 65532 or member.gid != 65532:
-                    raise ClosedValidationError("oci_layout: non-65532 ownership in layer tar")
+                if member.mode & 0o7022:
+                    raise ClosedValidationError("oci_layout: writable or special mode bits forbidden in layer tar")
+                if member.uid != 0 or member.gid != 0:
+                    raise ClosedValidationError("oci_layout: non-root file ownership required in layer tar")
     except ClosedValidationError:
         raise
     except (tarfile.TarError, EOFError, OSError):

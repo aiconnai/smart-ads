@@ -189,12 +189,10 @@ class RemoteHttpCellObjectStore(CellObjectStorePort):
     ) -> None:
         if not isinstance(transport, RemoteHttpTransportPort):
             raise ClosedValidationError("remote_object_store: expected RemoteHttpTransportPort")
+        if type(path_prefix) is not str:
+            raise ClosedValidationError("remote_object_store: invalid path_prefix")
         clean_prefix = path_prefix.rstrip("/")
-        if (
-            type(path_prefix) is not str
-            or not _PREFIX_RE.fullmatch(clean_prefix)
-            or any(seg in {".", ".."} for seg in clean_prefix.split("/") if seg)
-        ):
+        if not _PREFIX_RE.fullmatch(clean_prefix) or any(seg in {".", ".."} for seg in clean_prefix.split("/") if seg):
             raise ClosedValidationError("remote_object_store: invalid path_prefix")
         if type(read_only) is not bool:
             raise ClosedValidationError("remote_object_store: read_only must be bool")

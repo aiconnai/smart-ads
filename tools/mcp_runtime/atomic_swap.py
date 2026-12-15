@@ -173,13 +173,17 @@ class AtomicMcpReadService(McpReadHandlerPort):
         summary_report_entries: Sequence[Any] = (),
     ) -> ServedSnapshotPointer:
         """Build/verify candidate off the read path, advance durable pointer, then atomically swap active index."""
+        if findings_entries or summary_report_entries:
+            raise ClosedValidationError(
+                "mcp_runtime: non-empty findings_entries or summary_report_entries not persisted in durable pointer"
+            )
         canonical_invs = dict(canonicalize_scope_inventories(scope_inventory_locators))
         handler, epoch, cat_loc = self._build_verified_handler(
             snapshot_locator=snapshot_locator,
             registry_locator=registry_locator,
             scope_inventory_locators=canonical_invs,
-            findings_entries=findings_entries,
-            summary_report_entries=summary_report_entries,
+            findings_entries=(),
+            summary_report_entries=(),
         )
         self._check_not_regressed(epoch)
         pointer = self._pointer_store.advance_pointer(
@@ -199,6 +203,10 @@ class AtomicMcpReadService(McpReadHandlerPort):
         summary_report_entries: Sequence[Any] = (),
     ) -> ServedSnapshotPointer | None:
         """Follow the durable active pointer on a stateless reader instance without shared local disk."""
+        if findings_entries or summary_report_entries:
+            raise ClosedValidationError(
+                "mcp_runtime: non-empty findings_entries or summary_report_entries not persisted in durable pointer"
+            )
         current = self._active_bundle()
         pointer = self._pointer_store.read_pointer(self._cell_ref)
         if pointer is None:
@@ -206,16 +214,23 @@ class AtomicMcpReadService(McpReadHandlerPort):
                 raise ServedPointerRegressionError("mcp_runtime: durable pointer disappeared below active epoch")
             latest = self._active_bundle()
             return None if latest is None else latest.pointer
-        self._check_not_regressed(pointer.served_epoch, pointer=pointer)
         latest = self._active_bundle()
-        if latest is not None and pointer == latest.pointer:
-            return latest.pointer
+        if latest is not None:
+            if pointer.served_epoch < latest.pointer.served_epoch:
+                reread = self._pointer_store.read_pointer(self._cell_ref)
+                if reread is not None and reread.served_epoch >= latest.pointer.served_epoch:
+                    return latest.pointer
+                raise ServedPointerRegressionError("mcp_runtime: candidate epoch precedes active served_epoch")
+            if pointer.served_epoch == latest.pointer.served_epoch and pointer != latest.pointer:
+                raise ServedPointerRegressionError("mcp_runtime: durable pointer forked active served_epoch")
+            if pointer == latest.pointer:
+                return latest.pointer
         handler, built_epoch, cat_loc = self._build_verified_handler(
             snapshot_locator=pointer.snapshot_locator,
             registry_locator=pointer.registry_locator,
             scope_inventory_locators=pointer.inventory_mapping(),
-            findings_entries=findings_entries,
-            summary_report_entries=summary_report_entries,
+            findings_entries=(),
+            summary_report_entries=(),
         )
         if built_epoch != pointer.served_epoch:
             raise ClosedValidationError("mcp_runtime: pointer served_epoch disagrees with verified snapshot")

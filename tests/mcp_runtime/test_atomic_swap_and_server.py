@@ -6,9 +6,11 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import http.client
 from pathlib import Path
+import select
 import socket
 import sqlite3
 import threading
+import time
 
 import pytest
 
@@ -106,6 +108,14 @@ def test_atomic_swap_promotes_monotonically_fails_closed_on_candidate_error_and_
             service.handle(cold_outcome.admitted_request)
 
         ep1 = world.publish_epoch(clicks="12")
+        with pytest.raises(ClosedValidationError, match="findings_entries or summary_report_entries"):
+            service.promote_snapshot(
+                snapshot_locator=ep1.snapshot_locator,
+                registry_locator=world.reg_loc,
+                scope_inventory_locators={PINNA_SCOPE.key: (ep1.inventory_locator,)},
+                promoted_at_utc="2026-11-11T03:07:10Z",
+                findings_entries=("dummy",),
+            )
         p1 = service.promote_snapshot(
             snapshot_locator=ep1.snapshot_locator,
             registry_locator=world.reg_loc,
@@ -303,12 +313,24 @@ def test_live_http_server_framing_slowloris_shutdown_and_concurrent_zero_torn_re
             bad_line = _raw_tcp_exchange(host, port, b"BADREQUEST\r\n\r\n")
             assert b"application/json" in bad_line and b"<html" not in bad_line.lower()
 
-            # Slowloris incomplete body times out cleanly via read_timeout_seconds instead of hanging
+            # HTTP/0.9 GET still receives HTTP/1.1 status line and closed JSON
+            http09_get = _raw_tcp_exchange(host, port, b"GET /healthz\r\n\r\n")
+            assert b"HTTP/1.1 503" in http09_get and b'"ready":false' in http09_get
+
+            # Slowloris drip (1 byte per 0.12s < 0.35s) still hits total deadline cleanly
             with socket.create_connection((host, port), timeout=3.0) as slow:
+                t_start = time.monotonic()
                 slow.sendall(
                     b"POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
-                    b"Authorization: Bearer local-client\r\nContent-Length: 100\r\n\r\n{}"
+                    b"Authorization: Bearer local-client\r\nContent-Length: 50\r\n\r\n{"
                 )
+                for _ in range(10):
+                    readable, _, _ = select.select([slow], [], [], 0.12)
+                    if readable:
+                        break
+                    slow.sendall(b" ")
+                elapsed = time.monotonic() - t_start
+                assert elapsed < 1.0
                 slow_parts: list[bytes] = []
                 while True:
                     chunk = slow.recv(4096)

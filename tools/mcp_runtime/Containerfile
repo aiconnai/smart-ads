@@ -13,10 +13,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY --chown=65532:65532 dist/*.whl /tmp/wheelhouse/
-COPY --chown=65532:65532 tools/mcp_runtime /app/tools/mcp_runtime
+COPY --chown=0:0 dist/*.whl /tmp/wheelhouse/
+COPY --chown=0:0 --chmod=0755 tools/mcp_runtime /app/tools/mcp_runtime
 
-RUN python3 -m pip install --no-deps --no-cache-dir /tmp/wheelhouse/*.whl && \
+RUN chmod -R go-w /app/tools/mcp_runtime && \
+    python3 -m pip install --no-deps --no-cache-dir /tmp/wheelhouse/*.whl && \
     rm -rf /tmp/wheelhouse
 
 USER 65532:65532
