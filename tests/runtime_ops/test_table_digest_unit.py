@@ -319,12 +319,12 @@ def test_compute_schema_inventory_sql_quoting_collation_and_column_drift() -> No
     cur_ok = _FakeCursor(make_handler())
     inv = compute_schema_inventory(lambda: _FakeConn(cur_ok), runtime_kind="provider", schema_name="order")
     assert inv.schema_name == "order"
-    assert inv.tables[2].row_count == 2
+    assert inv.tables[3].row_count == 2
     assert "SET LOCAL search_path = pg_catalog" in cur_ok.queries
     selects = [q for q in cur_ok.queries if q.startswith("SELECT ") and 'FROM "order".' in q]
-    assert len(selects) == 3
+    assert len(selects) == 5
     assert '"authorization_digest" COLLATE "C", "nonce" COLLATE "C"' in selects[0]
-    assert 'ORDER BY "version"' in selects[2] and 'COLLATE "C"' not in selects[2]
+    assert 'ORDER BY "version"' in selects[3] and 'COLLATE "C"' not in selects[3]
 
     for bad_classes in (
         ok_classes[:-1],

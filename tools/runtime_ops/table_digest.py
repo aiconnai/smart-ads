@@ -104,6 +104,11 @@ _RUNTIME_TABLE_SPECS: Final[dict[str, tuple[_TableSpec, ...]]] = {
             ("authorization_digest", "nonce", "execution_digest", "execution_json", "consumption_digest", "consumption_json"),
         ),
         (
+            "quarantined_nonce",
+            (("nonce", True),),
+            ("nonce", "quarantine_id", "authorization_digest", "source"),
+        ),
+        (
             "reservation",
             (("authorization_digest", True), ("nonce", True)),
             (
@@ -114,6 +119,14 @@ _RUNTIME_TABLE_SPECS: Final[dict[str, tuple[_TableSpec, ...]]] = {
             ),
         ),
         ("reservation_schema_migrations", (("version", False),), ("version",)),
+        (
+            "restoration_quarantine",
+            (("quarantine_id", True),),
+            (
+                "quarantine_id", "state", "restored_point_us", "lost_window_end_us",
+                "reason_code", "reconciliation_digest", "reconciliation_json",
+            ),
+        ),
     ),
 }
 

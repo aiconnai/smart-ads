@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+import re
 
 import pytest
 
@@ -27,8 +28,9 @@ def _tree(path: Path) -> ast.AST:
 
 def test_package_files_are_discovered() -> None:
     names = {p.name for p in FILES}
-    assert {"__init__.py", "backends.py", "executor.py", "ports.py", "reservation_ledger.py",
-            "reservation_service.py", "revalidation.py", "sealing.py"} <= names
+    assert {"__init__.py", "backends.py", "executor.py", "ports.py", "quarantine.py",
+            "reservation_ledger.py", "reservation_service.py", "revalidation.py", "sealing.py",
+            "sqlite_ddl.py"} <= names
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
@@ -54,7 +56,8 @@ def test_isolation_no_network_env_shell_clock_or_local_adapter_fallback(path: Pa
         if isinstance(node, ast.Import):
             tops = [alias.name.split(".")[0] for alias in node.names]
             modules = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0, f"{path.name}: relative import forbidden"
             tops, modules = [(node.module or "").split(".")[0]], [node.module or ""]
         else:
             tops, modules = [], []
@@ -93,10 +96,10 @@ def test_pg_sql_migrations_are_plain_portable_sql() -> None:
         ):
             assert bad_clock not in upper, f"{fname}: forbidden ambient clock {bad_clock}"
         assert "?" not in raw
-        blocks = raw.split("CREATE FUNCTION ")[1:]
+        blocks = re.split(r"(?i)CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+", raw)[1:]
         assert blocks or fname != "001_initial_reservation_ledger.sql"
         for block in blocks:
-            header = block.split("AS $$", 1)[0]
+            header = re.split(r"(?i)\bAS\s+\$\$", block, maxsplit=1)[0]
             assert "SECURITY INVOKER" in header
             assert "SET search_path = pg_catalog, pg_temp" in header
         for vendor in ("neon", "supabase", "fly.io", "pg_cron"):

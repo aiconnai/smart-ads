@@ -83,6 +83,16 @@ class SealingError(ClosedValidationError):
     """Signer output did not match the unsigned envelope."""
 
 
+class RestorationQuarantineError(ClosedValidationError):
+    """Reservation or reconciliation blocked by restoration quarantine (ADR-0002 §3.7)."""
+
+    reason_code: str
+
+    def __init__(self, reason_code: str) -> None:
+        self.reason_code = reason_code
+        super().__init__(f"RestorationQuarantineError: {reason_code}")
+
+
 @dataclass(frozen=True, slots=True)
 class AuthorityHead:
     """Opaque protected authority head (epoch, digest) observed through ``AuthorityHeadPort``."""
@@ -203,6 +213,7 @@ __all__ = [
     "ReservationConflictError",
     "ReservationRefusedError",
     "ReservationUnavailableError",
+    "RestorationQuarantineError",
     "SealingError",
     "TransportFactoryPort",
 ]

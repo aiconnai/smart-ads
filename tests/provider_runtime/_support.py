@@ -119,7 +119,7 @@ def wait_no_pg_advisory_locks(spec: ProviderBackendSpec, *, timeout: float = 5.0
 
 @contextmanager
 def postgres_provider_schema(
-    *, apply_migrations: bool = True, target_version: int = 20261212,
+    *, apply_migrations: bool = True, target_version: int = 20261214,
 ) -> Iterator[ProviderBackendSpec]:
     """Create an isolated schema on disposable PG 18 and drop it on exit."""
     dsn = os.environ.get(DSN_ENV)

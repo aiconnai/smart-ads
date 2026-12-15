@@ -32,6 +32,7 @@ from tools.provider_runtime.ports import (
     LiveCallError,
     ReservationConflictError,
     ReservationRefusedError,
+    RestorationQuarantineError,
 )
 from tools.provider_runtime.reservation_ledger import FaultHook, ReservationFacts, ReservationLedger
 from tools.provider_runtime.revalidation import (
@@ -112,6 +113,8 @@ class LiveReservationService:
         self._fault("reservation.before_reserve")
         try:
             self._ledger.reserve(record=sealed, authorization=authorization, facts=facts)
+        except RestorationQuarantineError as exc:
+            raise ReservationRefusedError(exc.reason_code) from None
         except ReservationConflictError:
             raise ReservationRefusedError("reservation_conflict") from None
         return locator

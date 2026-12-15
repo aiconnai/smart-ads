@@ -50,8 +50,8 @@ réplicas SQLite independentes nem use volume de rede.
 ## Recuperação
 
 Antes de atualizar, drene os executores e faça um backup consistente do
-SQLite. Ao abrir um ledger da versão `20260101` em SQLite, o runtime verifica o
-esquema e acrescenta os campos de relógio na versão `20261212`, em uma
+SQLite. Ao abrir um ledger das versões `20260101` ou `20261212` em SQLite, o runtime verifica o
+esquema e atualiza para a versão `20261214`, em uma
 transação. Em PostgreSQL 18, aplique previamente `apply_pg_migrations(...)`
 antes de abrir o esquema v1 com `ReservationLedger.from_connection_factory(...)`.
 Os registros existentes são preservados. Respostas antigas
@@ -84,5 +84,6 @@ de `tools.provider_runtime.ports` depois de confirmar que o registrador de chave
 é a autoridade configurada para a coleta. Um registro assinado anterior a
 uma reserva recusada não comprova que a transação foi aceita. Após perda
 da confirmação de consumo, releia a linha e os comprovantes antes de classificar
-o resultado. A quarentena de restauração da seção 3.7 do ADR proposto ainda
-depende de implementação.
+o resultado. A quarentena de restauração da seção 3.7 da `ADR-0002` (`R-04`) está
+disponível em `ReservationLedger.enter_restoration_quarantine` e
+`ReservationLedger.lift_restoration_quarantine` (mantendo `effect_authorized: false` e caráter não produtivo).
