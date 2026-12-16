@@ -31,7 +31,7 @@ class McpContextResolverPort(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class McpHttpServerConfig:
-    """Configuration for the live local/container MCP HTTP server."""
+    """Bind to loopback by default. Container hosts can explicitly bind to 0.0.0.0."""
 
     host: str = "127.0.0.1"
     port: int = 0
@@ -82,17 +82,6 @@ class _McpRequestHandler(http.server.BaseHTTPRequestHandler):
         self.timeout = self._read_timeout
         super().__init__(*args, **kwargs)
 
-    def handle(self) -> None:
-        if not self._request_slots.acquire(blocking=False):
-            self.request_version = "HTTP/1.1"
-            self.command = "GET"
-            self._send_json(503, _json_error_bytes("server_busy", 503))
-            return
-        try:
-            super().handle()
-        finally:
-            self._request_slots.release()
-
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return None
 
@@ -122,7 +111,12 @@ class _McpRequestHandler(http.server.BaseHTTPRequestHandler):
             return
         status_snap = self._service.status_snapshot()
         code = 200 if status_snap.ready else 503
-        self._send_json(code, canonicalize_jcs(status_snap.to_dict()))
+        self._send_json(code, canonicalize_jcs({
+            "ready": status_snap.ready,
+            "active_served_epoch": status_snap.active_served_epoch,
+            "effect_authorized": False,
+            "runtime_mode": status_snap.runtime_mode,
+        }))
 
     do_HEAD = do_GET
 
@@ -130,14 +124,28 @@ class _McpRequestHandler(http.server.BaseHTTPRequestHandler):
         if self.path != "/mcp":
             self._send_json(404, _json_error_bytes("not_found", 404))
             return
-        body, err = self._read_bounded_body()
-        if err is not None or body is None:
+        length, err = self._validate_body_framing()
+        if err is not None or length is None:
             status_code, reason = err if err is not None else (400, "bad_request")
             self._send_json(status_code, _json_error_bytes(reason, status_code))
             return
-        self._dispatch_mcp(body)
+        ctx = self._authenticate()
+        if ctx is None:
+            return
+        if not self._request_slots.acquire(blocking=False):
+            self._send_json(503, _json_error_bytes("server_busy", 503))
+            return
+        try:
+            body, err = self._read_bounded_body(length)
+            if err is not None or body is None:
+                status_code, reason = err if err is not None else (400, "bad_request")
+                self._send_json(status_code, _json_error_bytes(reason, status_code))
+                return
+            self._dispatch_mcp(body, ctx)
+        finally:
+            self._request_slots.release()
 
-    def _read_bounded_body(self) -> tuple[bytes | None, tuple[int, str] | None]:
+    def _validate_body_framing(self) -> tuple[int | None, tuple[int, str] | None]:
         ctypes = self.headers.get_all("Content-Type") or []
         if len(ctypes) != 1 or ctypes[0].split(";", 1)[0].strip().lower() != "application/json":
             return None, (415, "unsupported_media_type")
@@ -148,23 +156,29 @@ class _McpRequestHandler(http.server.BaseHTTPRequestHandler):
             return None, (411, "content_length_required")
         if len(lengths) > 1 or not _ASCII_DIGITS_RE.fullmatch(lengths[0]):
             return None, (400, "invalid_content_length")
-        length = int(lengths[0])
+        digits = lengths[0].lstrip("0") or "0"
+        if len(digits) > len(str(self._max_request_bytes)):
+            return None, (413, "payload_too_large")
+        length = int(digits)
         if length > self._max_request_bytes:
             return None, (413, "payload_too_large")
-        return _read_exact_with_deadline(self.connection, self.rfile, length, self._read_timeout)
+        return length, None
 
-    def _dispatch_mcp(self, body: bytes) -> None:
+    def _authenticate(self) -> McpRuntimeContext | None:
         headers_map = _collect_unique_headers(self.headers)
         if headers_map is None:
             self._send_json(403, _json_error_bytes("duplicate_header_forbidden", 403))
-            return
+            return None
         try:
             ctx = self._resolver.resolve(headers_map)
             if type(ctx) is not McpRuntimeContext:
                 raise ClosedValidationError("invalid context type")
         except Exception:  # noqa: BLE001 - closed auth rejection without leaking header/token reasons
             self._send_json(403, _json_error_bytes("forbidden", 403))
-            return
+            return None
+        return ctx
+
+    def _dispatch_mcp(self, body: bytes, ctx: McpRuntimeContext) -> None:
         try:
             outcome = handle_mcp_request_bytes(body, ctx, handler=self._service)
         except Exception:  # noqa: BLE001 - closed redacted error
@@ -180,30 +194,24 @@ class _McpRequestHandler(http.server.BaseHTTPRequestHandler):
     do_PATCH = _method_not_allowed
     do_OPTIONS = _method_not_allowed
 
-
-def _read_exact_with_deadline(
-    connection: Any,
-    rfile: Any,
-    length: int,
-    timeout_seconds: float,
-) -> tuple[bytes | None, tuple[int, str] | None]:
-    deadline = time.monotonic() + timeout_seconds
-    chunks: list[bytes] = []
-    remaining = length
-    while remaining > 0:
-        left = deadline - time.monotonic()
-        if left <= 0:
-            return None, (408, "request_timeout")
-        try:
-            connection.settimeout(left)
-            piece = rfile.read1(min(_BODY_CHUNK_BYTES, remaining))
-        except Exception:  # noqa: BLE001 - socket timeout or aborted stream
-            return None, (408, "request_timeout")
-        if not piece:
-            return None, (400, "truncated_body")
-        chunks.append(piece)
-        remaining -= len(piece)
-    return b"".join(chunks), None
+    def _read_bounded_body(self, length: int) -> tuple[bytes | None, tuple[int, str] | None]:
+        deadline = time.monotonic() + self._read_timeout
+        chunks: list[bytes] = []
+        remaining = length
+        while remaining > 0:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None, (408, "request_timeout")
+            try:
+                self.connection.settimeout(left)
+                piece = self.rfile.read1(min(_BODY_CHUNK_BYTES, remaining))
+            except Exception:  # noqa: BLE001 - socket timeout or aborted stream
+                return None, (408, "request_timeout")
+            if not piece:
+                return None, (400, "truncated_body")
+            chunks.append(piece)
+            remaining -= len(piece)
+        return b"".join(chunks), None
 
 
 def _collect_unique_headers(raw_headers: Any) -> dict[str, str] | None:
@@ -220,6 +228,9 @@ class _BoundedHttpServer(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
     request_queue_size = 64
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """Let the server close failed connections without logging request details."""
 
 
 class McpHttpServer:

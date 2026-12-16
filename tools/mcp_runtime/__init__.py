@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from tools.mcp_runtime.atomic_swap import AtomicMcpReadService, ServedIndexBundle, ServedStatusSnapshot
+from tools.mcp_runtime.hermes_auth import HermesContextResolver
 from tools.mcp_runtime.oci_layout import (
     OciAppBundleSpec,
     build_mcp_app_oci_layout,
@@ -36,6 +37,7 @@ from tools.mcp_runtime.server import McpContextResolverPort, McpHttpServer, McpH
 
 __all__ = [
     "AtomicMcpReadService",
+    "HermesContextResolver",
     "HttpClientRemoteTransport",
     "McpContextResolverPort",
     "McpHttpServer",

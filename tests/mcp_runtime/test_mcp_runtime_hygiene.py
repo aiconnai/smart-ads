@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 
 import pytest
 
@@ -27,6 +28,7 @@ ALLOWED_TOP_LEVEL = frozenset(
         "functools",
         "gzip",
         "hashlib",
+        "hmac",
         "http",
         "io",
         "math",
@@ -55,6 +57,7 @@ def test_mcp_runtime_modules_are_discovered() -> None:
         "__init__.py",
         "__main__.py",
         "atomic_swap.py",
+        "hermes_auth.py",
         "oci_layout.py",
         "pointer_verify.py",
         "remote_object_store.py",
@@ -168,19 +171,115 @@ def test_wheel_sources_never_import_mcp_runtime() -> None:
 
 def test_containerfile_and_readme_are_vendor_neutral_and_non_root() -> None:
     cf = (PACKAGE / "Containerfile").read_text(encoding="utf-8")
-    assert "USER 65532:65532" in cf
-    assert "COPY --chown=0:0" in cf
-    assert "chmod -R go-w /app/tools/mcp_runtime" in cf
+    assert re.search(r"(?m)^FROM docker\.io/library/python:3\.12-slim-bookworm@sha256:[0-9a-f]{64} AS runtime$", cf)
+    assert re.findall(r"(?m)^USER (.+)$", cf) == ["65532:65532"]
+    assert "chmod -R go-w /app" in cf
     assert 'smart_ads.effect_authorized="false"' in cf
     assert 'smart_ads.runtime_mode="mcp_runtime_non_production"' in cf
     assert "NON-PRODUCTION" in cf
-    assert 'ENTRYPOINT ["python3", "-I", "/app/tools/mcp_runtime/__main__.py"]' in cf
     readme = (PACKAGE / "README.md").read_text(encoding="utf-8")
     assert "NON-PRODUCTION" in readme
     assert "effect_authorized: false" in readme
     for text in (cf.lower(), readme.lower()):
         for vendor in ("neon", "fly.io", "supabase", "aws", "cloudflare", "password=", "secret="):
             assert vendor not in text
+
+
+def test_containerfile_installs_driver_and_wheel_separately() -> None:
+    cf = (PACKAGE / "Containerfile").read_text(encoding="utf-8")
+    pins = ROOT / "tools" / "d4_runtime" / "ci-postgres.txt"
+    assert "COPY --chown=0:0 tools/d4_runtime/ci-postgres.txt /tmp/ci-postgres.txt" in cf
+    assert "apt-get install -y --no-install-recommends libpq5 ca-certificates" in cf
+    assert "PGSSLROOTCERT=/etc/ssl/certs/ca-certificates.crt" in cf
+    assert re.search(
+        r"pip install --no-deps --require-hashes --only-binary=:all: --no-cache-dir -r /tmp/ci-postgres\.txt",
+        cf,
+    )
+    requirements = pins.read_text(encoding="utf-8").replace("\\\n", " ").splitlines()
+    assert any(req.startswith("psycopg==") for req in requirements)
+    for requirement in requirements:
+        assert re.fullmatch(r"[a-z-]+==[0-9.]+(?:\s+--hash=sha256:[0-9a-f]{64})+\s*", requirement)
+    assert "COPY --chown=0:0 dist/*.whl /tmp/wheelhouse/" in cf
+    assert "pip install --no-deps --no-cache-dir /tmp/wheelhouse/*.whl" in cf
+
+
+def test_containerfile_declares_isolated_image_boot_checks() -> None:
+    """Check the build probes without requiring the separate runtime_host checkout."""
+    cf = (PACKAGE / "Containerfile").read_text(encoding="utf-8")
+    for package in (
+        "mcp_runtime", "runtime_host", "d4_runtime", "catalog_runtime",
+        "provider_runtime", "runtime_ops", "readiness_ops", "governance",
+    ):
+        assert f"COPY --chown=0:0 tools/{package} /app/tools/{package}" in cf
+    assert "COPY --chown=0:0 tools/runtime_readback.py /app/tools/runtime_readback.py" in cf
+    assert "PYTHONPATH=/app" in cf
+    assert r"printf '%s\n' /app > /usr/local/lib/python3.12/site-packages/smart_ads_runtime.pth" in cf
+    user_pos = cf.index("USER 65532:65532")
+    probe_pos = cf.index(
+        "RUN python3 -I -c 'import smart_ads, psycopg, tools.mcp_runtime.hermes_auth;",
+    )
+    assert user_pos < probe_pos
+    probe = cf[probe_pos:].splitlines()[0]
+    assert "from tools import catalog_runtime, d4_runtime, provider_runtime;" in probe
+    assert "psycopg.pq.version()" in probe
+    for target in ("mcp", "clock"):
+        module = f"{target}_entrypoint"
+        assert (
+            f"FROM runtime AS {target}\n"
+            f"RUN python3 -I -c 'import tools.runtime_host.{module}'\n"
+            f'ENTRYPOINT ["python3", "-I", "-m", "tools.runtime_host.{module}"]'
+        ) in cf
+
+
+@pytest.mark.parametrize(("filename", "target"), [("fly.toml", "mcp"), ("clock.fly.toml", "clock")])
+def test_fly_manifests_define_non_secret_always_on_services(filename: str, target: str) -> None:
+    toml_path = ROOT / "deploy" / "fly" / filename
+    source = toml_path.read_text(encoding="utf-8")
+    config = tomllib.loads(source)
+    keys = {"app", "primary_region", "build", "env", "http_service"}
+    if target == "clock":
+        keys.add("mounts")
+    assert config.keys() == keys
+    assert config["app"] == f"smart-ads-{target}"
+    assert config["primary_region"] == "gru"
+    dockerfile = config["build"]["dockerfile"]
+    assert config["build"] == {"dockerfile": "../../tools/mcp_runtime/Containerfile", "build-target": target}
+    assert (toml_path.parent / dockerfile).resolve() == (ROOT / "tools/mcp_runtime/Containerfile").resolve()
+    assert (toml_path.parent / dockerfile).is_file()
+    env = {
+        "SMART_ADS_RUNTIME_MODE": "mcp_runtime_non_production",
+        "SMART_ADS_EFFECT_AUTHORIZED": "false",
+        "PORT": "8080",
+    }
+    if target == "clock":
+        env |= {"SMART_ADS_CLOCK_HOST": "0.0.0.0", "SMART_ADS_CLOCK_FLOOR_PATH": "/data/clock_floor.sqlite"}
+        assert config["mounts"] == {"source": "smart_ads_clock_floor", "destination": "/data"}
+    assert config["env"] == env
+    service = config["http_service"]
+    assert service.keys() == {
+        "internal_port", "force_https", "auto_stop_machines", "auto_start_machines",
+        "min_machines_running", "checks",
+    }
+    assert service["internal_port"] == 8080
+    assert service["force_https"] is True
+    assert service["auto_stop_machines"] == "off"
+    assert service["auto_start_machines"] is True
+    assert service["min_machines_running"] == 1
+    check, = service["checks"]
+    assert check.keys() == {"method", "path", "interval", "timeout", "grace_period"}
+    assert check["method"] == "GET"
+    assert check["path"] == "/healthz"
+    assert all(re.fullmatch(r"[1-9][0-9]*s", check[key]) for key in ("interval", "timeout", "grace_period"))
+    assert not re.search(r"://|-pooler|secret|password|token|dsn|access[_-]key", source, re.IGNORECASE)
+
+
+def test_clock_readme_documents_the_single_writer_invariant() -> None:
+    runtime_readme = (PACKAGE / "README.md").read_text(encoding="utf-8")
+    assert "exactly one clock Machine as the sole writer" in runtime_readme
+    assert "`/data/clock_floor.sqlite`" in runtime_readme
+    assert "`smart_ads_clock_floor`" in runtime_readme
+    deploy_readme = (ROOT / "deploy/fly/README.md").read_text(encoding="utf-8")
+    assert "deploy/fly/clock.fly.toml --ha=false" in deploy_readme
 
 
 def test_unconfigured_entrypoint_fails_closed_under_isolated_python() -> None:

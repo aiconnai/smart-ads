@@ -1,4 +1,8 @@
-"""Deterministic portable OCI Image Layout v1.1 builder and verifier for ``mcp_runtime`` (NON-PRODUCTION)."""
+"""Deterministic OCI Image Layout fixtures for structural verification (NON-PRODUCTION).
+
+The Containerfile builds the executable image from the pinned Python base,
+installed wheel, and external runtime dependencies.
+"""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -164,7 +168,7 @@ def build_mcp_app_oci_layout(
     exposed_port: int = 8080,
     executable_paths: Sequence[str] = (),
 ) -> OciAppBundleSpec:
-    """Build a deterministic single-layer OCI Image Layout v1.1 directory for the non-root MCP server."""
+    """Build a deterministic single-layer OCI Image Layout v1.1 from caller-supplied fixture bytes."""
     if not isinstance(output_dir, Path):
         raise ClosedValidationError("oci_layout: output_dir must be Path")
     if type(exposed_port) is not int or not (1 <= exposed_port <= 65_535):
