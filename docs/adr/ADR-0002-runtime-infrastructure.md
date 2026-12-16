@@ -1,13 +1,13 @@
 # ADR-0002: Infraestrutura de runtime — topologia transacional PostgreSQL
 
-- **Status:** Ratificado (decisões `D1`–`D8` e escolhas do contrato `7B` ratificadas em `2026-12-15`; nenhuma operação ao vivo nem prontidão para produção autorizadas — `effect_authorized: false`).
+- **Status:** Ratificado (decisões `D1`–`D8` e escolhas do contrato `7B` ratificadas em `2026-12-15`; ensaios da seção 9 validados em ambiente descartável Neon PG 18.7 + Tigris em `2026-12-16`; nenhuma operação ao vivo nem prontidão para produção autorizadas — `effect_authorized: false`).
 - **Data da proposta:** 2026-12-11
 - **Data da ratificação:** 2026-12-15
-- **Snapshot de referência:** `main` @ `606a8ba` (adaptadores PostgreSQL 18 e prontidão implementados fora do wheel nos PRs `#45`–`#64`)
+- **Snapshot de referência:** `main` @ `f16c01a` (PRs `#45`–`#71` implementados fora do wheel + validação em nuvem descartável de `2026-12-16`)
 - **Escopo:** persistência linearizável e hospedagem do runtime do Read Plane
 - **Relação com o ADR-0001:** complementa o [ADR-0001](ADR-0001-smart-ads-read-gateway.md). Não o altera e não relaxa nenhuma regra dele. Em caso de conflito, o ADR-0001 prevalece.
-- **Hospedagem ratificada (D1):** Fly.io (aplicação sem estado em `gru` — São Paulo) e Neon (PostgreSQL 18 em `aws-sa-east-1` — São Paulo, conexão direta sem `-pooler`), condicionada aos ensaios da seção 9 em ambiente descartável da oferta real.
-- **Ambiente de teste verificado:** PostgreSQL 18.6 descartável em CI e dois clusters locais (próxima validação gerenciada: projeto Neon descartável para `R-03`). Nenhum teste usa produção.
+- **Hospedagem ratificada (D1):** Fly.io (aplicação sem estado em `gru` — São Paulo) e Neon (PostgreSQL 18 em `aws-sa-east-1` — São Paulo, conexão direta sem `-pooler`), validada na seção 9 em ambiente descartável da oferta real (`2026-12-16`).
+- **Ambiente de teste verificado:** PostgreSQL `18.6` descartável em CI e ensaios completos em recursos descartáveis **Neon PostgreSQL `18.7`** (`aws-sa-east-1`, `history_retention_seconds=604800`, `suspend_timeout_seconds=-1`) + **Fly.io `gru`** + **Tigris Object Storage** (Object Lock `GOVERNANCE` e bucket de backup com credenciais independentes; recursos destruídos ao fim dos ensaios). Nenhum teste usa produção.
 
 > Este documento não executa nem autoriza nenhuma operação ao vivo. Ele não cria contas, credenciais, bancos, máquinas, regiões nem backups. Não contém preços, endereços de conexão, credenciais ou dados de tenant. (`effect_authorized: false`.)
 
@@ -24,9 +24,9 @@ O ADR-0001 exige estado durável e linearizável em quatro pontos. Na data da pr
 
 Este ADR define a topologia de transações PostgreSQL que satisfaz essas regras e ratifica Fly.io e Neon como hospedagem alvo nas condições da seção 4 e da seção 11.
 
-## 2. Inventário público (snapshot `main` @ `606a8ba`)
+## 2. Inventário público (snapshot `main` @ `f16c01a`)
 
-Inventário atualizado até o commit `606a8ba` (PRs `#45`–`#64` mesclados em `main`). A existência de instalações privadas e cerimônias assinadas com chaves reais requer confirmação separada.
+Inventário atualizado até o commit `f16c01a` (PRs `#45`–`#71` mesclados em `main`). A existência de instalações privadas e cerimônias assinadas com chaves reais requer confirmação separada.
 
 ### 2.1 O que existe
 
@@ -36,28 +36,29 @@ Inventário atualizado até o commit `606a8ba` (PRs `#45`–`#64` mesclados em `
 | Fronteira do wheel | `tests/contract/test_packaging_boundary.py` | Exige o conjunto exato de módulos, dependências vazias e ausência de `tools`/`tooling` no wheel. |
 | Portas de armazenamento | `src/smart_ads/ports/storage.py` | `CellObjectStorePort`, `EnumerableCellObjectStorePort`, `ParquetLandingCodecPort`, `DuckDbEnginePort`. |
 | Armazenamentos de objetos | `src/smart_ads/adapters/storage/object_store.py` | `InMemoryCellObjectStore` e `FilesystemCellObjectStore`. |
-| CAS do catálogo (núcleo puro + adaptador PG 18) | `src/smart_ads/application/curation_pipeline.py`, `tools/catalog_runtime/` | `GlobalDatasetCatalogService` em memória e adaptador PostgreSQL 18 fora do wheel introduzido no `#46` (readback no `#58`; migrações SQL versionadas e paridade `R-02` no `#59`). |
+| CAS do catálogo (núcleo puro + adaptador PG 18) | `src/smart_ads/application/curation_pipeline.py`, `tools/catalog_runtime/` | `GlobalDatasetCatalogService` em memória e adaptador PostgreSQL 18 fora do wheel introduzido no `#46` (readback no `#58`; migrações SQL versionadas e paridade `R-02` no `#59`; gravação transacional de `ledger_event` no `#66`). |
 | Registros e ledger de efeito PG 18 | `src/smart_ads/contracts/effects.py`, `tools/provider_runtime/` | `AuthorizationReservationRecord`, executor/ledger introduzido em SQLite no `#47` e portado para PG 18 em conexão direta com `pg_advisory_lock_shared`/`pg_try_advisory_lock` (`D5`), `F-01` e `R-02` no `#60` e quarentena de restauração `R-04` (`tools/provider_runtime/sql/003_restoration_quarantine.sql`, `#62`). |
-| Porta de provedor e transportes ao vivo (não produtivo) | `src/smart_ads/ports/provider.py`, `tools/readiness_ops/pipeboard_transport.py`, `tools/readiness_ops/meta_reference_harness.py`, `tools/readiness_ops/cert7b_cli.py` | Contrato zero-I/O no wheel; transporte Pipeboard JSON-RPC/MCP com credencial zerável (`ZeroizableCredentialHandle`), harness Meta de referência 7B e CLI `cert7b_cli` fora do wheel (`#64`). |
-| Registradores protegidos do D4 e relógio assinado | `tools/governance/decomposition_runtime.py`, `tools/d4_runtime/`, `tools/readiness_ops/` | `PostgresProtectedRuntime` (`tools/d4_runtime/sql/000_roles.sql`, `tools/d4_runtime/sql/001_schema.sql`) introduzido no `#45`, `A-13` multiprocesso e `A-16`/`F-03` (`#59`), além de `SignedHttpClockAdapter` (`ClockAttestationPort`) e `verified_d4_admin` com `Ed25519D4Verifier` (`#64`). |
-| Operação de saída, âncoras externas e observabilidade | `tools/runtime_ops/`, `tests/runtime_ops/` | Runbook `tools/runtime_ops/EXIT-AND-RESTORE-RUNBOOK.md`, drills `R-01`, `R-06`, `R-07` (`#61`), âncoras monotônicas `R-05`, `ledger_event` hash-encadeado (`tools/runtime_ops/sql/001_ledger_event.sql`) e sinais redigidos `A-19` (`#62`). |
-| Plano de serviço MCP e imagem OCI de aplicação | `tools/mcp_runtime/`, `tests/mcp_runtime/` | Troca atômica do ponteiro de snapshot servido (`tools/mcp_runtime/sql/001_served_snapshot_pointer.sql`), object store remoto HTTP, servidor HTTP e `tools/mcp_runtime/Containerfile` OCI v1.1 não-root (`65532:65532`) fora do wheel (`#63`). |
+| Porta de provedor e transportes ao vivo (não produtivo) | `src/smart_ads/ports/provider.py`, `tools/readiness_ops/` | Transporte Pipeboard JSON-RPC/MCP (`pipeboard_transport.py`), harness Meta 7B (`meta_reference_harness.py`), CLI `cert7b_cli` (`#64`), e verificador de linhagem `cert-7b` com relógio autenticado estrito (`#69`), fora do wheel. |
+| Linhagem multi-chave de registry e fronteiras P1 assinadas | `tools/governance/` | Linhagem multi-chave e fronteiras P1 assinadas adicionadas fora do wheel (`#68`). |
+| Registradores protegidos do D4 e relógio assinado | `tools/governance/decomposition_runtime.py`, `tools/d4_runtime/`, `tools/readiness_ops/` | `PostgresProtectedRuntime` (`tools/d4_runtime/sql/000_roles.sql`, `001_schema.sql`, `002_decomposition_head.sql`), `A-13`/`A-16`/`F-03` (`#59`), `SignedHttpClockAdapter` e `Ed25519D4Verifier` (`#64`), e CAS do head de decomposição Etapa 5 com `tx_event_recorder` (`#67`). |
+| Operação de saída, âncoras externas e observabilidade | `tools/runtime_ops/`, `tests/runtime_ops/` | Runbook `tools/runtime_ops/EXIT-AND-RESTORE-RUNBOOK.md`, drills `R-01`, `R-06`, `R-07` (`#61`), âncoras monotônicas `R-05`, `ledger_event` hash-encadeado (`tools/runtime_ops/sql/001_ledger_event.sql`, `#62`), e gravação na mesma transação / `upgrade_ledger_event_schema` / observador `40001`/`40P01` (`#66`). |
+| Host de runtime (PG direto, Tigris, export, drills e servidor de relógio) | `tools/runtime_host/`, `tests/runtime_host/` | Conexões diretas PG 18 com rejeição de `-pooler` e `pg_is_in_recovery()=false` (`pg_direct.py`), object store/âncora Tigris S3 com Object Lock e verificação de destino independente (`tigris_store.py`), export incremental `LedgerExporter` e backup lógico (`ledger_exporter.py`), orquestrador `drill_runner.py`, servidor/entrypoints HTTP de relógio e MCP (`#70`). |
+| Plano de serviço MCP, Hermes auth e manifestos Fly.io | `tools/mcp_runtime/`, `deploy/fly/`, `tests/mcp_runtime/` | Troca atômica do ponteiro servido (`served_pointer.py`), autenticação bearer Hermes (`hermes_auth.py`), `tools/mcp_runtime/Containerfile` multi-estágio não-root (`65532:65532`, alvos `mcp` e `clock` com `libpq5`, `ca-certificates` e `tools/d4_runtime/ci-postgres.txt`), e manifestos `deploy/fly/fly.toml` e `deploy/fly/clock.fly.toml` para `gru` (`#63`, `#71`), todos `effect_authorized: false`. |
 | Recibo de admissão publicado | `docs/governance/stage4-5/params/decomposition_admission.out` | Identifica a cerimônia local publicada como `local_file_runtime_non_production`, com `effect_authorized: false`. |
 | CI (unitário, DuckDB, OCI e PostgreSQL 18.6) | `.github/workflows/`, `tools/d4_runtime/ci-postgres.txt` | `pytest.yml` (4 shards), `gov1-etapa11-oci.yml` e `runtime-postgres.yml` (serviço PostgreSQL `18.6` com `psycopg==3.3.10` pinado em `tools/d4_runtime/ci-postgres.txt`, fora do wheel). |
 | Imagem OCI de governança 7A | `tools/governance/gov1_oci_image.py` | Layout OCI offline e determinístico para o sandbox 7A. |
 
 ### 2.2 O que ainda não existe
 
-- Nenhum provisionamento real no Fly.io (`fly.toml`, máquinas, secrets, WireGuard/`6PN`) nem no Neon (organização, projeto, branches, endpoints e banco PostgreSQL 18 em `aws-sa-east-1`).
-- Nenhum ensaio da seção 9 (especialmente `R-03` — PITR gerenciado para instante `T` e `R-01`/`R-07` de ponta a ponta) executado contra um projeto Neon descartável real; até esta data todos os testes rodaram contra PostgreSQL 18.6 descartável local/CI.
-- Nenhuma medição empírica de latência de rede, reativação ou custo real no par `Fly.io gru` ↔ `Neon aws-sa-east-1`.
-- Nenhuma cerimônia assinada offline para ambiente alvo: par 7A+GOV1 no SHA final de release, artefatos D4 época 2+ vigentes (os versionados em `docs/governance/cell-objects/` expiraram em `2026-12-09`), `Registry` época 6+ cobrindo Gate 3/7B, seleção Gate 3 assinada e par 7B real (`effect_authorized: true`).
+- Ambiente persistente de homologação ou produção provisionado em Fly.io / Neon / Tigris (todos os ensaios em nuvem realizados até `2026-12-16` usaram recursos efêmeros e descartáveis, destruídos imediatamente após a verificação).
+- Revisão formal de privacidade e conformidade LGPD antes de qualquer uso em produção (`D8`).
+- Cerimônia assinada offline para ambiente alvo: par 7A+GOV1 no SHA final de release, artefatos D4 época 2+ vigentes (os versionados em `docs/governance/cell-objects/` expiraram em `2026-12-09`), `Registry` época 6+ cobrindo Gate 3/7B, seleção Gate 3 assinada e par 7B real (`effect_authorized: true`).
 
 ### 2.3 Observações de consistência
 
 - O ADR-0001 §13.2 ainda declara `Implementation: NOT STARTED`, enquanto o repositório contém `src/` e `tools/`. Este ADR não resolve a divergência e não a usa como premissa.
 - Alterações em `docs/adr/` entram no escopo do job OCI (`tools/ci/oci_scope.py`). O merge deste ADR deve esperar esse resultado.
-- Conforme `D7` ratificado, os adaptadores PostgreSQL (`tools/*_runtime`, `tools/runtime_ops`, `tools/readiness_ops`) vivem fora de `src/smart_ads/`, mantendo `pyproject.toml` (`dependencies = []`) e `uv.lock` inalterados. O driver `psycopg==3.3.10` encontra-se pinado hoje em `tools/d4_runtime/ci-postgres.txt` para o CI (`.github/workflows/runtime-postgres.yml`); `tools/mcp_runtime/Containerfile` ainda não instala driver PostgreSQL nem inclui os demais adaptadores de banco (`tools/d4_runtime`, `tools/catalog_runtime`, `tools/provider_runtime`), devendo qualquer imagem OCI que venha a acessar PostgreSQL pinar o driver externamente ao wheel.
+- Conforme `D7` ratificado, os adaptadores PostgreSQL (`tools/*_runtime`, `tools/runtime_ops`, `tools/runtime_host`, `tools/readiness_ops`) vivem fora de `src/smart_ads/`, mantendo `pyproject.toml` (`dependencies = []`) e `uv.lock` inalterados. O driver `psycopg==3.3.10` é pinado externamente em `tools/d4_runtime/ci-postgres.txt` e instalado nos alvos `mcp` e `clock` do `tools/mcp_runtime/Containerfile` (`libpq5`, `ca-certificates`, sem inclusão no wheel `smart_ads`).
 
 ## 3. Decisão arquitetural
 
@@ -215,21 +216,35 @@ Os dois fornecedores abaixo foram ratificados em `2026-12-15` para a topologia p
 | Scale-to-zero, computes e failover | Storage desacoplado e replicado em múltiplas AZs; nos planos pagos Launch/Scale é possível desabilitar `scale-to-zero` (`always-on`), evitando reativação a frio (`R2`). | Configurar compute sem `scale-to-zero` no ledger de produção para proteger a janela de `60 s`. | `https://neon.com/docs/introduction/scale-to-zero`, `https://neon.com/docs/manage/computes`, `https://neon.com/docs/introduction/architecture-overview` |
 | Conformidade e preços (D3) | Documentação de segurança/conformidade (SOC 2, ISO 27001/27701, GDPR) e tabela oficial de preços sem números no ADR. | Composição externa do modelo da seção 8 e insumo para revisão de privacidade (`D8`). | `https://neon.com/docs/security/compliance`, `https://neon.com/pricing` |
 
-Condição obrigatória de aceitação: antes de qualquer uso operacional ou promoção de ambiente, cumprir todos os ensaios da seção 9 (incluindo `R-03` de PITR gerenciado) contra um projeto Neon descartável e autorizado na oferta real, bem como medir latência de rede entre `Fly.io gru` e `Neon aws-sa-east-1`. A portabilidade da seção 7 permanece intacta para saída para qualquer outro PostgreSQL 18+ caso os ensaios falhem ou mudem os requisitos.
+Condição obrigatória cumprida em ambiente descartável (`2026-12-16`): todos os 10 ensaios da seção 9 (`R-01`–`R-07`, `F-01`–`F-03`) e a medição empírica `Fly.io gru` ↔ `Neon aws-sa-east-1` executaram em recursos descartáveis com `effect_authorized: false`. A portabilidade da seção 7 permanece intacta para saída para qualquer outro PostgreSQL 18+.
+
+### 4.3 Validação empírica descartável (`2026-12-16`)
+
+Ensaio executado exclusivamente contra recursos efêmeros e descartáveis (`NON-PRODUCTION`, `effect_authorized: false`), destruídos imediatamente após a coleta:
+
+- **Fly.io `gru` (São Paulo):** Provisionamento real de máquinas efêmeras em `gru` validado com boot entre ~2,3 s e 3,5 s (mesmo quando `gru` não aparecia na saída de `fly platform regions`). Latência empírica `Fly.io gru` → `Neon aws-sa-east-1` em 10 conexões: TCP mediana `4,81 ms` (mín `4,33 ms`, pico inicial `1160,09 ms`); TLS mediana `16,60 ms` (mín `15,52 ms`, pico inicial `1175,51 ms`).
+- **Neon PostgreSQL `18.7` (`aws-sa-east-1`):** Endpoint direto sem sufixo `-pooler` validado com `pg_is_in_recovery()=false`, `pg_control_system()` e `pg_read_all_data` acessíveis ao papel proprietário gerenciado (`rolsuper=f`, `rolcreaterole=t`). Persistência verificada de `history_retention_seconds=604800` (`7 dias`, `D4`) e `suspend_timeout_seconds=-1` (`always-on`, `R2`). Latência empírica `SELECT 1` host → `Neon aws-sa-east-1` (5 amostras): mín `6,66 ms`, mediana `8,09 ms`, máx `8,36 ms`.
+- **Tigris Object Storage (S3 compatível via Fly.io):** Validados `TigrisS3CellObjectStore` (`virtual` addressing, Object Lock `GOVERNANCE` de 1 dia) e `TigrisExternalAnchorStore`, além de bucket de backup com par de credenciais independente (`independent_destination()=True`) para o `R-07`.
+
+Achados operacionais incorporados aos procedimentos:
+
+1. **Privilégios `smart_ads_d4` em PostgreSQL 18 gerenciado (`CREATEROLE` sem `SUPERUSER`):** após aplicar `000_roles.sql`, o papel administrador gerenciado precisa de `GRANT smart_ads_d4_owner, smart_ads_d4_runtime, smart_ads_d4_admin TO CURRENT_USER;` antes de executar `001_schema.sql`, `002_decomposition_head.sql` ou `pg_restore` preservando dono em `smart_ads_d4`. Quando múltiplos papéis existem na branch Neon, `neon connection-string` exige `--role-name` explícito.
+2. **Restauração por schema com `pg_restore`:** seguir o runbook executando `pg_dump` por schema sem repassar `--schema=` ao `pg_restore` (ou restaurando o arquivo custom completo gerado por `LogicalBackup` em banco destino limpo), preservando a criação dos schemas antes de funções/gatilhos.
+3. **Tigris Object Lock na criação de buckets:** `fly storage create` provisiona buckets sem snapshots/Object Lock habilitados (`InvalidBucketState` em `PutObjectLockConfiguration`). Buckets com Object Lock exigem criação via S3 API `CreateBucket` com `--object-lock-enabled-for-bucket` seguida de `PutObjectLockConfiguration`.
 
 ## 5. Registro de riscos
 
-| ID | Risco | Impacto | Mitigação proposta | Estado (`main` @ `606a8ba`) |
+| ID | Risco | Impacto | Mitigação proposta | Estado (`main` @ `f16c01a`) |
 | --- | --- | --- | --- | --- |
-| R1 | Restauração reabre nonces ou regride o head (seção 3.7) | Efeito externo repetido. Quebra do §12.4. | Quarentena, âncoras externas, export encadeado, drill R-04/R-05 | Implementado (`#61`, `#62`) e verificado em PG 18.6 (`R-04`–`R-06`); pendente `R-03` em Neon |
-| R2 | Partida a frio do banco | A margem de validade de 60 s pode se esgotar antes do despacho. | Desabilitar `scale-to-zero` no plano pago Neon + rechecagem antes do transporte. | Mitigado por política (`D1`/`§4.2`) e 2ª checagem; medição de latência pendente em `gru`↔`aws-sa-east-1` |
-| R3 | Pooler em modo transação quebra advisory locks de sessão | Recuperação insegura | Conexão direta obrigatória sem `-pooler` no ledger (`D5`). | Advisory lock implementado em `tools/provider_runtime/` (`D5`); exclusão de `-pooler` imposta por configuração operacional (`§4.2`, `tools/provider_runtime/README.md`), sem bloqueio sintático por hostname |
-| R4 | Failover ou reinício derruba sessões durante um dispatch | Executores ficam sem lock. Estado ambíguo. | Perda de sessão equivale a perda de worker. Só `recover()` converte. Teste F-01. | Verificado em PG 18.6 (`F-01`, `#60`) |
-| R5 | Commit ambíguo da TX2 do catálogo | Cliente sem resposta, estado incerto | Reler em conexão nova e `AmbiguousCutPending`. `reconcile`. | Verificado em PG 18.6 (`tests/catalog_runtime/test_crash_and_reconcile.py`, `#46`, `#58`) |
-| R6 | Retries por conflito de serialização ou deadlock | Repetição indevida atravessando um efeito | Retry só em transações sem efeito externo. Ordem de travas fixa. | `READ COMMITTED` e ausência de retry atravessando efeito externo verificados (`#46`, `#47`, `#60`); injeção sintética de `40001`/`40P01` ainda não exercitada (`tx_retryable_failure_total` em `tools/runtime_ops/observability.py`) |
-| R7 | Leitura de autoridade em réplica atrasada | Head obsoleto aceito | Autoridade só no primário. Nenhuma leitura de réplica no caminho. | Verificado no desenho e adaptadores |
+| R1 | Restauração reabre nonces ou regride o head (seção 3.7) | Efeito externo repetido. Quebra do §12.4. | Quarentena, âncoras externas, export encadeado, drill R-04/R-05 | **Verificado** em CI (`#61`, `#62`, `#66`) e em Neon PG 18.7 + Tigris (`R-03`, `R-04`, `R-05`, `R-06` em `2026-12-16`) |
+| R2 | Partida a frio do banco | A margem de validade de 60 s pode se esgotar antes do despacho. | Desabilitar `scale-to-zero` no plano pago Neon + rechecagem antes do transporte. | **Verificado** (`suspend_timeout_seconds=-1` persistido em Neon; `Fly.io gru` ↔ `Neon aws-sa-east-1` medido com mediana TLS `16,60 ms` em `2026-12-16`) |
+| R3 | Pooler em modo transação quebra advisory locks de sessão | Recuperação insegura | Conexão direta obrigatória sem `-pooler` no ledger (`D5`). | Advisory lock + rejeição sintática de `-pooler` e `pg_is_in_recovery()` verificados em `tools/provider_runtime/` (`#60`) e `tools/runtime_host/pg_direct.py` (`#70`) |
+| R4 | Failover ou reinício derruba sessões durante um dispatch | Executores ficam sem lock. Estado ambíguo. | Perda de sessão equivale a perda de worker. Só `recover()` converte. Teste F-01. | **Verificado** em PG 18.6 (`#60`) e com `pg_terminate_backend` real em Neon PG 18.7 (`F-01` em `2026-12-16`) |
+| R5 | Commit ambíguo da TX2 do catálogo | Cliente sem resposta, estado incerto | Reler em conexão nova e `AmbiguousCutPending`. `reconcile`. | **Verificado** em PG 18.6 (`#46`, `#58`) e em Neon PG 18.7 + Tigris (`F-02` em `2026-12-16`) |
+| R6 | Retries por conflito de serialização ou deadlock | Repetição indevida atravessando um efeito | Retry só em transações sem efeito externo. Ordem de travas fixa. | `READ COMMITTED`, ausência de retry atravessando efeito e `tx_retryable_failure_total` (`40001`/`40P01`) verificados em `#46`, `#47`, `#60` e `#66` |
+| R7 | Leitura de autoridade em réplica atrasada | Head obsoleto aceito | Autoridade só no primário. Nenhuma leitura de réplica no caminho. | Verificado no desenho e em `pg_direct.py` (`pg_is_in_recovery()=false`, `#70`) |
 | R8 | Residência de dados e LGPD/GDPR (o ADR-0001 já reconhece que zero payload não elimina essas obrigações) | Não conformidade | O esquema guarda só digests, nonces e estados; região Brasil (`sa-east-1`/`gru`) e retenção de `365 dias` definidas em `D8`. | Região e retenção ratificadas (`D8`); revisão formal de privacidade pendente antes de produção |
-| R9 | Lock-in de fornecedor | Saída cara | Seção 7 + drill portátil `R-07` entre dois clusters PG 18 distintos. | Verificado em dois clusters PG 18.6 (`#61`, `tools/runtime_ops/EXIT-AND-RESTORE-RUNBOOK.md`) |
+| R9 | Lock-in de fornecedor | Saída cara | Seção 7 + drill portátil `R-07` entre dois clusters PG 18 distintos. | **Verificado** em dois clusters PG 18.6 (`#61`) e entre dois projetos Neon PG 18.7 distintos via `LogicalBackup` em bucket Tigris independente (`R-07` em `2026-12-16`) |
 | R10 | Segredos de conexão em repositório, logs ou imagem | Vazamento | Injeção por porta, zeragem (`ZeroizableCredentialHandle`), redação de erros e papéis mínimos. | Verificado em CI (`#45`–`#47`, `#59`–`#64`) |
 | R11 | Relógio do banco usado por engano como autoridade | Decisão de frescor falsa | Proibido (princípio 5). `SignedHttpClockAdapter` + revisão estática. | Verificado em PG 18.6 e testes estáticos de ausência de `now()`/`clock_timestamp()` (`#45`, `#60`, `#62`–`#64`) |
 | R12 | Mudança de dependência quebra a fronteira do wheel | Falha do `test_packaging_boundary` | Adaptadores e driver `psycopg` mantidos fora de `src/smart_ads/` (`D7`). | Verificado no CI (`test_packaging_boundary` verde) |
@@ -294,28 +309,28 @@ Regra de leitura (`D3`): cada termo é `quantidade medida × preço unitário vi
 
 ## 9. Testes de restauração e de transação
 
-Todos executam apenas em PostgreSQL 18 descartável. Nenhum toca produção.
+Todos executam apenas em PostgreSQL 18 descartável (`NON-PRODUCTION`, `effect_authorized: false`). Nenhum toca produção.
 
-| ID | Cenário | Critério de aprovação | Estado (`main` @ `606a8ba`) |
+| ID | Cenário | Critério de aprovação | Estado (`main` @ `f16c01a` / ensaio `2026-12-16`) |
 | --- | --- | --- | --- |
-| R-01 | `pg_dump` e `pg_restore` para um PostgreSQL 18 novo | Contagem e digest por tabela idênticos. Invariantes da seção 3 verdadeiras. | **Verificado em PG 18.6 descartável** (`tests/runtime_ops/test_pg18_restore_and_exit_drills.py`, `#61`) |
-| R-02 | Esquema reconstruído só pelas migrações SQL, em banco vazio | Esquema igual ao do banco migrado incrementalmente. | **Verificado em PG 18.6 descartável** (`tests/catalog_runtime/test_schema_migrations.py`, `tests/provider_runtime/test_postgres_provider_runtime.py`, `#59`, `#60`) |
-| R-03 | PITR gerenciado para um instante `T` em ambiente isolado (Neon) | Estado igual ao observado em `T`. RPO medido e registrado (`<= 5 min`). | **Pendente** — executar em projeto Neon descartável autorizado |
-| R-04 | Restaurar em T após consumo de autorização emitida antes de T e usada depois | Bloquear o nonce e exigir reconciliação assinada, inclusive quando a exportação estiver incompleta. | **Verificado em PG 18.6 descartável** (`tests/provider_runtime/test_restoration_quarantine.py`, `tests/runtime_ops/test_pg18_quarantine_anchors_and_obs.py`, `#62`) |
-| R-05 | Restauração com head do catálogo anterior à âncora externa | Falha fechada. | **Verificado em PG 18.6 descartável** (`tests/runtime_ops/test_pg18_quarantine_anchors_and_obs.py`, `#62`) |
-| R-06 | Verificação cruzada ledger × object store após restauração | Todo head resolve para objetos com digests verificados. | **Verificado em PG 18.6 descartável** (`tests/runtime_ops/test_pg18_restore_and_exit_drills.py`, `#61`) |
-| R-07 | Ensaio de saída entre dois PostgreSQL de origens diferentes | Runbook executável sem recurso proprietário. RTO medido (`<= 30 min`). | **Verificado em dois clusters PG 18.6** (`tests/runtime_ops/test_pg18_restore_and_exit_drills.py`, `#61`) |
-| F-01 | Queda de sessão ou failover durante dispatch (simulado) | Estado final `in_doubt`. Um único dispatch. Nenhum retry. | **Verificado em PG 18.6 descartável** (`tests/provider_runtime/test_postgres_provider_runtime.py`, `#60`) |
-| F-02 | Commit ambíguo da TX2 do catálogo | Releitura resolve para `committed` ou `AmbiguousCutPending`. Sem estado parcial. | **Verificado em PG 18.6 descartável** (`tests/catalog_runtime/test_crash_and_reconcile.py`, `tests/catalog_runtime/test_cut_readback.py`, `#46`, `#58`) |
-| F-03 | Corrupção intencional de linha do ledger | Falha fechada na leitura. | **Verificado em PG 18.6 descartável** (`tests/d4_runtime/test_d4_runtime_postgres_integration.py`, `#59`) |
+| R-01 | `pg_dump` e `pg_restore` para um PostgreSQL 18 novo | Contagem e digest por tabela idênticos. Invariantes da seção 3 verdadeiras. | **Verificado em PG 18.6 (CI `#61`) e Neon PG 18.7 descartável (`2026-12-16`)** (`rto_ms=26137`; `d4`, `catalog` e `provider` verificados) |
+| R-02 | Esquema reconstruído só pelas migrações SQL, em banco vazio | Esquema igual ao do banco migrado incrementalmente. | **Verificado em PG 18.6 (CI `#59`, `#60`) e Neon PG 18.7 descartável (`2026-12-16`)** (`rto_ms=820`; `schema_differences=0`, `non_migration_writes=0`) |
+| R-03 | PITR gerenciado para um instante `T` em ambiente isolado (Neon) | Estado igual ao observado em `T`. RPO medido e registrado (`<= 5 min`). | **Verificado em Neon PG 18.7 descartável (`2026-12-16`)** (`rpo_ms=54530` <= `300000`; `rto_ms=63271` <= `1800000`; branch PITR isolada com paridade exata pré-`T`) |
+| R-04 | Restaurar em T após consumo de autorização emitida antes de T e usada depois | Bloquear o nonce e exigir reconciliação assinada, inclusive quando a exportação estiver incompleta. | **Verificado em PG 18.6 (CI `#62`) e Neon PG 18.7 descartável (`2026-12-16`)** (`rto_ms=970`; `lost_nonce_dispatch=blocked`, `reconciliation_signatures=required`, `incomplete_export_activation=blocked`) |
+| R-05 | Restauração com head do catálogo anterior à âncora externa | Falha fechada. | **Verificado em PG 18.6 (CI `#62`) e Neon PG 18.7 + Tigris Object Lock (`2026-12-16`)** (`rto_ms=408`; `12` eventos arquivados no Tigris + branch PITR antiga rejeitada) |
+| R-06 | Verificação cruzada ledger × object store após restauração | Todo head resolve para objetos com digests verificados. | **Verificado em PG 18.6 (CI `#61`) e Neon PG 18.7 + Tigris Object Lock (`2026-12-16`)** (`rto_ms=32866`) |
+| R-07 | Ensaio de saída entre dois PostgreSQL de origens diferentes | Runbook executável sem recurso proprietário. RTO medido (`<= 30 min`). | **Verificado em dois clusters PG 18.6 (CI `#61`) e entre dois clusters Neon PG 18.7 distintos via `LogicalBackup` em Tigris independente (`2026-12-16`)** (`rto_ms=25135`, `88205` bytes, `source_system_id != target_system_id`) |
+| F-01 | Queda de sessão ou failover durante dispatch | Estado final `in_doubt`. Um único dispatch. Nenhum retry. | **Verificado em PG 18.6 (CI `#60`) e com `pg_terminate_backend` real no Neon PG 18.7 (`2026-12-16`)** (`rto_ms=1735`; `session=interrupted`, `reservation=in_doubt`, `dispatch_count=1`, `retry=blocked`) |
+| F-02 | Commit ambíguo da TX2 do catálogo | Releitura resolve para `committed` ou `AmbiguousCutPending`. Sem estado parcial. | **Verificado em PG 18.6 (CI `#46`, `#58`) e em Neon PG 18.7 + Tigris (`2026-12-16`)** (`rto_ms=23610`; `commit_ack=interrupted`, `publication=ambiguous_pending`, `partial_writes=0`) |
+| F-03 | Corrupção intencional de linha do ledger | Falha fechada na leitura. | **Verificado em PG 18.6 (CI `#59`) e em Neon PG 18.7 descartável (`2026-12-16`)** (`rto_ms=1218`; `changed_objects=1`, `readback=rejected`) |
 
 Parâmetros ratificados (`D4`): `PITR >= 7 dias`, `RPO <= 5 min` (com export externo de `ledger_event` a cada `1 min`), `RTO <= 30 min` e drill mensal. Restrição mantida: para reservas e consumos, um commit confirmado perdido na restauração nunca pode ser tratado como inexistente (seção 3.7).
 
 ## 10. Matriz de aceitação
 
-Evidência em CI/local refere-se exclusivamente a ambiente descartável (`NON-PRODUCTION`, `effect_authorized: false`).
+Evidência em CI/local e em nuvem descartável refere-se exclusivamente a ambiente descartável (`NON-PRODUCTION`, `effect_authorized: false`).
 
-| ID | Requisito | Referência | Evidência exigida | Estado (`main` @ `606a8ba`) |
+| ID | Requisito | Referência | Evidência exigida | Estado (`main` @ `f16c01a` / `2026-12-16`) |
 | --- | --- | --- | --- | --- |
 | A-01 | Exatamente um corte vence a corrida pelo mesmo head. O epoch sobe 1. | ADR-0001 §6.3 | Teste concorrente multiprocesso | **Verificado** (`tests/catalog_runtime/test_concurrent_processes.py`, PG 18.6, `#46`) |
 | A-02 | Genesis usado uma única vez, entre processos e reinícios | `curation_pipeline.py` | Teste multiprocesso com reinício | **Verificado** (`tests/catalog_runtime/test_concurrent_processes.py`, PG 18.6, `#46`) |
@@ -333,10 +348,10 @@ Evidência em CI/local refere-se exclusivamente a ambiente descartável (`NON-PR
 | A-14 | Pins divergentes ou portas ausentes interrompem a instalação sem fallback local. | Seção 3.6 | Teste de instalação | **Verificado** (`tests/d4_runtime/test_d4_runtime_adapter.py` [`#45`] e `tests/readiness_ops/test_verified_d4_admin_unit.py` [`#64`]) |
 | A-15 | `AdmissionVerifier` roda de ponta a ponta com as fixtures B2 existentes | `decomposition_runtime.py` | Teste de integração | **Verificado** (`tests/d4_runtime/test_d4_runtime_conformance.py`, PG 18.6, `#45`) |
 | A-16 | Ledger adulterado falha fechado | Seção 3.1 | Teste de adulteração | **Verificado** (`tests/catalog_runtime/test_tamper_and_store_integrity.py` [`#46`], `tests/d4_runtime/test_d4_runtime_postgres_integration.py` [`#59`] e `tests/provider_runtime/test_postgres_provider_runtime.py` [`#60`], PG 18.6) |
-| A-17 | Restauração: R-01 a R-07 aprovados | Seção 9 | Relatório com saída bruta | **Parcial** (`R-01`, `R-02`, `R-04`–`R-07` verificados em PG 18.6; `R-03` pendente em Neon descartável) |
-| A-18 | Falhas F-01 a F-03 aprovadas | Seção 9 | Relatório com saída bruta | **Parcial documental** (`F-01`–`F-03` executam em PG 18.6 no CI [`#46`, `#58`, `#59`, `#60`]; captura de relatório bruto pendente junto ao ensaio em Neon descartável) |
+| A-17 | Restauração: R-01 a R-07 aprovados | Seção 9 | Relatório com saída bruta | **Verificado** (`R-01`–`R-07` executados e aprovados via `tools/runtime_host/drill_runner.py` em Neon PG 18.7 + Tigris descartáveis em `2026-12-16`; suíte PG 18.6 em CI `#61`, `#62`) |
+| A-18 | Falhas F-01 a F-03 aprovadas | Seção 9 | Relatório com saída bruta | **Verificado** (`F-01`–`F-03` executados e aprovados via `tools/runtime_host/drill_runner.py` em Neon PG 18.7 + Tigris descartáveis em `2026-12-16`; suíte PG 18.6 em CI `#46`, `#58`, `#59`, `#60`) |
 | A-19 | Observabilidade da seção 6 emitida sem dado sensível | Seção 6 | Revisão e teste de redação | **Verificado** (16 sinais/alertas da §6 verificados em `tests/runtime_ops/test_external_anchor_ledger_events_and_obs_unit.py` e 2 contadores vivos do DB em `tests/runtime_ops/test_pg18_quarantine_anchors_and_obs.py`, PG 18.6, `#62`) |
-| A-20 | Fornecedores confirmados com URL e data de consulta, sem preço neste ADR | Seções 4 e 8 | Registro documental | **Confirmado documentalmente em `2026-12-15`** (validação em Neon descartável pendente) |
+| A-20 | Fornecedores confirmados com URL e data de consulta, sem preço neste ADR | Seções 4 e 8 | Registro documental | **Verificado** (fontes oficiais registradas em `2026-12-15` e validação empírica em Fly.io `gru`, Neon PG 18.7 `aws-sa-east-1` e Tigris descartáveis concluída em `2026-12-16`) |
 | A-21 | Adaptador fora do wheel. `test_packaging_boundary` e teste de completude do tooling inalterados e verdes. | R12 | Execução da suíte completa | **Verificado em CI** (`test_packaging_boundary` + `test_ratified_tooling_completeness` verdes) |
 | A-22 | `effect_authorized: false` e docstrings "non-production" preservados nos adaptadores locais | README | Revisão | **Verificado em CI** (adaptadores locais em `tests/governance/test_decomposition_d4_and_local_runtime.py` e `tests/governance/test_decomposition_runtime.py`; higiene `NON-PRODUCTION` / `effect_authorized: false` nos novos pacotes em `tests/*_runtime`, `tests/runtime_ops`, `tests/mcp_runtime`, `tests/readiness_ops`) |
 
@@ -348,7 +363,7 @@ Todas as decisões abaixo foram ratificadas em `2026-12-15`:
 
 | ID | Pergunta | Decisão ratificada (`2026-12-15`) | Estado |
 | --- | --- | --- | --- |
-| D1 | Hospedagem de aplicação e PostgreSQL | **Fly.io** (aplicação OCI sem estado em `gru`) + **Neon** (PostgreSQL 18 em `aws-sa-east-1`, plano pago com always-on e PITR >= 7 dias), condicionada à validação da seção 9 (incluindo `R-03`) em ambiente descartável da oferta real. | **Ratificado** |
+| D1 | Hospedagem de aplicação e PostgreSQL | **Fly.io** (aplicação OCI sem estado em `gru`) + **Neon** (PostgreSQL 18 em `aws-sa-east-1`, plano pago com always-on e PITR >= 7 dias), validada empiricamente na seção 9 em ambiente descartável da oferta real (`2026-12-16`). | **Ratificado e validado em nuvem descartável** |
 | D2 | Piso de versão major do PostgreSQL | **PostgreSQL 18+** como piso major único (CI fixado em PostgreSQL `18.6`). | **Ratificado** |
 | D3 | Fonte e data de consulta de qualquer número de custo | Modelo simbólico mantido sem preços no ADR; fontes oficiais registradas em `2026-12-15` (`https://docs.fly.io/about/pricing`, `https://neon.com/pricing`). | **Ratificado** |
 | D4 | RPO e RTO alvo, janela de PITR e frequência de drills | **PITR >= 7 dias**, **RPO <= 5 min** (export de `ledger_event` a cada **1 min**), **RTO <= 30 min** e **drill mensal de restauração**. | **Ratificado** |
@@ -379,10 +394,10 @@ Este ADR registra arquitetura de infraestrutura e ratifica as decisões `D1`–`
 ## 13. Status
 
 ```text
-ADR status:                    RATIFICADO (D1-D8 e 7B em 2026-12-15; sem autorização de produção)
-Hospedagem (Fly.io, Neon):     RATIFICADA (gru + aws-sa-east-1; validação R-03 em Neon pendente)
-Adaptadores PG 18 + readiness: IMPLEMENTADOS FORA DO WHEEL (PRs #45-#64 em main @ 606a8ba; NON-PRODUCTION)
-Testes da seção 9 e 10:        VERIFICADOS EM PG 18.6 DESCARTÁVEL (R-03 em Neon descartável pendente)
+ADR status:                    RATIFICADO (D1-D8 e 7B em 2026-12-15; validação nuvem descartável em 2026-12-16; sem autorização de produção)
+Hospedagem (Fly.io, Neon):     RATIFICADA E VALIDADA EM AMBIENTE DESCARTÁVEL (gru + aws-sa-east-1 + Tigris; R-03 aprovado em Neon PG 18.7)
+Adaptadores PG 18 + readiness: IMPLEMENTADOS FORA DO WHEEL (PRs #45-#71 em main @ f16c01a; NON-PRODUCTION)
+Testes da seção 9 e 10:        VERIFICADOS EM PG 18.6 (CI) E EM NEON PG 18.7 + TIGRIS DESCARTÁVEIS (R-01..R-07, F-01..F-03 aprovados)
 Operações ao vivo:             NÃO AUTORIZADAS / NÃO EXECUTADAS (effect_authorized: false)
 Prontidão para produção:       NÃO DECLARADA
 ```
