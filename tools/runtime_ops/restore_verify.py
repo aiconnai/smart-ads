@@ -15,17 +15,31 @@ from tools.runtime_ops.table_digest import (
     verify_inventory_parity,
 )
 
-ALLOWED_DRILL_IDS: Final[frozenset[str]] = frozenset({"R-01", "R-06", "R-07"})
+# ADR-0002 §9: minimum runtime inventories each ratified drill must prove. Extra kinds are accepted.
 _REQUIRED_RUNTIMES: Final[dict[str, frozenset[str]]] = {
     "R-01": frozenset({"d4", "catalog", "provider"}),
+    "R-02": frozenset({"catalog", "provider"}),
+    "R-03": frozenset({"d4", "catalog", "provider"}),
+    "R-04": frozenset({"provider"}),
+    "R-05": frozenset({"d4", "catalog"}),
     "R-06": frozenset({"catalog"}),
     "R-07": frozenset({"d4", "catalog", "provider"}),
+    "F-01": frozenset({"provider"}),
+    "F-02": frozenset({"catalog"}),
+    "F-03": frozenset({"d4"}),
 }
+ALLOWED_DRILL_IDS: Final[frozenset[str]] = frozenset(_REQUIRED_RUNTIMES)
+MAX_RPO_SECONDS: Final[int] = 300
+MAX_RTO_MS: Final[int] = 1_800_000
+_DRILL_STATUSES: Final[frozenset[str]] = frozenset({"passed", "failed"})
 
 
 @dataclass(frozen=True, slots=True)
 class RestoreDrillReport:
-    """Verified evidence record for one PostgreSQL restore or exit drill."""
+    """Verified evidence record for one ratified PostgreSQL restore, exit, or failure drill.
+
+    The drill ID, status and RTO/RPO bounds hold for every instance, however it is constructed.
+    """
 
     drill_id: str
     source_system_id: str
@@ -36,6 +50,11 @@ class RestoreDrillReport:
     d4_verified: bool
     catalog_verified: bool
     provider_verified: bool
+    rpo_seconds: int | None = None
+    status: str = "passed"
+
+    def __post_init__(self) -> None:
+        _validate_sla(self.drill_id, rto_ms=self.rto_ms, rpo_seconds=self.rpo_seconds, status=self.status)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -48,6 +67,8 @@ class RestoreDrillReport:
             "d4_verified": self.d4_verified,
             "catalog_verified": self.catalog_verified,
             "provider_verified": self.provider_verified,
+            "rpo_seconds": self.rpo_seconds,
+            "status": self.status,
         }
 
     def canonical_json(self) -> bytes:
@@ -219,6 +240,26 @@ def _validate_drill_inventories(
     return src, tgt
 
 
+def _validate_sla(drill_id: Any, *, rto_ms: Any, rpo_seconds: Any, status: Any) -> None:
+    """Enforce a ratified drill ID and the D4 bounds (RTO <= 30 min, RPO <= 5 min) on every passed drill."""
+    if type(drill_id) is not str or drill_id not in ALLOWED_DRILL_IDS:
+        raise ClosedValidationError("runtime_ops: unsupported drill_id")
+    if type(rto_ms) is not int or not (0 <= rto_ms <= MAX_JCS_SAFE_INT):
+        raise ClosedValidationError("runtime_ops: invalid rto_ms")
+    if rpo_seconds is not None and (type(rpo_seconds) is not int or not (0 <= rpo_seconds <= MAX_JCS_SAFE_INT)):
+        raise ClosedValidationError("runtime_ops: invalid rpo_seconds")
+    if type(status) is not str or status not in _DRILL_STATUSES:
+        raise ClosedValidationError("runtime_ops: invalid drill status")
+    if status != "passed":
+        return
+    if rto_ms > MAX_RTO_MS:
+        raise RestoreVerificationError("runtime_ops: rto_ms exceeds ratified RTO bound")
+    if drill_id == "R-03" and rpo_seconds is None:
+        raise RestoreVerificationError("runtime_ops: R-03 requires a measured rpo_seconds")
+    if rpo_seconds is not None and rpo_seconds > MAX_RPO_SECONDS:
+        raise RestoreVerificationError("runtime_ops: rpo_seconds exceeds ratified RPO bound")
+
+
 def build_restore_drill_report(
     *,
     drill_id: str,
@@ -230,12 +271,14 @@ def build_restore_drill_report(
     d4_verified: bool,
     catalog_verified: bool,
     provider_verified: bool,
+    rpo_seconds: int | None = None,
+    status: str = "passed",
 ) -> RestoreDrillReport:
-    """Validate parity and build an immutable ``RestoreDrillReport``."""
-    if drill_id not in ALLOWED_DRILL_IDS:
-        raise ClosedValidationError("runtime_ops: unsupported drill_id")
-    if type(rto_ms) is not int or not (0 <= rto_ms <= MAX_JCS_SAFE_INT):
-        raise ClosedValidationError("runtime_ops: invalid rto_ms")
+    """Validate parity and ratified bounds, then build an immutable ``RestoreDrillReport``.
+
+    ``status="failed"`` records a drill that missed its RTO/RPO; it relaxes only those bounds, never parity.
+    """
+    _validate_sla(drill_id, rto_ms=rto_ms, rpo_seconds=rpo_seconds, status=status)
     src_id = _validate_system_id(source_system_id)
     tgt_id = _validate_system_id(target_system_id)
     if drill_id == "R-07" and src_id == tgt_id:
@@ -254,11 +297,15 @@ def build_restore_drill_report(
         d4_verified=d4_verified,
         catalog_verified=catalog_verified,
         provider_verified=provider_verified,
+        rpo_seconds=rpo_seconds,
+        status=status,
     )
 
 
 __all__ = [
     "ALLOWED_DRILL_IDS",
+    "MAX_RPO_SECONDS",
+    "MAX_RTO_MS",
     "RestoreDrillReport",
     "build_restore_drill_report",
     "verify_catalog_post_restore",

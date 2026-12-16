@@ -9,25 +9,19 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
 import fcntl
-import hashlib
-import json
 import os
 from pathlib import Path
 import sqlite3
 from typing import Any, Final, TypeVar
 
-from smart_ads.contracts.effects import (
-    AuthorizationConsumptionRecord, AuthorizationReceipt, AuthorizationReservationRecord,
-    EffectProof, ExecutionReceipt, verify_four_record_effect_proof,
-)
+from smart_ads.contracts.effects import AuthorizationReceipt, AuthorizationReservationRecord
 from smart_ads.contracts.jcs import ArtifactLocator, canonicalize_jcs
 from smart_ads.contracts.scalars import ClosedValidationError, parse_timestamp_utc_micros
 from tools.provider_runtime.backends import (
-    ConnectionFactory, LedgerDialect, POSTGRESQL_DIALECT, SQLITE_DIALECT,
+    ConnectionFactory, LedgerDialect, POSTGRESQL_DIALECT, SQLITE_DIALECT, TxAdapter,
     advisory_lock_key, is_driver_error, is_integrity_or_guard_error, is_unique_violation,
-    pg_exec, pg_unlock_and_close, validate_pg_connection, verify_pg_schema,
+    pg_commit, pg_exec, pg_unlock_and_close, validate_pg_connection, verify_pg_schema,
 )
 from tools.provider_runtime.ports import (
     LedgerIntegrityError, LedgerTransitionError, RecoveryBlockedError, ReservationConflictError,
@@ -37,9 +31,18 @@ from tools.provider_runtime.quarantine import (
     QuarantineRecord, ReconciliationVerifierPort, RestorationQuarantineStatus,
     SignedReconciliation, check_quarantine_before_reserve, check_quarantine_for_existing_key,
     enter_quarantine_in_tx, lift_quarantine_in_tx, prepare_verified_lift, read_quarantine_status_in_tx,
+    validate_new_quarantine_id,
+)
+from tools.provider_runtime.reservation_rows import (
+    ReservationFacts, ReservationKey, ReservationRow, StoredConsumption,
+    hydrate_row, sha256_prefixed, verify_records,
 )
 from tools.provider_runtime.sqlite_ddl import (
     SQLITE_CLOCK_DDL, SQLITE_CORE_STMTS, SQLITE_QUARANTINE_DDL, SQLITE_SCHEMA,
+)
+from tools.provider_runtime.tx_events import (
+    KIND_PROVIDER, RetryableFailureObserver, TxEventRecorder, notify_retryable_failure,
+    record_reservation_event, record_tx_event, require_optional_callable,
 )
 
 _T = TypeVar("_T")
@@ -62,10 +65,6 @@ _RESERVATION_COLS: Final[str] = (
 _CONSUMPTION_COLS: Final[str] = (
     "authorization_digest, nonce, execution_digest, execution_json, consumption_digest, consumption_json"
 )
-
-
-def _sha(data: bytes) -> str:
-    return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
 def _schema_fingerprint(cx: sqlite3.Connection) -> frozenset[tuple[str, str]]:
@@ -93,88 +92,14 @@ def _expected_fingerprint(*, version: int = _USER_VERSION) -> frozenset[tuple[st
         cx.close()
 
 
-@dataclass(frozen=True, slots=True)
-class ReservationKey:
-    """Primary key ``(authorization_receipt_digest, single_use_nonce)``."""
-
-    authorization_digest: str
-    nonce: str
-
-
-@dataclass(frozen=True, slots=True)
-class ReservationFacts:
-    """Facts pinned at reservation time and compared again at the second check."""
-
-    authority_epoch: int
-    authority_digest: str
-    selection_digest: str
-    fingerprint_digest: str
-    clock_lower_us: int
-    clock_now_us: int
-
-
-@dataclass(frozen=True, slots=True)
-class ReservationRow:
-    """Hydrated, digest-verified ledger row."""
-
-    key: ReservationKey
-    reservation_locator: ArtifactLocator
-    record: AuthorizationReservationRecord
-    authorization: AuthorizationReceipt
-    state: str
-    phase: int
-    in_doubt_reason: str | None
-    failure_code: str | None
-    facts: ReservationFacts
-    dispatch_now_us: int | None
-    dispatch_lower_us: int | None
-
-
-@dataclass(frozen=True, slots=True)
-class StoredConsumption:
-    """Append-only execution + consumption envelopes (canonical bytes) for one reservation."""
-
-    execution_json: bytes
-    consumption_json: bytes
-    execution_digest: str
-    consumption_digest: str
-
-
-class _CursorResult:
-    def __init__(self, rows: list[tuple[Any, ...]], rowcount: int) -> None:
-        self._rows = rows
-        self.rowcount = rowcount
-
-    def fetchone(self) -> tuple[Any, ...] | None:
-        return self._rows[0] if self._rows else None
-
-    def fetchall(self) -> list[tuple[Any, ...]]:
-        return list(self._rows)
-
-
-class _TxAdapter:
-    def __init__(self, conn: Any, dialect: LedgerDialect) -> None:
-        self._conn = conn
-        self._dialect = dialect
-
-    def execute(self, query: str, params: tuple[Any, ...] = ()) -> _CursorResult:
-        bound = self._dialect.sql(query)
-        cur = self._conn.execute(bound, params) if self._dialect.name == "sqlite" else self._conn.cursor()
-        try:
-            if self._dialect.name != "sqlite":
-                cur.execute(bound, params) if params else cur.execute(bound)
-            rows = [tuple(r) for r in cur.fetchall()] if cur.description is not None else []
-            return _CursorResult(rows, cur.rowcount)
-        finally:
-            cur.close()
-
-
 class ReservationLedger:
     """SQLite or PostgreSQL 18 one-way reservation ledger; use one instance per thread."""
 
     def __init__(
         self, path: Path | str | None = None, *, connect: ConnectionFactory | None = None,
         dialect: LedgerDialect | None = None, fault_hook: FaultHook | None = None,
+        tx_event_recorder: TxEventRecorder | None = None,
+        retryable_failure_observer: RetryableFailureObserver | None = None,
     ) -> None:
         if (path is None) == (connect is None):
             raise ClosedValidationError("reservation_ledger: supply either path or connect")
@@ -196,6 +121,10 @@ class ReservationLedger:
             self._path = self._lock_path = self._init_lock_path = ""
             self._connect_fn, self._dialect = connect, POSTGRESQL_DIALECT
         self._fault_hook = fault_hook
+        self._recorder: TxEventRecorder | None = require_optional_callable(
+            tx_event_recorder, label="tx_event_recorder")
+        self._observer: RetryableFailureObserver | None = require_optional_callable(
+            retryable_failure_observer, label="retryable_failure_observer")
         self._lease_conn: Any = None
         self._lease_depth = 0
         self._advisory_lock_key: int | None = None
@@ -204,10 +133,14 @@ class ReservationLedger:
     @classmethod
     def from_connection_factory(
         cls, connect: ConnectionFactory, dialect: LedgerDialect = POSTGRESQL_DIALECT, *,
-        fault_hook: FaultHook | None = None,
+        fault_hook: FaultHook | None = None, tx_event_recorder: TxEventRecorder | None = None,
+        retryable_failure_observer: RetryableFailureObserver | None = None,
     ) -> ReservationLedger:
         """Open a ledger over an injected PostgreSQL 18 autocommit connection factory."""
-        return cls(None, connect=connect, dialect=dialect, fault_hook=fault_hook)
+        return cls(
+            None, connect=connect, dialect=dialect, fault_hook=fault_hook,
+            tx_event_recorder=tx_event_recorder, retryable_failure_observer=retryable_failure_observer,
+        )
 
     @property
     def dialect(self) -> LedgerDialect:
@@ -230,6 +163,11 @@ class ReservationLedger:
     def _fault(self, point: str) -> None:
         if self._fault_hook is not None:
             self._fault_hook(point)
+
+    def _storage_failure(self, exc: BaseException) -> LedgerIntegrityError:
+        """Classify a retryable abort, then redact. The caller raises; nothing here ever retries."""
+        notify_retryable_failure(self._observer, KIND_PROVIDER, exc)
+        return LedgerIntegrityError("reservation_ledger: storage_unavailable")
 
     def _open_sqlite_raw(self) -> sqlite3.Connection:
         cx = sqlite3.connect(self._path, timeout=_BUSY_TIMEOUT_S, isolation_level=None)
@@ -289,13 +227,13 @@ class ReservationLedger:
             os.close(init_fd)
 
     @contextmanager
-    def _txn(self, name: str) -> Iterator[_TxAdapter]:
+    def _txn(self, name: str) -> Iterator[TxAdapter]:
         if self._dialect.name == "sqlite":
             cx = self._connect_sqlite()
             try:
                 cx.execute(self._dialect.begin_write)
                 try:
-                    yield _TxAdapter(cx, self._dialect)
+                    yield TxAdapter(cx, self._dialect)
                     self._fault(f"ledger.{name}.before_commit")
                     cx.execute("COMMIT")
                 except BaseException:
@@ -308,7 +246,7 @@ class ReservationLedger:
             return
         yield from self._pg_write_txn(name, self._lease_conn)
 
-    def _pg_write_txn(self, name: str, conn_override: Any) -> Iterator[_TxAdapter]:
+    def _pg_write_txn(self, name: str, conn_override: Any) -> Iterator[TxAdapter]:
         conn = conn_override if conn_override is not None else self.raw_connection()
         owns = conn_override is None
         try:
@@ -316,16 +254,17 @@ class ReservationLedger:
                 pg_exec(conn, self._dialect.begin_write)
                 pg_exec(conn, "SET LOCAL lock_timeout = '5s'")
                 pg_exec(conn, "SET LOCAL statement_timeout = '15s'")
-                yield _TxAdapter(conn, self._dialect)
+                yield TxAdapter(conn, self._dialect)
                 self._fault(f"ledger.{name}.before_commit")
-                pg_exec(conn, "COMMIT")
+                pg_commit(conn)
             except BaseException as exc:
                 try:
                     pg_exec(conn, "ROLLBACK")
                 except Exception:  # noqa: BLE001 - preserve root failure
                     pass
                 if not is_integrity_or_guard_error(exc) and is_driver_error(exc):
-                    raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None
+                    raise self._storage_failure(exc) from None
+                notify_retryable_failure(self._observer, KIND_PROVIDER, exc)
                 raise
             self._fault(f"ledger.{name}.after_commit")
         finally:
@@ -333,7 +272,7 @@ class ReservationLedger:
                 conn.close()
 
     @contextmanager
-    def _read_tx(self) -> Iterator[_TxAdapter]:
+    def _read_tx(self) -> Iterator[TxAdapter]:
         conn = self.raw_connection()
         try:
             try:
@@ -343,11 +282,11 @@ class ReservationLedger:
                     pg_exec(conn, self._dialect.begin_read)
                     pg_exec(conn, "SET LOCAL lock_timeout = '5s'")
                     pg_exec(conn, "SET LOCAL statement_timeout = '15s'")
-                yield _TxAdapter(conn, self._dialect)
+                yield TxAdapter(conn, self._dialect)
                 if self._dialect.name == "sqlite":
                     conn.execute("COMMIT")
                 else:
-                    pg_exec(conn, "COMMIT")
+                    pg_commit(conn)
             except BaseException as exc:
                 try:
                     if self._dialect.name == "sqlite":
@@ -358,7 +297,7 @@ class ReservationLedger:
                 except Exception:  # noqa: BLE001
                     pass
                 if is_driver_error(exc):
-                    raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None
+                    raise self._storage_failure(exc) from None
                 raise
         finally:
             conn.close()
@@ -389,7 +328,7 @@ class ReservationLedger:
         except BaseException as exc:
             conn.close()
             if is_driver_error(exc):
-                raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None
+                raise self._storage_failure(exc) from None
             raise
         self._lease_conn = conn
         self._lease_depth = 1
@@ -407,19 +346,7 @@ class ReservationLedger:
         facts: ReservationFacts,
     ) -> ReservationKey:
         """Atomically insert ``reserved``; raises ``ReservationConflictError`` on any reuse."""
-        auth_loc = authorization.locator()
-        if (
-            record.reservation_status != "reserved"
-            or record.in_doubt_reason is not None
-            or record.authorization_locator != auth_loc
-            or record.authorization_receipt_digest != auth_loc.content_digest
-            or record.single_use_nonce != authorization.single_use_nonce
-            or record.action != authorization.action or record.dag_slot != authorization.dag_slot
-            or record.migration_run_context_locator != authorization.migration_run_context_locator
-            or record.subject.to_dict() != authorization.subject.to_dict()
-        ):
-            raise ClosedValidationError("reservation_ledger.reserve: record does not bind authorization")
-        key = ReservationKey(auth_loc.content_digest, authorization.single_use_nonce)
+        key = _bound_key(record, authorization)
         rec_bytes = canonicalize_jcs(record.to_dict())
         auth_bytes = canonicalize_jcs(authorization.to_dict())
         try:
@@ -436,9 +363,13 @@ class ReservationLedger:
                     " reservation_json, authorization_json, state, phase, authority_epoch,"
                     " authority_digest, selection_digest, fingerprint_digest, clock_lower_us,"
                     " clock_now_us) VALUES (?,?,?,?,?, 'reserved', 0, ?,?,?,?,?,?)",
-                    (key.authorization_digest, key.nonce, _sha(rec_bytes), rec_bytes, auth_bytes,
+                    (key.authorization_digest, key.nonce, sha256_prefixed(rec_bytes), rec_bytes, auth_bytes,
                      facts.authority_epoch, facts.authority_digest, facts.selection_digest,
                      facts.fingerprint_digest, facts.clock_lower_us, facts.clock_now_us),
+                )
+                record_tx_event(
+                    cx, self._recorder, runtime_kind=KIND_PROVIDER, event_type="reservation_created",
+                    entity_ref=sha256_prefixed(rec_bytes), nonce=key.nonce, recorded_at_utc=record.reserved_at_utc,
                 )
         except (RestorationQuarantineError, ClosedValidationError):
             raise
@@ -461,9 +392,12 @@ class ReservationLedger:
     def _select(self, where: str, params: tuple[str, ...]) -> ReservationRow | None:
         with self._read_tx() as cx:
             row = cx.execute(f"SELECT {_RESERVATION_COLS} FROM reservation WHERE {where}", params).fetchone()  # noqa: S608
-        return None if row is None else _hydrate(row)
+        return None if row is None else hydrate_row(row)
 
-    def _cas(self, name: str, sql: str, params: tuple[object, ...], *, key: ReservationKey | None = None) -> None:
+    def _cas(
+        self, name: str, sql: str, params: tuple[object, ...], *, key: ReservationKey | None = None,
+        on_applied: Callable[[TxAdapter], None] | None = None,
+    ) -> None:
         try:
             with self._txn(name) as cx:
                 if key is not None:
@@ -477,6 +411,8 @@ class ReservationLedger:
                     )
                 if cx.execute(sql, params).rowcount != 1:
                     raise LedgerTransitionError(f"reservation_ledger.{name}: row not in expected state")
+                if on_applied is not None:
+                    on_applied(cx)
         except (RestorationQuarantineError, LedgerIntegrityError):
             raise
         except Exception as exc:
@@ -486,11 +422,24 @@ class ReservationLedger:
 
     def claim(self, key: ReservationKey) -> None:
         """Phase 0 -> 1 (exactly one executor wins; the loser gets ``LedgerTransitionError``)."""
-        self._advance("claim", key, PHASE_RESERVED, PHASE_CLAIMED)
+        self._advance(
+            "claim", key, PHASE_RESERVED, PHASE_CLAIMED, on_applied=self._event("reservation_claimed", key),
+        )
+
+    def _event(
+        self, event_type: str, key: ReservationKey, recorded_at_us: int | None = None,
+    ) -> Callable[[TxAdapter], None]:
+        return lambda cx: record_reservation_event(
+            cx, self._recorder, event_type=event_type, authorization_digest=key.authorization_digest,
+            nonce=key.nonce, recorded_at_us=recorded_at_us,
+        )
 
     def mark_dispatch_started(self, key: ReservationKey) -> None:
         """Phase 1 -> 2, durably, BEFORE any transport is constructed."""
-        self._advance("dispatch_started", key, PHASE_CLAIMED, PHASE_DISPATCH_STARTED)
+        self._advance(
+            "dispatch_started", key, PHASE_CLAIMED, PHASE_DISPATCH_STARTED,
+            on_applied=self._event("reservation_dispatch_started", key),
+        )
 
     def mark_response_received(
         self, key: ReservationKey, *, response_digest: str, dispatch_now_us: int, dispatch_lower_us: int,
@@ -501,22 +450,30 @@ class ReservationLedger:
             "UPDATE reservation SET phase = 3, response_digest = ?, dispatch_now_us = ?, dispatch_lower_us = ?"
             " WHERE authorization_digest = ? AND nonce = ? AND state = 'reserved' AND phase = 2",
             (response_digest, dispatch_now_us, dispatch_lower_us, key.authorization_digest, key.nonce),
-            key=key,
+            key=key, on_applied=self._event("reservation_response_received", key, dispatch_now_us),
         )
 
-    def _advance(self, name: str, key: ReservationKey, source: int, target: int) -> None:
+    def _advance(
+        self, name: str, key: ReservationKey, source: int, target: int, *,
+        on_applied: Callable[[TxAdapter], None] | None = None,
+    ) -> None:
         self._cas(
             name,
             "UPDATE reservation SET phase = ? WHERE authorization_digest = ? AND nonce = ?"
             " AND state = 'reserved' AND phase = ?",
             (target, key.authorization_digest, key.nonce, source),
-            key=key,
+            key=key, on_applied=on_applied,
         )
 
     def mark_in_doubt(
-        self, key: ReservationKey, *, reason: str, failure_code: str, phases: tuple[int, ...]
+        self, key: ReservationKey, *, reason: str, failure_code: str, phases: tuple[int, ...],
+        recorded_at_us: int | None = None,
     ) -> None:
-        """``reserved -> in_doubt`` (terminal); only from one of ``phases``."""
+        """``reserved -> in_doubt`` (terminal); only from one of ``phases``.
+
+        ``recorded_at_us`` is an optional later authenticated instant for the event; otherwise the latest
+        authenticated clock already stored on the row is used.
+        """
         if not phases:
             raise LedgerTransitionError("reservation_ledger.in_doubt: empty phases")
         marks = ",".join("?" for _ in phases)
@@ -526,33 +483,8 @@ class ReservationLedger:
             " WHERE authorization_digest = ? AND nonce = ? AND state = 'reserved'"
             f" AND phase IN ({marks})",  # noqa: S608 - placeholders only
             (reason, failure_code, key.authorization_digest, key.nonce, *phases),
+            on_applied=self._event("reservation_in_doubt", key, recorded_at_us),
         )
-
-    @staticmethod
-    def _verify_records(row: ReservationRow, ex: bytes, co: bytes) -> None:
-        try:
-            execution = ExecutionReceipt.from_dict(json.loads(ex))
-            consumption = AuthorizationConsumptionRecord.from_dict(json.loads(co))
-            if canonicalize_jcs(execution.to_dict()) != ex or canonicalize_jcs(consumption.to_dict()) != co:
-                raise ValueError("noncanonical")
-            executed_us = parse_timestamp_utc_micros(execution.executed_at_utc, allow_whole_seconds=True)
-            if row.dispatch_now_us is not None and executed_us < row.dispatch_now_us:
-                raise ValueError("execution precedes dispatch")
-            auth = row.authorization
-            projection = EffectProof(
-                effect_proof_id="ledger-chain-check", migration_run_context_locator=auth.migration_run_context_locator,
-                action=auth.action, dag_slot=auth.dag_slot, authorization_locator=auth.locator(),
-                reservation_locator=row.reservation_locator, execution_locator=execution.locator(),
-                consumption_locator=consumption.locator(), action_result_locator=execution.action_result_locator,
-                verified_at_utc=consumption.consumed_at_utc,
-            )
-            verify_four_record_effect_proof(
-                effect_proof=projection, authorization=auth, reservation=row.record, execution=execution,
-                consumption=consumption, expected_action=auth.action, expected_dag_slot=auth.dag_slot,
-                expected_result_type="smart_ads/collection_result/v1",
-            )
-        except (ValueError, TypeError, KeyError, ClosedValidationError):
-            raise LedgerTransitionError("invalid_consumption_chain") from None
 
     def finalize_consumed(
         self, key: ReservationKey, *, execution_json: bytes, consumption_json: bytes
@@ -575,17 +507,17 @@ class ReservationLedger:
                 ).fetchone()
                 if stored is None:
                     raise LedgerTransitionError("missing_reservation")
-                row = _hydrate(stored)
+                row = hydrate_row(stored)
                 if row.state != "reserved" or row.phase != PHASE_RESPONSE_RECEIVED:
                     raise LedgerTransitionError("reservation_ledger.finalize: row not in expected state")
                 if row.dispatch_now_us is None or row.dispatch_lower_us is None:
                     raise LedgerTransitionError("dispatch_clock_missing")
-                self._verify_records(row, execution_json, consumption_json)
+                consumption = verify_records(row, execution_json, consumption_json)
                 cx.execute(
                     "INSERT INTO consumption (authorization_digest, nonce, execution_digest,"
                     " execution_json, consumption_digest, consumption_json) VALUES (?,?,?,?,?,?)",
-                    (key.authorization_digest, key.nonce, _sha(execution_json), execution_json,
-                     _sha(consumption_json), consumption_json),
+                    (key.authorization_digest, key.nonce, sha256_prefixed(execution_json), execution_json,
+                     sha256_prefixed(consumption_json), consumption_json),
                 )
                 moved = cx.execute(
                     "UPDATE reservation SET state = 'consumed' WHERE authorization_digest = ?"
@@ -594,6 +526,8 @@ class ReservationLedger:
                 ).rowcount
                 if moved != 1:
                     raise LedgerTransitionError("reservation_ledger.finalize: row not in expected state")
+                consumed_us = parse_timestamp_utc_micros(consumption.consumed_at_utc, allow_whole_seconds=True)
+                self._event("reservation_consumed", key, consumed_us)(cx)
         except (RestorationQuarantineError, LedgerIntegrityError):
             raise
         except Exception as exc:
@@ -615,12 +549,12 @@ class ReservationLedger:
                 (key.authorization_digest, key.nonce),
             ).fetchone()
         ex, co = bytes(row[3]), bytes(row[5])
-        if _sha(ex) != row[2] or _sha(co) != row[4]:
+        if sha256_prefixed(ex) != row[2] or sha256_prefixed(co) != row[4]:
             raise LedgerIntegrityError("reservation_ledger: consumption bytes do not verify")
-        reservation = None if res_row is None else _hydrate(res_row)
+        reservation = None if res_row is None else hydrate_row(res_row)
         if reservation is None or reservation.state != "consumed" or reservation.phase != PHASE_RESPONSE_RECEIVED:
             raise LedgerIntegrityError("reservation_ledger: consumption without a finalized reservation")
-        self._verify_records(reservation, ex, co)
+        verify_records(reservation, ex, co)
         return StoredConsumption(ex, co, row[2], row[4])
 
     def recover(self, *, include_unclaimed: bool = False) -> tuple[ReservationKey, ...]:
@@ -636,8 +570,15 @@ class ReservationLedger:
         lost_window_end_us: int,
         reason_code: str = "restore_quarantine",
         export_diff_nonces: Sequence[tuple[str, str | None]] = (),
+        authenticated_clock_us: int | None = None,
     ) -> QuarantineRecord:
-        """Open a blocking restoration quarantine under exclusive lease (ADR-0002 §3.7)."""
+        """Open a blocking restoration quarantine under exclusive lease (ADR-0002 §3.7).
+
+        ``authenticated_clock_us`` only dates the ``quarantine_entered`` event; when omitted the event
+        carries ``lost_window_end_us``, the latest instant the operator vouched for. With a recorder bound, an
+        id the event log would refuse is rejected here, before any lock or transaction.
+        """
+        validate_new_quarantine_id(quarantine_id, tx_event_recorder=self._recorder)
         return self._run_exclusive_tx(
             "enter_quarantine",
             lambda cx: enter_quarantine_in_tx(
@@ -647,6 +588,8 @@ class ReservationLedger:
                 lost_window_end_us=lost_window_end_us,
                 reason_code=reason_code,
                 export_diff_nonces=export_diff_nonces,
+                tx_event_recorder=self._recorder,
+                authenticated_clock_us=authenticated_clock_us,
             ),
         )
 
@@ -659,7 +602,7 @@ class ReservationLedger:
         authenticated_clock_us: int,
     ) -> QuarantineRecord:
         """Verify signed reconciliation and lift an active quarantine under exclusive lease."""
-        qid, checked_recon, _, rec_bytes, rec_digest = prepare_verified_lift(
+        qid, checked_recon, clock_us, rec_bytes, rec_digest = prepare_verified_lift(
             quarantine_id=quarantine_id,
             reconciliation=reconciliation,
             verifier=verifier,
@@ -669,6 +612,7 @@ class ReservationLedger:
             "lift_quarantine",
             lambda cx: lift_quarantine_in_tx(
                 cx, qid=qid, reconciliation=checked_recon, rec_bytes=rec_bytes, rec_digest=rec_digest,
+                tx_event_recorder=self._recorder, authenticated_clock_us=clock_us,
             ),
         )
 
@@ -677,7 +621,7 @@ class ReservationLedger:
         with self._read_tx() as cx:
             return read_quarantine_status_in_tx(cx)
 
-    def _run_exclusive_tx(self, name: str, action: Callable[[_TxAdapter], _T]) -> _T:
+    def _run_exclusive_tx(self, name: str, action: Callable[[TxAdapter], _T]) -> _T:
         if self._dialect.name == "sqlite":
             fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT, 0o600)
             try:
@@ -697,7 +641,7 @@ class ReservationLedger:
                 os.close(fd)
         return self._run_exclusive_pg(name, action)
 
-    def _run_exclusive_pg(self, name: str, action: Callable[[_TxAdapter], _T]) -> _T:
+    def _run_exclusive_pg(self, name: str, action: Callable[[TxAdapter], _T]) -> _T:
         rec_conn = self.raw_connection()
         locked = False
         try:
@@ -705,7 +649,7 @@ class ReservationLedger:
                 got = pg_exec(rec_conn, "SELECT pg_catalog.pg_try_advisory_lock(%s)", (self._advisory_lock_key,))
             except Exception as exc:
                 if is_driver_error(exc):
-                    raise LedgerIntegrityError("reservation_ledger: storage_unavailable") from None
+                    raise self._storage_failure(exc) from None
                 raise
             if not got or got[0] is not True:
                 raise RecoveryBlockedError(f"reservation_ledger.{name}: executors are active")
@@ -726,10 +670,10 @@ class ReservationLedger:
                 rec_conn.close()
 
     @contextmanager
-    def _pg_exclusive_txn(self, name: str, conn: Any) -> Iterator[_TxAdapter]:
+    def _pg_exclusive_txn(self, name: str, conn: Any) -> Iterator[TxAdapter]:
         yield from self._pg_write_txn(name, conn)
 
-    def _recover_in_tx(self, cx: _TxAdapter, min_phase: int) -> tuple[ReservationKey, ...]:
+    def _recover_in_tx(self, cx: TxAdapter, min_phase: int) -> tuple[ReservationKey, ...]:
         rows = cx.execute(
             f"SELECT authorization_digest, nonce FROM reservation WHERE state = 'reserved' "
             f"AND phase >= ? ORDER BY authorization_digest, nonce{self._dialect.row_lock_suffix}",
@@ -743,42 +687,26 @@ class ReservationLedger:
                 " WHERE authorization_digest = ? AND nonce = ? AND state = 'reserved'",
                 (key.authorization_digest, key.nonce),
             )
+        # Events come last: every row lock is already held before the recorder takes its chain lock.
+        for key in keys:
+            self._event("reservation_in_doubt", key)(cx)
         return keys
 
 
-def _hydrate(row: tuple[Any, ...]) -> ReservationRow:
-    rec_bytes, auth_bytes = bytes(row[3]), bytes(row[4])
-    if _sha(rec_bytes) != row[2]:
-        raise LedgerIntegrityError("reservation_ledger: reservation bytes do not verify")
-    try:
-        record = AuthorizationReservationRecord.from_dict(json.loads(rec_bytes))
-        authorization = AuthorizationReceipt.from_dict(json.loads(auth_bytes))
-    except (ValueError, TypeError, KeyError):
-        raise LedgerIntegrityError("reservation_ledger: stored envelope does not parse") from None
+def _bound_key(record: AuthorizationReservationRecord, authorization: AuthorizationReceipt) -> ReservationKey:
     auth_loc = authorization.locator()
     if (
-        _sha(auth_bytes) != row[0]
-        or auth_loc.content_digest != row[0]
+        record.reservation_status != "reserved"
+        or record.in_doubt_reason is not None
         or record.authorization_locator != auth_loc
-        or record.single_use_nonce != row[1]
-        or authorization.single_use_nonce != row[1]
-        or record.locator().content_digest != row[2]
+        or record.authorization_receipt_digest != auth_loc.content_digest
+        or record.single_use_nonce != authorization.single_use_nonce
+        or record.action != authorization.action or record.dag_slot != authorization.dag_slot
+        or record.migration_run_context_locator != authorization.migration_run_context_locator
+        or record.subject.to_dict() != authorization.subject.to_dict()
     ):
-        raise LedgerIntegrityError("reservation_ledger: stored row is inconsistent")
-    facts = ReservationFacts(row[10], row[11], row[12], row[13], row[14], row[15])
-    return ReservationRow(
-        key=ReservationKey(row[0], row[1]),
-        reservation_locator=record.locator(),
-        record=record,
-        authorization=authorization,
-        state=row[5],
-        phase=row[6],
-        in_doubt_reason=row[7],
-        failure_code=row[8],
-        facts=facts,
-        dispatch_now_us=row[16],
-        dispatch_lower_us=row[17],
-    )
+        raise ClosedValidationError("reservation_ledger.reserve: record does not bind authorization")
+    return ReservationKey(auth_loc.content_digest, authorization.single_use_nonce)
 
 
 __all__ = [

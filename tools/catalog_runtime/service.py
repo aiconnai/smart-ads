@@ -32,7 +32,7 @@ from smart_ads.domain.catalog import DatasetCatalog, DatasetCatalogCutReceipt, D
 from smart_ads.ports.storage import CellObjectStorePort, ParquetLandingCodecPort
 from tools.catalog_runtime.ledger import (
     AmbiguousCutPending, CasConflict, CatalogLedger, CellRow, CutRow, LedgerError, LedgerNotInstalled,
-    LedgerTamperError, PublicationPending, PublicationRow, next_chain, verify_cell_chain, verify_tail,
+    LedgerTamperError, PublicationPending, PublicationRow, TxEventRecorder, next_chain, verify_cell_chain, verify_tail,
 )
 from tools.catalog_runtime.staging import StagedPut, StagingCellObjectStore
 from tools.runtime_readback import ReadbackObservation, ReadbackOutcome, observe_once
@@ -205,10 +205,12 @@ class DurableCatalogTransactionService:
     def __init__(
         self, ledger: CatalogLedger, store: CellObjectStorePort, initial_catalog_locator: ArtifactLocator, *,
         parquet_codec: ParquetLandingCodecPort | None = None, require_signed: bool = False,
-        fault_hook: FaultHook | None = None,
+        fault_hook: FaultHook | None = None, tx_event_recorder: TxEventRecorder | None = None,
     ) -> None:
         if not isinstance(ledger, CatalogLedger):
             raise ClosedValidationError("ledger: expected CatalogLedger")
+        if tx_event_recorder is not None:
+            ledger = ledger.with_event_recorder(tx_event_recorder)
         if not isinstance(store, CellObjectStorePort):
             raise ClosedValidationError("store: expected CellObjectStorePort")
         if type(require_signed) is not bool:
@@ -339,6 +341,9 @@ class DurableCatalogTransactionService:
         entry = self.observe_cut(cut_id=request.cut_id, request_digest=digest)
         if entry.outcome is ReadbackOutcome.APPLIED:
             return entry.evidence  # type: ignore[return-value]
+        if entry.outcome is ReadbackOutcome.NOT_APPLIED:
+            # An intent pinned before the recorder was bound must stay completable; its event uses a safe reference.
+            self._ledger.require_recordable_ref(request.cut_id)
         prep = self._plan_and_attempt_intent(request, digest)
         if not isinstance(prep, _IntentAttempt):
             return prep
@@ -476,6 +481,7 @@ class DurableCatalogTransactionService:
                 raise LedgerError("dataset_catalog_cas: genesis record is single-use and already reserved or consumed")
             if not tx.mark_committed(intent.cut_id, chain):
                 raise LedgerError("dataset_catalog_cas: intent could not be marked committed")
+            tx.record_event("catalog_cut_committed", intent.cut_id, plan.request.committed_at_utc)
             self._fault("tx2_before_commit")
         self._fault("after_commit")
 
@@ -522,13 +528,13 @@ class DurableCatalogTransactionService:
                 cut_id=cut.cut_id, stage="pin",
             ) from None
         self._fault("after_publication_pin")
-        return self._ensure_snapshot(cut.cut_id, snapshot)
+        return self._ensure_snapshot(cut.cut_id, request, snapshot)
 
     def resume_dataset_snapshot(self, *, cut_id: str) -> tuple[DatasetSnapshot, ArtifactLocator]:
         """Recover by cut id alone. Never substitute the current head, timestamp or signing material."""
         verified = self._publication_cut(cut_id)[1]
-        snapshot = self._pinned_snapshot(self._ledger.read_publication(cut_id), verified)
-        return self._ensure_snapshot(cut_id, snapshot)
+        request = self._ledger.read_publication(cut_id)
+        return self._ensure_snapshot(cut_id, request, self._pinned_snapshot(request, verified))
 
     def observe_publication(self, *, cut_id: str) -> PublicationObservation:
         """Classify a committed cut's publication. Read-only: no pin, write, CAS or abandonment."""
@@ -566,7 +572,9 @@ class DurableCatalogTransactionService:
     def _stored_snapshot(self, loc: ArtifactLocator) -> DatasetSnapshot:
         return _load_p1(self._store, loc, DatasetSnapshot, field_name="ledger.snapshot", require_signed=self._require_signed)
 
-    def _ensure_snapshot(self, cut_id: str, snapshot: DatasetSnapshot) -> tuple[DatasetSnapshot, ArtifactLocator]:
+    def _ensure_snapshot(
+        self, cut_id: str, request: PublicationRow, snapshot: DatasetSnapshot,
+    ) -> tuple[DatasetSnapshot, ArtifactLocator]:
         loc = snapshot.locator()
         try:
             if not self._store.has_object(loc.object_ref):
@@ -582,7 +590,20 @@ class DurableCatalogTransactionService:
             raise PublicationPending(
                 f"catalog_ledger: publication unconfirmed ({error}); resume by cut_id", cut_id=cut_id, stage="object",
             ) from None
+        self._confirm_object(cut_id, request)
         return stored, loc
+
+    def _confirm_object(self, cut_id: str, request: PublicationRow) -> None:
+        """Record the verified object. On failure the object stays stored and resuming confirms it once."""
+        try:
+            self._ledger.confirm_publication(cut_id, request)
+        except ClosedValidationError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the confirmation may have lost its commit acknowledgement
+            raise PublicationPending(
+                f"catalog_ledger: object confirmation unconfirmed ({_describe(exc)}); resume by cut_id",
+                cut_id=cut_id, stage="object",
+            ) from None
 
     # ------------------------------------------------------------------ restart / recovery
     def verify_ledger(self) -> int:
@@ -675,7 +696,7 @@ class DurableCatalogTransactionService:
 def build_durable_catalog_service(
     *, ledger: CatalogLedger | None, store: CellObjectStorePort | None, initial_catalog_locator: ArtifactLocator | None,
     parquet_codec: ParquetLandingCodecPort | None = None, require_signed: bool = False,
-    fault_hook: FaultHook | None = None,
+    fault_hook: FaultHook | None = None, tx_event_recorder: TxEventRecorder | None = None,
 ) -> DurableCatalogTransactionService | _NotInstalled:
     """Return the service, or ``NOT_INSTALLED`` when a port, the schema or the genesis is missing.
 
@@ -687,7 +708,7 @@ def build_durable_catalog_service(
         return NOT_INSTALLED
     service = DurableCatalogTransactionService(
         ledger, store, initial_catalog_locator, parquet_codec=parquet_codec, require_signed=require_signed,
-        fault_hook=fault_hook,
+        fault_hook=fault_hook, tx_event_recorder=tx_event_recorder,
     )
     if ledger.read_cell(service.cell_ref) is None:
         return NOT_INSTALLED

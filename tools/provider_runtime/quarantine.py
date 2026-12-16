@@ -20,6 +20,9 @@ from smart_ads.contracts.scalars import (
 )
 from tools.provider_runtime.backends import is_integrity_or_guard_error, is_unique_violation
 from tools.provider_runtime.ports import LedgerIntegrityError, RestorationQuarantineError
+from tools.provider_runtime.tx_events import (
+    KIND_QUARANTINE, TxEventRecorder, is_recordable_ref, record_tx_event, utc_from_micros,
+)
 
 _RECONCILIATION_SCHEMA: Final[str] = "smart_ads/restoration_reconciliation/v1"
 _RECON_KEYS: Final[frozenset[str]] = frozenset({
@@ -328,6 +331,25 @@ def _insert_quarantined_nonce(cx: Any, qid: str, nonce: str, auth_digest: str | 
     )
 
 
+def validate_new_quarantine_id(value: object, *, tx_event_recorder: TxEventRecorder | None) -> str:
+    """Validate a NEW quarantine id; with a recorder bound it must also be a recordable event reference."""
+    qid = _validate_non_empty_id(value, label="quarantine_id")
+    if tx_event_recorder is not None and not is_recordable_ref(qid):
+        raise ClosedValidationError("quarantine_id: cannot be recorded as an event reference")
+    return qid
+
+
+def quarantine_event_ref(qid: str) -> str:
+    """Return ``qid``, or a deterministic digest reference for an already active id the log would refuse."""
+    if is_recordable_ref(qid):
+        return qid
+    try:
+        raw = qid.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ClosedValidationError("quarantine_id: lone surrogate has no event reference") from None
+    return f"quarantine_ref:sha256:{hashlib.sha256(raw).hexdigest()}"
+
+
 def enter_quarantine_in_tx(
     cx: Any,
     *,
@@ -336,15 +358,19 @@ def enter_quarantine_in_tx(
     lost_window_end_us: int,
     reason_code: str,
     export_diff_nonces: Iterable[tuple[str, str | None]],
+    tx_event_recorder: TxEventRecorder | None = None,
+    authenticated_clock_us: int | None = None,
 ) -> QuarantineRecord:
-    """Insert an active restoration quarantine and any known lost-window nonces."""
-    qid = _validate_non_empty_id(quarantine_id, label="quarantine_id")
+    """Insert an active restoration quarantine, known lost-window nonces and its ``quarantine_entered`` event."""
+    qid = validate_new_quarantine_id(quarantine_id, tx_event_recorder=tx_event_recorder)
     restored = _validate_us(restored_point_us, label="restored_point_us")
     lost_end = _validate_us(lost_window_end_us, label="lost_window_end_us")
     if lost_end < restored:
         raise ClosedValidationError("quarantine: lost_window_end_us < restored_point_us")
     reason = _validate_reason_code(reason_code, label="reason_code")
     checked_pairs = _validate_nonce_pairs(export_diff_nonces)
+    event_us = lost_end if authenticated_clock_us is None else _validate_us(
+        authenticated_clock_us, label="authenticated_clock_us")
     if cx.execute("SELECT 1 FROM restoration_quarantine WHERE state = 'active'").fetchone() is not None:
         raise RestorationQuarantineError("quarantine_already_active")
     if cx.execute("SELECT 1 FROM restoration_quarantine WHERE quarantine_id = ?", (qid,)).fetchone() is not None:
@@ -363,6 +389,10 @@ def enter_quarantine_in_tx(
         raise
     for nonce, auth_digest in checked_pairs:
         _insert_quarantined_nonce(cx, qid, nonce, auth_digest, "export_diff")
+    record_tx_event(
+        cx, tx_event_recorder, runtime_kind=KIND_QUARANTINE, event_type="quarantine_entered",
+        entity_ref=qid, nonce=None, recorded_at_utc=utc_from_micros(event_us),
+    )
     return QuarantineRecord(qid, "active", restored, lost_end, reason, None)
 
 
@@ -406,8 +436,10 @@ def lift_quarantine_in_tx(
     reconciliation: SignedReconciliation,
     rec_bytes: bytes,
     rec_digest: str,
+    tx_event_recorder: TxEventRecorder | None = None,
+    authenticated_clock_us: int | None = None,
 ) -> QuarantineRecord:
-    """Persist a pre-verified signed reconciliation and move active quarantine to lifted."""
+    """Persist a pre-verified signed reconciliation, move active quarantine to lifted and record the event."""
     row = cx.execute(
         "SELECT quarantine_id, state, restored_point_us, lost_window_end_us, reason_code"
         " FROM restoration_quarantine WHERE quarantine_id = ? AND state = 'active'",
@@ -427,6 +459,11 @@ def lift_quarantine_in_tx(
         raise RestorationQuarantineError("quarantine_not_active")
     for nonce in reconciliation.quarantined_nonces:
         _insert_quarantined_nonce(cx, qid, nonce, None, "reconciliation")
+    event_us = reconciliation.lost_window_end_us if authenticated_clock_us is None else authenticated_clock_us
+    record_tx_event(
+        cx, tx_event_recorder, runtime_kind=KIND_QUARANTINE, event_type="quarantine_lifted",
+        entity_ref=quarantine_event_ref(qid), nonce=None, recorded_at_utc=utc_from_micros(event_us),
+    )
     return QuarantineRecord(qid, "lifted", row[2], reconciliation.lost_window_end_us, row[4], rec_digest)
 
 
