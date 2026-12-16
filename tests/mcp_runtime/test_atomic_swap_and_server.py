@@ -262,13 +262,18 @@ def test_live_http_server_framing_slowloris_shutdown_and_concurrent_zero_torn_re
             "27": (ep3.snapshot.snapshot_digest, ep3.snapshot_locator.object_ref, {"metric:clicks_v1": "27", "metric:impressions_v1": "200", "metric:spend_v1": "5000"}),
         }
 
-        cfg = McpHttpServerConfig(read_timeout_seconds=0.35)
+        cfg = McpHttpServerConfig(host="0.0.0.0", read_timeout_seconds=0.35)
         with McpHttpServer(service, resolver, config=cfg) as srv:
-            host, port = srv.server_address
+            bind_host, port = srv.server_address
+            assert bind_host == "0.0.0.0"
+            host = "127.0.0.1"
             # Cold start before any snapshot promoted: /healthz -> 503, POST /mcp -> -32603 closed JSON
             st_h0, body_h0 = _http_call(host, port, "GET", "/healthz")
             assert st_h0 == 503
-            assert loads_strict_json(body_h0)["ready"] is False
+            assert loads_strict_json(body_h0) == {
+                "ready": False, "active_served_epoch": None, "effect_authorized": False,
+                "runtime_mode": "mcp_runtime_non_production",
+            }
             st_cold_mcp, body_cold_mcp = _http_call(
                 host,
                 port,
@@ -348,7 +353,10 @@ def test_live_http_server_framing_slowloris_shutdown_and_concurrent_zero_torn_re
             )
             st_h1, body_h1 = _http_call(host, port, "GET", "/healthz")
             assert st_h1 == 200
-            assert loads_strict_json(body_h1)["active_served_epoch"] == 1
+            assert loads_strict_json(body_h1) == {
+                "ready": True, "active_served_epoch": 1, "effect_authorized": False,
+                "runtime_mode": "mcp_runtime_non_production",
+            }
 
             # Synchronized concurrent readers over live HTTP while writer promotes Epoch 2 then Epoch 3.
             wire = build_mcp_query_wire()

@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM docker.io/library/python:3.12-slim-bookworm@sha256:0f086103b026048cc50cb5da25ec435c023c5241a83fc44daea593377abc61c4
+FROM docker.io/library/python:3.12-slim-bookworm@sha256:0f086103b026048cc50cb5da25ec435c023c5241a83fc44daea593377abc61c4 AS runtime
 
 LABEL org.opencontainers.image.title="smart-ads-mcp-runtime"
 LABEL org.opencontainers.image.description="NON-PRODUCTION stateless MCP read runtime wrapper outside the smart_ads wheel"
@@ -9,19 +9,46 @@ LABEL smart_ads.effect_authorized="false"
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONNOUSERSITE=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PYTHONPATH=/app \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PGSSLROOTCERT=/etc/ssl/certs/ca-certificates.crt
 
 WORKDIR /app
 
-COPY --chown=0:0 dist/*.whl /tmp/wheelhouse/
-COPY --chown=0:0 --chmod=0755 tools/mcp_runtime /app/tools/mcp_runtime
+COPY --chown=0:0 tools/d4_runtime/ci-postgres.txt /tmp/ci-postgres.txt
+RUN apt-get update && apt-get install -y --no-install-recommends libpq5 ca-certificates && \
+    rm -rf /var/lib/apt/lists/* && \
+    python3 -m pip install --no-deps --require-hashes --only-binary=:all: --no-cache-dir -r /tmp/ci-postgres.txt && \
+    rm /tmp/ci-postgres.txt
 
-RUN chmod -R go-w /app/tools/mcp_runtime && \
-    python3 -m pip install --no-deps --no-cache-dir /tmp/wheelhouse/*.whl && \
+COPY --chown=0:0 dist/*.whl /tmp/wheelhouse/
+RUN python3 -m pip install --no-deps --no-cache-dir /tmp/wheelhouse/*.whl && \
     rm -rf /tmp/wheelhouse
+
+# The runtime_host package comes from the host integration. Require it at build time.
+COPY --chown=0:0 tools/runtime_host /app/tools/runtime_host
+COPY --chown=0:0 tools/mcp_runtime /app/tools/mcp_runtime
+COPY --chown=0:0 tools/d4_runtime /app/tools/d4_runtime
+COPY --chown=0:0 tools/catalog_runtime /app/tools/catalog_runtime
+COPY --chown=0:0 tools/provider_runtime /app/tools/provider_runtime
+COPY --chown=0:0 tools/runtime_ops /app/tools/runtime_ops
+COPY --chown=0:0 tools/readiness_ops /app/tools/readiness_ops
+COPY --chown=0:0 tools/governance /app/tools/governance
+COPY --chown=0:0 tools/runtime_readback.py /app/tools/runtime_readback.py
+
+# Isolated Python ignores PYTHONPATH and the working directory.
+RUN chmod -R go-w /app && \
+    printf '%s\n' /app > /usr/local/lib/python3.12/site-packages/smart_ads_runtime.pth
 
 USER 65532:65532
 EXPOSE 8080
 STOPSIGNAL SIGTERM
+RUN python3 -I -c 'import smart_ads, psycopg, tools.mcp_runtime.hermes_auth; from tools import catalog_runtime, d4_runtime, provider_runtime; psycopg.pq.version()'
 
-ENTRYPOINT ["python3", "-I", "/app/tools/mcp_runtime/__main__.py"]
+FROM runtime AS clock
+RUN python3 -I -c 'import tools.runtime_host.clock_entrypoint'
+ENTRYPOINT ["python3", "-I", "-m", "tools.runtime_host.clock_entrypoint"]
+
+FROM runtime AS mcp
+RUN python3 -I -c 'import tools.runtime_host.mcp_entrypoint'
+ENTRYPOINT ["python3", "-I", "-m", "tools.runtime_host.mcp_entrypoint"]
