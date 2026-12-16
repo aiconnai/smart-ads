@@ -448,6 +448,64 @@ Publicação: um PR com a registry época 3, a evidência e os params (sem chave
 privadas), seção 7. Merge com autorização humana literal. Próximo passo após
 o merge: etapa 4 (`decomposition_manifest/v1`), fora deste runbook.
 
+## 12. Multi-chave, assinatura sem PEM e `live_read_activation`
+
+### 12.1 Gate 3 e Shadow com um signatário por papel
+
+Os verificadores de `gate3_cli` e `shadow_cli` resolvem cada signatário no registry quando recebem as duas flags:
+
+- `--pubkey-raw-base64`: chave pública do **trust anchor**, não a de um signatário;
+- `--key-registry-snapshot-digest`: digest do locator do `key_authorization_registry/v1`, ou seja, do envelope
+  assinado completo. Não é o `integrity.content_digest`.
+
+A assinatura do registry é verificada contra o anchor antes de qualquer signatário ser aceito. O digest sem a
+chave, ou combinado com `--allow-unpinned` ou `--allow-unsigned`, é rejeitado. Sem
+`--key-registry-snapshot-digest`, vale o modo anterior de chave única.
+
+**Papel:** além da concessão em `allowed_actions`, o `role` da entrada precisa ser o papel ratificado do schema
+(ADR-0001 §12.7). Em `authorization_receipt/v1` e `execution_receipt/v1`, o papel depende da `action` do envelope.
+Nesses dois schemas a concessão também é exata: `allowed_actions` precisa conter o par `(schema, action)` do próprio
+envelope. Uma concessão de `rollback_toggle` não autoriza um recibo de `shadow_mode_enable`.
+Schema ou `action` sem papel ratificado é rejeitado. Só `legacy_step2_implementation_evidence/v1` aceita dois papéis:
+`trust_anchor`, usado nos registries ratificados, e `legacy_evidence_verifier`, o nome do perfil na ADR.
+
+**Validade:** um schema sem instante próprio, como `business_calendar/v1`, exige que a chave fosse válida no
+`issued_at_utc` do registry referenciado.
+
+**Épocas:** o digest fixa o tip. Um tip com `key_id` duplicado ou malformado é rejeitado, mesmo que a entrada não seja
+usada. Um envelope pode apontar para o tip ou para um snapshot anterior, por exemplo evidência Step 2 na época 3 com o
+tip na época 6. O snapshot anterior precisa estar no store, ser assinado pelo mesmo trust anchor, ter `epoch` menor e
+`issued_at_utc` não posterior ao do tip. Cada chave dele precisa continuar no tip com os mesmos campos e valores. Só
+`allowed_actions` pode mudar, e apenas por acréscimo. Época igual ou posterior à do tip, chave ausente, duplicada ou
+alterada e ação retirada são rejeitadas. Isso inclui mudança de `lifecycle_state`: se o tip revoga uma chave, os
+snapshots em que ela estava ativa deixam de ser aceitos.
+
+### 12.2 Assinatura por porta injetada
+
+`p1.sign_p1_with_port(payload, schema=..., signer_port=..., key_id=...)` entrega à porta a mensagem P1 exata
+(`prefixo || 0x00 || SHA-256(JCS(preimagem))`) e espera 64 bytes. A porta não deve refazer o hash. Informe
+`public_key_raw32` para conferir a assinatura antes de liberar o envelope.
+
+### 12.3 Rascunho do `smart_ads_live_read_activation_receipt/v1`
+
+```bash
+python -m tools.governance.cli build-live-read-activation --params params.json --out activation.json
+```
+
+O resultado não é assinado e não autoriza efeito. O schema fechado não tem `effect_authorized`; o marcador é
+`eligibility_only: true`. Os campos `*_digest` são derivados dos locators e não são parâmetros.
+
+### 12.4 Runtime protegido injetado (d4-tip e admissão)
+
+`decomposition_b2_cli.run_b2_command(args, runtime=...)` ou `register_b2_subparsers(sub, runtime=...)` usam o
+runtime do chamador, que continua responsável por fechá-lo. Flags locais de estado e de relógio são rejeitadas.
+Um runtime apoiado em arquivos precisa expor o diretório em `runtime_state_dir`: `--out` dentro dele é recusado, mesmo
+com `--allow-overwrite`, e também quando o diretório foi movido ou substituído.
+`--advance-cas` exige que o runtime implemente `compare_and_swap_decomposition_head` e passe a `post_lock_check`
+o estado protegido, com os mesmos campos do `state.json` local (inclusive `config_bytes_b64`).
+
+---
+
 ## Premissas (assunções explícitas)
 
 - **Formato de `principal_ref`**: assumido como `"principal:<slug>"`

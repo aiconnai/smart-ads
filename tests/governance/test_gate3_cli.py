@@ -19,7 +19,7 @@ from smart_ads.contracts.jcs import ArtifactLocator, canonicalize_jcs
 from smart_ads.ports.cell_runtime import ClockAttestation
 from tests.contract._s12_prereqs import build_s12_prereqs
 from tests.governance._pr45_fixtures import (
-    REPO_ROOT, build_clean_wheel, make_ed25519_signer, sign_and_store_envelope,
+    REPO_ROOT, build_clean_wheel, make_ed25519_signer, sign_and_store_envelope, signer_for_schema,
 )
 from tests.governance._pr45_pr4_fixtures import _store_driver_and_registry, store_model, store_p1_env
 from tests.governance._pr45_pr5_seam_fixtures import build_real_decomp_artifacts
@@ -328,8 +328,9 @@ def _seed_reconciliation(store: FilesystemCellObjectStore, signer: dict[str, Any
 
 def _seed_fork(store: FilesystemCellObjectStore, signer: dict[str, Any]) -> dict[str, ArtifactLocator]:
     def put(env: dict[str, Any]) -> ArtifactLocator:
+        key = signer_for_schema(signer, env["$schema"])
         return sign_and_store_envelope(
-            store, env, signer["priv_pem"], registry_locator=signer["reg_locator"], key_id=signer["key_id"]
+            store, env, key["priv_pem"], registry_locator=key["reg_locator"], key_id=key["key_id"]
         )[1]
 
     g_loc, m_loc = build_real_decomp_artifacts(store, signer)
@@ -358,10 +359,10 @@ def _seed_fork(store: FilesystemCellObjectStore, signer: dict[str, Any]) -> dict
     return {"genesis": g_loc, "wrong_active": t1, "adj": adj_loc}
 
 
-def _seed_world(tmp: Path, wheel: Path) -> dict[str, Any]:
+def _seed_world(tmp: Path, wheel: Path, *, make_signer: Any = make_ed25519_signer) -> dict[str, Any]:
     root = tmp / "store"
     store = FilesystemCellObjectStore(root)
-    signer = make_ed25519_signer(tmp / "keys", store, issued_at_utc="2026-09-01T00:00:00Z")
+    signer = make_signer(tmp / "keys", store, issued_at_utc="2026-09-01T00:00:00Z")
     other = make_ed25519_signer(tmp / "other_keys", FilesystemCellObjectStore(tmp / "other_store"), name="other")
     _, run = store_p1_env(store, signer, _RUN, {"$schema": _RUN, "run_id": "run:g3-001"}, signed=True)
     _, driver, _ = _store_driver_and_registry(store, signer, signed=True)

@@ -16,6 +16,7 @@ verified against the trust anchor out of band, never against a registry.
 from __future__ import annotations
 
 import copy
+from datetime import datetime
 import hashlib
 import json
 import re
@@ -23,14 +24,23 @@ import subprocess
 from typing import Any
 from urllib.parse import quote
 
+from tools.governance.decomposition_fs import (
+    reject_private_key_fields,
+    validate_strict_id,
+)
 from tools.governance.decomposition_scope import LEGACY_SOURCE_IDENTITY
-from tools.governance.locator import validate_locator
+from tools.governance.locator import exact_fields, nonempty, validate_locator
 
 _SHA256_PREFIXED = re.compile(r"^sha256:[0-9a-f]{64}$")
 _HEX40 = re.compile(r"^[0-9a-f]{40}$")
 _LIFECYCLE_STATES = {"active", "revoked", "expired"}
 _LEGACY_SOURCE_IDENTITY = LEGACY_SOURCE_IDENTITY
 _ADR_PATH = "docs/adr/ADR-0001-smart-ads-read-gateway.md"
+_KEY_ID = re.compile(r"key:ed25519:[0-9a-f]{64}")
+_UTC_INSTANT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{6})?Z")
+_OPAQUE_REF = re.compile(r"[a-z][a-z0-9_]*:[A-Za-z0-9._:-]+")
+LIVE_READ_ACTIVATION_SCHEMA = "smart_ads/smart_ads_live_read_activation_receipt/v1"
+_LIVE_READ_CONSUMER_REPOSITORY = "limaronaldo/hermes-ronaldo"
 
 
 # ---------------------------------------------------------------------------
@@ -85,6 +95,8 @@ def _validate_registry_entry(entry: dict[str, Any]) -> None:
     missing = required - set(entry.keys())
     if missing:
         raise ValueError(f"build_key_registry: entry missing members {sorted(missing)}")
+    if set(entry) != required:
+        raise ValueError(f"build_key_registry: entry has unknown members {sorted(set(entry) - required)}")
 
     raw = base64.b64decode(entry["public_key_base64"], validate=True)
     if len(raw) != 32:
@@ -102,6 +114,19 @@ def _validate_registry_entry(entry: dict[str, Any]) -> None:
         raise ValueError(
             f"build_key_registry: lifecycle_state must be one of {sorted(_LIFECYCLE_STATES)}"
         )
+    _validate_registry_entry_members(entry)
+
+
+def _validate_registry_entry_members(entry: dict[str, Any]) -> None:
+    """Close the nested members too: an extra field must never reach the draft, whatever its name."""
+    exact_fields(entry["validity"], {"from", "until"}, "build_key_registry: validity")
+    if not isinstance(entry["allowed_actions"], list):
+        raise ValueError("build_key_registry: allowed_actions must be a list")
+    for idx, grant in enumerate(entry["allowed_actions"]):
+        label = f"build_key_registry: allowed_actions[{idx}]"
+        exact_fields(grant, {"schema", "action"}, label)
+        nonempty(grant["schema"], f"{label}.schema")
+        nonempty(grant["action"], f"{label}.action")
 
 
 def build_key_registry(
@@ -111,6 +136,10 @@ def build_key_registry(
     entries: list[dict[str, Any]],
     signer_key_id: str | None = None,
 ) -> dict[str, Any]:
+    reject_private_key_fields(
+        {"trust_anchor_id": trust_anchor_id, "issued_at_utc": issued_at_utc, "entries": entries, "signer_key_id": signer_key_id},
+        label="build_key_registry",
+    )
     if epoch < 1:
         raise ValueError(f"build_key_registry: epoch must be >= 1, got {epoch}")
 
@@ -494,6 +523,118 @@ def build_delivery_mode_decision(
         "delivery_mode": "manual",
         "decided_by_principal_ref": decided_by_principal_ref,
         "decided_at_utc": decided_at_utc,
+        "integrity": {
+            "key_registry_snapshot_locator": copy.deepcopy(key_registry_snapshot_locator),
+            "key_id": signer_key_id,
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# smart_ads_live_read_activation_receipt/v1 — P1 domain SMART-ADS:LIVE-READ-ACTIVATION:V1
+# ---------------------------------------------------------------------------
+
+
+def _activation_ref(value: object, *, name: str, prefix: str) -> str:
+    if not isinstance(value, str) or not _OPAQUE_REF.fullmatch(value) or value.split(":", 1)[0] != prefix:
+        raise ValueError(f"build_live_read_activation_receipt: {name} must be a '{prefix}:<id>' reference")
+    return value
+
+
+def _activation_instant(value: object, *, name: str) -> datetime:
+    """Parse the two UTC forms the receipt contract accepts: whole seconds or exactly six fractional digits."""
+    label = f"build_live_read_activation_receipt: {name}"
+    if not isinstance(value, str) or not _UTC_INSTANT.fullmatch(value):
+        raise ValueError(f"{label} must be UTC YYYY-MM-DDTHH:MM:SS[.ffffff]Z")
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"{label} is not a valid calendar instant") from exc
+
+
+def _activation_locators(raw: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Validate the typed locators; every `*_digest` of the schema is derived from its own locator."""
+    paired = {
+        "legacy_seam_release": "smart_ads/legacy_seam_release/v1",
+        "ibvi_ads_delegation_contract": "smart_ads/ibvi_ads_delegation_contract/v1",
+        "consumer_feature_flag_contract": "smart_ads/consumer_feature_flag_contract/v1",
+        "legacy_step2_evidence": "smart_ads/legacy_step2_implementation_evidence/v1",
+    }
+    unpaired = {
+        "migration_run_context": "smart_ads/migration_run_context/v1",
+        "wheel_build_provenance": "smart_ads/wheel_build_provenance/v1",
+    }
+    fields: dict[str, Any] = {}
+    for stem, schema in {**paired, **unpaired}.items():
+        locator = raw[f"{stem}_locator"]
+        validate_locator(locator, schema)
+        fields[f"{stem}_locator"] = copy.deepcopy(locator)
+        if stem in paired:
+            fields[f"{stem}_digest"] = locator["content_digest"]
+    return fields
+
+
+def build_live_read_activation_receipt(
+    *,
+    activation_id: str,
+    migration_run_context_locator: dict[str, Any],
+    wheel_build_provenance_locator: dict[str, Any],
+    wheel_digest: str,
+    legacy_seam_release_locator: dict[str, Any],
+    consumer_commit_sha: str,
+    ibvi_ads_delegation_contract_locator: dict[str, Any],
+    consumer_feature_flag_contract_locator: dict[str, Any],
+    read_plane_scope: str,
+    approving_principal_ref: str,
+    legacy_step2_evidence_locator: dict[str, Any],
+    issued_at_utc: str,
+    valid_until_utc: str,
+    key_registry_snapshot_locator: dict[str, Any],
+    signer_key_id: str,
+    effect_authorized: bool = False,
+) -> dict[str, Any]:
+    """Build an UNSIGNED `smart_ads_live_read_activation_receipt/v1` draft (eligibility only).
+
+    The closed schema has no `effect_authorized` member: `eligibility_only: true` is its non-authorizing
+    marker. `effect_authorized` is therefore only a caller assertion, must be the literal `False`, and is
+    never emitted. `eligibility_only` and `consumer_repository` are fixed by the schema, so neither is a parameter.
+    """
+    label = "build_live_read_activation_receipt"
+    reject_private_key_fields(dict(locals()), label=label)
+    if effect_authorized is not False:
+        raise ValueError(f"{label}: effect_authorized must be the literal false")
+    validate_strict_id(activation_id, field_name=f"{label}: activation_id")
+    if not isinstance(wheel_digest, str) or not _SHA256_PREFIXED.fullmatch(wheel_digest):
+        raise ValueError(f"{label}: wheel_digest must be 'sha256:<64 hex>'")
+    if not isinstance(consumer_commit_sha, str) or not _HEX40.fullmatch(consumer_commit_sha):
+        raise ValueError(f"{label}: consumer_commit_sha must be 40 lowercase hex")
+    if not isinstance(signer_key_id, str) or not _KEY_ID.fullmatch(signer_key_id):
+        raise ValueError(f"{label}: signer_key_id must be 'key:ed25519:<64 hex>'")
+    issued = _activation_instant(issued_at_utc, name="issued_at_utc")
+    if issued >= _activation_instant(valid_until_utc, name="valid_until_utc"):
+        raise ValueError(f"{label}: issued_at_utc must precede valid_until_utc")
+    validate_locator(key_registry_snapshot_locator, "smart_ads/key_authorization_registry/v1")
+    return {
+        "$schema": LIVE_READ_ACTIVATION_SCHEMA,
+        "activation_id": activation_id,
+        "eligibility_only": True,
+        **_activation_locators({
+            "migration_run_context_locator": migration_run_context_locator,
+            "wheel_build_provenance_locator": wheel_build_provenance_locator,
+            "legacy_seam_release_locator": legacy_seam_release_locator,
+            "ibvi_ads_delegation_contract_locator": ibvi_ads_delegation_contract_locator,
+            "consumer_feature_flag_contract_locator": consumer_feature_flag_contract_locator,
+            "legacy_step2_evidence_locator": legacy_step2_evidence_locator,
+        }),
+        "wheel_digest": wheel_digest,
+        "consumer_repository": _LIVE_READ_CONSUMER_REPOSITORY,
+        "consumer_commit_sha": consumer_commit_sha,
+        "read_plane_scope": _activation_ref(read_plane_scope, name="read_plane_scope", prefix="scope"),
+        "approving_principal_ref": _activation_ref(
+            approving_principal_ref, name="approving_principal_ref", prefix="principal"
+        ),
+        "issued_at_utc": issued_at_utc,
+        "valid_until_utc": valid_until_utc,
         "integrity": {
             "key_registry_snapshot_locator": copy.deepcopy(key_registry_snapshot_locator),
             "key_id": signer_key_id,

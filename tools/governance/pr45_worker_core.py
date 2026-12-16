@@ -81,6 +81,9 @@ _ALLOWED_P1_PREFIXES: Mapping[str, str] = MappingProxyType(
 )
 _DER_ED25519_SPKI_HEADER = bytes.fromhex("302a300506032b6570032100")
 _KEY_REGISTRY_SCHEMA = "smart_ads/key_authorization_registry/v1"
+_KEY_REGISTRY_DOMAIN = "SMART-ADS:KEY-REGISTRY:V1\n"
+_EXACT_ACTION_SCHEMAS = frozenset({"smart_ads/authorization_receipt/v1", "smart_ads/execution_receipt/v1"})
+_SIGNED_INTEGRITY_KEYS = frozenset({"key_id", "key_registry_snapshot_locator", "content_digest", "signature_base64"})
 _ENVELOPE_TS_FIELDS = (
     "issued_at_utc", "created_at_utc", "executed_at_utc", "evaluated_at_utc",
     "verified_at_utc", "captured_at_utc", "committed_at_utc", "completed_at_utc",
@@ -170,9 +173,7 @@ def _extract_envelope_ts_us(envelope: Mapping[str, Any]) -> int | None:
     for field in _ENVELOPE_TS_FIELDS:
         raw_val = envelope.get(field)
         if raw_val is not None:
-            return parse_timestamp_utc_micros(
-                raw_val, field_name=f"envelope.{field}", allow_whole_seconds=True
-            )
+            return parse_timestamp_utc_micros(raw_val, field_name=f"envelope.{field}", allow_whole_seconds=True)
     return None
 
 
@@ -189,7 +190,7 @@ def _select_registry_entry(reg_doc: Mapping[str, Any], *, key_id: str) -> Mappin
 
 
 def _validate_registry_entry(
-    entry: Mapping[str, Any], *, key_id: str, schema_id: str, env_ts_us: int | None
+    entry: Mapping[str, Any], *, key_id: str, schema_id: str, env_ts_us: int | None, envelope: Mapping[str, Any] | None = None
 ) -> bytes:
     validate_ed25519_key_id(entry.get("key_id"), field_name="entry.key_id")
     if entry.get("key_id") != key_id:
@@ -203,11 +204,12 @@ def _validate_registry_entry(
     if entry.get("lifecycle_state") != "active":
         raise ClosedValidationError("registry signer key lifecycle_state is not active")
     allowed = entry.get("allowed_actions")
-    if not isinstance(allowed, list) or not any(
-        isinstance(item, Mapping) and item.get("schema") == schema_id and type(item.get("action")) is str and bool(item["action"].strip())
-        for item in allowed
-    ):
-        raise ClosedValidationError(f"registry signer lacks allowed_actions entry for {schema_id!r}")
+    pairs = [i for i in allowed if isinstance(i, Mapping) and i.get("schema") == schema_id] if isinstance(allowed, list) else []
+    grants = [i["action"] for i in pairs if type(i.get("action")) is str and i["action"].strip()]
+    if envelope is not None and schema_id in _EXACT_ACTION_SCHEMAS:  # a receipt needs its own `(schema, action)` pair
+        grants = [a for a in grants if a == envelope.get("action")]
+    if not grants:
+        raise ClosedValidationError(f"registry signer lacks allowed_actions entry for {schema_id!r} (action {(envelope or {}).get('action')!r})")
     _validate_entry_validity(entry.get("validity"), env_ts_us=env_ts_us)
     return raw32
 
@@ -224,14 +226,24 @@ def _validate_entry_validity(validity: object, *, env_ts_us: int | None) -> None
 
 
 class OpenSslP1SignatureVerifier(P1SignatureVerifierPort):
-    """P1 Ed25519 and key-registry verifier using libcrypto with a CLI fallback."""
+    """P1 Ed25519 and key-registry verifier using libcrypto with a CLI fallback.
+
+    `expected_pubkey_b64` pins one sole signer; `registry_anchor_b64` + `pinned_registry_digest` instead pin the
+    registry snapshot and its external trust anchor, so that each envelope signer resolves from that snapshot.
+    """
 
     def __init__(
-        self, expected_pubkey_b64: str | None = None, *, openssl_timeout: int = 10
+        self, expected_pubkey_b64: str | None = None, *, openssl_timeout: int = 10,
+        registry_anchor_b64: str | None = None, pinned_registry_digest: str | None = None,
     ) -> None:
         if type(openssl_timeout) is not int or not (1 <= openssl_timeout <= 60):
             raise ClosedValidationError("openssl_timeout: expected integer in [1, 60]")
-        self._timeout = openssl_timeout
+        if (registry_anchor_b64 is None) != (pinned_registry_digest is None):
+            raise ClosedValidationError("verifier: a pinned registry digest and its trust anchor are required together")
+        self._timeout, self._anchor = openssl_timeout, None
+        if registry_anchor_b64 is not None:
+            digest = validate_sha256_prefixed(pinned_registry_digest, field_name="key_registry_snapshot_digest")
+            self._anchor = (decode_strict_base64(registry_anchor_b64, field_name="registry_anchor_b64", expected_len=32), digest)
         self._reg_cache: dict[tuple[ArtifactLocator, bytes], Mapping[str, Any]] = {}
         if expected_pubkey_b64 is None:
             self._expected_raw32: bytes | None = None
@@ -241,8 +253,15 @@ class OpenSslP1SignatureVerifier(P1SignatureVerifierPort):
             self._expected_raw32 = raw32
             self._expected_key_id = "key:ed25519:" + hashlib.sha256(raw32).hexdigest()
 
+    def load_registry(self, store: CellObjectStorePort, reg_loc: ArtifactLocator) -> Mapping[str, Any]:
+        rk = (reg_loc, store.get_bytes(reg_loc.object_ref))
+        if (reg_doc := self._reg_cache.get(rk)) is None:
+            reg_doc = _load_verified_registry(store, reg_loc, anchor=self._anchor, timeout=self._timeout)
+            self._reg_cache[rk] = reg_doc
+        return reg_doc
+
     def verify_p1_envelope_signature(
-        self, *, envelope: Mapping[str, Any], domain_prefix: str, store: CellObjectStorePort
+        self, *, envelope: Mapping[str, Any], domain_prefix: str, store: CellObjectStorePort, _check_exact_action: bool = True
     ) -> None:
         if not isinstance(envelope, Mapping) or not isinstance(store, CellObjectStorePort):
             raise ClosedValidationError("verifier: expected envelope Mapping and store")
@@ -254,18 +273,10 @@ class OpenSslP1SignatureVerifier(P1SignatureVerifierPort):
             raise ClosedValidationError("verifier: content_digest mismatch")
         if self._expected_key_id is not None and integ.key_id != self._expected_key_id:
             raise ClosedValidationError("verifier: key_id mismatch against pubkey")
-        reg_loc = integ.key_registry_snapshot_locator
-        if isinstance(reg_loc, ArtifactLocator):
-            reg_raw = store.get_bytes(reg_loc.object_ref)
-            rk = (reg_loc, reg_raw)
-            if (reg_doc := self._reg_cache.get(rk)) is None:
-                reg_doc = _load_verified_registry(store, reg_loc)
-                self._reg_cache[rk] = reg_doc
-        else:
-            reg_doc = _load_verified_registry(store, reg_loc)
+        reg_doc = self.load_registry(store, integ.key_registry_snapshot_locator)
         env_ts_us = _extract_envelope_ts_us(envelope)
         _check_registry_issued_before_envelope(reg_doc, env_ts_us)
-        raw32 = _validate_registry_entry(_select_registry_entry(reg_doc, key_id=integ.key_id), key_id=integ.key_id, schema_id=schema_id, env_ts_us=env_ts_us)
+        raw32 = _validate_registry_entry(_select_registry_entry(reg_doc, key_id=integ.key_id), key_id=integ.key_id, schema_id=schema_id, env_ts_us=env_ts_us, envelope=envelope if _check_exact_action else None)
         if self._expected_raw32 is not None and raw32 != self._expected_raw32:
             raise ClosedValidationError("verifier: pubkey bytes mismatch")
         sig64 = decode_strict_base64(integ.signature_base64, field_name="integrity.signature_base64", expected_len=64)
@@ -273,27 +284,42 @@ class OpenSslP1SignatureVerifier(P1SignatureVerifierPort):
 
 
 def _load_verified_registry(
-    store: CellObjectStorePort, reg_loc: ArtifactLocator
+    store: CellObjectStorePort, reg_loc: ArtifactLocator, *, anchor: tuple[bytes, str] | None = None, timeout: int = 10
 ) -> Mapping[str, Any]:
+    """Layer-3 registry load; `anchor` = (trust-anchor raw32, pinned digest) also authenticates the snapshot."""
+    if anchor is not None and reg_loc.content_digest != anchor[1]:
+        raise ClosedValidationError("verifier: key registry snapshot digest does not match the pinned digest")
     reg_doc = store.get_json_artifact(reg_loc)
     if not isinstance(reg_doc, Mapping) or reg_doc.get("$schema") != _KEY_REGISTRY_SCHEMA:
         raise ClosedValidationError("key_authorization_registry: invalid $schema")
     if ArtifactLocator.for_canonical_bytes(_KEY_REGISTRY_SCHEMA, canonicalize_jcs(reg_doc)) != reg_loc:
         raise ClosedValidationError("key_authorization_registry: Layer-3 digest mismatch")
+    if anchor is not None:
+        _verify_registry_anchor_signature(reg_doc, anchor[0], timeout=timeout)
     return reg_doc
 
 
-def _check_registry_issued_before_envelope(
-    reg_doc: Mapping[str, Any], env_ts_us: int | None
-) -> None:
+def _verify_registry_anchor_signature(reg_doc: Mapping[str, Any], raw32: bytes, *, timeout: int) -> None:
+    """ADR-0001 12.1: only the external trust anchor signs a registry; it never resolves through a registry."""
+    integ = reg_doc.get("integrity")
+    if not isinstance(integ, Mapping) or set(integ) != _SIGNED_INTEGRITY_KEYS or integ["key_registry_snapshot_locator"] is not None:
+        raise ClosedValidationError("key_authorization_registry: unsigned or malformed trust-anchor integrity")
+    if integ["key_id"] != "key:ed25519:" + hashlib.sha256(raw32).hexdigest():
+        raise ClosedValidationError("key_authorization_registry: not signed by the pinned trust anchor")
+    if integ["content_digest"] != p1_content_digest(reg_doc):
+        raise ClosedValidationError("key_authorization_registry: integrity.content_digest mismatch")
+    sig64 = decode_strict_base64(integ["signature_base64"], field_name="registry.integrity.signature_base64", expected_len=64)
+    try:
+        _verify_openssl_ed25519(raw32, p1_signing_message(reg_doc, _KEY_REGISTRY_DOMAIN), sig64, timeout=timeout)
+    except ClosedValidationError as exc:
+        raise ClosedValidationError(f"key_authorization_registry: trust-anchor signature rejected: {exc}") from exc
+
+
+def _check_registry_issued_before_envelope(reg_doc: Mapping[str, Any], env_ts_us: int | None) -> None:
     raw_issued = reg_doc.get("issued_at_utc")
     if raw_issued is None:
         raise ClosedValidationError("key_authorization_registry: missing issued_at_utc")
-    reg_us = parse_timestamp_utc_micros(
-        raw_issued,
-        field_name="registry.issued_at_utc",
-        allow_whole_seconds=True,
-    )
+    reg_us = parse_timestamp_utc_micros(raw_issued, field_name="registry.issued_at_utc", allow_whole_seconds=True)
     if env_ts_us is not None and reg_us > env_ts_us:
         raise ClosedValidationError("registry issued_at_utc is after envelope timestamp")
 
@@ -302,18 +328,12 @@ class _VerifyingStoreBase(CellObjectStorePort):
     """Shared Layer-3 + Ed25519 P1 read verification wrapper over `CellObjectStorePort`."""
 
     def __init__(
-        self,
-        inner: CellObjectStorePort,
-        *,
-        verifier: P1SignatureVerifierPort | None = None,
-        require_signed: bool = False,
+        self, inner: CellObjectStorePort, *, verifier: P1SignatureVerifierPort | None = None, require_signed: bool = False
     ) -> None:
         if type(require_signed) is not bool:
             raise ClosedValidationError("verifying store: require_signed must be bool")
         if require_signed and verifier is None:
-            raise ClosedValidationError(
-                "verifying store with require_signed=True requires signature_verifier"
-            )
+            raise ClosedValidationError("verifying store with require_signed=True requires signature_verifier")
         self._inner = inner
         self._verifier = verifier
         self._require_signed = require_signed
@@ -339,9 +359,7 @@ class _VerifyingStoreBase(CellObjectStorePort):
 
     def _verify_if_needed(self, locator: ArtifactLocator, doc: Mapping[str, Any]) -> None:
         integ = doc.get("integrity")
-        is_signed = isinstance(integ, Mapping) and (
-            "signature_base64" in integ or "content_digest" in integ
-        )
+        is_signed = isinstance(integ, Mapping) and ("signature_base64" in integ or "content_digest" in integ)
         if not (self._require_signed or is_signed):
             return
         cache_key = (locator.artifact_type, locator.content_digest)
@@ -355,9 +373,7 @@ class _VerifyingStoreBase(CellObjectStorePort):
                 return
             raise ClosedValidationError(f"unprofiled P1 schema {locator.artifact_type!r}")
         if self._verifier is not None:
-            self._verifier.verify_p1_envelope_signature(
-                envelope=doc, domain_prefix=prefix, store=self
-            )
+            self._verifier.verify_p1_envelope_signature(envelope=doc, domain_prefix=prefix, store=self)
         self._verified_cache.add(cache_key)
 
 
@@ -428,9 +444,7 @@ class BuiltinRuleOfflineIntelligence(OfflineIntelligencePort):
         self, *, context: EvaluationContext, evidence: Sequence[AnalysisEvidence]
     ) -> tuple[Finding, ...]:
         if len(evidence) != 1:
-            raise ClosedValidationError(
-                f"BuiltinRuleOfflineIntelligence: expected 1 AnalysisEvidence, got {len(evidence)}"
-            )
+            raise ClosedValidationError(f"BuiltinRuleOfflineIntelligence: expected 1 AnalysisEvidence, got {len(evidence)}")
         return evaluate_findings(context, evidence[0])
 
 
@@ -446,9 +460,7 @@ def _parse_locators(
     return tuple(ArtifactLocator.from_dict(item, expected_type=expected_type) for item in raw)
 
 
-def _parse_optional_unsigned_integrity(
-    raw: object, *, label: str = "integrity"
-) -> P1Integrity | None:
+def _parse_optional_unsigned_integrity(raw: object, *, label: str = "integrity") -> P1Integrity | None:
     if raw is None:
         return None
     integ = P1Integrity.from_dict(raw, require_signed=False)
@@ -520,11 +532,7 @@ def _run_worker_main(
             raise ClosedValidationError("worker params must be JSON object")
         require_signed = bool(req.get("require_signed", False))
         pubkey_b64 = req.get("pubkey_raw_base64")
-        verifier = (
-            OpenSslP1SignatureVerifier(pubkey_b64)
-            if require_signed or pubkey_b64 is not None
-            else None
-        )
+        verifier = OpenSslP1SignatureVerifier(pubkey_b64) if require_signed or pubkey_b64 is not None else None
         ctx = {
             "req": req,
             "store": FilesystemCellObjectStore(req["store_root"]),

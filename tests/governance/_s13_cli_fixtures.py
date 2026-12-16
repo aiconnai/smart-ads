@@ -6,6 +6,7 @@ activation, daily/weekly acceptance chain, proof-set and acceptance-record verif
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 import datetime
 from pathlib import Path
@@ -28,7 +29,7 @@ from smart_ads.contracts.shadow_calendar import ACCEPTANCE_METRIC_SET, Acceptanc
 from smart_ads.contracts.shadow_proof_set import OperationalReadProofSet, ShadowAcceptanceRecord, ShadowModeActivationResult
 from smart_ads.domain.catalog import ActivePartitionHead, DatasetSnapshot, GenerationManifest, ParquetObjectLocator
 from smart_ads.ports.cell_runtime import ClockAttestation
-from tests.governance._pr45_fixtures import make_ed25519_signer
+from tests.governance._pr45_fixtures import make_ed25519_signer, signer_for_schema
 from tests.governance._pr45_pr4_fixtures import _build_prereqs_and_registry, _store_op_read, store_model, store_p1_env
 from tests.governance._pr45_pr5_seam_fixtures import put_git_prov, sign_model
 from tests.unit import test_pr5_contracts_and_retention_bijection as pr5
@@ -42,7 +43,10 @@ CERT_VALID_UNTIL = "2027-01-31T00:00:00Z"
 _FIRST_MONDAY = datetime.date(2026, 11, 2)
 _PK = "year=2026/month=11"
 _CREATED = "2026-11-01T00:00:00Z"
-_ROLES = ("authorization", "reservation", "execution", "consumption", "effect_proof")
+_ROLE_MODELS = {
+    "authorization": AuthorizationReceipt, "reservation": AuthorizationReservationRecord, "execution": ExecutionReceipt,
+    "consumption": AuthorizationConsumptionRecord, "effect_proof": EffectProof,
+}
 _HEAD_SCHEMA = "smart_ads/live_certification_head/v1"
 
 
@@ -90,11 +94,11 @@ class S13World:
 
     @property
     def operator_key_ids(self) -> dict[str, str]:
-        return {OPERATOR: self.key_id}
+        return {OPERATOR: str(signer_for_schema(self.signer, DailyAcceptanceToken.SCHEMA)["key_id"])}
 
     @property
     def effect_key_ids(self) -> dict[str, str]:
-        return {role: self.key_id for role in _ROLES}
+        return {role: str(signer_for_schema(self.signer, model.SCHEMA)["key_id"]) for role, model in _ROLE_MODELS.items()}
 
     def params_for(self, cmd: str) -> dict[str, Any]:
         window = {"shadow_window_start_utc": ACTIVATED, "shadow_window_end_utc": EXPIRES}
@@ -386,11 +390,13 @@ def _seed_proof_set_and_record(
     return ps_loc, env.put(record)
 
 
-def seed_s13_world(tmp: Path) -> S13World:
+def seed_s13_world(
+    tmp: Path, *, make_signer: Callable[..., dict[str, Any]] = make_ed25519_signer
+) -> S13World:
     """Seed a signed `FilesystemCellObjectStore` holding a complete, causally ordered shadow-mode acceptance world."""
     root = tmp / "store"
     store = FilesystemCellObjectStore(root)
-    signer = make_ed25519_signer(tmp / "keys", store, issued_at_utc="2026-09-01T00:00:00Z")
+    signer = make_signer(tmp / "keys", store, issued_at_utc="2026-09-01T00:00:00Z")
     other = make_ed25519_signer(tmp / "other_keys", FilesystemCellObjectStore(tmp / "other_store"), name="other")
     env = _Env(store, signer)
     _, release, parity = pr5._build_seam_stack()
