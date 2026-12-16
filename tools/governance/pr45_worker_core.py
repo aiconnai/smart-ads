@@ -260,13 +260,8 @@ class OpenSslP1SignatureVerifier(P1SignatureVerifierPort):
             self._reg_cache[rk] = reg_doc
         return reg_doc
 
-    def _verify_p1_envelope_signature(
-        self,
-        *,
-        envelope: Mapping[str, Any],
-        domain_prefix: str,
-        store: CellObjectStorePort,
-        check_exact_action: bool = True,
+    def verify_p1_envelope_signature(
+        self, *, envelope: Mapping[str, Any], domain_prefix: str, store: CellObjectStorePort, _check_exact_action: bool = True
     ) -> None:
         if not isinstance(envelope, Mapping) or not isinstance(store, CellObjectStorePort):
             raise ClosedValidationError("verifier: expected envelope Mapping and store")
@@ -281,24 +276,11 @@ class OpenSslP1SignatureVerifier(P1SignatureVerifierPort):
         reg_doc = self.load_registry(store, integ.key_registry_snapshot_locator)
         env_ts_us = _extract_envelope_ts_us(envelope)
         _check_registry_issued_before_envelope(reg_doc, env_ts_us)
-        raw32 = _validate_registry_entry(
-            _select_registry_entry(reg_doc, key_id=integ.key_id),
-            key_id=integ.key_id,
-            schema_id=schema_id,
-            env_ts_us=env_ts_us,
-            envelope=envelope if check_exact_action else None,
-        )
+        raw32 = _validate_registry_entry(_select_registry_entry(reg_doc, key_id=integ.key_id), key_id=integ.key_id, schema_id=schema_id, env_ts_us=env_ts_us, envelope=envelope if _check_exact_action else None)
         if self._expected_raw32 is not None and raw32 != self._expected_raw32:
             raise ClosedValidationError("verifier: pubkey bytes mismatch")
         sig64 = decode_strict_base64(integ.signature_base64, field_name="integrity.signature_base64", expected_len=64)
         _verify_openssl_ed25519(raw32, p1_signing_message(envelope, domain_prefix), sig64, timeout=self._timeout)
-
-    def verify_p1_envelope_signature(
-        self, *, envelope: Mapping[str, Any], domain_prefix: str, store: CellObjectStorePort
-    ) -> None:
-        self._verify_p1_envelope_signature(
-            envelope=envelope, domain_prefix=domain_prefix, store=store, check_exact_action=True
-        )
 
 
 def _load_verified_registry(

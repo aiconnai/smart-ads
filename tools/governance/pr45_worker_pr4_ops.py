@@ -480,9 +480,7 @@ class _RetentionP1Verifier(P1SignatureVerifierPort):
             raise ClosedValidationError("verifier: key_authorization_registry digest not in authenticated trust-anchor lineage")
     def verify_p1_envelope_signature(self, *, envelope: Mapping[str, Any], domain_prefix: str, store: CellObjectStorePort) -> None:
         if isinstance(self._inner, OpenSslP1SignatureVerifier):
-            self._inner._verify_p1_envelope_signature(
-                envelope=envelope, domain_prefix=domain_prefix, store=store, check_exact_action=False
-            )
+            self._inner.verify_p1_envelope_signature(envelope=envelope, domain_prefix=domain_prefix, store=store, _check_exact_action=False)
         else:
             self._inner.verify_p1_envelope_signature(envelope=envelope, domain_prefix=domain_prefix, store=store)
         integ = P1Integrity.from_dict(envelope.get("integrity"), require_signed=True)
