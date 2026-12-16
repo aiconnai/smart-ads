@@ -17,6 +17,13 @@ from tools.governance import gov1_wheel, p1
 from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+RECEIPT_SCHEMAS = frozenset({"smart_ads/authorization_receipt/v1", "smart_ads/execution_receipt/v1"})
+# Every effect action with a ratified receipt signer; `test_registry_trust_roles` keeps it equal to the verifier map.
+RECEIPT_ACTIONS: tuple[str, ...] = (
+    "cutover_execution", "deployment_config_apply", "incident_rollback", "legacy_read_retirement", "provider_call_7b_candidate",
+    "provider_call_7b_reference", "provider_operational_read", "readiness_attestation_sign", "retention_release",
+    "retention_root_admission", "rollback_toggle", "shadow_mode_enable", "workload_identity_provision",
+)
 _CACHED_CLEAN_WHEEL: tuple[str, bytes] | None = None
 
 
@@ -34,8 +41,11 @@ def make_ed25519_keypair(tmp_dir: Path, name: str = "signer") -> tuple[Path, byt
 
 
 def all_pr45_actions() -> list[tuple[str, str]]:
-    """Return `(schema, action)` pairs covering all P1 schemas in PR45_CLI_P1_DOMAIN_PREFIXES."""
-    return [(schema, "sign") for schema in sorted(PR45_CLI_P1_DOMAIN_PREFIXES)]
+    """Return `(schema, action)` pairs covering all P1 schemas; receipts are granted one exact effect action at a time."""
+    return [
+        (schema, action) for schema in sorted(PR45_CLI_P1_DOMAIN_PREFIXES)
+        for action in (RECEIPT_ACTIONS if schema in RECEIPT_SCHEMAS else ("sign",))
+    ]
 
 
 def build_key_registry_entry(
@@ -106,6 +116,13 @@ def make_ed25519_signer(
         "anchor_raw32": anchor_raw32,
         "registry": signed_reg,
     }
+
+
+def signer_for_schema(signer: Mapping[str, Any], schema_id: str, action: object = None) -> Mapping[str, Any]:
+    """Select the role key of a multi-key signer (`by_effect`, then `by_schema`); a single-key signer signs all."""
+    by_schema: Mapping[str, Any] = signer.get("by_schema", {}).get(schema_id, signer)
+    selected: Mapping[str, Any] = signer.get("by_effect", {}).get((schema_id, action), by_schema)
+    return selected
 
 
 def _resolve_p1_prefix(schema_id: str) -> str:

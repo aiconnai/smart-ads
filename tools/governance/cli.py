@@ -270,6 +270,7 @@ def cmd_build_trust_anchor(args: argparse.Namespace) -> int:
 
 def cmd_build_registry(args: argparse.Namespace) -> int:
     params = _read_json_file(args.params)
+    decomposition_fs.reject_private_key_fields(params, label="build-registry params")
     exact_fields(
         params,
         {"trust_anchor_id", "epoch", "issued_at_utc", "entries", "signer_key_id"},
@@ -482,6 +483,38 @@ def cmd_build_delivery_mode(args: argparse.Namespace) -> int:
     )
     info = _write_json_file(args.out, rec, allow_overwrite=True)
     _print_json(info)
+    return 0
+
+
+_LIVE_READ_ACTIVATION_PARAMS: Final[frozenset[str]] = frozenset(
+    {
+        "activation_id",
+        "migration_run_context_locator",
+        "wheel_build_provenance_locator",
+        "wheel_digest",
+        "legacy_seam_release_locator",
+        "consumer_commit_sha",
+        "ibvi_ads_delegation_contract_locator",
+        "consumer_feature_flag_contract_locator",
+        "read_plane_scope",
+        "approving_principal_ref",
+        "legacy_step2_evidence_locator",
+        "issued_at_utc",
+        "valid_until_utc",
+        "key_registry_snapshot_locator",
+        "signer_key_id",
+    }
+)
+
+
+def cmd_build_live_read_activation(args: argparse.Namespace) -> int:
+    params = _read_json_file(args.params)
+    decomposition_fs.reject_private_key_fields(params, label="build-live-read-activation params")
+    effect_authorized = params.pop("effect_authorized", False)
+    exact_fields(params, set(_LIVE_READ_ACTIVATION_PARAMS), "build-live-read-activation params")
+    draft = artifacts.build_live_read_activation_receipt(**params, effect_authorized=effect_authorized)
+    info = _write_json_file(args.out, draft, allow_overwrite=True)
+    _print_json({**info, "signed": False, "eligibility_only": True, "effect_authorized": False})
     return 0
 
 
@@ -1592,6 +1625,7 @@ def _register_gate2_and_run_subparsers(sub: argparse._SubParsersAction[Any]) -> 
         ("build-receipt", cmd_build_receipt),
         ("build-run-context", cmd_build_run_context),
         ("build-delivery-mode", cmd_build_delivery_mode),
+        ("build-live-read-activation", cmd_build_live_read_activation),
     ):
         p = sub.add_parser(cmd_name)
         p.add_argument("--params", required=True)

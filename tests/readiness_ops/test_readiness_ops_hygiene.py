@@ -54,10 +54,17 @@ def test_readiness_ops_modules_are_discovered() -> None:
         "__init__.py",
         "authenticated_clock.py",
         "cert7b_cli.py",
+        "cert7b_external_verify.py",
+        "cert7b_run_lineage.py",
+        "clock_issuer.py",
+        "live_certification_db.py",
+        "live_certification_service.py",
         "meta_reference_harness.py",
+        "meta_transport_adapter.py",
         "pipeboard_transport.py",
         "verified_d4_admin.py",
     } <= {p.name for p in FILES}
+    assert (PACKAGE / "sql" / "001_live_certification_head.sql").is_file()
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)

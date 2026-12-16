@@ -23,6 +23,7 @@ PG_MIGRATIONS: Final[tuple[tuple[int, str], ...]] = (
     (20261212, "002_dispatch_clock_columns.sql"),
     (20261214, "003_restoration_quarantine.sql"),
 )
+RETRYABLE_SQLSTATES: Final[frozenset[str]] = frozenset({"40001", "40P01"})
 _ALLOWED_PG_FILES: Final[frozenset[str]] = frozenset(name for _, name in PG_MIGRATIONS)
 _EXPECTED_PG_RESERVATION_COLS: Final[tuple[tuple[str, str, str], ...]] = (
     ("authorization_digest", "text", "NO"),
@@ -198,6 +199,22 @@ def pg_exec(conn: Any, sql: str, params: tuple[Any, ...] = ()) -> tuple[Any, ...
         cur.close()
 
 
+def pg_commit(conn: Any) -> None:
+    """Commit and require the server to answer ``COMMIT``.
+
+    PostgreSQL answers ``ROLLBACK``, without an error, when the transaction was already aborted, for example by
+    an SQL error that an injected recorder swallowed. An unknown answer is never reported as success.
+    """
+    cur = conn.cursor()
+    try:
+        cur.execute("COMMIT")
+        tag = getattr(cur, "statusmessage", None)
+    finally:
+        cur.close()
+    if not isinstance(tag, str) or tag.strip().upper() != "COMMIT":
+        raise LedgerIntegrityError("reservation_ledger: commit_not_confirmed")
+
+
 def quiet_pg_rollback(cur: Any) -> None:
     """Best-effort ROLLBACK that never masks a root failure or ``BaseException``."""
     try:
@@ -229,6 +246,12 @@ def sqlstate_of(exc: BaseException) -> str | None:
     return pgcode if isinstance(pgcode, str) and pgcode else None
 
 
+def retryable_sqlstate(exc: BaseException) -> str | None:
+    """Return ``40001`` (serialization failure) or ``40P01`` (deadlock) when ``exc`` carries one of them."""
+    state = sqlstate_of(exc)
+    return state if state in RETRYABLE_SQLSTATES else None
+
+
 def is_unique_violation(exc: BaseException) -> bool:
     """True when ``exc`` indicates a unique/PK conflict (SQLite or PostgreSQL ``23505``)."""
     if isinstance(exc, sqlite3.IntegrityError):
@@ -245,6 +268,43 @@ def is_integrity_or_guard_error(exc: BaseException) -> bool:
         return True
     state = sqlstate_of(exc)
     return state is not None and (state.startswith("23") or state.startswith("22"))
+
+
+class CursorResult:
+    """Fully fetched statement result."""
+
+    def __init__(self, rows: list[tuple[Any, ...]], rowcount: int) -> None:
+        self._rows = rows
+        self.rowcount = rowcount
+
+    def fetchone(self) -> tuple[Any, ...] | None:
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        return list(self._rows)
+
+
+class TxAdapter:
+    """``?``-placeholder statement adapter over one open SQLite or PostgreSQL transaction."""
+
+    def __init__(self, conn: Any, dialect: LedgerDialect) -> None:
+        self._conn = conn
+        self._dialect = dialect
+
+    def execute(self, query: str, params: tuple[Any, ...] = ()) -> CursorResult:
+        bound = self._dialect.sql(query)
+        cur = self._conn.execute(bound, params) if self._dialect.name == "sqlite" else self._conn.cursor()
+        try:
+            if self._dialect.name != "sqlite":
+                cur.execute(bound, params) if params else cur.execute(bound)
+            rows = [tuple(r) for r in cur.fetchall()] if cur.description is not None else []
+            return CursorResult(rows, cur.rowcount)
+        finally:
+            cur.close()
+
+    def raw_cursor(self) -> Any:
+        """Open a driver cursor on the connection that owns this still-open transaction."""
+        return self._conn.cursor()
 
 
 def _norm_ws(text: str) -> str:
@@ -352,7 +412,7 @@ def apply_pg_migrations(connect: ConnectionFactory, *, target_version: int = 202
                     if version <= target_version and version not in installed:
                         cur.execute(read_pg_migration_sql(filename))
                         applied.append(version)
-                cur.execute("COMMIT")
+                pg_commit(conn)
                 return tuple(applied)
             except BaseException:
                 quiet_pg_rollback(cur)
@@ -519,21 +579,26 @@ def verify_pg_schema(connect: ConnectionFactory) -> str:
 
 __all__ = [
     "ConnectionFactory",
+    "CursorResult",
     "LedgerDialect",
     "PG_MIGRATIONS",
     "POSTGRESQL_DIALECT",
+    "RETRYABLE_SQLSTATES",
     "SQLITE_DIALECT",
     "SQL_DIR",
+    "TxAdapter",
     "advisory_lock_key",
     "apply_pg_migrations",
     "is_driver_error",
     "is_integrity_or_guard_error",
     "is_unique_violation",
     "migration_lock_key",
+    "pg_commit",
     "pg_exec",
     "pg_unlock_and_close",
     "quiet_pg_rollback",
     "read_pg_migration_sql",
+    "retryable_sqlstate",
     "sqlstate_of",
     "validate_pg_connection",
     "verify_pg_schema",

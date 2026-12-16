@@ -144,13 +144,12 @@ def test_unexpected_column_types_are_rejected(pgh: Harness) -> None:
         rt.read_head(pgh.pins.head_register)
 
 
-def test_published_stage5_head_is_read_but_its_cas_is_not_implemented(pgh: Harness) -> None:
+def test_published_stage5_head_is_read_back(pgh: Harness) -> None:
     rt, locator = pgh.runtime(), make_locator(DECOMPOSITION_HEAD_SCHEMA, b"stage-5-head")
     _row(pgh).update(decomposition_head_locator=canonicalize(locator).decode(), decomposition_floor_epoch=1)
     assert rt.read_decomposition_head(pgh.pins.decomposition_head_register) == (locator, 1)
     snap = rt.observe_coherent_state_and_clock()
     assert snap["decomposition_head_locator"] == locator and snap["decomposition_floor_epoch"] == 1
-    assert not callable(getattr(rt, "compare_and_swap_decomposition_head", None))
 
 
 def test_observe_key_head_identity(pg_harness: Harness) -> None:

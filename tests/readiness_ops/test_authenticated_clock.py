@@ -139,7 +139,8 @@ def test_signed_http_clock_port_conformance_headers_monotonicity_and_redaction()
     with _ClockServer() as srv:
         srv.state.required_token = "clk-secret-tok"
         cfg = SignedHttpClockConfig(
-            srv.url, max_uncertainty_ms=1000, allow_insecure_loopback_http=True, pinned_key_registry_locator=key_reg_loc
+            srv.url, max_uncertainty_ms=1000, allow_insecure_loopback_http=True, pinned_key_registry_locator=key_reg_loc,
+            require_challenge_nonce=False,  # static attestation bytes cannot echo a nonce
         )
         adapter = SignedHttpClockAdapter(
             cfg, store=store, signature_verifier=verifier, token_supplier=lambda: "clk-secret-tok"

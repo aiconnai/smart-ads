@@ -69,6 +69,10 @@ class _FlakyCursor:
     def rowcount(self) -> int:
         return self._cur.rowcount
 
+    @property
+    def statusmessage(self) -> str | None:
+        return getattr(self._cur, "statusmessage", None)  # sqlite3 cursors have none
+
     def close(self) -> None:
         self._cur.close()
 

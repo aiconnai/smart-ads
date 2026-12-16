@@ -11,8 +11,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
-from typing import Any
+from typing import Any, Final
 
+RETRYABLE_SQLSTATES: Final[frozenset[str]] = frozenset({"40001", "40P01"})
+"""Serialization failure and deadlock: PostgreSQL has already aborted the whole transaction."""
 ConnectionFactory = Callable[[], Any]
 """Zero-argument callable returning a NEW autocommit DB-API connection on every call."""
 
@@ -41,6 +43,15 @@ POSTGRESQL_DIALECT = LedgerDialect(
 )
 
 
+def retryable_sqlstate(exc: BaseException) -> str | None:
+    """Return ``40001`` or ``40P01`` when ``exc`` carries one of them (``sqlstate`` or ``pgcode``)."""
+    for name in ("sqlstate", "pgcode"):
+        state = getattr(exc, name, None)
+        if isinstance(state, str) and state:
+            return state if state in RETRYABLE_SQLSTATES else None
+    return None
+
+
 def sqlite_connection_factory(path: Path | str, *, busy_timeout_seconds: float = 30.0) -> ConnectionFactory:
     """Return a factory of autocommit SQLite connections (WAL, ``synchronous=FULL``) on LOCAL disk only.
 
@@ -67,5 +78,6 @@ def sqlite_connection_factory(path: Path | str, *, busy_timeout_seconds: float =
 
 
 __all__ = [
-    "ConnectionFactory", "LedgerDialect", "POSTGRESQL_DIALECT", "SQLITE_DIALECT", "sqlite_connection_factory",
+    "ConnectionFactory", "LedgerDialect", "POSTGRESQL_DIALECT", "RETRYABLE_SQLSTATES", "SQLITE_DIALECT",
+    "retryable_sqlstate", "sqlite_connection_factory",
 ]
