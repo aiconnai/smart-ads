@@ -36,6 +36,7 @@ from tools.provider_runtime.reservation_ledger import (
     ReservationRow,
 )
 from tools.provider_runtime.reservation_service import LiveReservationService
+from tools.provider_runtime.tx_events import RetryableFailureObserver, TxEventRecorder, TxEventRecorderError
 
 __all__ = [
     "NOT_INSTALLED",
@@ -54,7 +55,10 @@ __all__ = [
     "ReservationRow",
     "RestorationQuarantineError",
     "RestorationQuarantineStatus",
+    "RetryableFailureObserver",
     "SignedReconciliation",
+    "TxEventRecorder",
+    "TxEventRecorderError",
     "apply_pg_migrations",
     "create_live_provider_executor",
     "execute_live_call",

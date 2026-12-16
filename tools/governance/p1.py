@@ -14,10 +14,11 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+import re
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from tools.governance import _openssl_ed25519
 from tools.governance.jcs import canonicalize
@@ -34,6 +35,7 @@ DOMAIN_PREFIXES: dict[str, str] = {
 }
 
 _DER_ED25519_SPKI_HEADER = bytes.fromhex("302a300506032b6570032100")
+_KEY_ID = re.compile(r"key:ed25519:[0-9a-f]{64}")
 
 
 def preimage(envelope: dict[str, Any]) -> dict[str, Any]:
@@ -162,18 +164,82 @@ def _openssl_verify(raw32: bytes, msg: bytes, sig: bytes) -> bool:
     return _openssl_verify_cli(raw32, msg, sig)
 
 
+def _with_signature(envelope: dict[str, Any], sig: bytes) -> dict[str, Any]:
+    result = copy.deepcopy(envelope)
+    result["integrity"]["content_digest"] = content_digest(envelope)
+    result["integrity"]["signature_base64"] = base64.b64encode(sig).decode("ascii")
+    return result
+
+
 def sign_envelope(
     envelope: dict[str, Any], domain_prefix: str, private_key_pem_path: Path
 ) -> dict[str, Any]:
     """Return a NEW envelope with integrity.content_digest/signature_base64 set."""
-    digest = content_digest(envelope)
     msg = message(envelope, domain_prefix)
-    sig = _openssl_sign(Path(private_key_pem_path), msg)
-    encoded = base64.b64encode(sig).decode("ascii")
-    result = copy.deepcopy(envelope)
-    result["integrity"]["content_digest"] = digest
-    result["integrity"]["signature_base64"] = encoded
-    return result
+    return _with_signature(envelope, _openssl_sign(Path(private_key_pem_path), msg))
+
+
+class P1SignerPort(Protocol):
+    """Custody boundary (HSM, KMS, agent): sign the exact P1 message and return 64 raw Ed25519 bytes.
+
+    The port receives `message()` verbatim — UTF8(domain_prefix) || 0x00 || SHA-256(JCS(preimage)) — and
+    must not hash or frame it again. This toolkit never sees the private key.
+    """
+
+    def __call__(self, message: bytes, /) -> bytes: ...
+
+
+def _bare_schema(schema: object) -> str:
+    if not isinstance(schema, str) or not schema:
+        raise ValueError("p1: schema must be a non-empty string")
+    return schema.removeprefix("smart_ads/")
+
+
+def domain_prefix_for(schema: str) -> str:
+    """Return the exact ADR-0001 section 12.7 domain prefix for `schema`, failing closed when it is unknown."""
+    # Imported here because these modules import `p1`.
+    from tools.governance.decomposition_d4_builders import D4_CLI_P1_DOMAIN_PREFIXES
+    from tools.governance.pr45_wheel_runner import PR45_CLI_P1_DOMAIN_PREFIXES
+
+    bare = _bare_schema(schema)
+    for table in (DOMAIN_PREFIXES, PR45_CLI_P1_DOMAIN_PREFIXES, D4_CLI_P1_DOMAIN_PREFIXES):
+        prefix = table.get(bare) or table.get(f"smart_ads/{bare}")
+        if prefix is not None:
+            return prefix
+    raise ValueError(f"p1: no P1 domain prefix for schema {schema!r}")
+
+
+def sign_p1_with_port(
+    payload: dict[str, Any],
+    *,
+    schema: str,
+    signer_port: P1SignerPort,
+    key_id: str,
+    public_key_raw32: bytes | None = None,
+) -> dict[str, Any]:
+    """Sign `payload` through an injected port; output is byte-identical to `sign_envelope` with the same key.
+
+    `key_id` must match `integrity.key_id` (filled in when the draft leaves it null or absent). With
+    `public_key_raw32` the returned signature is also verified before the envelope is released, which
+    catches a port bound to another key.
+    """
+    if not isinstance(payload, dict) or _bare_schema(payload.get("$schema")) != _bare_schema(schema):
+        raise ValueError(f"p1.sign_p1_with_port: payload $schema does not match {schema!r}")
+    if not isinstance(key_id, str) or not _KEY_ID.fullmatch(key_id):
+        raise ValueError("p1.sign_p1_with_port: key_id must be 'key:ed25519:<64 hex>'")
+    prefix = domain_prefix_for(schema)
+    draft = preimage(payload)
+    declared = draft["integrity"].get("key_id")
+    if declared is not None and declared != key_id:
+        raise ValueError("p1.sign_p1_with_port: key_id does not match integrity.key_id")
+    draft["integrity"]["key_id"] = key_id
+    sig = signer_port(message(draft, prefix))
+    if not isinstance(sig, bytes) or len(sig) != 64:
+        raise ValueError("p1.sign_p1_with_port: signer port must return exactly 64 signature bytes")
+    signed = _with_signature(draft, sig)
+    if public_key_raw32 is not None:
+        verify_envelope(signed, prefix, public_key_raw32)
+    return signed
 
 
 def _strict_base64_decode(value: str) -> bytes:

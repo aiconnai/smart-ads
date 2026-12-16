@@ -45,7 +45,7 @@ from smart_ads.domain import (
 )
 from smart_ads.ports.cell_runtime import ClockAttestation
 from tests.contract._s12_prereqs import build_s12_prereqs
-from tests.governance._pr45_fixtures import make_ed25519_signer, sign_and_store_envelope
+from tests.governance._pr45_fixtures import make_ed25519_signer, sign_and_store_envelope, signer_for_schema
 
 CAMP_A = "resource:" + ("a" * 52)
 METRICS_3 = ("metric:clicks_v1", "metric:impressions_v1", "metric:spend_v1")
@@ -121,6 +121,7 @@ def store_p1_env(
     store: FilesystemCellObjectStore, signer: Mapping[str, Any], schema: str, env: Mapping[str, Any], *, signed: bool
 ) -> tuple[dict[str, Any], ArtifactLocator]:
     if signed:
+        signer = signer_for_schema(signer, schema, env.get("action"))
         return sign_and_store_envelope(
             store, env, signer["priv_pem"], registry_locator=signer["reg_locator"], key_id=signer["key_id"]
         )

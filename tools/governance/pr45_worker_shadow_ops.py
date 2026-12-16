@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from typing import Final
 
-WORKER_SHADOW_OPS_SOURCE: Final[str] = r'''import dataclasses
+from tools.governance.pr45_registry_trust import WORKER_REGISTRY_TRUST_SOURCE
+
+_SHADOW_OPS_SOURCE: Final[str] = r'''import dataclasses
 import inspect
 
 from smart_ads.application.shadow_acceptance_verification import (
@@ -132,20 +134,20 @@ def _shadow_jsonable(obj: object) -> object:
 def _shadow_run_verifier(
     fn: Callable[..., Any], name: str, ctx: Mapping[str, Any]
 ) -> dict[str, Any]:
+    ctx = _resolve_worker_trust(ctx)
     params = ctx["params"]
     _shadow_reject_injected(params)
+    if _shadow_pinned(ctx) and params.get("allow_unpinned") not in (None, False):
+        raise ClosedValidationError("params: allow_unpinned contradicts the pinned --pubkey-raw-base64")
     ro_store = ReadOnlyGuardStore(
         ctx["store"], verifier=ctx["verifier"], require_signed=ctx["require_signed"]
     )
     bound_ctx = {**ctx, "ro_store": ro_store}
     result = fn(**_shadow_bind_kwargs(fn, params, bound_ctx))
-    pinned = _shadow_pinned(ctx)
     return {
         "status": "PASS",
         "verified": name,
-        "require_signed": ctx["require_signed"],
-        "pubkey_pinned": pinned,
-        "pinned_key_id": getattr(ctx["verifier"], "_expected_key_id", None) if pinned else None,
+        **_trust_report(ctx),
         "live_certification_required": params.get("require_live_certification_state", True),
         "result": _shadow_jsonable(result),
         "smart_ads_file": str(Path(smart_ads.__file__).resolve()),
@@ -185,3 +187,5 @@ SHADOW_ACTION_HANDLERS: Mapping[str, Callable[[dict[str, Any]], dict[str, Any]]]
 if __name__ == "__main__":
     raise SystemExit(_run_worker_main(SHADOW_ACTION_HANDLERS))
 '''
+
+WORKER_SHADOW_OPS_SOURCE: Final[str] = WORKER_REGISTRY_TRUST_SOURCE + _SHADOW_OPS_SOURCE

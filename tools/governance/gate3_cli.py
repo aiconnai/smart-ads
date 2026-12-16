@@ -6,6 +6,11 @@ from collections.abc import Callable
 import sys
 from typing import Any, Final
 
+from tools.governance.pr45_registry_trust import (
+    add_registry_trust_args,
+    attach_registry_pin,
+    resolve_registry_trust,
+)
 from tools.governance.pr45_wheel_runner import (
     emit_cli_json_result,
     invoke_pr45_worker,
@@ -39,26 +44,16 @@ def register_gate3_subparsers(
     for name in sorted(GATE3_CLI_COMMANDS):
         parser = sub.add_parser(name)
         _add_common_pr4_args(parser, with_verifier=False, out_required=False)
-        parser.add_argument("--pubkey-raw-base64", default=None)
-        parser.add_argument(
-            "--allow-unpinned", action="store_true",
-            help="explicitly allow signed mode without --pubkey-raw-base64 trust anchor",
-        )
-        mode = parser.add_mutually_exclusive_group()
-        mode.add_argument("--require-signed", action="store_true")
-        mode.add_argument(
-            "--allow-unsigned", action="store_false", dest="require_signed",
-            help="explicitly skip signature verification (default: signed-by-default)",
-        )
+        add_registry_trust_args(parser)
         parser.add_argument("--params", required=True)
-        parser.set_defaults(func=fn, require_signed=True)
+        parser.set_defaults(func=fn)
 
 
-def _build_gate3_dispatch(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
+def _build_gate3_dispatch(args: argparse.Namespace, *, registry_digest: str | None) -> tuple[str, dict[str, Any]]:
     cmd = str(args.command)
     params = _read_strict_json_object(args.params, label="params")
     _reject_private_key_fields(params, label="params")
-    return cmd.replace("-", "_"), params
+    return cmd.replace("-", "_"), attach_registry_pin(params, registry_digest)
 
 
 def run_gate3_command(args: argparse.Namespace) -> int:
@@ -72,11 +67,8 @@ def run_gate3_command(args: argparse.Namespace) -> int:
     wheel_path = validate_regular_non_symlink_path(args.wheel, expect_dir=False, label="wheel")
     store_root = validate_regular_non_symlink_path(args.store_root, expect_dir=True, label="store_root")
     worker_timeout = normalize_worker_timeout(getattr(args, "worker_timeout", 60))
-    require_signed = bool(getattr(args, "require_signed", True))
-    pubkey = getattr(args, "pubkey_raw_base64", None)
-    if require_signed and not pubkey and not bool(getattr(args, "allow_unpinned", False)):
-        raise ValueError("gate3_cli: --pubkey-raw-base64 required when signed (pass --allow-unpinned to opt out)")
-    action, params = _build_gate3_dispatch(args)
+    require_signed, pubkey, registry_digest = resolve_registry_trust(args, label="gate3_cli")
+    action, params = _build_gate3_dispatch(args, registry_digest=registry_digest)
     result = invoke_pr45_worker(
         wheel_path=wheel_path,
         store_root=store_root,

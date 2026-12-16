@@ -16,6 +16,10 @@ TEST_SCHEMA_COMMENT = "smart_ads_d4 DISPOSABLE TEST FIXTURE"
 ROLES = ("smart_ads_d4_runtime", "smart_ads_d4_admin", "smart_ads_d4_owner")
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "postgres: needs the opt-in disposable PostgreSQL database")
+
+
 class PgEnv:
     """Connection helper bound to one disposable database."""
 
@@ -78,9 +82,51 @@ def pg_dsn() -> str:
 
 @pytest.fixture
 def pg(pg_dsn: str) -> PgEnv:
-    """Fresh `smart_ads_d4` schema (and roles) in the disposable database for each test."""
-    import psycopg  # noqa: PLC0415 - optional dependency, imported only when opted in
+    """Fresh `smart_ads_d4` schema (001 + 002) and roles in the disposable database for each test."""
+    return _fresh_schema(pg_dsn, stage5=True)
+
+
+@pytest.fixture
+def pg_without_stage5(pg_dsn: str) -> PgEnv:
+    """Like `pg`, but only 001 is applied: an installation that predates the Stage-5 CAS."""
+    return _fresh_schema(pg_dsn, stage5=False)
+
+
+class _DeferredCommit:
+    """Connection view whose `commit()` does nothing, so several admin steps share a transaction."""
+
+    def __init__(self, conn: Any) -> None:
+        self.cursor, self.rollback = conn.cursor, conn.rollback
+
+    def commit(self) -> None:
+        return None
+
+
+def install_disposable_schema(conn: Any, *, stage5: bool) -> None:
+    """Replace `smart_ads_d4` and mark it as disposable in ONE transaction.
+
+    The drop, every migration and the marker commit together or not at all. A failure (or a killed
+    process) therefore never leaves an unmarked schema that would block all later runs.
+    """
     from tools.d4_runtime import admin  # noqa: PLC0415
+
+    deferred = _DeferredCommit(conn)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DROP SCHEMA IF EXISTS smart_ads_d4 CASCADE")
+        admin.apply_schema(deferred, include_roles=True, redact_errors=False)
+        if stage5:
+            admin.apply_decomposition_schema(deferred, redact_errors=False)
+        with conn.cursor() as cur:
+            cur.execute(f"COMMENT ON SCHEMA smart_ads_d4 IS '{TEST_SCHEMA_COMMENT}'")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _fresh_schema(pg_dsn: str, *, stage5: bool) -> PgEnv:
+    import psycopg  # noqa: PLC0415 - optional dependency, imported only when opted in
 
     env = PgEnv(psycopg, pg_dsn)
     confirmed = os.environ.get("SMART_ADS_TEST_PG_CONFIRM_DB", "")
@@ -96,13 +142,7 @@ def pg(pg_dsn: str) -> PgEnv:
         pytest.fail("refusing to drop a smart_ads_d4 schema that this test suite did not create")
     conn = env.connect()
     try:
-        with conn.cursor() as cur:
-            cur.execute("DROP SCHEMA IF EXISTS smart_ads_d4 CASCADE")
-        conn.commit()
-        admin.apply_schema(conn, include_roles=True, redact_errors=False)
-        with conn.cursor() as cur:
-            cur.execute(f"COMMENT ON SCHEMA smart_ads_d4 IS '{TEST_SCHEMA_COMMENT}'")
-        conn.commit()
+        install_disposable_schema(conn, stage5=stage5)
     finally:
         conn.close()
     return env

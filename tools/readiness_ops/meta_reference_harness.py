@@ -117,6 +117,16 @@ def _validate_id_map(id_map: object) -> Mapping[str, str]:
     return id_map
 
 
+def _dispatch_deadline(deadline_seconds: int, not_after_monotonic: float | None) -> float:
+    now = time.monotonic()
+    deadline = now + float(deadline_seconds)
+    if not_after_monotonic is not None:
+        deadline = min(deadline, not_after_monotonic)
+    if deadline <= now:
+        raise ClosedValidationError("meta_reference: dispatch deadline exhausted before request")
+    return deadline
+
+
 class MetaReferenceHarness:
     """Independent Meta Graph Insights reference client and 7B comparator."""
 
@@ -152,7 +162,7 @@ class MetaReferenceHarness:
             resource_level=q.resource_level,
             metrics=native_metrics,
             breakdowns=(),
-            pagination="single_page",
+            pagination=q.pagination_semantics,  # enforced on the response by _check_paging_single_page
             currency=currency,
             attribution_omission_state="omitted",
         )
@@ -167,8 +177,12 @@ class MetaReferenceHarness:
         provider_id_to_resource_ref: Mapping[str, str],
         retrieved_at_utc: str,
         currency: str = "BRL",
+        not_after_monotonic: float | None = None,
     ) -> tuple[NativeRequestProjection, ProviderObservationBatch]:
-        """Fetch raw Graph Insights, verify bounds, and project to ``ProviderObservationBatch``."""
+        """Fetch raw Graph Insights, verify bounds, and project to ``ProviderObservationBatch``.
+
+        ``not_after_monotonic`` lets a caller that already spent part of the dispatch budget cap the deadline.
+        """
         if type(account_id) is not str or _ACCOUNT_ID_RE.fullmatch(account_id) is None:
             raise ClosedValidationError("meta_reference: invalid account_id")
         if not isinstance(credential, BearerCredentialPort):
@@ -178,7 +192,8 @@ class MetaReferenceHarness:
         checked_map = _validate_id_map(provider_id_to_resource_ref)
         projection = self.project_native_request(call, resource_refs=tuple(checked_map.values()), currency=currency)
         raw = self._get_insights_bytes(
-            call, account_id=account_id, projection=projection, credential=credential, deadline_seconds=deadline_seconds
+            call, account_id=account_id, projection=projection, credential=credential,
+            deadline=_dispatch_deadline(deadline_seconds, not_after_monotonic),
         )
         batch = _parse_meta_insights_json(
             raw,
@@ -197,9 +212,8 @@ class MetaReferenceHarness:
         account_id: str,
         projection: NativeRequestProjection,
         credential: BearerCredentialPort,
-        deadline_seconds: int,
+        deadline: float,
     ) -> bytes:
-        deadline = time.monotonic() + float(deadline_seconds)
         auth_val = credential.reveal_header_value()
         tr = canonicalize_jcs({"since": call.canonical_query.date_range.start_date, "until": call.canonical_query.date_range.end_date}).decode("utf-8")
         qs = f"level={projection.resource_level}&fields=campaign_id,date_start,date_stop,{','.join(projection.metrics)}&limit=100&time_increment=1&time_range={quote(tr, safe='')}"

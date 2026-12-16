@@ -259,6 +259,32 @@ def emit_runtime_signal(
     return record
 
 
+def make_tx_retryable_failure_observer(
+    sink: ObservabilitySinkPort, *, observed_at_utc: Callable[[], str],
+) -> Callable[[str, str], ObservabilityRecord]:
+    """Build the ``(runtime_kind, sqlstate)`` hook injected as ``retryable_failure_observer``.
+
+    Each ``40001``/``40P01`` abort emits ``tx_retryable_failure_total`` with the running total of its label
+    pair in this observer. ``observed_at_utc`` is an injected clock reading used only as telemetry metadata.
+    Like the ledgers, use one observer per thread. The hook only counts: nothing is ever retried here.
+    """
+    if not isinstance(sink, ObservabilitySinkPort):
+        raise ClosedValidationError("runtime_ops.obs: ObservabilitySinkPort required")
+    if not callable(observed_at_utc):
+        raise ClosedValidationError("runtime_ops.obs: observed_at_utc callable required")
+    totals: dict[tuple[str, str], int] = {}
+
+    def observe(runtime_kind: str, sqlstate: str) -> ObservabilityRecord:
+        total = totals.get((runtime_kind, sqlstate), 0) + 1
+        totals[(runtime_kind, sqlstate)] = total
+        return emit_runtime_signal(
+            sink, signal_name="tx_retryable_failure_total", value=total,
+            labels={"runtime_kind": runtime_kind, "sqlstate": sqlstate}, observed_at_utc=observed_at_utc(),
+        )
+
+    return observe
+
+
 def _query_pg_observability_counts(
     connect: Callable[[], Any], prov: str, cat: str,
 ) -> tuple[dict[str, int], int]:
@@ -335,5 +361,6 @@ __all__ = [
     "SignalSpec",
     "collect_pg_observability_snapshot",
     "emit_runtime_signal",
+    "make_tx_retryable_failure_observer",
     "validate_observability_record",
 ]

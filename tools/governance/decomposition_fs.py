@@ -23,9 +23,8 @@ MAX_JCS_SAFE_INT: Final[int] = (1 << 53) - 1
 MIN_JCS_SAFE_INT: Final[int] = -MAX_JCS_SAFE_INT
 _MAX_CLOCK_SKEW_SECONDS: Final[int] = 86_400
 _MACOS_ROOT_SYMLINKS: Final[frozenset[str]] = frozenset({"var", "tmp", "etc"})
-_FORBIDDEN_KEY_NAMES: Final[frozenset[str]] = frozenset(
-    {"private_key", "private_key_pem", "private_key_base64", "private_key_path", "priv_pem", "signing_key", "signer_key_pem", "secret_key"}
-)
+# Matched inside the lowercased alphanumeric form, so snake_case, kebab-case and camelCase spellings are equivalent.
+_FORBIDDEN_KEY_MARKERS: Final[tuple[str, ...]] = ("privatekey", "secretkey", "signingkey", "signerkeypem", "privpem")
 
 
 def safe_int(value: object, minimum: int = 1, maximum: int = MAX_JCS_SAFE_INT, *, label: str = "integer") -> int:
@@ -84,17 +83,18 @@ def validate_utc_second_timestamp(value: object, *, label: str = "timestamp") ->
 
 
 def reject_private_key_fields(obj: object, *, label: str = "params") -> None:
-    """Recursively reject private-key fields or PEM private-key material."""
+    """Recursively reject private-key fields or PEM private-key material, never echoing the material itself."""
     if isinstance(obj, Mapping):
         for key, val in obj.items():
-            low = str(key).lower()
-            if low in _FORBIDDEN_KEY_NAMES or "private_key" in low or "secret_key" in low:
+            reject_private_key_fields(str(key), label=label)  # a PEM used as a member name must never be echoed
+            compact = "".join(ch for ch in str(key).lower() if ch.isalnum())
+            if any(marker in compact for marker in _FORBIDDEN_KEY_MARKERS):
                 raise ValueError(f"{label}: private key field {key!r} is forbidden")
             reject_private_key_fields(val, label=f"{label}.{key}")
     elif isinstance(obj, (list, tuple)):
         for idx, item in enumerate(obj):
             reject_private_key_fields(item, label=f"{label}[{idx}]")
-    elif isinstance(obj, str) and "PRIVATE KEY" in obj and "BEGIN " in obj:
+    elif isinstance(obj, str) and "PRIVATE KEY" in obj.upper() and "BEGIN " in obj.upper():
         raise ValueError(f"{label}: private key material is forbidden")
 
 

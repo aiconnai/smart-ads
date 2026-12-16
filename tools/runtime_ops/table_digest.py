@@ -1,7 +1,8 @@
 """Deterministic per-table digest and PostgreSQL 18 inventory verification (NON-PRODUCTION).
 
-Computes canonical JCS + SHA-256 digests over ordered rows for ``d4``, ``catalog``, and
-``provider`` runtime schemas without importing database drivers or reading environment state.
+Computes canonical JCS + SHA-256 digests over ordered rows for the ``d4``, ``catalog``, ``provider``,
+``ledger_event``, and ``mcp`` runtime schemas without importing database drivers or reading environment state.
+Each runtime kind is expected to own its schema: any extra or missing table fails the inventory.
 """
 from __future__ import annotations
 
@@ -95,7 +96,11 @@ _RUNTIME_TABLE_SPECS: Final[dict[str, tuple[_TableSpec, ...]]] = {
         ),
         ("catalog_genesis_consumption", (("genesis_digest", True),), ("genesis_digest", "cell_ref", "cut_id")),
         ("catalog_schema_meta", (("meta_key", True),), ("meta_key", "meta_value")),
-        ("catalog_snapshot_publication", (("cut_id", True),), ("cut_id", "snapshot_json", "object_digest")),
+        (
+            "catalog_snapshot_publication",
+            (("cut_id", True),),
+            ("cut_id", "snapshot_json", "object_digest", "object_confirmed"),
+        ),
     ),
     "provider": (
         (
@@ -125,6 +130,35 @@ _RUNTIME_TABLE_SPECS: Final[dict[str, tuple[_TableSpec, ...]]] = {
             (
                 "quarantine_id", "state", "restored_point_us", "lost_window_end_us",
                 "reason_code", "reconciliation_digest", "reconciliation_json",
+            ),
+        ),
+    ),
+    "ledger_event": (
+        (
+            "ledger_event",
+            (("event_seq", False),),
+            (
+                "event_seq", "runtime_kind", "event_type", "entity_ref", "nonce", "recorded_at_utc",
+                "prev_event_digest", "event_digest",
+            ),
+        ),
+    ),
+    "mcp": (
+        (
+            "served_snapshot_history",
+            (("cell_ref", True), ("served_epoch", False)),
+            (
+                "cell_ref", "served_epoch", "snapshot_digest", "registry_digest", "inventories_digest",
+                "pointer_version", "pointer_digest", "promoted_at_utc",
+            ),
+        ),
+        (
+            "served_snapshot_pointer",
+            (("cell_ref", True),),
+            (
+                "cell_ref", "served_epoch", "snapshot_locator_json", "snapshot_digest", "registry_locator_json",
+                "registry_digest", "inventories_json", "inventories_digest", "pointer_version", "pointer_digest",
+                "promoted_at_utc",
             ),
         ),
     ),

@@ -16,7 +16,7 @@ from tests.catalog_runtime._support import (
 )
 from tools.catalog_runtime import ledger as ledger_mod
 from tools.catalog_runtime.ledger import (
-    META_SQL_FILE, MIGRATION_SQL_FILES, SCHEMA_VERSION, SQL_DIR, LedgerError,
+    META_SQL_FILE, MIGRATION_SQL_FILES, SCHEMA_VERSION, SQL_DIR, LedgerError, LedgerNotInstalled,
     _split_sql_statements, read_migration_sql,
 )
 
@@ -162,7 +162,7 @@ def _three_specs(kind: str, tmp_path: Path) -> Iterator[tuple[BackendSpec, Backe
         yield (
             BackendSpec("sqlite", str(tmp_path / "sql_only.sqlite3")),
             BackendSpec("sqlite", str(tmp_path / "fresh_install.sqlite3")),
-            BackendSpec("sqlite", str(tmp_path / "migrated_v1_v2.sqlite3")),
+            BackendSpec("sqlite", str(tmp_path / "migrated.sqlite3")),
         )
         return
     with ExitStack() as stack:
@@ -238,7 +238,7 @@ def _assert_expected_objects(snap: dict[str, Any], backend_kind: str) -> None:
         "catalog_schema_meta",
         "catalog_snapshot_publication",
     ]
-    assert snap["meta"] == [("schema_version", "2")]
+    assert snap["meta"] == [("schema_version", "3")]
     if backend_kind == "sqlite":
         sqls = [sql for _, _, partial, _, sql in snap["indexes"]["catalog_cut"] if partial and sql]
         assert any("catalog_cut_one_open_intent" in s for s in sqls)
@@ -278,22 +278,27 @@ def _verify_and_publish(svc: Any, tag: str) -> None:
     assert svc.reconcile().status == "clean"
 
 
+_ALL_FILES = (META_SQL_FILE, *(filename for _, filename in MIGRATION_SQL_FILES))
+
+
+@pytest.mark.parametrize("installed", ["1", "2"])
 @pytest.mark.parametrize("backend_kind", ["sqlite", "postgresql"])
-def test_sql_only_fresh_install_and_v1_to_v2_migration_produce_identical_schema(
-    backend_kind: str, tmp_path: Path,
+def test_sql_only_fresh_install_and_upgrade_from_each_version_produce_identical_schema(
+    backend_kind: str, installed: str, tmp_path: Path,
 ) -> None:
     with _three_specs(backend_kind, tmp_path) as (spec_sql, spec_fresh, spec_mig):
-        _apply_sql_files(spec_sql, (META_SQL_FILE, "001_initial.sql", "002_snapshot_publication.sql"))
+        _apply_sql_files(spec_sql, _ALL_FILES)
         build_ledger(spec_fresh).install_schema()
 
-        _apply_sql_files(spec_mig, (META_SQL_FILE, "001_initial.sql"))
+        _apply_sql_files(spec_mig, _ALL_FILES[: int(installed) + 1])
         mig_ledger = build_ledger(spec_mig)
         assert not mig_ledger.schema_installed()
         with mig_ledger.transaction(write=False) as tx:
-            assert tx.schema_version() == "1"
+            assert tx.schema_version() == installed
         svc_mig = _commit_v1_cut(spec_mig, tmp_path / f"store_mig_{backend_kind}", "r02-mig")
-        mig_ledger.install_schema()
-        assert mig_ledger.schema_installed()
+        for _ in range(2):  # installing again is a no-op
+            mig_ledger.install_schema()
+            assert mig_ledger.schema_installed()
 
         introspect = _introspect_sqlite if backend_kind == "sqlite" else _introspect_pg
         snap_sql = introspect(spec_sql)
@@ -307,3 +312,67 @@ def test_sql_only_fresh_install_and_v1_to_v2_migration_produce_identical_schema(
         assert build_ledger(spec_sql).schema_installed()
         svc_sql = _commit_v1_cut(spec_sql, tmp_path / f"store_sql_{backend_kind}", "r02-sql")
         _verify_and_publish(svc_sql, "r02-sql")
+
+
+@contextmanager
+def _one_spec(kind: str, tmp_path: Path) -> Iterator[BackendSpec]:
+    if kind == "sqlite":
+        yield BackendSpec("sqlite", str(tmp_path / "v2.sqlite3"))
+        return
+    with postgres_schema() as spec:
+        yield spec
+
+
+@pytest.mark.parametrize("backend_kind", ["sqlite", "postgresql"])
+def test_v2_publication_is_preserved_unconfirmed_until_its_object_is_verified(backend_kind: str, tmp_path: Path) -> None:
+    with _one_spec(backend_kind, tmp_path) as spec:
+        ledger = build_ledger(spec)
+        ledger.install_schema()
+        svc = _commit_v1_cut(spec, tmp_path / "store", "v2")
+        _verify_and_publish(svc, "v2")
+        pinned = ledger.find_publication("cut:v2")
+        conn = ledger.raw_connection()
+        try:  # back to the exact v2 layout, holding one publication
+            for statement in (
+                "DROP TABLE catalog_snapshot_publication",
+                *_split_sql_statements(read_migration_sql("002_snapshot_publication.sql")),
+            ):
+                conn.cursor().execute(statement)
+            conn.cursor().execute(
+                ledger.dialect.sql("INSERT INTO catalog_snapshot_publication VALUES (?, ?, ?)"),
+                ("cut:v2", pinned.snapshot_json, pinned.object_digest),
+            )
+        finally:
+            conn.close()
+        assert not ledger.schema_installed()
+        ledger.install_schema()
+
+        def confirmed() -> list[tuple[Any, ...]]:
+            with ledger.transaction(write=False) as tx:
+                return tx.query("SELECT cut_id, object_confirmed FROM catalog_snapshot_publication")
+
+        assert ledger.find_publication("cut:v2") == pinned and confirmed() == [("cut:v2", 0)]
+        svc.resume_dataset_snapshot(cut_id="cut:v2")
+        assert confirmed() == [("cut:v2", 1)]
+        with pytest.raises(Exception, match="(?i)check"):
+            with ledger.transaction(write=True) as tx:
+                tx.execute("UPDATE catalog_snapshot_publication SET object_confirmed = 2")
+
+
+@pytest.mark.parametrize("backend_kind", ["sqlite", "postgresql"])
+def test_v2_without_its_publication_table_is_not_rebuilt_and_unknown_versions_are_refused(
+    backend_kind: str, tmp_path: Path,
+) -> None:
+    with _one_spec(backend_kind, tmp_path) as spec:
+        _apply_sql_files(spec, _ALL_FILES[:3])
+        ledger = build_ledger(spec)
+        conn = ledger.raw_connection()
+        try:
+            conn.cursor().execute("DROP TABLE catalog_snapshot_publication")
+            with pytest.raises(LedgerNotInstalled, match="003_snapshot_confirmation.sql to v2 catalog"):
+                ledger.install_schema()
+            conn.cursor().execute("UPDATE catalog_schema_meta SET meta_value = '4'")
+            with pytest.raises(LedgerError, match="unsupported schema_version"):
+                ledger.install_schema()
+        finally:
+            conn.close()

@@ -8,6 +8,7 @@ import re
 import pytest
 
 from tools.d4_runtime.registers import ROW_COLUMNS as D4_ROW_COLUMNS
+from tools.mcp_runtime.pointer_verify import _EXPECTED_HISTORY_COLS, _EXPECTED_POINTER_COLS
 from tools.provider_runtime.backends import (
     _EXPECTED_PG_CONSUMPTION_COLS,
     _EXPECTED_PG_MIGRATIONS_COLS,
@@ -15,6 +16,7 @@ from tools.provider_runtime.backends import (
     _EXPECTED_PG_QUARANTINE_COLS,
     _EXPECTED_PG_RESERVATION_COLS,
 )
+from tools.runtime_ops.ledger_events import _EVENT_TYPES, _EXPECTED_CONSTRAINTS, _LEGACY_CONSTRAINTS
 from tools.runtime_ops.ledger_events import _EXPECTED_COLS as _EXPECTED_LEDGER_EVENT_COLS
 from tools.runtime_ops.table_digest import _RUNTIME_TABLE_SPECS
 
@@ -24,7 +26,7 @@ FILES = sorted(PACKAGE.rglob("*.py"))
 MAX_FILE_LINES = 800
 MAX_FUNCTION_LINES = 49
 ALLOWED_TOP_LEVEL = frozenset(
-    {"__future__", "collections", "dataclasses", "hashlib", "pathlib", "typing", "smart_ads", "tools"}
+    {"__future__", "collections", "dataclasses", "hashlib", "pathlib", "secrets", "typing", "smart_ads", "tools"}
 )
 FORBIDDEN_TIME_ATTRS = frozenset({"now", "utcnow", "today", "fromtimestamp", "utcfromtimestamp", "astimezone"})
 
@@ -104,6 +106,8 @@ def _extract_sql_table_columns(sql_dir: Path) -> dict[str, tuple[str, ...]]:
                     cols.append(line.split()[0])
                 depth += raw_line.count("(") - raw_line.count(")")
             tables[tname] = tuple(cols)
+        for match in re.finditer(r"ALTER TABLE\s+([a-z_][a-z0-9_]*)\s+ADD COLUMN\s+([a-z_][a-z0-9_]*)", text):
+            tables[match.group(1)] += (match.group(2),)
     return tables
 
 
@@ -137,6 +141,12 @@ def test_runtime_table_specs_match_authoritative_schemas() -> None:
     assert ops_sql_cols["ledger_event"] == tuple(c[0] for c in _EXPECTED_LEDGER_EVENT_COLS), (
         "column drift in runtime_ops.ledger_event"
     )
+    assert set(_RUNTIME_TABLE_SPECS) == {"d4", "catalog", "provider", "ledger_event", "mcp"}
+    assert {name: cols for name, _, cols in _RUNTIME_TABLE_SPECS["ledger_event"]} == ops_sql_cols
+    assert {name: cols for name, _, cols in _RUNTIME_TABLE_SPECS["mcp"]} == {
+        "served_snapshot_history": tuple(c[0] for c in _EXPECTED_HISTORY_COLS),
+        "served_snapshot_pointer": tuple(c[0] for c in _EXPECTED_POINTER_COLS),
+    }
 
 
 def test_wheel_sources_never_import_runtime_ops() -> None:
@@ -156,6 +166,7 @@ def test_exit_and_restore_runbook_is_vendor_neutral_and_complete() -> None:
         "R-07",
         "A-19",
         "ledger_event",
+        "upgrade_ledger_event_schema",
         "pg_dump",
         "pg_restore",
         "TARGET_ADMIN_DSN",
@@ -167,6 +178,26 @@ def test_exit_and_restore_runbook_is_vendor_neutral_and_complete() -> None:
     lower = runbook.lower()
     for vendor in ("neon", "fly.io", "supabase", "aws", "cloudflare", "password=", "secret="):
         assert vendor not in lower
+
+
+def test_runbook_dump_step_covers_every_inventoried_schema() -> None:
+    runbook = (PACKAGE / "EXIT-AND-RESTORE-RUNBOOK.md").read_text(encoding="utf-8")
+    start = runbook.index("3. Execute `pg_dump` e `pg_restore`")
+    step = runbook[start : runbook.index("## Verificação Pós-Restauração", start)]
+    assert "smart_ads_d4" in step
+    for label in ("Catálogo", "Provedor", "`ledger_event`", "`mcp`"):
+        assert label in step, label
+
+
+def test_ledger_event_types_match_the_ddl_and_the_verified_constraint() -> None:
+    raw = (PACKAGE / "sql" / "001_ledger_event.sql").read_text(encoding="utf-8")
+    listed = re.search(r"event_type IN \((.*?)\)", raw, re.S)
+    constraint = next(text for _, text in _EXPECTED_CONSTRAINTS if "event_type" in text)
+    ddl_types = re.findall(r"'([a-z0-9_]+)'", listed.group(1) if listed else "")
+    assert "catalog_publication_pinned" in ddl_types
+    assert re.findall(r"'([a-z0-9_]+)'::text", constraint) == ddl_types and set(ddl_types) == _EVENT_TYPES
+    legacy = {(kind, text.replace("'catalog_publication_pinned'::text, ", "")) for kind, text in _EXPECTED_CONSTRAINTS}
+    assert legacy == _LEGACY_CONSTRAINTS != _EXPECTED_CONSTRAINTS
 
 
 def test_runtime_ops_sql_migrations_are_plain_portable_sql() -> None:

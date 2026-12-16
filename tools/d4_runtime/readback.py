@@ -1,18 +1,23 @@
-"""Read-only classification of a floor CAS whose commit outcome is unknown (NON-PRODUCTION).
+"""Read-only classification of a CAS whose commit outcome is unknown (NON-PRODUCTION).
 
-After `CommitOutcomeUnknownError` the caller cannot tell whether the floor advanced. This
-module answers that one question by READING the checkpoint register. It only informs: it
-issues no receipt, authorizes no effect, never calls `compare_and_swap` and never writes.
+After `CommitOutcomeUnknownError` the caller cannot tell whether the floor, or the Stage-5
+decomposition head, advanced. This module answers that one question by READING the matching
+registers once. It only informs: it issues no receipt, authorizes no effect, never calls a
+compare-and-swap and never writes.
 """
 from __future__ import annotations
 
 import enum
 import re
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 from tools.d4_runtime.errors import ProtectedRuntimeError
-from tools.governance.decomposition_runtime import Floor, ProtectedRuntime
+from tools.governance.decomposition_d4_builders import DECOMPOSITION_HEAD_SCHEMA
+from tools.governance.decomposition_fs import safe_int
+from tools.governance.decomposition_runtime import HEAD, Floor, ProtectedRuntime
+from tools.governance.jcs import canonicalize, loads_strict
+from tools.governance.locator import validate_locator
 from tools.runtime_readback import ReadbackObservation, ReadbackOutcome, observe_once
 
 _VERSION: Final[re.Pattern[str]] = re.compile(r"v:([1-9][0-9]*)", re.ASCII)
@@ -100,8 +105,8 @@ def classify_cas_outcome(
     already have changed. `APPLIED` proves only where the floor is, not which release was
     verified nor that the final checks passed. Any other writer that advances the floor by one
     step to the same epoch and digest is indistinguishable from the CAS: an administrative
-    `publish_key_state`, or, in the local runtime, `compare_and_swap_decomposition_head` and a
-    key-state advance. Never retry automatically: any new
+    `publish_key_state`, a `compare_and_swap_decomposition_head` (it bumps the version and keeps
+    epoch and digest) or, in the local runtime, a key-state advance. Never retry automatically: any new
     attempt must repeat full verification (see RUNBOOK.md section 4).
 
     A read failure propagates the runtime's existing redacted exception, which may itself be
@@ -110,3 +115,137 @@ def classify_cas_outcome(
     """
     observation = observe_cas_readback(runtime, checkpoint_register, expected_old, proposed)
     return CasReadback(_TO_CAS_OUTCOME[observation.outcome], observation.evidence)
+
+
+@dataclass(frozen=True)
+class DecompositionHeadState:
+    """Stage-5 register value: canonical JSON of the head locator (or None) and its epoch."""
+
+    locator_json: str | None
+    epoch: int
+
+    @classmethod
+    def of(cls, locator: object, epoch: object) -> "DecompositionHeadState":
+        """Validate one `(locator, epoch)` pair; epoch 0 means, and only means, no head."""
+        try:
+            number = safe_int(epoch, minimum=0)
+            if locator is not None:
+                validate_locator(locator, expected_type=DECOMPOSITION_HEAD_SCHEMA)
+            text = None if locator is None else canonicalize(locator).decode("utf-8")
+        except (ValueError, TypeError):
+            raise ProtectedRuntimeError("runtime: invalid decomposition head state") from None
+        if (text is None) != (number == 0):
+            raise ProtectedRuntimeError("runtime: invalid decomposition head state")
+        return cls(text, number)
+
+    @property
+    def locator(self) -> dict[str, Any] | None:
+        """Fresh copy of the locator."""
+        return None if self.locator_json is None else loads_strict(self.locator_json)
+
+
+@dataclass(frozen=True)
+class Stage5Observation:
+    """Everything the Stage-5 CAS is conditional on: Stage-5 head, full floor and key-state head."""
+
+    decomposition: DecompositionHeadState
+    floor: Floor
+    key_head_json: str
+
+    @classmethod
+    def of(cls, decomposition: object, floor: object, key_head_locator: object) -> "Stage5Observation":
+        """Validate the three parts; the canonical key-head locator includes its content digest."""
+        if type(decomposition) is not DecompositionHeadState:
+            raise ProtectedRuntimeError("runtime: invalid decomposition head state")
+        try:
+            if type(floor) is not Floor:
+                raise ValueError("floor")
+            floor.validate()
+        except (ValueError, TypeError):
+            raise ProtectedRuntimeError("runtime: invalid Floor") from None
+        try:
+            validate_locator(key_head_locator, expected_type=HEAD)
+            text = canonicalize(key_head_locator).decode("utf-8")
+        except (ValueError, TypeError):
+            raise ProtectedRuntimeError("runtime: invalid key-state head locator") from None
+        return cls(decomposition, floor, text)
+
+    @property
+    def key_head_locator(self) -> dict[str, Any]:
+        """Fresh copy of the key-state head locator."""
+        return loads_strict(self.key_head_json)
+
+
+@dataclass(frozen=True)
+class DecompositionCasReadback:
+    """Immutable observation: the classified state and the joint Stage-5 state that was read."""
+
+    outcome: CasOutcome
+    observed: Stage5Observation
+
+    @property
+    def readback_outcome(self) -> ReadbackOutcome:
+        """Shared read-only outcome corresponding to ``self.outcome``."""
+        return _FROM_CAS_OUTCOME[self.outcome]
+
+
+def observe_decomposition_cas_readback(
+    runtime: Any, decomposition_head_register: str,
+    expected_old: DecompositionHeadState, proposed: DecompositionHeadState, *,
+    expected_floor: Floor, expected_key_head_locator: dict[str, Any],
+) -> ReadbackObservation[Stage5Observation]:
+    """Classify an unacknowledged Stage-5 CAS via the shared single read-only readback contract."""
+    before = Stage5Observation.of(expected_old, expected_floor, expected_key_head_locator)
+    if type(proposed) is not DecompositionHeadState:
+        raise ProtectedRuntimeError("runtime: invalid decomposition head state")
+    if proposed.epoch != expected_old.epoch + 1:
+        raise ProtectedRuntimeError("runtime: non-monotonic Stage 5 floor")
+    if runtime.pins.decomposition_head_register != decomposition_head_register:
+        raise ProtectedRuntimeError("runtime: register mismatch")
+    version = _next_version(expected_floor.version)
+
+    def read() -> Stage5Observation:
+        snap = runtime.observe_coherent_state_and_clock()
+        head = DecompositionHeadState.of(snap["decomposition_head_locator"], snap["decomposition_floor_epoch"])
+        return Stage5Observation.of(head, snap["floor"], snap["key_state_head_locator"])
+
+    def classify(observed: Stage5Observation) -> ReadbackObservation[Stage5Observation]:
+        outcome = ReadbackOutcome.DIVERGENT
+        if observed == before:
+            outcome = ReadbackOutcome.NOT_APPLIED
+        elif version is not None and observed == Stage5Observation(
+            proposed, Floor(expected_floor.epoch, expected_floor.head_digest, version), before.key_head_json,
+        ):
+            outcome = ReadbackOutcome.APPLIED
+        return ReadbackObservation(outcome, observed)
+
+    return observe_once(read, classify)
+
+
+def classify_decomposition_cas_outcome(
+    runtime: Any, decomposition_head_register: str,
+    expected_old: DecompositionHeadState, proposed: DecompositionHeadState, *,
+    expected_floor: Floor, expected_key_head_locator: dict[str, Any],
+) -> DecompositionCasReadback:
+    """Classify an unacknowledged Stage-5 CAS using a single `observe_coherent_state_and_clock`.
+
+    Pass the same expectations as the CAS. The Stage-5 head, the full floor (epoch, digest,
+    version) and the key-state head are read together under one lock and compared as a whole:
+
+    * `NOT_APPLIED`: all of them still equal what the CAS expected.
+    * `APPLIED`: the Stage-5 head is exactly `proposed`, the key-state head is unchanged and the
+      floor kept its epoch and digest with its version exactly one step after `expected_floor`.
+      The locator is content-addressed, so this identifies the published head, but not which
+      process published it.
+    * `DIVERGENT`: anything else, including a proposed head that IS live but whose floor or
+      key-state head moved afterwards. `observed` carries every field for the reconciliation.
+
+    The limits of `classify_cas_outcome` apply: it authorizes nothing, never retries and never
+    writes. The coherent read samples the authenticated clock, so a regressed clock makes the read
+    fail with the runtime's own error and yields no outcome.
+    """
+    observation = observe_decomposition_cas_readback(
+        runtime, decomposition_head_register, expected_old, proposed,
+        expected_floor=expected_floor, expected_key_head_locator=expected_key_head_locator,
+    )
+    return DecompositionCasReadback(_TO_CAS_OUTCOME[observation.outcome], observation.evidence)
