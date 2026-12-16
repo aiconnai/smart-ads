@@ -19,6 +19,7 @@ from tools.governance.locator import digest
 SQL_DIR: Final[Path] = Path(__file__).resolve().parent / "sql"
 ROLES_FILE: Final[str] = "000_roles.sql"
 SCHEMA_FILE: Final[str] = "001_schema.sql"
+DECOMPOSITION_FILE: Final[str] = "002_decomposition_head.sql"
 SCHEMA_COMMENT: Final[str] = "smart_ads D4 protected runtime (non-production)"
 
 INSTALL_SQL: Final[str] = (
@@ -34,7 +35,7 @@ PUBLISH_SQL: Final[str] = (
 
 def read_sql(name: str) -> str:
     """Return one packaged SQL file (UTF-8, LF)."""
-    if name not in (ROLES_FILE, SCHEMA_FILE):
+    if name not in (ROLES_FILE, SCHEMA_FILE, DECOMPOSITION_FILE):
         raise ProtectedRuntimeError("runtime: unknown SQL file")
     return (SQL_DIR / name).read_text(encoding="utf-8")
 
@@ -83,6 +84,15 @@ def apply_schema(
     if include_roles:
         script = read_sql(ROLES_FILE) + "\n" + script
     _run_admin(connection, script, None, redact=redact_errors)
+
+
+def apply_decomposition_schema(connection: Connection, *, redact_errors: bool = True) -> None:
+    """Apply `002_decomposition_head.sql` (Stage-5 CAS) in ONE transaction, after `apply_schema`.
+
+    Kept separate so that an existing 001 installation can be upgraded in place; stored rows are
+    not changed. Not idempotent. Same connection requirements as `apply_schema`.
+    """
+    _run_admin(connection, read_sql(DECOMPOSITION_FILE), None, redact=redact_errors)
 
 
 def install_installation(
