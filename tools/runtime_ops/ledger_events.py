@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path
+import secrets
 from typing import Any, Final
 
 from smart_ads.contracts.jcs import MAX_JCS_SAFE_INT, canonicalize_jcs
@@ -21,9 +22,10 @@ from tools.runtime_ops.table_digest import (
 _EVENT_DOMAIN: Final[str] = "smart_ads/runtime_ops/ledger_event/v1"
 _SQL_PATH: Final[Path] = Path(__file__).resolve().parent / "sql" / "001_ledger_event.sql"
 _RUNTIME_KINDS: Final[frozenset[str]] = frozenset({"d4", "catalog", "provider", "quarantine"})
-_EVENT_TYPES: Final[frozenset[str]] = frozenset({
+_EVENT_TYPE_ORDER: Final[tuple[str, ...]] = (
     "d4_floor_cas",
     "catalog_cut_committed",
+    "catalog_publication_pinned",
     "catalog_snapshot_published",
     "reservation_created",
     "reservation_claimed",
@@ -33,7 +35,8 @@ _EVENT_TYPES: Final[frozenset[str]] = frozenset({
     "reservation_in_doubt",
     "quarantine_entered",
     "quarantine_lifted",
-})
+)
+_EVENT_TYPES: Final[frozenset[str]] = frozenset(_EVENT_TYPE_ORDER)
 _EXPECTED_COLS: Final[tuple[tuple[str, str, str], ...]] = (
     ("event_seq", "bigint", "NO"),
     ("runtime_kind", "text", "NO"),
@@ -44,26 +47,36 @@ _EXPECTED_COLS: Final[tuple[tuple[str, str, str], ...]] = (
     ("prev_event_digest", "text", "YES"),
     ("event_digest", "text", "NO"),
 )
-_EXPECTED_CONSTRAINTS: Final[frozenset[tuple[str, str]]] = frozenset({
+
+
+def _event_type_check(event_types: Sequence[str]) -> tuple[str, str]:
+    listed = ", ".join(f"'{name}'::text" for name in event_types)
+    return ("c", f"CHECK (event_type = ANY (ARRAY[{listed}]))")
+
+
+_COMMON_CONSTRAINTS: Final[frozenset[tuple[str, str]]] = frozenset({
     ("p", "PRIMARY KEY (event_seq)"),
     ("u", "UNIQUE (event_digest)"),
     ("c", "CHECK (event_seq >= 1)"),
     ("c", "CHECK (runtime_kind = ANY (ARRAY['d4'::text, 'catalog'::text, 'provider'::text, 'quarantine'::text]))"),
-    (
-        "c",
-        "CHECK (event_type = ANY (ARRAY['d4_floor_cas'::text, 'catalog_cut_committed'::text, "
-        "'catalog_snapshot_published'::text, 'reservation_created'::text, 'reservation_claimed'::text, "
-        "'reservation_dispatch_started'::text, 'reservation_response_received'::text, 'reservation_consumed'::text, "
-        "'reservation_in_doubt'::text, 'quarantine_entered'::text, 'quarantine_lifted'::text]))",
-    ),
     ("c", "CHECK ((event_seq = 1) = (prev_event_digest IS NULL))"),
 })
+_EXPECTED_CONSTRAINTS: Final[frozenset[tuple[str, str]]] = _COMMON_CONSTRAINTS | {_event_type_check(_EVENT_TYPE_ORDER)}
+# Tables installed before ``catalog_publication_pinned`` existed; only ``upgrade_ledger_event_schema`` accepts them.
+_LEGACY_EVENT_TYPE_CHECK: Final[tuple[str, str]] = _event_type_check(
+    tuple(name for name in _EVENT_TYPE_ORDER if name != "catalog_publication_pinned"),
+)
+_LEGACY_CONSTRAINTS: Final[frozenset[tuple[str, str]]] = _COMMON_CONSTRAINTS | {_LEGACY_EVENT_TYPE_CHECK}
 _EXPECTED_TRIGGERS: Final[frozenset[tuple[str, str, int, str]]] = frozenset({
     ("ledger_event", "ledger_event_chain_guard", 7, "ledger_event_chain_guard_fn"),
     ("ledger_event", "ledger_event_append_only", 19, "ledger_event_append_only_fn"),
     ("ledger_event", "ledger_event_no_delete", 11, "ledger_event_append_only_fn"),
     ("ledger_event", "ledger_event_no_truncate", 34, "ledger_event_append_only_fn"),
 })
+_RETRYABLE_SQLSTATES: Final[frozenset[str]] = frozenset({"40001", "40P01"})
+_TX_PROBE_GUC: Final[str] = "smart_ads.ledger_event_tx"
+InTxEventRecorder = Callable[[Any, str, str, str, str | None, str], "LedgerEventRecord"]
+"""Frozen cross-runtime signature: ``(conn_or_cur, runtime_kind, event_type, entity_ref, nonce, recorded_at_utc)``."""
 _SENSITIVE_MARKERS: Final[tuple[str, ...]] = ("postgres://", "postgresql://", "password=", "secret=", "token=")
 
 
@@ -71,13 +84,33 @@ class LedgerEventError(RestoreVerificationError):
     """Hash chain, append-only schema, or export diff verification failed."""
 
 
-def _validate_ref(value: Any, *, field_name: str) -> str:
-    if type(value) is not str or not value or value != value.strip() or any(ch.isspace() for ch in value):
+class LedgerEventTxError(RuntimeOpsError):
+    """Redacted storage failure of an in-transaction append; the caller MUST roll its transaction back.
+
+    ``sqlstate`` is set only for ``40001``/``40P01`` so the owning runtime can count the abort.
+    """
+
+    def __init__(self, sqlstate: str | None = None) -> None:
+        self.sqlstate = sqlstate
+        super().__init__("runtime_ops.ledger_event: storage_unavailable")
+
+
+def _validate_stored_ref(value: Any, *, field_name: str) -> str:
+    """Grammar of rows already in a chain: earlier writers accepted control characters such as ``U+007F``."""
+    if type(value) is not str or not value or any(ch.isspace() or 0xD800 <= ord(ch) <= 0xDFFF for ch in value):
         raise ClosedValidationError(f"runtime_ops.ledger_event: invalid {field_name}")
     lower = value.lower()
     if any(m in lower for m in _SENSITIVE_MARKERS):
         raise ClosedValidationError(f"runtime_ops.ledger_event: sensitive marker forbidden in {field_name}")
     return value
+
+
+def _validate_ref(value: Any, *, field_name: str) -> str:
+    """Grammar of every new append: the stored grammar without C0, ``U+007F`` or C1 control characters."""
+    checked = _validate_stored_ref(value, field_name=field_name)
+    if any(ord(ch) <= 0x1F or 0x7F <= ord(ch) <= 0x9F for ch in checked):
+        raise ClosedValidationError(f"runtime_ops.ledger_event: invalid {field_name}")
+    return checked
 
 
 def _validate_nonce(value: Any) -> str | None:
@@ -93,6 +126,18 @@ def _validate_event_timestamp(value: Any) -> str:
         return validate_envelope_timestamp_utc(value, field_name="ledger_event.recorded_at_utc")
     except ClosedValidationError:
         raise ClosedValidationError("runtime_ops.ledger_event: invalid recorded_at_utc") from None
+
+
+def _validate_event_args(
+    *, runtime_kind: Any, event_type: Any, entity_ref: Any, nonce: Any, recorded_at_utc: Any,
+) -> None:
+    if type(runtime_kind) is not str or type(event_type) is not str:
+        raise ClosedValidationError("runtime_ops.ledger_event: unknown runtime_kind or event_type")
+    if runtime_kind not in _RUNTIME_KINDS or event_type not in _EVENT_TYPES:
+        raise ClosedValidationError("runtime_ops.ledger_event: unknown runtime_kind or event_type")
+    _validate_ref(entity_ref, field_name="entity_ref")
+    _validate_nonce(nonce)
+    _validate_event_timestamp(recorded_at_utc)
 
 
 def compute_ledger_event_digest(
@@ -121,7 +166,7 @@ def compute_ledger_event_digest(
 
 @dataclass(frozen=True, slots=True)
 class LedgerEventRecord:
-    """One append-only hash-chained ledger transition record."""
+    """One append-only hash-chained ledger transition record, including rows stored by earlier writers."""
 
     event_seq: int
     runtime_kind: str
@@ -137,7 +182,7 @@ class LedgerEventRecord:
             raise ClosedValidationError("runtime_ops.ledger_event: invalid event_seq")
         if self.runtime_kind not in _RUNTIME_KINDS or self.event_type not in _EVENT_TYPES:
             raise ClosedValidationError("runtime_ops.ledger_event: unknown runtime_kind or event_type")
-        _validate_ref(self.entity_ref, field_name="entity_ref")
+        _validate_stored_ref(self.entity_ref, field_name="entity_ref")
         _validate_nonce(self.nonce)
         _validate_event_timestamp(self.recorded_at_utc)
         if (self.event_seq == 1) != (self.prev_event_digest is None):
@@ -255,11 +300,13 @@ def install_ledger_event_schema(connect: Callable[[], Any]) -> None:
         _quiet_close(conn)
 
 
-def _check_ledger_event_relation_and_constraints(cur: Any, schema_name: str) -> None:
+def _read_ledger_event_constraints(cur: Any, schema_name: str, relation: str) -> dict[tuple[str, str], str]:
+    """Verify the relation and its columns; map each validated ``(type, definition)`` to its constraint name."""
     cur.execute(
         "SELECT n.nspname, c.relkind::text, c.relpersistence::text "
         "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-        "WHERE c.oid = pg_catalog.to_regclass('ledger_event')",
+        "WHERE c.oid = pg_catalog.to_regclass(%s)",
+        (relation,),
     )
     rel = cur.fetchone()
     if not rel or rel[0] != schema_name or rel[1] != "r" or rel[2] != "p":
@@ -272,7 +319,7 @@ def _check_ledger_event_relation_and_constraints(cur: Any, schema_name: str) -> 
     if tuple(cur.fetchall()) != _EXPECTED_COLS:
         raise LedgerEventError("runtime_ops.ledger_event: schema missing or tampered")
     cur.execute(
-        "SELECT con.contype::text, pg_catalog.pg_get_constraintdef(con.oid, true), con.convalidated "
+        "SELECT con.contype::text, pg_catalog.pg_get_constraintdef(con.oid, true), con.convalidated, con.conname "
         "FROM pg_catalog.pg_constraint con JOIN pg_catalog.pg_class cls ON cls.oid = con.conrelid "
         "JOIN pg_catalog.pg_namespace ns ON ns.oid = cls.relnamespace "
         "WHERE ns.nspname = %s AND cls.relname = 'ledger_event' AND con.contype IN ('p', 'u', 'f', 'c', 'n')",
@@ -282,8 +329,17 @@ def _check_ledger_event_relation_and_constraints(cur: Any, schema_name: str) -> 
     if any(r[2] is not True for r in cons):
         raise LedgerEventError("runtime_ops.ledger_event: schema missing or tampered")
     non_nn = [r for r in cons if r[0] != "n"]
-    normalized = {(r[0], " ".join(r[1].split())) for r in non_nn}
-    if len(non_nn) != len(normalized) or normalized != _EXPECTED_CONSTRAINTS:
+    named = {(r[0], " ".join(r[1].split())): str(r[3]) for r in non_nn}
+    if len(non_nn) != len(named):
+        raise LedgerEventError("runtime_ops.ledger_event: constraints missing or tampered")
+    return named
+
+
+def _check_ledger_event_relation_and_constraints(
+    cur: Any, schema_name: str, *, relation: str = "ledger_event",
+) -> None:
+    """Require the current constraints. The default unqualified ``relation`` also detects a shadowed table."""
+    if _read_ledger_event_constraints(cur, schema_name, relation).keys() != _EXPECTED_CONSTRAINTS:
         raise LedgerEventError("runtime_ops.ledger_event: constraints missing or tampered")
 
 
@@ -351,6 +407,56 @@ def verify_ledger_event_schema(connect: Callable[[], Any]) -> str:
         _quiet_close(conn)
 
 
+def _upgrade_event_type_check(cur: Any, schema_name: str) -> bool:
+    cur.execute("SET LOCAL search_path = pg_catalog")
+    cur.execute("SELECT pg_catalog.pg_advisory_xact_lock(%s)", (_ledger_event_lock_key(schema_name),))
+    table = f'"{schema_name}"."ledger_event"'
+    named = _read_ledger_event_constraints(cur, schema_name, table)
+    _check_ledger_event_triggers_and_funcs(cur, schema_name)
+    if named.keys() == _EXPECTED_CONSTRAINTS:
+        return False
+    if named.keys() != _LEGACY_CONSTRAINTS:
+        raise LedgerEventError("runtime_ops.ledger_event: constraints missing or tampered")
+    conname = named[_LEGACY_EVENT_TYPE_CHECK].replace('"', '""')
+    listed = ", ".join(f"'{name}'" for name in _EVENT_TYPE_ORDER)
+    cur.execute(f'ALTER TABLE {table} DROP CONSTRAINT "{conname}"')
+    cur.execute(f"ALTER TABLE {table} ADD CONSTRAINT ledger_event_event_type_check CHECK (event_type IN ({listed}))")
+    # The ALTERs hold ACCESS EXCLUSIVE until COMMIT, so nothing can change the table after these checks.
+    _check_ledger_event_relation_and_constraints(cur, schema_name, relation=table)
+    _check_ledger_event_triggers_and_funcs(cur, schema_name)
+    return True
+
+
+def upgrade_ledger_event_schema(connect: Callable[[], Any]) -> bool:
+    """Add ``catalog_publication_pinned`` to an earlier ``ledger_event`` in place; needs the table owner.
+
+    Rows, digests and triggers are untouched. Returns ``True`` if upgraded, ``False`` if already current, and
+    fails closed on any other schema.
+    """
+    conn = _validate_autocommit_conn(connect)
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("BEGIN ISOLATION LEVEL READ COMMITTED")
+            try:
+                cur.execute("SET LOCAL lock_timeout = '5s'")
+                cur.execute("SET LOCAL statement_timeout = '30s'")
+                upgraded = _upgrade_event_type_check(cur, _require_permanent_pg_schema(cur))
+                cur.execute("COMMIT")
+                return upgraded
+            except BaseException:
+                _quiet_rollback(cur)
+                raise
+        finally:
+            _quiet_close(cur)
+    except (ClosedValidationError, RuntimeOpsError):
+        raise
+    except Exception:  # noqa: BLE001 - redact SQL/driver errors
+        raise RuntimeOpsError("runtime_ops.ledger_event: migration_failed") from None
+    finally:
+        _quiet_close(conn)
+
+
 def _insert_next_ledger_event(
     cur: Any,
     schema_name: str,
@@ -390,11 +496,10 @@ def append_ledger_event(
     nonce: str | None = None,
 ) -> LedgerEventRecord:
     """Append one hash-chained event under a per-schema transaction advisory lock (``SELECT, INSERT`` only)."""
-    if runtime_kind not in _RUNTIME_KINDS or event_type not in _EVENT_TYPES:
-        raise ClosedValidationError("runtime_ops.ledger_event: unknown runtime_kind or event_type")
-    checked_ref = _validate_ref(entity_ref, field_name="entity_ref")
-    checked_nonce = _validate_nonce(nonce)
-    _validate_event_timestamp(recorded_at_utc)
+    _validate_event_args(
+        runtime_kind=runtime_kind, event_type=event_type, entity_ref=entity_ref, nonce=nonce,
+        recorded_at_utc=recorded_at_utc,
+    )
     conn = _validate_autocommit_conn(connect)
     try:
         cur = conn.cursor()
@@ -406,7 +511,7 @@ def append_ledger_event(
                 schema_name = _require_permanent_pg_schema(cur)
                 record = _insert_next_ledger_event(
                     cur, schema_name, runtime_kind=runtime_kind, event_type=event_type,
-                    entity_ref=checked_ref, nonce=checked_nonce, recorded_at_utc=recorded_at_utc,
+                    entity_ref=entity_ref, nonce=nonce, recorded_at_utc=recorded_at_utc,
                 )
                 cur.execute("COMMIT")
                 return record
@@ -421,6 +526,119 @@ def append_ledger_event(
         raise RuntimeOpsError("runtime_ops.ledger_event: storage_unavailable") from None
     finally:
         _quiet_close(conn)
+
+
+def _validate_event_schema_name(schema_name: str | None) -> str | None:
+    if schema_name is None:
+        return None
+    checked = _validate_pg_ident(schema_name)
+    if checked.startswith("pg_"):
+        raise ClosedValidationError("runtime_ops.ledger_event: permanent schema_name required")
+    return checked
+
+
+def _borrow_tx_cursor(conn_or_cur: Any) -> tuple[Any, bool]:
+    """Return ``(cursor, owned)``: an open cursor is used as is, a connection lends a new one."""
+    if callable(getattr(conn_or_cur, "execute", None)) and callable(getattr(conn_or_cur, "fetchone", None)):
+        return conn_or_cur, False
+    cursor_fn = getattr(conn_or_cur, "cursor", None)
+    if not callable(cursor_fn):
+        raise ClosedValidationError("runtime_ops.ledger_event: open cursor or connection required")
+    return cursor_fn(), True
+
+
+def _require_open_tx(cur: Any) -> str:
+    """Fail closed outside a transaction block, before any lock or write; return the caller's search_path.
+
+    A transaction-local setting survives to the next statement only inside an open transaction. Without this
+    check an autocommit cursor would commit the event on its own, detached from the transition. The value is
+    fresh on every call, so a value already set on the session cannot pass for it.
+    """
+    probe = secrets.token_hex(16)
+    cur.execute("SELECT pg_catalog.set_config(%s, %s, true)", (_TX_PROBE_GUC, probe))
+    cur.execute(
+        "SELECT pg_catalog.current_setting(%s, true), pg_catalog.current_setting('search_path')", (_TX_PROBE_GUC,),
+    )
+    row = cur.fetchone()
+    if not row or row[0] != probe:
+        raise LedgerEventError("runtime_ops.ledger_event: open transaction required")
+    return str(row[1])
+
+
+def _retryable_sqlstate(exc: BaseException) -> str | None:
+    """Return ``40001``/``40P01`` from ``sqlstate`` or ``pgcode``: drivers expose one or the other."""
+    for name in ("sqlstate", "pgcode"):
+        state = getattr(exc, name, None)
+        if isinstance(state, str) and state in _RETRYABLE_SQLSTATES:
+            return state
+    return None
+
+
+def append_ledger_event_in_tx(
+    cur: Any,
+    *,
+    runtime_kind: str,
+    event_type: str,
+    entity_ref: str,
+    recorded_at_utc: str,
+    nonce: str | None = None,
+    schema_name: str | None = None,
+) -> LedgerEventRecord:
+    """Append one hash-chained event inside the CALLER's open PostgreSQL transaction.
+
+    ``cur`` is a cursor of that transaction, or its connection (a cursor is then opened on it and closed).
+    This never opens a connection and never issues ``BEGIN``, ``COMMIT``, ``ROLLBACK`` or a savepoint: the event
+    commits or disappears with the caller's transition. Any exception obliges the caller to roll back.
+
+    Call it as the last statement before ``COMMIT``. The per-schema chain lock is held until the transaction
+    ends, so taking it after every row lock keeps one global lock order. The caller owns ``lock_timeout`` and
+    ``statement_timeout``, and its ``search_path`` is restored. ``schema_name`` names the schema that holds
+    ``ledger_event``; by default the caller's current schema is used. ``READ COMMITTED`` is expected; under a
+    stricter level a stale chain tip is rejected by the table constraints instead of forking the chain.
+    """
+    _validate_event_args(
+        runtime_kind=runtime_kind, event_type=event_type, entity_ref=entity_ref, nonce=nonce,
+        recorded_at_utc=recorded_at_utc,
+    )
+    checked_schema = _validate_event_schema_name(schema_name)
+    tx_cur: Any = None
+    owned = False
+    try:
+        tx_cur, owned = _borrow_tx_cursor(cur)
+        caller_path = _require_open_tx(tx_cur)
+        target = _require_permanent_pg_schema(tx_cur) if checked_schema is None else checked_schema
+        record = _insert_next_ledger_event(
+            tx_cur, target, runtime_kind=runtime_kind, event_type=event_type,
+            entity_ref=entity_ref, nonce=nonce, recorded_at_utc=recorded_at_utc,
+        )
+        tx_cur.execute("SELECT pg_catalog.set_config('search_path', %s, true)", (caller_path,))
+        return record
+    except ClosedValidationError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - redact driver/SQL errors, keep only a retryable SQLSTATE
+        raise LedgerEventTxError(_retryable_sqlstate(exc)) from None
+    finally:
+        if owned:
+            _quiet_close(tx_cur)
+
+
+def make_in_tx_event_recorder(*, schema_name: str | None = None) -> InTxEventRecorder:
+    """Build the callable a trusted host injects as ``tx_event_recorder`` into each transactional runtime.
+
+    Pass ``schema_name`` explicitly whenever ``ledger_event`` lives outside the runtime's own schema, which is
+    the layout ``compute_schema_inventory`` expects (one runtime per schema).
+    """
+    checked_schema = _validate_event_schema_name(schema_name)
+
+    def record(
+        conn_or_cur: Any, runtime_kind: str, event_type: str, entity_ref: str, nonce: str | None, recorded_at_utc: str,
+    ) -> LedgerEventRecord:
+        return append_ledger_event_in_tx(
+            conn_or_cur, runtime_kind=runtime_kind, event_type=event_type, entity_ref=entity_ref,
+            recorded_at_utc=recorded_at_utc, nonce=nonce, schema_name=checked_schema,
+        )
+
+    return record
 
 
 def _hydrate_event_row(row: Sequence[Any]) -> LedgerEventRecord:
@@ -546,14 +764,19 @@ def diff_external_export(
 
 __all__ = [
     "ExportDiffReport",
+    "InTxEventRecorder",
     "LedgerEventError",
     "LedgerEventRecord",
+    "LedgerEventTxError",
     "append_ledger_event",
+    "append_ledger_event_in_tx",
     "compute_ledger_event_digest",
     "diff_external_export",
     "export_ledger_events",
     "install_ledger_event_schema",
+    "make_in_tx_event_recorder",
     "read_ledger_event_sql",
+    "upgrade_ledger_event_schema",
     "verify_ledger_event_chain",
     "verify_ledger_event_schema",
 ]

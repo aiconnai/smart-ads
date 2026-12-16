@@ -10,25 +10,39 @@ whole database and recompute the chain is out of scope (the object store re-veri
 """
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+import copy
 from dataclasses import astuple, dataclass
 import hashlib
 from pathlib import Path
 from typing import Any, Final, Literal
 
+from smart_ads.contracts.jcs import loads_strict_json
 from smart_ads.contracts.scalars import ClosedValidationError
-from tools.catalog_runtime.backends import ConnectionFactory, LedgerDialect
+from tools.catalog_runtime.backends import ConnectionFactory, LedgerDialect, retryable_sqlstate
 
-SCHEMA_VERSION: Final[str] = "2"
+TxEventRecorder = Callable[[Any, str, str, str, str | None, str], Any]
+"""Injected ``(conn_or_cur, runtime_kind, event_type, entity_ref, nonce, recorded_at_utc)`` recorder.
+
+It receives a cursor of the OPEN transaction and runs before ``COMMIT``; it must never commit, roll back,
+open another connection or perform external I/O.  Any failure rolls the whole transaction back.
+"""
+RetryableFailureObserver = Callable[[str, str], Any]
+"""Receives ``(runtime_kind, sqlstate)`` for a ``40001``/``40P01`` abort; driver text never reaches it."""
+RUNTIME_KIND: Final[str] = "catalog"
+
+SCHEMA_VERSION: Final[str] = "3"
 SQL_DIR: Final[Path] = Path(__file__).resolve().parent / "sql"
 META_SQL_FILE: Final[str] = "000_schema_meta.sql"
 MIGRATION_SQL_FILES: Final[tuple[tuple[str, str], ...]] = (
     ("1", "001_initial.sql"),
     ("2", "002_snapshot_publication.sql"),
+    ("3", "003_snapshot_confirmation.sql"),
 )
 _ALLOWED_SQL_FILES: Final[frozenset[str]] = frozenset({META_SQL_FILE, *(fname for _, fname in MIGRATION_SQL_FILES)})
 _CHAIN_DOMAIN: Final[str] = "smart_ads/catalog_ledger_chain/v1"
+_SENSITIVE_REF_MARKERS: Final[tuple[str, ...]] = ("postgres://", "postgresql://", "password=", "secret=", "token=")
 PublicationStage = Literal["pin", "object"]
 _PUBLICATION_STAGES: Final[frozenset[str]] = frozenset({"pin", "object"})
 _CELL_COLS: Final[str] = "cell_ref, genesis_digest, head_digest, head_epoch, head_version, chain_digest"
@@ -85,6 +99,21 @@ class LedgerNotInstalled(LedgerError):
     """Schema or genesis is missing; nothing may be committed."""
 
 
+class TransactionAborted(LedgerError):
+    """PostgreSQL aborted the transaction (``40001``/``40P01``): nothing was applied and nothing was retried."""
+
+    def __init__(self, sqlstate: str) -> None:
+        self.sqlstate = sqlstate
+        super().__init__(f"catalog_ledger: transaction aborted by the database (SQLSTATE {sqlstate}); not retried")
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return TransactionAborted, (self.sqlstate,)
+
+
+class EventRecorderFailed(LedgerError):
+    """The injected event recorder failed, so the transition it belongs to was rolled back."""
+
+
 @dataclass(frozen=True, slots=True)
 class CellRow:
     """Linearization row of one cell."""
@@ -124,6 +153,27 @@ class PublicationRow:
     object_digest: str
 
 
+def is_recordable_ref(ref: str) -> bool:
+    """Mirror of the event log's reference grammar. This package never imports it; a test pins the parity."""
+    if not ref or any(
+        ch.isspace() or ord(ch) <= 0x1F or 0x7F <= ord(ch) <= 0x9F or 0xD800 <= ord(ch) <= 0xDFFF for ch in ref
+    ):
+        return False
+    lower = ref.lower()
+    return not any(marker in lower for marker in _SENSITIVE_REF_MARKERS)
+
+
+def cut_event_ref(cut_id: str) -> str:
+    """Return ``cut_id``, or a deterministic digest reference for an already pinned id the log would refuse."""
+    if is_recordable_ref(cut_id):
+        return cut_id
+    try:
+        raw = cut_id.encode("utf-8")
+    except UnicodeEncodeError:
+        raise LedgerError("catalog_ledger: cut_id with a lone surrogate has no event reference") from None
+    return f"cut_ref:sha256:{hashlib.sha256(raw).hexdigest()}"
+
+
 def _hash(*parts: str) -> str:
     return "sha256:" + hashlib.sha256("\x1f".join((_CHAIN_DOMAIN, *parts)).encode("utf-8")).hexdigest()
 
@@ -156,8 +206,43 @@ def _cut(row: Sequence[Any]) -> CutRow:
 class LedgerTx:
     """One open ledger transaction on a dedicated connection."""
 
-    def __init__(self, conn: Any, dialect: LedgerDialect) -> None:
-        self._conn, self._dialect = conn, dialect
+    def __init__(self, conn: Any, dialect: LedgerDialect, recorder: TxEventRecorder | None = None) -> None:
+        self._conn, self._dialect, self._recorder = conn, dialect, recorder
+
+    def commit(self) -> None:
+        """Commit, requiring PostgreSQL to answer ``COMMIT``.
+
+        The server answers ``ROLLBACK``, without an error, when the transaction was already aborted, for example
+        by an SQL error that an injected recorder swallowed. An unknown answer is never reported as success.
+        """
+        cur = self._conn.cursor()
+        try:
+            cur.execute("COMMIT")
+            tag = getattr(cur, "statusmessage", None)
+        finally:
+            cur.close()
+        if self._dialect.name == "postgresql" and not (isinstance(tag, str) and tag.strip().upper() == "COMMIT"):
+            raise LedgerError("catalog_ledger: COMMIT was not confirmed by the database; read back before retrying")
+
+    def record_event(self, event_type: str, cut_id: str, recorded_at_utc: str) -> None:
+        """Append the cut's transition event inside this transaction; a no-op when no recorder is injected."""
+        if self._recorder is None:
+            return
+        entity_ref = cut_event_ref(cut_id)
+        cur = self._conn.cursor()
+        try:
+            self._recorder(cur, RUNTIME_KIND, event_type, entity_ref, None, recorded_at_utc)
+        except ClosedValidationError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - redact recorder/driver text; aborts are classified by the ledger
+            if retryable_sqlstate(exc) is not None:
+                raise
+            raise EventRecorderFailed(f"catalog_ledger: event recorder failed ({type(exc).__name__})") from None
+        finally:
+            try:
+                cur.close()
+            except Exception:  # noqa: BLE001 - never mask the recorder outcome
+                pass
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
         """Execute one statement and return its affected-row count."""
@@ -199,8 +284,12 @@ class LedgerTx:
     def require_publication_table(self) -> None:
         """Probe all columns without reading or creating any publication."""
         try:
-            self.query("SELECT cut_id, snapshot_json, object_digest FROM catalog_snapshot_publication WHERE 1 = 0")
+            self.query(
+                "SELECT cut_id, snapshot_json, object_digest, object_confirmed FROM catalog_snapshot_publication WHERE 1 = 0"
+            )
         except Exception as exc:  # noqa: BLE001 - both database drivers can reject the probe
+            if retryable_sqlstate(exc) is not None:
+                raise  # an aborted transaction says nothing about the schema; the ledger classifies it
             raise LedgerNotInstalled(
                 f"catalog_ledger: catalog_snapshot_publication is unavailable ({type(exc).__name__})"
             ) from None
@@ -331,12 +420,48 @@ def verify_cell_chain(cell: CellRow, cuts: Sequence[CutRow], consumption: Mappin
 class CatalogLedger:
     """Transactional access to the durable ledger through an injected connection factory."""
 
-    def __init__(self, connect: ConnectionFactory, dialect: LedgerDialect) -> None:
+    def __init__(
+        self, connect: ConnectionFactory, dialect: LedgerDialect, *,
+        tx_event_recorder: TxEventRecorder | None = None,
+        retryable_failure_observer: RetryableFailureObserver | None = None,
+    ) -> None:
         if not callable(connect):
             raise ClosedValidationError("catalog_ledger.connect: expected a connection factory")
         if not isinstance(dialect, LedgerDialect):
             raise ClosedValidationError("catalog_ledger.dialect: expected LedgerDialect")
+        if retryable_failure_observer is not None and not callable(retryable_failure_observer):
+            raise ClosedValidationError("catalog_ledger.retryable_failure_observer: expected callable or None")
         self._connect, self._dialect = connect, dialect
+        self._recorder = _checked_recorder(tx_event_recorder)
+        self._observer = retryable_failure_observer
+
+    def with_event_recorder(self, recorder: TxEventRecorder) -> CatalogLedger:
+        """Return the same ledger bound to ``recorder``; refuse to replace a different one."""
+        if self._recorder is not None and self._recorder is not recorder:
+            raise ClosedValidationError("catalog_ledger.tx_event_recorder: a different recorder is already bound")
+        bound = copy.copy(self)
+        bound._recorder = _checked_recorder(recorder)
+        return bound
+
+    def require_recordable_ref(self, entity_ref: str) -> None:
+        """Reject, before any intent is pinned, an id that the event log could never record."""
+        if self._recorder is not None and not is_recordable_ref(entity_ref):
+            raise LedgerError(
+                "catalog_ledger: cut_id with whitespace, control characters, lone surrogates or a sensitive marker "
+                "cannot be recorded as an event reference"
+            )
+
+    def _redacted_abort(self, exc: BaseException) -> TransactionAborted | None:
+        """Classify a retryable abort for telemetry. The caller raises; nothing here ever retries."""
+        state = retryable_sqlstate(exc)
+        if state is None:
+            return None
+        if self._observer is not None:
+            try:
+                self._observer(RUNTIME_KIND, state)
+            except Exception:  # noqa: BLE001 - telemetry must not replace the root failure
+                pass
+        return TransactionAborted(state)
 
     @property
     def dialect(self) -> LedgerDialect:
@@ -348,22 +473,28 @@ class CatalogLedger:
 
     @contextmanager
     def transaction(self, *, write: bool) -> Iterator[LedgerTx]:
-        """Run one transaction on a fresh connection; any exception rolls back, a failing COMMIT propagates."""
+        """Run one transaction on a fresh connection; any exception rolls back, a failing COMMIT propagates.
+
+        A ``40001``/``40P01`` abort is reported to the observer and raised as a redacted ``TransactionAborted``.
+        """
         conn = self._connect()
         try:
-            tx = LedgerTx(conn, self._dialect)
+            tx = LedgerTx(conn, self._dialect, self._recorder)
             tx.execute(self._dialect.begin_write if write else self._dialect.begin_read)
             try:
                 if self._dialect.name == "postgresql":
                     tx.execute("SET LOCAL lock_timeout = '5s'")
                     tx.execute("SET LOCAL statement_timeout = '15s'")
                 yield tx
-                tx.execute("COMMIT")
-            except BaseException:
+                tx.commit()
+            except BaseException as exc:
                 try:
                     tx.execute("ROLLBACK")
                 except Exception:  # noqa: BLE001 - the original failure is the one worth reporting
                     pass
+                aborted = self._redacted_abort(exc)
+                if aborted is not None:
+                    raise aborted from None
                 raise
         finally:
             try:
@@ -376,18 +507,20 @@ class CatalogLedger:
         with self.transaction(write=True) as tx:
             _exec_sql_file(tx, META_SQL_FILE)
             version = tx.schema_version()
-            if version is None:
-                try:
-                    _exec_sql_file(tx, "001_initial.sql")
-                except Exception as exc:  # noqa: BLE001 - abort all DDL on a damaged or unversioned schema
-                    raise LedgerNotInstalled(
-                        f"catalog_ledger: cannot initialize unversioned catalog ({type(exc).__name__}); inspect backup"
-                    ) from None
-            if version in (None, "1"):
-                # One immutable snapshot request per committed cut. Never silently recreate a lost v2 table.
-                _exec_sql_file(tx, "002_snapshot_publication.sql")
-            elif version != SCHEMA_VERSION:
+            known = [v for v, _ in MIGRATION_SQL_FILES]
+            if version is not None and version not in known:
                 raise LedgerError("catalog_ledger: unsupported schema_version already installed")
+            label = "unversioned" if version is None else f"v{version}"
+            # Only the files after the installed version run: a lost v2 publication table is never recreated.
+            for _, filename in MIGRATION_SQL_FILES[0 if version is None else known.index(version) + 1:]:
+                try:
+                    _exec_sql_file(tx, filename)
+                except Exception as exc:  # noqa: BLE001 - abort all DDL on a damaged or unversioned schema
+                    if retryable_sqlstate(exc) is not None:
+                        raise
+                    raise LedgerNotInstalled(
+                        f"catalog_ledger: cannot apply {filename} to {label} catalog ({type(exc).__name__}); inspect backup"
+                    ) from None
             tx.require_publication_table()
 
     def schema_installed(self) -> bool:
@@ -402,18 +535,39 @@ class CatalogLedger:
             return False
 
     def pin_publication(self, cut: CutRow, request: PublicationRow) -> None:
-        """Commit the exact request before any snapshot write, including its original integrity envelope."""
+        """Commit the exact request before any snapshot write, including its original integrity envelope.
+
+        The first pin records ``catalog_publication_pinned`` in the same transaction; converging retries do not.
+        It proves the request only: ``confirm_publication`` records the publication of the object.
+        """
         with self.transaction(write=True) as tx:
             cell = tx.get_cell(cut.cell_ref, lock=True)
             if cell is None or cut.state != "committed" or tx.get_cut(cut.cut_id) != cut:
                 raise LedgerTamperError("catalog_ledger: committed cut changed before publication")
             verify_tail(tx, cell)
-            tx.execute(
+            inserted = tx.execute(
                 "INSERT INTO catalog_snapshot_publication (cut_id, snapshot_json, object_digest) "
                 "VALUES (?, ?, ?) ON CONFLICT (cut_id) DO NOTHING", (cut.cut_id, request.snapshot_json, request.object_digest),
             )
             if tx.publication(cut.cut_id) != request:
                 raise CasConflict("catalog_ledger: different snapshot already pinned for this cut")
+            if inserted == 1 and self._recorder is not None:
+                tx.record_event("catalog_publication_pinned", cut.cut_id, _created_at(request))
+
+    def confirm_publication(self, cut_id: str, request: PublicationRow) -> None:
+        """Mark the pinned object as stored and verified; call only after reading it back from the store.
+
+        Idempotent: only the transaction that moves ``object_confirmed`` to 1 records ``catalog_snapshot_published``.
+        """
+        with self.transaction(write=True) as tx:
+            confirmed = tx.execute(
+                "UPDATE catalog_snapshot_publication SET object_confirmed = 1 WHERE cut_id = ? AND object_confirmed = 0",
+                (cut_id,),
+            )
+            if tx.publication(cut_id) != request:
+                raise LedgerTamperError("catalog_ledger: pinned publication changed before its confirmation")
+            if confirmed == 1 and self._recorder is not None:
+                tx.record_event("catalog_snapshot_published", cut_id, _created_at(request))
 
     def find_publication(self, cut_id: str) -> PublicationRow | None:
         """Read-only lookup of the pinned request; ``None`` when nothing is pinned for ``cut_id``."""
@@ -448,6 +602,16 @@ class CatalogLedger:
         with self.transaction(write=False) as tx:
             cell = tx.get_cell(cell_ref)
             return cell, tx.committed_cuts(cell_ref), tx.consumption(cell_ref), tx.open_intent(cell_ref)
+
+
+def _created_at(request: PublicationRow) -> str:
+    return loads_strict_json(request.snapshot_json)["created_at"]
+
+
+def _checked_recorder(recorder: TxEventRecorder | None) -> TxEventRecorder | None:
+    if recorder is not None and not callable(recorder):
+        raise ClosedValidationError("catalog_ledger.tx_event_recorder: expected callable or None")
+    return recorder
 
 
 def read_migration_sql(name: str) -> str:
@@ -500,8 +664,9 @@ def _exec_sql_file(tx: LedgerTx, filename: str) -> None:
 
 
 __all__ = [
-    "AmbiguousCutPending", "CasConflict", "CatalogLedger", "CellRow", "CutRow", "LedgerError",
-    "LedgerNotInstalled", "LedgerTamperError", "LedgerTx", "META_SQL_FILE", "MIGRATION_SQL_FILES",
-    "PublicationPending", "PublicationRow", "PublicationStage", "SCHEMA_VERSION", "SQL_DIR",
-    "genesis_chain", "next_chain", "read_migration_sql", "verify_cell_chain", "verify_tail",
+    "AmbiguousCutPending", "CasConflict", "CatalogLedger", "CellRow", "CutRow", "EventRecorderFailed",
+    "LedgerError", "LedgerNotInstalled", "LedgerTamperError", "LedgerTx", "META_SQL_FILE", "MIGRATION_SQL_FILES",
+    "PublicationPending", "PublicationRow", "PublicationStage", "RetryableFailureObserver", "SCHEMA_VERSION",
+    "SQL_DIR", "TransactionAborted", "TxEventRecorder",
+    "cut_event_ref", "genesis_chain", "is_recordable_ref", "next_chain", "read_migration_sql", "verify_cell_chain", "verify_tail",
 ]

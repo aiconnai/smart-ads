@@ -29,8 +29,8 @@ def _tree(path: Path) -> ast.AST:
 def test_package_files_are_discovered() -> None:
     names = {p.name for p in FILES}
     assert {"__init__.py", "backends.py", "executor.py", "ports.py", "quarantine.py",
-            "reservation_ledger.py", "reservation_service.py", "revalidation.py", "sealing.py",
-            "sqlite_ddl.py"} <= names
+            "reservation_ledger.py", "reservation_rows.py", "reservation_service.py", "revalidation.py",
+            "sealing.py", "sqlite_ddl.py", "tx_events.py"} <= names
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)

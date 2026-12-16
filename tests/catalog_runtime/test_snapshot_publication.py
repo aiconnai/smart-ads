@@ -207,7 +207,7 @@ def test_resume_preserves_the_entire_integrity_envelope(env: DurableEnv) -> None
         env.service().publish_dataset_snapshot(cut_id=_CUT, snapshot_id=_SNAPSHOT_ID, created_at=_CREATED_AT)
 
 
-def test_reinstall_does_not_recreate_lost_publications_in_v2(env: DurableEnv) -> None:
+def test_reinstall_does_not_recreate_lost_publications(env: DurableEnv) -> None:
     ledger = build_ledger(env.spec)
     exec_raw(env.spec, "DROP TABLE catalog_snapshot_publication")
     assert not ledger.schema_installed()
