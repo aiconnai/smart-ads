@@ -425,13 +425,15 @@ def _check_ret_dep_epoch(envelope: Mapping[str, Any], integ: P1Integrity, reg_do
     sch, entry, ts_list = envelope["$schema"], _select_registry_entry(reg_doc, key_id=integ.key_id), _ret_envelope_ts_us(envelope)
     if ts_list:
         for ts_us in ts_list:
-            _check_registry_issued_before_envelope(reg_doc, ts_us); _validate_registry_entry(entry, key_id=integ.key_id, schema_id=sch, env_ts_us=ts_us)
+            _check_registry_issued_before_envelope(reg_doc, ts_us); _validate_registry_entry(entry, key_id=integ.key_id, schema_id=sch, env_ts_us=ts_us, envelope=envelope)
             if next_iss_us is not None and ts_us >= next_iss_us: raise ClosedValidationError("verifier: envelope timestamp postdates successor registry epoch issuance")
     elif next_iss_us is not None:
-        raw32 = _validate_registry_entry(entry, key_id=integ.key_id, schema_id=sch, env_ts_us=None)
-        if _validate_registry_entry(_select_registry_entry(pinned_reg, key_id=integ.key_id), key_id=integ.key_id, schema_id=sch, env_ts_us=None) != raw32:
+        raw32 = _validate_registry_entry(entry, key_id=integ.key_id, schema_id=sch, env_ts_us=None, envelope=envelope)
+        if _validate_registry_entry(_select_registry_entry(pinned_reg, key_id=integ.key_id), key_id=integ.key_id, schema_id=sch, env_ts_us=None, envelope=envelope) != raw32:
             raise ClosedValidationError("verifier: pinned registry pubkey mismatch for timeless envelope")
         _check_s16_ret_role_grant(envelope, pinned_reg, integ.key_id, pinned=True)
+    else:
+        _validate_registry_entry(entry, key_id=integ.key_id, schema_id=sch, env_ts_us=None, envelope=envelope)
 def _load_ret_lineage(raw_store: CellObjectStorePort, head_digest: str, pinned_digest: str, anchor: tuple[str, str, bytes, Mapping[str, Any]], timeout: int, pre_heads: tuple[str, ...] = ()) -> tuple[dict[str, Mapping[str, Any]], dict[str, int | None]]:
     cur, seen, newer, head_regs = ArtifactLocator.from_digest(_KEY_STATE_HEAD_SCHEMA, head_digest), set(), None, []
     for _ in range(256):
@@ -477,7 +479,12 @@ class _RetentionP1Verifier(P1SignatureVerifierPort):
         if self._trusted_reg_digest is not None and locator.content_digest not in self._ensure_lineage(store)[0]:
             raise ClosedValidationError("verifier: key_authorization_registry digest not in authenticated trust-anchor lineage")
     def verify_p1_envelope_signature(self, *, envelope: Mapping[str, Any], domain_prefix: str, store: CellObjectStorePort) -> None:
-        self._inner.verify_p1_envelope_signature(envelope=envelope, domain_prefix=domain_prefix, store=store)
+        if isinstance(self._inner, OpenSslP1SignatureVerifier):
+            self._inner._verify_p1_envelope_signature(
+                envelope=envelope, domain_prefix=domain_prefix, store=store, check_exact_action=False
+            )
+        else:
+            self._inner.verify_p1_envelope_signature(envelope=envelope, domain_prefix=domain_prefix, store=store)
         integ = P1Integrity.from_dict(envelope.get("integrity"), require_signed=True)
         if self._trusted_reg_digest is None:
             reg_doc = _load_verified_registry(store, integ.key_registry_snapshot_locator)

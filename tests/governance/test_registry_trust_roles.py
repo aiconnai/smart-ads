@@ -306,3 +306,66 @@ def test_ratified_registry_epochs_form_one_continuous_lineage(ns: dict[str, Any]
         for grant in entry["allowed_actions"]:
             if grant["schema"] in ns["_TRUST_SCHEMA_ROLES"]:
                 assert entry["role"] in ns["_TRUST_SCHEMA_ROLES"][grant["schema"]], grant["schema"]
+
+
+def test_retention_verifier_preserves_role_diagnostics_and_enforces_exact_receipt_grants(
+    ns: dict[str, Any], tmp_path: Path  # noqa: F811
+) -> None:
+    from tools.governance.pr45_worker_pr4_ops import WORKER_PR4_OPS_SOURCE
+
+    ret_ns = dict(ns)
+    exec(WORKER_PR4_OPS_SOURCE, ret_ns)
+    inner = ret_ns["OpenSslP1SignatureVerifier"]()
+    prefix = PR45_CLI_P1_DOMAIN_PREFIXES[_AUTH]
+
+    cut_chain = _Chain(tmp_path / "cut", entry={"role": "cutover_authorizer"})
+    inc_reg_loc = cut_chain.store.put_json_artifact(REGISTRY_SCHEMA, cut_chain.registry())
+    inc_env = p1.sign_envelope(
+        {
+            "$schema": _AUTH,
+            "action": "incident_rollback",
+            "issued_at_utc": "2026-12-06T00:00:00Z",
+            "integrity": {"key_id": cut_chain.kid, "key_registry_snapshot_locator": inc_reg_loc.to_dict()},
+        },
+        prefix,
+        cut_chain.priv,
+    )
+    ret_verifier = ret_ns["_RetentionP1Verifier"](inner)
+    with pytest.raises(ClosedValidationError, match="!= 'incident_rollback_authorizer'"):
+        ret_verifier.verify_p1_envelope_signature(envelope=inc_env, domain_prefix=prefix, store=cut_chain.store)
+
+    no_grant_chain = _Chain(
+        tmp_path / "ng",
+        entry={"role": "incident_rollback_authorizer", "allowed_actions": [{"schema": _AUTH, "action": "cutover_execution"}]},
+    )
+    ng_loc = no_grant_chain.store.put_json_artifact(REGISTRY_SCHEMA, no_grant_chain.registry())
+    ng_env = p1.sign_envelope(
+        {
+            "$schema": _AUTH,
+            "action": "incident_rollback",
+            "issued_at_utc": "2026-12-06T00:00:00Z",
+            "integrity": {"key_id": no_grant_chain.kid, "key_registry_snapshot_locator": ng_loc.to_dict()},
+        },
+        prefix,
+        no_grant_chain.priv,
+    )
+    with pytest.raises(ClosedValidationError, match="lacks grant"):
+        ret_verifier.verify_p1_envelope_signature(envelope=ng_env, domain_prefix=prefix, store=no_grant_chain.store)
+
+    shadow_chain = _Chain(
+        tmp_path / "sh",
+        entry={"role": "action_authorizer", "allowed_actions": [{"schema": _AUTH, "action": "rollback_toggle"}]},
+    )
+    sh_loc = shadow_chain.store.put_json_artifact(REGISTRY_SCHEMA, shadow_chain.registry())
+    sh_env = p1.sign_envelope(
+        {
+            "$schema": _AUTH,
+            "action": "shadow_mode_enable",
+            "issued_at_utc": "2026-12-06T00:00:00Z",
+            "integrity": {"key_id": shadow_chain.kid, "key_registry_snapshot_locator": sh_loc.to_dict()},
+        },
+        prefix,
+        shadow_chain.priv,
+    )
+    with pytest.raises(ClosedValidationError, match="lacks allowed_actions entry"):
+        ret_verifier.verify_p1_envelope_signature(envelope=sh_env, domain_prefix=prefix, store=shadow_chain.store)
