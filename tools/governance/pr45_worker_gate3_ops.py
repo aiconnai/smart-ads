@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from typing import Final
 
-WORKER_GATE3_OPS_SOURCE: Final[str] = r'''import dataclasses
+from tools.governance.pr45_registry_trust import WORKER_REGISTRY_TRUST_SOURCE
+
+_GATE3_OPS_SOURCE: Final[str] = r'''import dataclasses
 import inspect
 
 from smart_ads.application.gate3_verification import verify_gate3_selection_chain
@@ -99,6 +101,7 @@ def _gate3_jsonable(obj: object) -> object:
 def _gate3_run_verifier(
     fn: Callable[..., Any], name: str, ctx: Mapping[str, Any]
 ) -> dict[str, Any]:
+    ctx = _resolve_worker_trust(ctx)
     params = ctx["params"]
     _gate3_reject_injected(params)
     ro_store = ReadOnlyGuardStore(
@@ -106,13 +109,10 @@ def _gate3_run_verifier(
     )
     bound_ctx = {**ctx, "ro_store": ro_store}
     result = fn(**_gate3_bind_kwargs(fn, params, bound_ctx))
-    pinned = bool(ctx["require_signed"] and ctx["req"].get("pubkey_raw_base64") is not None)
     return {
         "status": "PASS",
         "verified": name,
-        "require_signed": ctx["require_signed"],
-        "pubkey_pinned": pinned,
-        "pinned_key_id": getattr(ctx["verifier"], "_expected_key_id", None) if pinned else None,
+        **_trust_report(ctx),
         "result": _gate3_jsonable(result),
         "smart_ads_file": str(Path(smart_ads.__file__).resolve()),
     }
@@ -152,3 +152,5 @@ GATE3_ACTION_HANDLERS: Mapping[str, Callable[[dict[str, Any]], dict[str, Any]]] 
 if __name__ == "__main__":
     raise SystemExit(_run_worker_main(GATE3_ACTION_HANDLERS))
 '''
+
+WORKER_GATE3_OPS_SOURCE: Final[str] = WORKER_REGISTRY_TRUST_SOURCE + _GATE3_OPS_SOURCE

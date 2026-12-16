@@ -312,7 +312,8 @@ class LiveProviderExecutor:
             _close(transport)
             code = exc.code if isinstance(exc, _Ambiguity) else f"{stage}_failed"
             self._ledger.mark_in_doubt(
-                row.key, reason=_IN_DOUBT_AMBIGUOUS, failure_code=code, phases=(PHASE_DISPATCH_STARTED,)
+                row.key, reason=_IN_DOUBT_AMBIGUOUS, failure_code=code, phases=(PHASE_DISPATCH_STARTED,),
+                recorded_at_us=bounds.now_us,
             )
             if isinstance(exc, Exception):
                 raise AmbiguousExternalEffectError(code, counters=_io()) from None

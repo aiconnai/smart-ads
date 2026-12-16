@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from functools import partial
+import os
 import sys
 from typing import Any, Final
 
@@ -38,6 +41,7 @@ from tools.governance.decomposition_local_runtime import (
     advance_d4_key_state,
     init_local_d4_runtime,
 )
+from tools.governance.decomposition_runtime import ProtectedRuntime
 from tools.governance.decomposition_scope import resolve_scope
 from tools.governance.jcs import loads_strict
 
@@ -53,6 +57,9 @@ B2_CLI_COMMANDS: Final[frozenset[str]] = frozenset(
         "verify-decomposition-head",
     }
 )
+
+
+_CLOCK_ATTRS: Final[tuple[str, ...]] = ("clock_provider", "clock_lower_utc", "clock_upper_utc", "max_clock_skew_seconds")
 
 
 def _read_json_obj(raw_path: str, *, label: str) -> dict[str, Any]:
@@ -212,35 +219,73 @@ def _cmd_build_decomposition_manifest_envelope(args: argparse.Namespace) -> int:
         )
 
 
-def _cmd_verify_decomposition_admission(args: argparse.Namespace) -> int:
-    allow_overwrite = bool(args.allow_overwrite)
-    with retained_protected_dir_fds(store_root=args.store_root, runtime_state_dir=args.runtime_state_dir) as pfds:
+def _select_protected_runtime(
+    args: argparse.Namespace, pins: B2InstallationPins, injected: ProtectedRuntime | None
+) -> tuple[ProtectedRuntime, LocalFileProtectedRuntime | None]:
+    """Return `(runtime, owned)`: an injected runtime brings its own state and clock and is never closed here."""
+    if injected is not None:
+        _reject_local_runtime_flags(args)
+        return injected, None
+    clock_fn, clock_mode = _resolve_cli_clock(args, required=True)
+    owned = LocalFileProtectedRuntime(args.runtime_state_dir, pins, clock_provider=clock_fn, clock_mode=clock_mode)
+    return owned, owned
+
+
+def _reject_local_runtime_flags(args: argparse.Namespace) -> None:
+    given = [attr for attr in ("runtime_state_dir", *_CLOCK_ATTRS) if getattr(args, attr, None) is not None]
+    if given:
+        raise ValueError(f"injected runtime: local state/clock flags are forbidden: {given}")
+
+
+@contextmanager
+def _guarded_verification_out(
+    args: argparse.Namespace, runtime: ProtectedRuntime | None
+) -> Iterator[Callable[[Mapping[str, Any]], int]]:
+    """Keep `--out` outside the store and the runtime state, local or injected; yield the emitter under that guard.
+
+    An injected runtime backed by files declares its directory as `runtime_state_dir`. The path must still name the
+    directory the runtime holds open (`state_dir_id`), otherwise the guard could protect the wrong one.
+    """
+    state_dir = args.runtime_state_dir if runtime is None else getattr(runtime, "runtime_state_dir", None)
+    with retained_protected_dir_fds(store_root=args.store_root, runtime_state_dir=state_dir) as pfds:
+        if runtime is not None and state_dir is not None and args.out is not None:
+            if (state_fd := pfds.get("runtime_state_dir")) is None:
+                raise ValueError("out: injected runtime state directory is missing; refusing to write")
+            st = os.fstat(state_fd)
+            if getattr(runtime, "state_dir_id", (st.st_dev, st.st_ino)) != (st.st_dev, st.st_ino):
+                raise ValueError("out: injected runtime state directory was replaced; refusing to write")
+        allow_overwrite = bool(args.allow_overwrite)
         preflight_b2_out(
             args.out, allow_overwrite=allow_overwrite,
-            store_root=args.store_root, runtime_state_dir=args.runtime_state_dir, protected_dir_fds=pfds,
+            store_root=args.store_root, runtime_state_dir=state_dir, protected_dir_fds=pfds,
         )
+        yield lambda res: emit_b2_cli_json_result(
+            res, out_path=args.out, allow_overwrite=allow_overwrite,
+            store_root=args.store_root, runtime_state_dir=state_dir, protected_dir_fds=pfds,
+        )
+
+
+def _cmd_verify_decomposition_admission(args: argparse.Namespace, *, runtime: ProtectedRuntime | None = None) -> int:
+    if runtime is not None: _reject_local_runtime_flags(args)
+    with _guarded_verification_out(args, runtime) as emit:
         source = resolve_scope(validate_dir_nofollow(args.legacy_repo, label="legacy_repo"))
         store = NoFollowStore(validate_dir_nofollow(args.store_root, label="store_root"))
-        runtime: LocalFileProtectedRuntime | None = None
+        owned: LocalFileProtectedRuntime | None = None
         try:
             pins = B2InstallationPins.from_json_file(args.pins)
             adr_bytes = _read_non_symlink_bytes(args.adr, label="adr")
             inv_loc = _read_json_obj(args.inventory_locator, label="inventory_locator")
             man_loc = _read_json_obj(args.manifest_locator, label="manifest_locator")
-            clock_fn, clock_mode = _resolve_cli_clock(args, required=True)
-            runtime = LocalFileProtectedRuntime(args.runtime_state_dir, pins, clock_provider=clock_fn, clock_mode=clock_mode)
+            active, owned = _select_protected_runtime(args, pins, runtime)
             res = verify_decomposition_manifest_admission(
-                runtime=runtime, pins=pins, store=store, source=source, adr_bytes=adr_bytes,
+                runtime=active, pins=pins, store=store, source=source, adr_bytes=adr_bytes,
                 inventory_locator=inv_loc, manifest_locator=man_loc,
                 allow_synthetic_dispositions=bool(args.allow_synthetic_dispositions),
             )
         finally:
-            if runtime is not None: runtime.close()
+            if owned is not None: owned.close()
             store.close()
-        return emit_b2_cli_json_result(
-            res, out_path=args.out, allow_overwrite=allow_overwrite,
-            store_root=args.store_root, runtime_state_dir=args.runtime_state_dir, protected_dir_fds=pfds,
-        )
+        return emit(res)
 
 
 def _cmd_build_decomposition_head(args: argparse.Namespace) -> int:
@@ -268,10 +313,11 @@ def _cmd_build_decomposition_head(args: argparse.Namespace) -> int:
 
 
 def _resolve_d4_tip_runtime_args(
-    args: argparse.Namespace,
-) -> tuple[LocalFileProtectedRuntime, B2InstallationPins, bytes, dict[str, Any]]:
+    args: argparse.Namespace, *, runtime: ProtectedRuntime | None = None
+) -> tuple[ProtectedRuntime, LocalFileProtectedRuntime | None, B2InstallationPins, bytes, dict[str, Any]]:
+    """Resolve the d4-tip inputs; the caller closes only the second item (the locally opened runtime, if any)."""
     for flag, val in (
-        ("--runtime-state-dir", args.runtime_state_dir),
+        *((("--runtime-state-dir", args.runtime_state_dir),) if runtime is None else ()),
         ("--pins", args.pins),
         ("--adr", args.adr),
         ("--inventory-locator", args.inventory_locator),
@@ -282,22 +328,18 @@ def _resolve_d4_tip_runtime_args(
     pins = B2InstallationPins.from_json_file(args.pins)
     adr_bytes = _read_non_symlink_bytes(args.adr, label="adr")
     inv_loc = _read_json_obj(args.inventory_locator, label="inventory_locator")
-    clock_fn, clock_mode = _resolve_cli_clock(args, required=True)
-    runtime = LocalFileProtectedRuntime(
-        args.runtime_state_dir, pins, clock_provider=clock_fn, clock_mode=clock_mode
-    )
-    return runtime, pins, adr_bytes, inv_loc
+    active, owned = _select_protected_runtime(args, pins, runtime)
+    return active, owned, pins, adr_bytes, inv_loc
 
 
-def _cmd_verify_decomposition_head(args: argparse.Namespace) -> int:
-    allow_overwrite = bool(args.allow_overwrite)
-    with retained_protected_dir_fds(store_root=args.store_root, runtime_state_dir=args.runtime_state_dir) as pfds:
-        preflight_b2_out(
-            args.out, allow_overwrite=allow_overwrite,
-            store_root=args.store_root, runtime_state_dir=args.runtime_state_dir, protected_dir_fds=pfds,
-        )
+def _cmd_verify_decomposition_head(args: argparse.Namespace, *, runtime: ProtectedRuntime | None = None) -> int:
+    if runtime is not None:
+        _reject_local_runtime_flags(args)
+        if args.mode != "d4-tip": raise ValueError("verify-decomposition-head: injected runtime requires --mode d4-tip")
+    with _guarded_verification_out(args, runtime) as emit:
         store = NoFollowStore(validate_dir_nofollow(args.store_root, label="store_root"))
-        runtime: LocalFileProtectedRuntime | None = None
+        active: ProtectedRuntime | None = None
+        owned: LocalFileProtectedRuntime | None = None
         try:
             head_loc = _read_json_obj(args.head_locator, label="head_locator")
             exp_loc = (
@@ -307,26 +349,23 @@ def _cmd_verify_decomposition_head(args: argparse.Namespace) -> int:
             source = resolve_scope(validate_dir_nofollow(args.legacy_repo, label="legacy_repo")) if args.legacy_repo is not None else None
             pins, adr_bytes, inv_loc = None, None, None
             if args.mode == "d4-tip":
-                runtime, pins, adr_bytes, inv_loc = _resolve_d4_tip_runtime_args(args)
+                active, owned, pins, adr_bytes, inv_loc = _resolve_d4_tip_runtime_args(args, runtime=runtime)
             elif any(
                 getattr(args, attr, None) is not None
-                for attr in ("runtime_state_dir", "pins", "inventory_locator", "clock_provider", "clock_lower_utc", "clock_upper_utc", "max_clock_skew_seconds")
+                for attr in ("runtime_state_dir", "pins", "inventory_locator", *_CLOCK_ATTRS)
             ):
                 raise ValueError("verify-decomposition-head: runtime/clock flags require --mode d4-tip")
             res = verify_decomposition_head(
                 mode=args.mode, store=store, head_locator=head_loc,
                 expected_active_head_locator=exp_loc, pubkey_raw_base64=args.pubkey_raw_base64,
-                source=source, runtime=runtime, pins=pins, adr_bytes=adr_bytes,
+                source=source, runtime=active, pins=pins, adr_bytes=adr_bytes,
                 inventory_locator=inv_loc, advance_cas=bool(args.advance_cas),
                 allow_synthetic_dispositions=bool(args.allow_synthetic_dispositions),
             )
         finally:
-            if runtime is not None: runtime.close()
+            if owned is not None: owned.close()
             store.close()
-        return emit_b2_cli_json_result(
-            res, out_path=args.out, allow_overwrite=allow_overwrite,
-            store_root=args.store_root, runtime_state_dir=args.runtime_state_dir, protected_dir_fds=pfds,
-        )
+        return emit(res)
 
 
 _HANDLERS: Final[Mapping[str, Callable[[argparse.Namespace], int]]] = {
@@ -341,18 +380,35 @@ _HANDLERS: Final[Mapping[str, Callable[[argparse.Namespace], int]]] = {
 }
 
 
-def run_b2_command(args: argparse.Namespace) -> int:
-    """Dispatch a validated B2 governance CLI command."""
+# Commands that only verify against the protected runtime; init/advance own local state and never take an injected one.
+_RUNTIME_HANDLERS: Final[Mapping[str, Callable[..., int]]] = {
+    "verify-decomposition-admission": _cmd_verify_decomposition_admission,
+    "verify-decomposition-head": _cmd_verify_decomposition_head,
+}
+
+
+def run_b2_command(args: argparse.Namespace, *, runtime: ProtectedRuntime | None = None) -> int:
+    """Dispatch a validated B2 governance CLI command.
+
+    `runtime` injects the caller's verified `ProtectedRuntime` (for example the PostgreSQL adapter) into the two
+    verification commands: no local runtime state is opened and the caller keeps ownership. A file-backed runtime must
+    expose its directory as `runtime_state_dir`, which `--out` may never reach. Without injection the commands use
+    `LocalFileProtectedRuntime` over `--runtime-state-dir`, as before.
+    """
     cmd = getattr(args, "command", None)
     handler = _HANDLERS.get(str(cmd))
     if handler is None:
         raise ValueError(f"decomposition_b2_cli: unsupported command {cmd!r}")
-    return handler(args)
+    if runtime is None:
+        return handler(args)
+    if cmd not in _RUNTIME_HANDLERS:
+        raise ValueError(f"decomposition_b2_cli: {cmd} does not accept an injected runtime")
+    return _RUNTIME_HANDLERS[str(cmd)](args, runtime=runtime)
 
 
-def _handle_b2_command(args: argparse.Namespace) -> int:
+def _handle_b2_command(args: argparse.Namespace, *, runtime: ProtectedRuntime | None = None) -> int:
     try:
-        return run_b2_command(args)
+        return run_b2_command(args, runtime=runtime)
     except (KeyError, OSError, TypeError, UnicodeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -396,7 +452,7 @@ def _register_d4_subparsers(
 
 
 def _register_stage4_5_subparsers(
-    sub: argparse._SubParsersAction[Any], fn: Callable[[argparse.Namespace], int]
+    sub: argparse._SubParsersAction[Any], fn: Callable[[argparse.Namespace], int], *, local_runtime: bool = True
 ) -> None:
     p_man = sub.add_parser("build-decomposition-manifest-envelope")
     for flag in ("--legacy-repo", "--params", "--generated-at", "--signer-key-id", "--registry-locator", "--out"):
@@ -409,8 +465,9 @@ def _register_stage4_5_subparsers(
     p_man.set_defaults(func=fn)
 
     p_adm = sub.add_parser("verify-decomposition-admission")
-    for flag in ("--legacy-repo", "--store-root", "--runtime-state-dir", "--pins", "--adr", "--inventory-locator", "--manifest-locator"):
+    for flag in ("--legacy-repo", "--store-root", "--pins", "--adr", "--inventory-locator", "--manifest-locator"):
         p_adm.add_argument(flag, required=True)
+    p_adm.add_argument("--runtime-state-dir", required=local_runtime, default=None)
     _add_clock_args(p_adm)
     p_adm.add_argument("--allow-synthetic-dispositions", action="store_true")
     p_adm.add_argument("--out", default=None)
@@ -445,11 +502,16 @@ def _register_verify_head_subparser(
 def register_b2_subparsers(
     sub: argparse._SubParsersAction[Any],
     handler: Callable[[argparse.Namespace], int] | None = None,
+    *,
+    runtime: ProtectedRuntime | None = None,
 ) -> None:
-    """Register the 8 Subprojeto 11 (B2) operational subcommands onto `sub`."""
-    fn = _handle_b2_command if handler is None else handler
+    """Register the 8 Subprojeto 11 (B2) operational subcommands onto `sub`, optionally over an injected runtime."""
+    if handler is not None and runtime is not None:
+        raise ValueError("register_b2_subparsers: pass either handler or runtime, not both")
+    default = _handle_b2_command if runtime is None else partial(_handle_b2_command, runtime=runtime)
+    fn = default if handler is None else handler
     _register_d4_subparsers(sub, fn)
-    _register_stage4_5_subparsers(sub, fn)
+    _register_stage4_5_subparsers(sub, fn, local_runtime=runtime is None)
     _register_verify_head_subparser(sub, fn)
 
 

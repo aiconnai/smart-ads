@@ -36,7 +36,7 @@ from smart_ads.contracts.seam import (
 from smart_ads.ports.cell_runtime import ClockAttestation
 from smart_ads.reconciliation.certification_7a import _extract_verified_wheel_members
 from smart_ads.transports.mcp.schemas import ALLOWED_MCP_METHODS
-from tests.governance._pr45_fixtures import REPO_ROOT, sign_and_store_envelope
+from tests.governance._pr45_fixtures import REPO_ROOT, sign_and_store_envelope, signer_for_schema
 from tests.unit.test_certification_7a_record import build_valid_7a_world
 from tools.governance import (
     artifacts as gov_artifacts,
@@ -101,6 +101,7 @@ _MCP_MATRIX_ROWS: tuple[tuple[str, int, str, str], ...] = (
 def sign_env(
     store: FilesystemCellObjectStore, signer: Mapping[str, Any], payload: Mapping[str, Any]
 ) -> tuple[dict[str, Any], ArtifactLocator]:
+    signer = signer_for_schema(signer, str(payload["$schema"]), payload.get("action"))
     return sign_and_store_envelope(
         store, payload, signer["priv_pem"],
         registry_locator=signer["reg_locator"], key_id=signer["key_id"],
