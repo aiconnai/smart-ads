@@ -110,7 +110,8 @@ def _read_regular_json_object(path_str: str) -> dict[str, Any]:
     except ClosedValidationError:
         raise
     except (ValueError, OSError) as exc:
-        raise ClosedValidationError(f"cert7b_cli: invalid params path ({exc})") from None
+        raise ClosedValidationError(
+            f"cert7b_cli: --params must be a readable regular file with no symlink in its path ({type(exc).__name__})") from None
     if len(raw) > _MAX_PARAMS_BYTES:
         raise ClosedValidationError("cert7b_cli: params file exceeds 4 MiB limit")
     parsed = loads_strict_json(raw)
@@ -127,33 +128,52 @@ def _write_result_doc(doc: Mapping[str, Any], *, out_path: str | None, allow_ove
     try:
         atomic_write_b2_json_out(out_path, doc, allow_overwrite=allow_overwrite)
     except (ValueError, OSError, UnicodeError) as exc:
-        raise ClosedValidationError(f"cert7b_cli: cannot write output ({exc})") from None
+        raise ClosedValidationError(
+            "cert7b_cli: cannot write --out; it must be a file path with no symlink, and an existing file needs"
+            f" --allow-overwrite ({type(exc).__name__})") from None
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint for offline Gate 3 draft and 7B record validation."""
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="smart-ads-cert7b")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("build-gate3-selection", "validate-7b-shape"):
+    for name in ("build-gate3-selection", "validate-7b-shape", "verify-7b-full"):
         p = sub.add_parser(name)
         p.add_argument("--params", required=True)
         p.add_argument("--out", default=None)
         p.add_argument("--allow-overwrite", action="store_true")
-    args = parser.parse_args(list(argv) if argv is not None else None)
+        if name == "verify-7b-full":
+            p.add_argument("--store", required=True, help="read-only content-addressed cell object store directory")
+    return parser
+
+
+def _run_command(args: argparse.Namespace, params: dict[str, Any]) -> dict[str, Any]:
+    if args.command == "build-gate3-selection":
+        return build_gate3_selection_draft(params)
+    if args.command == "verify-7b-full":
+        # Lazy: cert7b_external_verify imports build_and_verify_7b_record from this module.
+        from tools.readiness_ops.cert7b_external_verify import run_full_verification_cli
+
+        return run_full_verification_cli(params, store_dir=args.store)
+    rec = Certification7BRecord.from_dict(params, require_signed=False)
+    loc = ArtifactLocator.for_canonical_bytes(CERTIFICATION_7B_RECORD_SCHEMA, canonicalize_jcs(rec.to_dict()))
+    return {
+        "status": "shape_only_not_full_7b_verification",
+        "effect_authorized": False,
+        "record_locator": loc.to_dict(),
+    }
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint: Gate 3 drafts, 7B shape validation, and full external 7B verification (``verify-7b-full``)."""
+    args = _build_parser().parse_args(list(argv) if argv is not None else None)
     try:
         params = _read_regular_json_object(args.params)
-        if args.command == "build-gate3-selection":
-            doc = build_gate3_selection_draft(params)
-        else:
-            rec = Certification7BRecord.from_dict(params, require_signed=False)
-            loc = ArtifactLocator.for_canonical_bytes(CERTIFICATION_7B_RECORD_SCHEMA, canonicalize_jcs(rec.to_dict()))
-            doc = {
-                "status": "shape_only_not_full_7b_verification",
-                "effect_authorized": False,
-                "record_locator": loc.to_dict(),
-            }
+        doc = _run_command(args, params)
         return _write_result_doc(doc, out_path=args.out, allow_overwrite=bool(args.allow_overwrite))
-    except (ClosedValidationError, ValueError, OSError) as exc:
+    except ClosedValidationError as exc:
         sys.stderr.write(f"error: {exc}\n")
+        return 2
+    except (ValueError, OSError) as exc:  # filesystem and codec errors can quote absolute paths
+        sys.stderr.write(f"error: cert7b_cli: {args.command} failed ({type(exc).__name__})\n")
         return 2

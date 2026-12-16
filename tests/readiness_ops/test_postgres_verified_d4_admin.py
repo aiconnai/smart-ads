@@ -156,7 +156,8 @@ def test_pg18_verified_d4_admin_and_signed_http_clock_end_to_end(tmp_path: Path)
                 )
                 clock_adapter = SignedHttpClockAdapter(
                     SignedHttpClockConfig(
-                        clk_srv.url, allow_insecure_loopback_http=True, pinned_key_registry_locator=key_reg_loc
+                        clk_srv.url, allow_insecure_loopback_http=True, pinned_key_registry_locator=key_reg_loc,
+                        require_challenge_nonce=False,  # static attestation bytes cannot echo a nonce
                     ),
                     store=clk_store,
                     signature_verifier=p1_verifier,
@@ -190,7 +191,8 @@ def test_pg18_verified_d4_admin_and_signed_http_clock_end_to_end(tmp_path: Path)
                 # Fresh clock adapter + fresh runtime still rejects against persisted PG watermark (03:01:59Z)
                 fresh_adapter = SignedHttpClockAdapter(
                     SignedHttpClockConfig(
-                        clk_srv.url, allow_insecure_loopback_http=True, pinned_key_registry_locator=key_reg_loc
+                        clk_srv.url, allow_insecure_loopback_http=True, pinned_key_registry_locator=key_reg_loc,
+                        require_challenge_nonce=False,  # static attestation bytes cannot echo a nonce
                     ),
                     store=clk_store,
                     signature_verifier=p1_verifier,
