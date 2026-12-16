@@ -47,6 +47,32 @@ réplicas SQLite independentes nem use volume de rede.
 5. Leia os registros persistidos e verifique os artefatos assinados antes de
    usar o resultado como evidência. O modo sem assinante serve para ensaios.
 
+## Eventos na mesma transação e abortos repetíveis
+
+`ReservationLedger(...)` e `ReservationLedger.from_connection_factory(...)` aceitam dois ganchos opcionais.
+Sem eles, o comportamento não muda. Este pacote não importa `tools.runtime_ops`: o instalador confiável
+constrói os ganchos e os injeta.
+
+- `tx_event_recorder(cursor, runtime_kind, event_type, entity_ref, nonce, recorded_at_utc)` roda como último
+  comando antes do `COMMIT` da própria transição. Se ele falhar, a transição inteira é desfeita. Eventos:
+  `reservation_created`, `reservation_claimed`, `reservation_dispatch_started`, `reservation_response_received`,
+  `reservation_consumed` e `reservation_in_doubt` (`runtime_kind="provider"`), `quarantine_entered` e
+  `quarantine_lifted` (`runtime_kind="quarantine"`). O gancho não pode abrir conexão nem encerrar a transação.
+- Em PostgreSQL, o runtime exige que o servidor responda `COMMIT`. Se o gancho engolir um erro SQL, o servidor
+  responde `ROLLBACK` sem levantar exceção: a transição falha com `commit_not_confirmed` e nada é despachado. A
+  conexão injetada precisa expor `cursor.statusmessage`; sem essa resposta, o runtime também falha fechado.
+- Com o gravador ligado, um `quarantine_id` novo que o registro de eventos recusaria é rejeitado antes de qualquer
+  trava. Uma quarentena já ativa com um ID assim continua podendo ser levantada: o evento usa
+  `quarantine_ref:sha256:<sha256 do ID>`.
+- `recorded_at_utc` é o instante autenticado mais recente conhecido pela transição, nunca o relógio do
+  processo. Na recuperação, é o último instante gravado na linha. Em `quarantine_entered`, informe
+  `authenticated_clock_us`; sem ele, o evento usa o fim do intervalo perdido.
+- `retryable_failure_observer(runtime_kind, sqlstate)` é chamado uma vez por aborto `40001` ou `40P01`, depois
+  do `ROLLBACK` e antes de o erro ser redigido. O runtime só conta: nunca repete a transação nem o despacho.
+  Falha do observador não substitui o erro original.
+
+`apply_pg_migrations` e a verificação de esquema não usam esses ganchos.
+
 ## Recuperação
 
 Antes de atualizar, drene os executores e faça um backup consistente do

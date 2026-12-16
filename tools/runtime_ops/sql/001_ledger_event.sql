@@ -5,6 +5,7 @@ CREATE TABLE ledger_event (
         event_type IN (
             'd4_floor_cas',
             'catalog_cut_committed',
+            'catalog_publication_pinned',
             'catalog_snapshot_published',
             'reservation_created',
             'reservation_claimed',

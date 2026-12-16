@@ -11,8 +11,8 @@ from tools.catalog_runtime.backends import (
     POSTGRESQL_DIALECT, SQLITE_DIALECT, ConnectionFactory, LedgerDialect, sqlite_connection_factory,
 )
 from tools.catalog_runtime.ledger import (
-    AmbiguousCutPending, CasConflict, CatalogLedger, LedgerError, LedgerNotInstalled, LedgerTamperError,
-    PublicationPending,
+    AmbiguousCutPending, CasConflict, CatalogLedger, EventRecorderFailed, LedgerError, LedgerNotInstalled,
+    LedgerTamperError, PublicationPending, RetryableFailureObserver, TransactionAborted, TxEventRecorder,
 )
 from tools.catalog_runtime.service import (
     NOT_INSTALLED, CutRequest, DurableCatalogTransactionService, PublicationObservation, PublicationState,
@@ -22,8 +22,9 @@ from tools.catalog_runtime.staging import StagingCellObjectStore
 
 __all__ = [
     "AmbiguousCutPending", "CasConflict", "CatalogLedger", "ConnectionFactory", "CutRequest",
-    "DurableCatalogTransactionService", "LedgerDialect", "LedgerError", "LedgerNotInstalled", "LedgerTamperError",
+    "DurableCatalogTransactionService", "EventRecorderFailed", "LedgerDialect", "LedgerError", "LedgerNotInstalled", "LedgerTamperError",
     "NOT_INSTALLED", "POSTGRESQL_DIALECT", "PublicationObservation", "PublicationPending", "PublicationState",
-    "ReconcileReport", "SQLITE_DIALECT", "StagingCellObjectStore",
+    "ReconcileReport", "RetryableFailureObserver", "SQLITE_DIALECT", "StagingCellObjectStore",
+    "TransactionAborted", "TxEventRecorder",
     "build_durable_catalog_service", "sqlite_connection_factory",
 ]
