@@ -174,6 +174,11 @@ class LocalFileProtectedRuntime:
             self.close()
             raise
 
+    @property
+    def state_dir_id(self) -> tuple[int, int]:
+        """`(st_dev, st_ino)` of the directory opened at construction."""
+        return self._dir_id
+
     def close(self) -> None:
         """Close the anchored `runtime_state_dir` directory descriptor."""
         fd = getattr(self, "_dir_fd", -1)
