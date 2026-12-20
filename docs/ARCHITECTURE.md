@@ -1,6 +1,6 @@
 # Smart Ads · Da mídia à decisão
 
-Este mapa parte de `26f62ad` (#73). Os ADRs registram decisões no tempo. Para avaliar uma versão, use as evidências do [quadro de prontidão](READINESS.md) e o SHA daquela versão. A declaração histórica de implementação do [ADR-0001](adr/ADR-0001-smart-ads-read-gateway.md) antecede os módulos atuais.
+Este mapa parte de `07e3f14` (#78). Os ADRs registram decisões no tempo. Para avaliar uma versão, use as evidências do [quadro de prontidão](READINESS.md) e o SHA daquela versão. A declaração histórica de implementação do [ADR-0001](adr/ADR-0001-smart-ads-read-gateway.md) antecede os módulos atuais.
 
 ## Onde começa e termina cada responsabilidade
 
@@ -15,6 +15,8 @@ Este mapa parte de `26f62ad` (#73). Os ADRs registram decisões no tempo. Para a
 
 O pacote em `src/smart_ads` define os contratos. Os adaptadores de execução ficam em `tools`, fora do wheel. O [ADR-0002](adr/ADR-0002-runtime-infrastructure.md) atribui o estado transacional ao PostgreSQL 18, os objetos e âncoras ao armazenamento externo e os processos sem estado ao host. O relógio conserva seu piso em volume próprio. Os [manifests Fly](../deploy/fly/README.md) descrevem MCP e relógio de ensaio. Eles não comprovam uma instalação persistente.
 
+Os [processos de continuidade](../tools/runtime_host/README.md) executam a exportação do ledger e o backup lógico em agendas independentes. A consulta local de estado não comprova a recuperabilidade da cópia.
+
 Uma falha após o envio exige releitura do ledger. Uma confirmação de publicação perdida exige releitura do head. Divergências de caixa bloqueiam D180 e preservam o D30 completo. Nenhum desses casos justifica coletar novamente. Consulte a [resposta a incidentes](operations/incident-response.md).
 
 ## Contrato entre mídia e Outcomes
@@ -28,4 +30,5 @@ Para um futuro piloto privado, o produtor deve vincular o gasto ao snapshot, à 
 | [Núcleo](bpmn/smart-ads.bpmn) · [PDF](bpmn/smart-ads.pdf) | Admissão, coleta, publicação, leitura, recuperação e CI |
 | [Campanhas](bpmn/campanhas.bpmn) · [PDF](bpmn/campanhas.pdf) | Dois cenários simulados, retomada do corte e consulta local |
 | [Certificação 7B](bpmn/certificacao-7b.bpmn) · [PDF](bpmn/certificacao-7b.pdf) | Preparação, comparação e retomada. Cada participante descreve uma entrada independente. |
+| [Continuidade](bpmn/continuidade.bpmn) · [PDF](bpmn/continuidade.pdf) | Exportação, backup independente e monitoramento dos dois processos |
 | [Outcomes](bpmn/outcomes.bpmn) · [PDF](bpmn/outcomes.pdf) | Revisões, comparação de campanhas dentro da mesma safra e decisão humana em ensaio sintético |

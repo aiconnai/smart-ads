@@ -66,7 +66,7 @@ def test_stop_at_first_failure_and_never_recollect(key):
         assert "sem conceder efeito" in nodes["AdmissionFinish"].get("name")
 
 
-@pytest.mark.parametrize("name", ["smart-ads", "campanhas", "certificacao-7b", "outcomes"])
+@pytest.mark.parametrize("name", ["smart-ads", "campanhas", "certificacao-7b", "outcomes", "continuidade"])
 def test_map_has_editable_source_and_pdf(name):
     architecture = (DOCS / "ARCHITECTURE.md").read_text(encoding="utf-8")
     for extension in ("bpmn", "pdf"):
@@ -81,7 +81,7 @@ def test_map_has_editable_source_and_pdf(name):
         assert "PDF em três páginas" in (DOCS.parent / "README.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("name", ["smart-ads", "campanhas", "certificacao-7b", "outcomes"])
+@pytest.mark.parametrize("name", ["smart-ads", "campanhas", "certificacao-7b", "outcomes", "continuidade"])
 def test_every_process_has_consistent_flow_and_diagram_references(name):
     root = ElementTree.parse(BPMN / f"{name}.bpmn").getroot()
     expected = {p.get("id") for p in root.findall("{*}collaboration/{*}participant")}
