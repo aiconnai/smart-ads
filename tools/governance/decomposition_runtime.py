@@ -172,6 +172,12 @@ def registry(store, locator, config: dict, profiles: dict) -> dict:
     integer(value['epoch'])
     validity(config['validity'], value['issued_at_utc'])
     signature(value, profiles[REGISTRY], public_key(config))
+    validate_registry_entries(value)
+    return value
+
+
+def validate_registry_entries(value: dict) -> None:
+    """Validate the same key and grant structure for live admission and offline inventories."""
     require(isinstance(value['entries'], list) and bool(value['entries']), 'empty registry')
     ids, keys = set(), set()
     for entry in value['entries']:
@@ -201,7 +207,6 @@ def registry(store, locator, config: dict, profiles: dict) -> dict:
             token = canonicalize(pair)
             require(token not in pairs, 'duplicate action')
             pairs.add(token)
-    return value
 
 
 def historical(
