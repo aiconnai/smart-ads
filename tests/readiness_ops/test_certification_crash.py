@@ -114,6 +114,8 @@ def test_lost_selection_reconstructs_unique_proof_and_refuses_ambiguity(rehearsa
     assert reopen().run().status == "collection_in_doubt"
     save.assert_called_once()
     assert not (rehearsal.root / "selection.json").exists()
+    # Opaque attachments can start with a brace. They are not 7B records.
+    rehearsal.build_store().put_bytes(b"{opaque-non-json")
     assert reopen().verify().status == "verified"
     subject = rehearsal.recover()
     evidence = rehearsal._evidence(subject)
@@ -133,3 +135,12 @@ def test_lost_selection_reconstructs_unique_proof_and_refuses_ambiguity(rehearsa
     assert rehearsal.read_head(subject) is None
     steps.collect.assert_called_once()
     steps.publish.assert_not_called()
+
+
+def test_damaged_record_is_not_ignored_as_an_attachment(rehearsal):
+    from smart_ads.reconciliation.bundle_common import CERTIFICATION_7B_RECORD_SCHEMA
+
+    rehearsal.collect()
+    rehearsal.build_store().put_bytes(b'{"$schema":"' + CERTIFICATION_7B_RECORD_SCHEMA.encode("ascii") + b'"')
+    with pytest.raises(ValueError, match="loads_strict_json"):
+        rehearsal.recover()

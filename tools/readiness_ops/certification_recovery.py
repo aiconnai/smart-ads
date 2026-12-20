@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from smart_ads.contracts.scalars import ClosedValidationError
 from smart_ads.contracts.effects import AuthorizationConsumptionRecord, EffectProof, ExecutionReceipt
 from smart_ads.contracts.jcs import ArtifactLocator, canonicalize_jcs, loads_strict_json
 from smart_ads.ports.storage import EnumerableCellObjectStorePort
@@ -66,7 +67,14 @@ class ConsumedPairRecovery:
             # The isolated cell may also hold opaque non-JSON artifacts.
             if not raw.startswith(b"{"):
                 continue
-            record = loads_strict_json(raw)
+            try:
+                record = loads_strict_json(raw)
+            except ClosedValidationError:
+                # A canonical 7B envelope always carries this literal schema.
+                # Quarantine damaged candidates, ignore unrelated opaque blobs.
+                if CERTIFICATION_7B_RECORD_SCHEMA.encode("ascii") in raw:
+                    raise
+                continue
             if record.get("$schema") != CERTIFICATION_7B_RECORD_SCHEMA:
                 continue
             if (record["migration_run_context_locator"] != self.run.to_dict()
