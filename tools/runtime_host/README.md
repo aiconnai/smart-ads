@@ -76,3 +76,65 @@ Run `python -m tools.runtime_host.drill_runner R-03 --factory deploy_drills:buil
 | F-03 | `ScenarioPlan` tampers with a disposable ledger and verifies the observed `changed_objects` and `readback` outcomes. |
 
 The runner emits canonical JSON with redacted schema aliases. It requires RTO at most 30 minutes and R-03 RPO at most 5 minutes. Scenario probes must observe the result of the configured operation and return specific outcome labels or counts, which the runner validates before including them in the evidence. Configure data access, fault injection, and managed lifecycle operations in the trusted drill factory.
+
+## Continuity workers and monitor (NON-PRODUCTION)
+
+Use one POSIX host per isolated rehearsal. Install the same trusted runtime and
+wheel for both workers. Provide an existing absolute, private (0700) persistent
+directory owned by this user in `SMART_ADS_CONTINUITY_DIR`. Use a different
+directory per rehearsal environment. Never reuse another environment's health
+history. The workers share the directory, with a separate lock and SQLite
+journal per role. Locks do not coordinate machines.
+
+Set `SMART_ADS_CONTINUITY_FACTORY` to a trusted `module:factory`. The factory
+receives the string `ledger` or `backup` and returns a configured
+`LedgerExporter` or `LogicalBackup`, respectively. It must not log secrets or
+launch exports during construction. Use separate account credentials and the
+verified external anchor floor described above. No live factory ships here.
+For an offline rehearsal use the isolated factory and clock in
+`tests/runtime_host/test_continuity.py`. To exercise the schedule, faults and
+recovery locally, run from the checkout
+
+```sh
+PYTHONPATH=.:src python -m pytest -q tests/runtime_host/test_continuity.py
+```
+
+Run each of the following as an independent supervised process in the configured
+environment. The third command is a one-shot probe without factory access.
+Poll it every 15 seconds from a monitor independent of the worker loops.
+
+```sh
+python -m tools.runtime_host.continuity ledger
+python -m tools.runtime_host.continuity backup
+python -m tools.runtime_host.continuity status
+```
+
+Each worker starts immediately. Ledger checks recur every 60 seconds. Set
+`SMART_ADS_BACKUP_INTERVAL_SECONDS` consistently for backup and monitor
+(default 3600, inclusive range 60–3600). A long dump does not block the ledger.
+The scheduler skips missed slots and never queues a burst. SIGINT/SIGTERM stop
+the loop after the current attempt. Configure bounded operation timeouts and
+process supervision outside this module. A hung attempt needs an independent
+probe and operator intervention.
+
+The probe returns 0 for clear, 1 for alerts and 2 for unavailable state or bad
+configuration. Capture redacted JSON output, alert on nonzero status and on
+missing probe heartbeats, and monitor supervisor exits separately. No alert
+delivery service is included. Success age uses the start of the last completed
+successful attempt, including checks of unchanged ledger heads. It is a local
+freshness indicator, not evidence of actual recovery point or restore time.
+
+| Signal | Operator response |
+| --- | --- |
+| `missing`, `no_success` | Confirm the correct directory, workers and initial successful exports before relying on the probe. |
+| `attempt_failed`, `failed`, `interrupted` | Inspect archive and external checkpoint continuity. Keep the prior receipt. The next scheduled attempt or supervised restart rechecks the source. |
+| `delayed`, `rpo` | Investigate age beyond cadence and escalate ledger age at 300 seconds. Verify the remote archive before resuming dependent operations. |
+| `schedule_mismatch`, `continuity_unavailable` | Check configuration, host clock, process locks, journal integrity, permissions and disk space. Preserve evidence before recovery. |
+
+On restart an unfinished record becomes failed. A new export uses the external
+checkpoint. A backup starts a fresh dump. Successful backup receipts remain in
+the protected local journal across failures. Use `continuity.latest_backup(path)`
+to retrieve the last receipt and perform the independent readback and restore
+above. Preserve receipts outside the host with the operator's backup inventory.
+Plan journal retention and capacity before sustained use. The journal is local
+monitoring metadata and cannot replace a signed anchor or restore drill.
