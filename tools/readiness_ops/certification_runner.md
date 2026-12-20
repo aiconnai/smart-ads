@@ -1,0 +1,62 @@
+# Ensaio de certificação 7B — NON-PRODUCTION
+
+A saída sempre declara `effect_authorized: false`. O ensaio usa dados sintéticos e um diretório privado já criado, sem links simbólicos, fora do repositório e separado do armazenamento de evidências. Use um único diretório persistente por host de ensaio. O identificador corresponde ao SHA-256 dos bytes canônicos do contexto de migração assinado, com ou sem o prefixo `sha256:`.
+
+## Ensaio local reproduzível
+
+Na raiz, com o wheel e dependências de testes instalados, execute:
+
+```sh
+python -B -m pytest -q -p no:cacheprovider tests/readiness_ops/test_certification_runner.py
+```
+
+A suíte constrói uma base assinada sintética, executa a CLI, simula perda da confirmação após publicação atômica em SQLite e reabre a cadeia assinada. Nenhum provedor externo é necessário.
+
+## CLI independente
+
+Forneça os mesmos parâmetros de confiança e diretório de objetos da operação `verify-7b-full` descrita em [Readiness Ops](README.md). Fixe os parâmetros esperados e a âncora de confiança independentemente dos objetos avaliados. Não inclua chaves privadas. Na ausência de parâmetros, somente `status` funciona fora do host.
+
+```sh
+python -m tools.readiness_ops.certification_runner status --journal "$JOURNAL" --run-digest "$RUN"
+python -m tools.readiness_ops.certification_runner preflight --journal "$JOURNAL" --run-digest "$RUN" --params "$PARAMS" --store "$STORE"
+python -m tools.readiness_ops.certification_runner simulate --journal "$JOURNAL" --run-digest "$RUN" --params "$PARAMS" --store "$STORE"
+python -m tools.readiness_ops.certification_runner verify --journal "$JOURNAL" --run-digest "$RUN" --params "$PARAMS" --store "$STORE"
+```
+
+`preflight` exige diário novo para o contexto e verifica o conjunto sintético completo (`fixture_ready`). `simulate` e `verify` reproduzem a verificação de evidências já coletadas sem registrar intenções. `verified` indica verificação da evidência fornecida. A CLI não atesta que o banco ainda aponta para esse certificado. Para conferir o estado corrente, o host precisa reler o banco. `status` descreve somente o diário. Um erro ou estado incerto retorna código 1, e erro de argumentos retorna 2.
+
+## Host de ensaio isolado
+
+O host confiável injeta as dependências em Python. Não há configuração de produção, descoberta de plugins nem caminho para passar credenciais pela CLI. Construa `OfflinePair` com dois transportes simulados e um selador que grave o par assinado e a referência recuperável antes de retornar. Construa `Publication` com o serviço de certificação, a mesma política do verificador e tempos de ensaio explícitos. Esta versão cobre publicação inicial em identidade descartável sem antecessor.
+
+```python
+from tools.readiness_ops.certification_runner import CertificationRunner, OfflineSteps
+
+steps = OfflineSteps(
+    preflight=check_offline_admission,
+    collect=pair.collect,
+    recover=read_signed_subject,
+    verify=publication.verify,
+    publish=publication.publish,
+    read_head=publication.read_head,
+)
+runner = CertificationRunner(journal, pair.run.content_digest, steps)
+report = runner.run()
+```
+
+Também é possível passar `steps` a `main(argv, steps=steps)`. Os comandos `run` e `resume` sem um host injetado são bloqueados. A admissão deve comprovar isolamento, validade, escopo e vínculo com o contexto antes da coleta e novamente antes de publicar. A função de recuperação só lê resultados assinados e já persistidos para o mesmo contexto, sem fechar lacunas com nova chamada. O host injetado faz parte da base de confiança. Não conecte transportes reais.
+
+## Interrupções e retomada
+
+O diário usa arquivos JCS imutáveis por etapa, com publicação exclusiva, sincronização em disco e releitura. Ele é um controle local de retomada. As reservas e o CAS continuam sendo as autoridades transacionais.
+
+| Estado local | Conduta |
+| --- | --- |
+| `new` | Checar a admissão e gravar a intenção antes da coleta dupla. |
+| `collection_in_doubt` | Usar `resume` após parar o executor anterior. Sem par recuperável, manter em quarentena. Nunca repetir a coleta. |
+| `sealed` | Revalidar as assinaturas e a admissão. Somente `resume` pode avançar uma execução interrompida até a primeira intenção de publicação. |
+| `publication_in_doubt` | Reler a cadeia e o head. Conferir também o digest confirmado se disponível. Nunca repetir a publicação. |
+| `recorded` | Revalidar a cadeia e comparar com o head persistido via `verify` do host. |
+| `blocked` | Interromper e investigar conteúdo divergente, evidência ausente ou admissão inválida. |
+
+Em caso de perda do diretório, não inicie outro ensaio com o mesmo contexto. Isole os artefatos e reconcilie reservas, recibos e head antes de qualquer decisão. `complete` é um resultado de ensaio com releitura bem-sucedida. Não concede aprovação operacional.
