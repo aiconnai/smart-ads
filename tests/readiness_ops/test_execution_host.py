@@ -164,3 +164,55 @@ def test_two_postgres_handles_on_one_schema_are_not_independent(example):
     assert host.runner().run().status == "blocked"
     assert host.runner().status().status == "new"
     assert not state.seen_requests
+
+
+def test_expired_dispatch_window_allows_only_confirming_a_lost_ack(example, monkeypatch):
+    host, state = example
+    original = Publication.publish
+    calls = []
+
+    def lose_ack(self, subject):
+        calls.append(original(self, subject))
+        raise TimeoutError
+
+    monkeypatch.setattr(Publication, "publish", lose_ack)
+    assert host.runner().run().status == "publication_in_doubt"
+    late = replace(host, instant=lambda: ("2026-11-11T05:01:00Z", 0))
+    assert not late.preflight()
+    assert late.runner().resume().status == "complete"
+    assert late.runner().verify().status == "complete"
+    evidence, pins = late.inventory()
+    altered = replace(late, inventory=lambda: (dict(evidence, changed=True), pins))
+    assert altered.runner().verify().status == "blocked"
+    assert len(calls) == len(state.seen_requests) == 1
+
+
+def test_recovery_failure_before_publish_does_not_claim_intent(example, monkeypatch):
+    host, state = example
+    with monkeypatch.context() as patch:
+        patch.setattr(OfflineHost, "_recover", lambda self: None)
+        assert host.runner().run().status == "blocked"
+    assert host.runner().status().status == "sealed"
+    assert not list(host.journal.glob("*.publish.json"))
+    assert host.runner().resume().status == "complete"
+    assert len(state.seen_requests) == 1
+
+
+def test_head_readback_uses_pinned_verifier(example):
+    host, state = example
+    # An injected publication reader must not replace the inventory trust root.
+    verifier = Mock(side_effect=AssertionError("unexpected injected verifier"))
+    alt = replace(host, publication=replace(host.publication, verifier=verifier))
+    assert alt.runner().run().status == "complete"
+    assert alt.runner().verify().status == "complete"
+    assert not verifier.mock_calls
+    assert len(state.seen_requests) == 1
+
+
+def test_inventory_must_follow_collection_intent(example):
+    host, state = example
+    host._checkpoint(claim=True)
+    assert host.runner().status().status == "blocked"
+    assert host.runner().run().status == "blocked"
+    assert not list(host.journal.glob("*.collect.json"))
+    assert not state.seen_requests

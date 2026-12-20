@@ -6,8 +6,9 @@ The candidate has no network adapter. Reference traffic is restricted to numeric
 from __future__ import annotations
 
 import argparse
+import hashlib
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -161,8 +162,26 @@ class OfflineHost:
         except Exception:
             return False
 
+    def _verification_pins(self) -> dict:
+        # A durable publish intent permits readback only. Do not apply the
+        # dispatch deadline to historical receipts, or accept replacement pins.
+        journal = CertificationRunner(self.journal, self.pair.run.content_digest)
+        if journal.status().status not in ("publication_in_doubt", "recorded"):
+            return self._admit()
+        self._checkpoint(claim=False)
+        _require(self.synthetic is True and self.pair.store is self.publication.store)
+        evidence, pins = self.inventory()
+        for value, digest in ((evidence, self.evidence_digest), (pins, self.pins_digest)):
+            _require("sha256:" + hashlib.sha256(canonicalize_jcs(value)).hexdigest() == digest)
+        policy = self.publication.policy
+        _require(policy.anchors.trusted_key_registry_locator == ceremony._loc(evidence["registry"]))
+        _require(policy.expected_reference_digests.wheel_digest == evidence["cert7a"]["wheel_digest"])
+        _require(ceremony._loc(evidence["gate3"]) == self.pair.selection)
+        _require(policy.expected_fingerprint.digest() == pins["fingerprint_digest"])
+        return pins
+
     def _verify(self, subject: Full7BSubject) -> Full7BVerdict:
-        pins = self._admit()
+        pins = self._verification_pins()
         policy = self.publication.policy
         _require(subject.migration_run_context_locator == self.pair.run and subject.gate3_selection_locator == self.pair.selection)
         verifier = RegistryPinnedEd25519Verifier(
@@ -184,9 +203,27 @@ class OfflineHost:
         saved = journal._read("inventory", *expected)
         _require(saved is not None and all(saved[k] == v for k, v in expected.items()))
 
+    def _check_journal(self, collected: bool) -> None:
+        if collected:
+            self._checkpoint(claim=False)
+        else:
+            journal = CertificationRunner(self.journal, self.pair.run.content_digest)
+            _require(journal._read("inventory", "evidence", "pins") is None)
+
+    def _read_head(self, subject: Full7BSubject) -> str | None:
+        pins = self._verification_pins()
+        policy = self.publication.policy
+        verifier = RegistryPinnedEd25519Verifier(
+            trust_anchor_public_key=pins["trust_anchor_public_key"],
+            trusted_key_registry_locator=policy.anchors.trusted_key_registry_locator,
+        )
+        reader = replace(self.publication, verifier=verifier,
+                         policy=replace(policy, registry_anchor_check=verifier.verify_registry_anchor))
+        return reader.read_head(subject)
+
     def _recover(self) -> Full7BSubject | None:
         self._checkpoint(claim=False)
-        pins = self._admit()
+        pins = self._verification_pins()
         pair = self.pair
         return ConsumedPairRecovery(
             pair.store, pair.run, pair.selection,
@@ -200,12 +237,13 @@ class OfflineHost:
         self._checkpoint(claim=True)
         return self.pair.collect()
 
-    def _publish(self, subject: Full7BSubject) -> str:
-        _require(self._recover() == subject)
-        return self.publication.publish(subject)
+    def _prepare_publication(self, subject: Full7BSubject) -> bool:
+        return self._recover() == subject
 
     def runner(self) -> CertificationRunner:
-        steps = OfflineSteps(self.preflight, self._collect, self._recover, self._verify, self._publish, self.publication.read_head)
+        steps = OfflineSteps(self.preflight, self._collect, self._recover, self._verify,
+                             self.publication.publish, self._read_head,
+                             prepare_publication=self._prepare_publication, check_journal=self._check_journal)
         return CertificationRunner(self.journal, self.pair.run.content_digest, steps)
 
 
