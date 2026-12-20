@@ -54,7 +54,12 @@ LINEAGE_SIGNERS = dict(zip(LINEAGE, ("trust_anchor", "trust_anchor", "delivery_d
 @pytest.fixture(scope="module")
 def role_keys(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     """One real Ed25519 key per registry role, dedicated Gate-3 / admission roles included."""
-    directory, out = tmp_path_factory.mktemp("signed_7b_keys"), {}
+    return generate_role_keys(tmp_path_factory.mktemp("signed_7b_keys"))
+
+
+def generate_role_keys(directory: Path) -> dict[str, Any]:
+    """Use fresh keys per isolated dispatch so no two test cases share an authorization."""
+    out = {}
     for name in (*s16.S16_ALL_SIGNER_NAMES, *DEDICATED_ROLES):
         pem = directory / f"{name}.pem"
         subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(pem)], check=True, capture_output=True)
