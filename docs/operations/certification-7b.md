@@ -18,11 +18,13 @@ A partir da raiz com o ambiente de testes do projeto, reproduza a referência lo
 python -B -m pytest -q tests/readiness_ops/test_dual_7b_end_to_end.py tests/readiness_ops/test_live_certification_service.py
 ```
 
-Com os três módulos dos PRs #75, #76 e #77 presentes no mesmo checkout, inclua os testes da retomada e da cerimônia. O teste de perda de confirmação simula a perda da resposta após o CAS e verifica que outra instância recupera o head sem publicar de novo.
+Para conferir a retomada, a cerimônia e o [executor isolado](../../tools/readiness_ops/execution_host.py), use o mesmo checkout em todo o ensaio. O teste de perda de confirmação simula a perda da resposta após o CAS e verifica que outra instância recupera o head sem publicar de novo.
 
 ```sh
-python -B -m pytest -W error -q -rs tests/readiness_ops/test_certification_runner.py tests/readiness_ops/test_7b_integration_rehearsal.py tests/readiness_ops/test_ceremony.py
+python -B -m pytest -W error -q -rs tests/readiness_ops/test_certification_runner.py tests/readiness_ops/test_7b_integration_rehearsal.py tests/readiness_ops/test_ceremony.py tests/readiness_ops/test_certification_crash.py tests/readiness_ops/test_execution_host.py
 ```
+
+O teste do executor injeta um candidato em memória e uma referência HTTP de loopback. O inventário é avaliado para o mesmo contexto, a mesma seleção e as duas autorizações. O executor deve revalidar essas referências antes de coletar e de publicar. A verificação independente do registro continua obrigatória. A CLI sem configuração injetada mantém a execução bloqueada. Não use credenciais ou transportes de produção.
 
 Registre os casos ignorados quando o PostgreSQL descartável estiver ausente. Confira a execução do [job PostgreSQL](../../.github/workflows/runtime-postgres.yml) para o mesmo SHA. Uma resposta HTTP do simulador não demonstra acesso à Meta ou ao Tigris real.
 

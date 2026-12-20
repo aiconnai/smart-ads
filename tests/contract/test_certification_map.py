@@ -66,6 +66,8 @@ def test_stop_at_first_failure_and_never_recollect(key):
         assert "CAS" in nodes["PairFinish"].get("name")
         assert "fluxo 03" in nodes["PairEnd"].get("name")
     if key == "Admission":
+        assert "isolamento" in nodes["AdmissionFinish"].get("name")
+        assert "antes da coleta e da publicação" in process.find("{*}documentation").text
         assert "sem conceder efeito" in nodes["AdmissionFinish"].get("name")
 
 
