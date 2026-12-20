@@ -13,9 +13,10 @@ from smart_ads.contracts.gate3 import (
     Gate3SelectionReceipt, MAXIMUM_CLOCK_UNCERTAINTY_MS, MAXIMUM_PROVIDER_DISPATCH_DEADLINE_SECONDS,
 )
 from smart_ads.reconciliation.certification_7a import Certification7ARecord
+from tools.readiness_ops.cert7b_run_lineage import check_registry_chain
 import tools.governance.p1 as p1
 from tools.governance.decomposition_d4_builders import D4_ANCHOR_ACTIONS, D4_CLI_P1_DOMAIN_PREFIXES, verify_d4_bootstrap_envelope
-from tools.governance.decomposition_runtime import HEAD, STATE, REGISTRY
+from tools.governance.decomposition_runtime import HEAD, STATE, REGISTRY, validate_registry_entries
 from tools.governance.gov1_convergence import _parse_convergence_envelope_header
 from tools.governance.gov1_d4_helpers import _D4_SCHEMA_ROLE_ACTION_SPECS
 from tools.provider_runtime.revalidation import action_spec_for_side
@@ -36,6 +37,16 @@ def _loc(doc: dict) -> ArtifactLocator:
     return ArtifactLocator.for_canonical_bytes(doc["$schema"], canonicalize_jcs(doc))
 
 
+class _Missing(ValueError):
+    pass
+
+
+def _required(mapping: dict, key: str):
+    if key not in mapping:
+        raise _Missing()
+    return mapping[key]
+
+
 class _Expired(ValueError):
     pass
 
@@ -49,8 +60,8 @@ class _Inventory:
         self.pins = pins
 
     def pinned(self, key: str) -> dict:
-        doc = self.docs[key]
-        _require(_loc(doc).to_dict() == self.pins["locators"][key])
+        doc = _required(self.docs, key)
+        _require(_loc(doc).to_dict() == _required(_required(self.pins, "locators"), key))
         return doc
 
     def window(self, doc: dict, *, selection: bool = False) -> None:
@@ -60,7 +71,7 @@ class _Inventory:
         if self.deadline > end or (not selection and self.deadline == end):
             raise _Expired()
 
-    def historical(self, doc: dict, issued: str, name: str) -> None:
+    def historical(self, doc: dict, issued: str, name: str) -> dict:
         registry = self.pinned("registry")
         loc = doc["integrity"]["key_registry_snapshot_locator"]
         if loc != _loc(registry).to_dict():
@@ -68,39 +79,46 @@ class _Inventory:
             _require(loc == _loc(snapshot).to_dict() and snapshot["trust_anchor_id"] == registry["trust_anchor_id"])
             _require(type(snapshot["epoch"]) is int and 0 < snapshot["epoch"] < registry["epoch"])
             _require(_us(snapshot["issued_at_utc"]) <= _us(registry["issued_at_utc"]))
-            RegistryPinnedEd25519Verifier(trust_anchor_public_key=self.pins["trust_anchor_public_key"],
+            RegistryPinnedEd25519Verifier(trust_anchor_public_key=_required(self.pins, "trust_anchor_public_key"),
                                          trusted_key_registry_locator=_loc(snapshot)).verify_registry_anchor(snapshot)
+            _require(snapshot["$schema"] == REGISTRY)
+            validate_registry_entries(snapshot)
             registry = snapshot
         schema = doc["$schema"]
         _, role, action = _D4_SCHEMA_ROLE_ACTION_SPECS[schema]
         p1.verify_historical_signer(doc, registry, p1.domain_prefix_for(schema), action, issued, required_role=role)
+        return registry
 
     def release(self) -> None:
         cert = self.pinned("cert7a")
         record = Certification7ARecord.from_dict(cert, require_signed=True)
         gov = _parse_convergence_envelope_header(self.pinned("gov1"))
-        self.historical(cert, record.certified_at_utc, "cert7a")
-        self.historical(self.docs["gov1"], gov["converged_at_utc"], "gov1")
+        tip = self.pinned("registry")
+        snapshots = (self.historical(cert, record.certified_at_utc, "cert7a"),
+                     self.historical(self.docs["gov1"], gov["converged_at_utc"], "gov1"))
+        _require(snapshots[0]["epoch"] <= snapshots[1]["epoch"])
+        prior = {_loc(s).content_digest: s for s in snapshots if s is not tip}
+        check_registry_chain(prior.values(), tip)
         _require(gov["certification_7a_record_locator"] == _loc(cert).to_dict())
         for key in ("source_commit_sha", "build_run_id", "wheel_digest", "build_backend_digest", "schema_bundle_digest",
                     "migration_run_context_locator", "sealed_sandbox_profile_locator", "wheel_boundary_report_locator",
                     "negative_security_test_report_locator"):
             _require(gov[key] == cert[key])
-        _require(record.source_commit_sha == self.pins["source_commit_sha"])
+        _require(record.source_commit_sha == _required(self.pins, "source_commit_sha"))
         _require(_us(record.certified_at_utc) <= _us(gov["converged_at_utc"]) <= self.low)
 
     def registry(self) -> None:
         reg = self.pinned("registry")
         _require(reg["$schema"] == REGISTRY and type(reg["epoch"]) is int and reg["epoch"] >= 6)
         _require(_us(reg["issued_at_utc"]) <= self.low)
-        _require(type(reg["entries"]) is list and bool(reg["entries"]))
-        verifier = RegistryPinnedEd25519Verifier(trust_anchor_public_key=self.pins["trust_anchor_public_key"],
+        validate_registry_entries(reg)
+        verifier = RegistryPinnedEd25519Verifier(trust_anchor_public_key=_required(self.pins, "trust_anchor_public_key"),
                                                 trusted_key_registry_locator=_loc(reg))
         verifier.verify_registry_anchor(reg)
 
     def d4(self) -> None:
         head, state = self.pinned("head"), self.pinned("state")
-        admission = self.docs["admission"]
+        admission = _required(self.docs, "admission")
         _require(head["$schema"] == HEAD and state["$schema"] == STATE)
         _require(head["current_state_locator"] == _loc(state).to_dict() and head["current_state_digest"] == _loc(state).content_digest)
         _require(head["issued_at_utc"] == state["issued_at_utc"])
@@ -134,7 +152,7 @@ class _Inventory:
         _require(admission["verification_status"] == "VERIFIED" and admission["effect_authorized"] is False)
         _require(admission["artifact_locator"] == _loc(self.pinned("gov1")).to_dict())
         _require(admission["floor_after"] == {"epoch": head["epoch"], "head_digest": _loc(head).content_digest})
-        _require(canonicalize_jcs(admission) == canonicalize_jcs(self.pins["admission"]))
+        _require(canonicalize_jcs(admission) == canonicalize_jcs(_required(self.pins, "admission")))
 
     def signed(self, doc: dict, domain: str, role: str, action: str, at: str) -> None:
         reg = self.pinned("registry")
@@ -154,7 +172,7 @@ class _Inventory:
 
     def fingerprint(self) -> None:
         fp = Gate3SelectionReceipt.from_dict(self.pinned("gate3"), require_signed=True).certification_fingerprint
-        _require(fp.digest() == self.pins["fingerprint_digest"])
+        _require(fp.digest() == _required(self.pins, "fingerprint_digest"))
         cert = self.pinned("cert7a")
         cap = cert["capability"]
         _require(fp.authorized_certification_scope == cap["resource_scope_ref"])
@@ -195,11 +213,11 @@ def assess(evidence: dict, pins: dict, *, at: str, uncertainty_ms: int) -> dict[
         try:
             check()
             status = "PASS"
-        except KeyError:
+        except _Missing:
             status = "MISSING"
         except _Expired:
             status = "EXPIRED"
-        except (ValueError, TypeError, AttributeError, IndexError, StopIteration, OverflowError):
+        except Exception:  # Never expose verifier internals or grant a PASS on a failed check.
             status = "BLOCKED"
         states[check.__name__] = status
     complete = all(value == "PASS" for value in states.values())

@@ -63,6 +63,9 @@ def packet(role_keys, tmp_path_factory):
     w = world.build_signed_7b_world(world.seed_signed_base(role_keys, tmp_path_factory.mktemp("ceremony")))
     get = w.store.get_json_artifact
     entries = world.registry_entries(role_keys, action_overrides={"trust_anchor": c.D4_ANCHOR_ACTIONS})
+    # Several fixture roles request the same grant. D4 requires unique action pairs.
+    for entry in entries:
+        entry["allowed_actions"] = list({(a["schema"], a["action"]): a for a in entry["allowed_actions"]}.values())
     w.reg_loc = world.put_registry(w.store, w.anchor_key, entries, epoch=6,
                                    issued_at_utc="2026-09-01T00:00:00Z")
     cert = build_valid_7a_world().record.to_dict()
@@ -131,7 +134,7 @@ def test_untrusted_admission_and_stale_epoch(packet):
     w, e, pins = packet
     changed = dict(e, admission=dict(e["admission"], effect_authorized=True))
     assert _assess(changed, _repin(changed, pins))["checks"]["d4"] == "BLOCKED"
-    loc = world.put_registry(w.store, w.anchor_key, world.registry_entries(w.keys), epoch=5, issued_at_utc="2026-09-01T00:00:00Z")
+    loc = world.put_registry(w.store, w.anchor_key, e["registry"]["entries"], epoch=5, issued_at_utc="2026-09-01T00:00:00Z")
     old = dict(e, registry=w.store.get_json_artifact(loc))
     assert _assess(old, _repin(old, pins))["checks"]["registry"] == "BLOCKED"
 
@@ -201,7 +204,7 @@ def test_cli_non_authorizing_redacted_output(packet, tmp_path, capsys):
 
 def test_historical_release_requires_independently_pinned_registry(packet):
     w, e, pins = packet
-    hist = world.put_registry(w.store, w.anchor_key, world.registry_entries(w.keys), epoch=5,
+    hist = world.put_registry(w.store, w.anchor_key, e["registry"]["entries"], epoch=5,
                               issued_at_utc="2026-08-31T00:00:00Z")
     cert = world.sign_as(w, e["cert7a"], "independent_7a_verifier", under=hist)
     gov = world.sign_as(w, _gov1(cert), "gov1_convergence_verifier", under=hist)
@@ -216,3 +219,57 @@ def test_inconsistent_material_even_with_copied_pin(packet):
     bad = copy.deepcopy(e)
     bad["admission"]["material"]["payload"]["build_run_id"] = "other"
     assert _assess(bad, _repin(bad, pins))["checks"]["d4"] == "BLOCKED"
+
+
+def test_malformed_present_document_is_blocked_not_missing(packet):
+    _, e, pins = packet
+    e["admission"]["material"].pop("schema")
+    assert _assess(e, _repin(e, pins))["checks"]["d4"] == "BLOCKED"
+
+
+def test_nonpassing_gov1_is_refused_even_with_matching_pin(packet):
+    w, e, pins = packet
+    gov = world.sign_as(w, dict(e["gov1"], convergence_status="FAIL"), "gov1_convergence_verifier")
+    bad = dict(e, gov1=gov)
+    assert _assess(bad, _repin(bad, pins))["checks"]["release"] == "BLOCKED"
+
+
+def test_inconsistent_historical_grants_block_release(packet):
+    w, e, pins = packet
+    entries = copy.deepcopy(e["registry"]["entries"])
+    entries[0]["allowed_actions"].append({"schema": "other", "action": "extra"})
+    hist = world.put_registry(w.store, w.anchor_key, entries, epoch=5, issued_at_utc="2026-08-31T00:00:00Z")
+    cert = world.sign_as(w, e["cert7a"], "independent_7a_verifier", under=hist)
+    gov = world.sign_as(w, _gov1(cert), "gov1_convergence_verifier", under=hist)
+    old = dict(e, cert7a=cert, gov1=gov, cert7a_registry=w.store.get_json_artifact(hist),
+               gov1_registry=w.store.get_json_artifact(hist))
+    assert _assess(old, _repin(old, pins))["checks"]["release"] == "BLOCKED"
+
+
+def test_verifier_unavailable_fails_closed(packet, monkeypatch):
+    _, e, pins = packet
+
+    def unavailable(*args):
+        raise RuntimeError("internal diagnostic")
+
+    monkeypatch.setattr(c, "check_registry_chain", unavailable)
+    report = _assess(e, pins)
+    assert report["checks"]["release"] == report["status"] == "BLOCKED"
+    assert "internal diagnostic" not in json.dumps(report)
+
+
+def test_gov1_cannot_revert_to_older_epoch_than_7a(packet):
+    w, e, pins = packet
+    hist = world.put_registry(w.store, w.anchor_key, e["registry"]["entries"], epoch=5,
+                              issued_at_utc="2026-08-31T00:00:00Z")
+    gov = world.sign_as(w, _gov1(e["cert7a"]), "gov1_convergence_verifier", under=hist)
+    old = dict(e, gov1=gov, gov1_registry=w.store.get_json_artifact(hist))
+    assert _assess(old, _repin(old, pins))["checks"]["release"] == "BLOCKED"
+
+
+def test_malformed_registry_entry_is_not_a_pass(packet):
+    w, e, pins = packet
+    reg = world.put_registry(w.store, w.anchor_key, [{"key_id": "k1"}], epoch=6,
+                             issued_at_utc="2026-09-01T00:00:00Z")
+    bad = dict(e, registry=w.store.get_json_artifact(reg))
+    assert _assess(bad, _repin(bad, pins))["checks"]["registry"] == "BLOCKED"

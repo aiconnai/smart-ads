@@ -51,7 +51,7 @@ O JSON de saída identifica os dois insumos por digest e omite os documentos e n
 | BLOCKED | Interromper e investigar a divergência, o relógio, a assinatura ou o escopo. |
 | NOT_APPLICABLE | Reservado à execução ao vivo, sempre excluída deste inventário. |
 
-O relatório verifica assinaturas e vínculos locais. A confiança no manifesto externo continua indispensável. O utilitário não reconstrói toda a cadeia histórica, não reexecuta o build, não lê o estado protegido nem verifica o consumo atual dos nonces. Antes de qualquer efeito futuro, o fluxo autorizado deve repetir a admissão e as verificações de frescor no ambiente alvo. A certificação exige o par de resultados reais, as provas de efeito e a verificação externa completa descrita no [guia de readiness](README.md).
+O relatório verifica assinaturas, vínculos locais e continuidade das chaves e permissões entre os registros referenciados de 7A, GOV1 e a época vigente. Documento presente com estrutura incompleta resulta em BLOCKED. A confiança no manifesto externo continua indispensável. O utilitário não reconstrói toda a cadeia histórica, não reexecuta o build, não lê o estado protegido nem verifica o consumo atual dos nonces. Antes de qualquer efeito futuro, o fluxo autorizado deve repetir a admissão e as verificações de frescor no ambiente alvo. A certificação exige o par de resultados reais, as provas de efeito e a verificação externa completa descrita no [guia de readiness](README.md).
 
 ## Regressões
 
