@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='utf-8'?>
-<bpmn:definitions xmlns:bioc="http://bpmn.io/schema/bpmn/biocolor/1.0" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="SmartAdsCampanhas" targetNamespace="https://github.com/aiconnai/smart-ads/bpmn" exporter="Smart Ads" exporterVersion="9c1306b">
-  <bpmn:collaboration id="Mapa" name="Smart Ads · Campanhas • 9c1306b">
+<bpmn:definitions xmlns:bioc="http://bpmn.io/schema/bpmn/biocolor/1.0" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="SmartAdsCampanhas" targetNamespace="https://github.com/aiconnai/smart-ads/bpmn" exporter="Smart Ads" exporterVersion="26f62ad">
+  <bpmn:collaboration id="Mapa" name="Smart Ads · Campanhas • 26f62ad">
     <bpmn:participant id="C01_Pool" name="01  ·  Campanhas" processRef="C01" />
     <bpmn:participant id="C02_Pool" name="02  ·  Retomada" processRef="C02" />
     <bpmn:participant id="C03_Pool" name="03  ·  Consulta" processRef="C03" />
@@ -10,7 +10,8 @@
 O primeiro cenário reúne duas campanhas. O segundo reúne três e usa outro vínculo de conta, outro escopo e filtros próprios. Os dados são sintéticos.
 Zero observado é um valor válido. Gasto desconhecido, campanha ausente ou erro HTTP 503 impedem a promoção do lote. O ensaio verifica que o catálogo permanece intacto.
 Cada coleta chama o provedor simulado uma vez. Publicação, retomada e consulta usam os artefatos locais. O ensaio não acessa uma conta de anúncios.
-Código de referência · 9c1306b
+A coleta simulada não substitui a dupla evidência 7B. Consulte certificacao-7b.bpmn.
+Código de referência · 26f62ad
 tests/integration/test_campaign_phase1.py
 tests/integration/_campaign.py
 src/smart_ads/application/collection.py</bpmn:documentation>
@@ -105,7 +106,8 @@ src/smart_ads/application/collection.py</bpmn:documentation>
 A publicação registra o pedido assinado no catálogo antes da gravação do objeto. O teste também cobre a reabertura após uma confirmação normal.
 A falha injetada em after_snapshot_put deixa o objeto gravado. Ao retomar pelo cut_id, o serviço recupera os parâmetros originais e verifica os bytes armazenados.
 A retomada preserva o localizador e a resposta MCP. Uma nova tentativa de publicação preserva o único corte e a contagem de chamadas ao provedor.
-Código de referência · 9c1306b
+Uma revisão financeira não reabre o corte nem exige outra chamada ao provedor.
+Código de referência · 26f62ad
 tests/integration/test_campaign_phase1.py
 tests/_signed_read.py
 tools/catalog_runtime/service.py</bpmn:documentation>
@@ -201,7 +203,8 @@ tools/catalog_runtime/service.py</bpmn:documentation>
 O ensaio confere cliques, impressões e gasto em centavos de real. Os filtros isolam uma campanha e uma métrica. Uma métrica sem observações devolve a lista vazia.
 A delegação vencida interrompe o pedido antes do handler. O leitor confere o acesso com o registro e o inventário do escopo antes de projetar as linhas.
 A construção do índice lê os artefatos. A consulta usa o índice em memória. A ativação automática de uma versão nova em produção fica fora deste ensaio.
-Código de referência · 9c1306b
+A referência de mídia do Outcomes precisa de vínculo verificado na origem. O índice não comprova recebimentos.
+Código de referência · 26f62ad
 tests/integration/test_campaign_phase1.py
 tests/integration/_campaign.py
 src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>

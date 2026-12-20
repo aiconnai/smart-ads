@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='utf-8'?>
-<bpmn:definitions xmlns:bioc="http://bpmn.io/schema/bpmn/biocolor/1.0" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="SmartAds" targetNamespace="https://github.com/aiconnai/smart-ads/bpmn" exporter="Smart Ads" exporterVersion="e440b32">
-  <bpmn:collaboration id="Mapa" name="Smart Ads • e440b32">
+<bpmn:definitions xmlns:bioc="http://bpmn.io/schema/bpmn/biocolor/1.0" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="SmartAds" targetNamespace="https://github.com/aiconnai/smart-ads/bpmn" exporter="Smart Ads" exporterVersion="26f62ad">
+  <bpmn:collaboration id="Mapa" name="Smart Ads • 26f62ad">
     <bpmn:participant id="P01_Pool" name="01  ·  Governança D4" processRef="P01" />
     <bpmn:participant id="P02_Pool" name="02  ·  Coleta" processRef="P02" />
     <bpmn:participant id="P03_Pool" name="03  ·  Catálogo" processRef="P03" />
@@ -20,7 +20,8 @@
 O manifesto exige uma instalação válida. Para GOV1, confira a instalação PostgreSQL e compare os envelopes 7A e GOV1, o commit, o build e o digest do wheel com valores independentes.
 Antes do CAS, o verificador confere a cadeia de autoridade e as provas do artefato. Para GOV1, reproduz os casos 7A. O CAS exige o piso anterior e o head esperado.
 Após o CAS, confira as provas, o head e o relógio. Se a confirmação falhar, suspenda a admissão e releia o estado. O piso pode ter avançado. O recibo mantém effect_authorized=false.
-Código de referência · e440b32
+A admissão D4 não autoriza uma coleta. A preparação 7B exige também convergência de 7A e GOV1 no mesmo build.
+Código de referência · 26f62ad
 tools/d4_runtime/runtime.py
 tools/d4_runtime/registers.py
 tools/governance/decomposition_runtime.py
@@ -119,7 +120,7 @@ tools/d4_runtime/RUNBOOK.md</bpmn:documentation>
 O serviço verifica seleção, autoridade e relógio antes de reservar. O ledger de referência usa SQLite local e travas de arquivo em um único host.
 Um conflito de reserva ou uma tentativa concorrente sem posse encerra apenas a chamada recusada. A credencial só é obtida pelo titular.
 Se a credencial, o registro da intenção ou a segunda checagem falhar, o executor tenta marcar a reserva como in_doubt antes de abrir o transporte.
-Código de referência · e440b32
+Código de referência · 26f62ad
 tools/provider_runtime/reservation_service.py
 tools/provider_runtime/executor.py
 tools/provider_runtime/reservation_ledger.py
@@ -197,7 +198,7 @@ tools/provider_runtime/revalidation.py</bpmn:documentation>
 Após confirmar o corte, o serviço verifica a cadeia e registra um pedido imutável por cut_id. O consumo sozinho não comprova a completude.
 Se faltar a confirmação do pedido, consulte o mesmo cut_id. Retome apenas com o pedido original e confira se ele corresponde ao corte e ao digest.
 Se a gravação ou a leitura for incerta, use resume_dataset_snapshot com o mesmo cut_id. Se a integridade falhar, pare e investigue. Preserve o objeto.
-Código de referência · e440b32
+Código de referência · 26f62ad
 src/smart_ads/application/completeness.py
 src/smart_ads/application/curation_pipeline.py
 tools/catalog_runtime/service.py
@@ -305,7 +306,7 @@ tests/catalog_runtime/test_snapshot_publication.py</bpmn:documentation>
 O serviço exige portas, esquema e gênese instalados. A verificação inclui gerações substituídas, hashes e tamanhos. Com codec, também reproduz as linhas.
 A presença dos dois objetos pendentes é informativa. Só se retoma o fluxo 10 com argumentos idênticos. O abandono explícito inutiliza identificadores.
 O estado clean descreve os cortes. Ele não confirma a gravação do snapshot. Retome a publicação no fluxo 03. Em caso de dano, suspenda as escritas e restaure uma cópia verificada.
-Código de referência · e440b32
+Código de referência · 26f62ad
 tools/catalog_runtime/service.py
 tools/catalog_runtime/ledger.py
 tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
@@ -352,7 +353,8 @@ tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
 O condutor verifica o algoritmo e solicita as linhas ao leitor compartilhado. Ao reduzir as evidências, consulta também a linhagem das gerações.
 Mesmo com as entradas válidas, a redução pode falhar ao verificar a linhagem ou as janelas. Só após essa etapa o condutor avalia os achados.
 O retorno pode indicar bloqueio de recomendações de alteração. Ele não executa mutações nem produz automaticamente um resumo recorrente.
-Código de referência · e440b32
+A certificação de achados offline é distinta da comparação 7B entre Pipeboard e Meta. Consulte certificacao-7b.bpmn.
+Código de referência · 26f62ad
 src/smart_ads/application/conductor.py
 src/smart_ads/application/verified_read.py</bpmn:documentation>
     <bpmn:startEvent id="P05_N0" name="Execução offline">
@@ -427,7 +429,7 @@ src/smart_ads/application/verified_read.py</bpmn:documentation>
 Por padrão, o leitor exige assinaturas. A montagem informa o tenant do registro privado para que o leitor confira esse vínculo antes de devolver as linhas.
 Os achados e relatórios podem vir de snapshots específicos. As entradas dependentes são verificadas antes de disponibilizar o índice.
 A montagem ocorre fora da consulta. O handler usa o índice recebido. A troca de versões no ambiente servido fica a cargo do integrador.
-Código de referência · e440b32
+Código de referência · 26f62ad
 src/smart_ads/application/mcp_read_handler.py
 src/smart_ads/application/verified_read.py</bpmn:documentation>
     <bpmn:startEvent id="P06_N0" name="Montagem do índice">
@@ -481,7 +483,8 @@ src/smart_ads/application/verified_read.py</bpmn:documentation>
 Falha de protocolo ou de delegação encerra a requisição antes da consulta ao registro privado. A admissão vincula método, tenant, vínculo e escopo.
 Depois da admissão, a ausência de handler, uma exceção de leitura ou uma falha de serialização produzem o erro interno fechado −32603.
 O cliente não recebe o motivo privado da recusa. O fluxo 11 detalha a projeção sobre o índice, sem coletar novos dados do provedor.
-Código de referência · e440b32
+A consulta MCP não divulga o caixa de Outcomes. A projeção não financeira do ensaio é suprimida.
+Código de referência · 26f62ad
 src/smart_ads/transports/mcp/gateway.py
 src/smart_ads/transports/mcp/delegation.py
 src/smart_ads/transports/mcp/schemas.py
@@ -557,7 +560,7 @@ src/smart_ads/application/mcp_read_handler.py</bpmn:documentation>
 Cada PR para a main e cada push nessa branch inicia os quatro shards e a integração, com Python 3.12 e o uv.lock conferido por hash. A integração verifica o SHA-256 do DuckDB CLI fixado. Um shard que falha não para os demais.
 O executor reparte os arquivos pelas durações medidas em test_weights.json, regeneradas com measure_test_weights.py. Arquivo novo ou sem medida recebe a mediana. Pesos ausentes ou malformados falham fechado.
 O check pytest exige os quatro shards e a integração. Repetir só o agregador reutiliza os resultados; para as falhas, use Re-run failed jobs. PostgreSQL e OCI têm workflows próprios; a suíte OCI roda nos PRs do escopo e em todo push para a main.
-Código de referência · e440b32
+Código de referência · 26f62ad
 .github/workflows/pytest.yml
 .github/workflows/runtime-postgres.yml
 .github/workflows/gov1-etapa11-oci.yml
@@ -627,7 +630,7 @@ tests/unit/test_hosted_pytest.py</bpmn:documentation>
 Se o registro do lote falhar ou houver uma interrupção após o envio, o executor tenta marcar in_doubt. Erros comuns ao fechar o transporte ou limpar a credencial são ignorados.
 O instante e o limite inferior não podem recuar. A leitura da reserva e a escrita dos comprovantes de execução e consumo compartilham a trava de escrita.
 Se a confirmação se perder, outro consumo já gravado fica terminal em consumed; ausente ou ilegível vira in_doubt. Nunca reenvie. A recuperação exclusiva só trata reservas órfãs.
-Código de referência · e440b32
+Código de referência · 26f62ad
 tools/provider_runtime/executor.py
 tools/provider_runtime/reservation_ledger.py
 src/smart_ads/application/collection.py
@@ -733,7 +736,7 @@ tools/provider_runtime/README.md</bpmn:documentation>
 Se faltar a confirmação da TX1, o fluxo 14 relê a intenção. Só prossegue para a gravação se estiver em intent e com o mesmo digest do pedido.
 Se a intenção não se confirmar ou a validação falhar, o fluxo 14 consulta o corte pelo identificador e revalida cadeia e objetos antes de devolver o recibo.
 A TX2 confere a intenção e atualiza o catálogo por CAS. Em caso de falha na gravação ou TX2, o fluxo 14 relê o corte e pendências seguem para o fluxo 04.
-Código de referência · e440b32
+Código de referência · 26f62ad
 tools/catalog_runtime/service.py
 tools/catalog_runtime/ledger.py
 tools/runtime_readback.py
@@ -868,7 +871,7 @@ tools/catalog_runtime/SETUP-AND-RECOVERY.md</bpmn:documentation>
 Desempenho usa o snapshot ativo e a cobertura do inventário. Filtra conta, campanha, datas e métricas, confere moeda e inclui o digest do snapshot.
 Achados exigem snapshot e escopo exatos e permitem filtro por tipo. O resumo exige também cadência e período exatos, com um dia ou sete dias inclusivos.
 Conjuntos e anúncios estão adiados na fase 1. Método indisponível, entrada ausente ou escopo inválido produzem exceção para o gateway.
-Código de referência · e440b32
+Código de referência · 26f62ad
 src/smart_ads/application/mcp_read_handler.py
 src/smart_ads/transports/mcp/schemas.py
 src/smart_ads/transports/mcp/gateway.py</bpmn:documentation>
@@ -942,7 +945,7 @@ src/smart_ads/transports/mcp/gateway.py</bpmn:documentation>
 O leitor confere o corte e o Parquet e refaz a curadoria das gerações anteriores. Depois valida o contexto. O índice MCP também informa o tenant para comparação.
 Para as linhas ativas, o leitor relê os bytes e confere a partição, o tamanho e o SHA-256. A leitura da linhagem também rejeita ciclos e sequências incoerentes.
 DuckDB e a verificação de paridade reutilizam o acesso aos artefatos em modo de leitura. A autorização da consulta e a projeção de resultados continuam no MCP.
-Código de referência · e440b32
+Código de referência · 26f62ad
 src/smart_ads/application/verified_read.py
 src/smart_ads/application/curation_pipeline.py
 src/smart_ads/application/duckdb_execution.py
@@ -1006,7 +1009,7 @@ src/smart_ads/application/seam_parity.py</bpmn:documentation>
 D4 (01) usa observe_cas_readback, catálogo (03 e 10) usa observe_publication e observe_cut, e provider (09) usa observe_consumption via observe_once.
 Outcomes de ReadbackOutcome: NOT_APPLIED (ausente), PENDING (intenção ou pedido aberto), APPLIED (idêntico e verificado) e DIVERGENT (conflito ou inválido).
 Não aplicado nunca autoriza repetir no escuro. D4 exige nova verificação; 03 retoma pelo cut_id; 09 trata consumed e in_doubt como terminais.
-Código de referência · e440b32
+Código de referência · 26f62ad
 tools/runtime_readback.py
 tools/d4_runtime/readback.py
 tools/catalog_runtime/service.py

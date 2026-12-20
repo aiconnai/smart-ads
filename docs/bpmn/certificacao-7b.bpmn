@@ -1,0 +1,675 @@
+<?xml version='1.0' encoding='utf-8'?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="Certification7B" targetNamespace="urn:smart-ads:certification-7b">
+  <bpmn:collaboration id="Map">
+    <bpmn:participant id="AdmissionPool" name="Admission" processRef="Admission" />
+    <bpmn:participant id="PairPool" name="Pair" processRef="Pair" />
+    <bpmn:participant id="RecoveryPool" name="Recovery" processRef="Recovery" />
+  </bpmn:collaboration>
+  <bpmn:process id="Admission" name="Preparar a cerimônia" isExecutable="false">
+    <bpmn:documentation>O diagnóstico organiza evidências. Somente autorizações independentes permitem a execução real. Em homologação, use evidências sintéticas. Um resultado positivo não autoriza a coleta nem a entrada em produção.</bpmn:documentation>
+    <bpmn:startEvent id="AdmissionStart" name="Build candidato">
+      <bpmn:outgoing>AdmissionStartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="AdmissionStep1" name="Conferir SHA, wheel e par 7A + GOV1">
+      <bpmn:incoming>AdmissionStartToStep1</bpmn:incoming>
+      <bpmn:outgoing>AdmissionStep1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="AdmissionCheck1" name="Mesma origem?">
+      <bpmn:incoming>AdmissionStep1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>AdmissionCheck1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>AdmissionCheck1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="AdmissionHold1" name="Corrigir evidências da release">
+      <bpmn:incoming>AdmissionCheck1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>AdmissionHold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="AdmissionStop1" name="Suspenso">
+      <bpmn:incoming>AdmissionHold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="AdmissionStep2" name="Conferir D4 e registro no intervalo informado">
+      <bpmn:incoming>AdmissionCheck1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>AdmissionStep2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="AdmissionCheck2" name="Vigentes?">
+      <bpmn:incoming>AdmissionStep2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>AdmissionCheck2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>AdmissionCheck2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="AdmissionHold2" name="Renovar artefatos e conferir época">
+      <bpmn:incoming>AdmissionCheck2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>AdmissionHold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="AdmissionStop2" name="Suspenso">
+      <bpmn:incoming>AdmissionHold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="AdmissionStep3" name="Conferir Gate 3 e escopos dos dois lados">
+      <bpmn:incoming>AdmissionCheck2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>AdmissionStep3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="AdmissionCheck3" name="Par independente?">
+      <bpmn:incoming>AdmissionStep3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>AdmissionCheck3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>AdmissionCheck3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="AdmissionHold3" name="Bloquear e revisar papéis e escopos">
+      <bpmn:incoming>AdmissionCheck3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>AdmissionHold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="AdmissionStop3" name="Suspenso">
+      <bpmn:incoming>AdmissionHold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="AdmissionFinish" name="Registrar diagnóstico sem conceder efeito">
+      <bpmn:incoming>AdmissionCheck3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>AdmissionFinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="AdmissionEnd" name="Pré-checagem feita">
+      <bpmn:incoming>AdmissionFinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="AdmissionStartToStep1" sourceRef="AdmissionStart" targetRef="AdmissionStep1" />
+    <bpmn:sequenceFlow id="AdmissionStep1ToCheck1" sourceRef="AdmissionStep1" targetRef="AdmissionCheck1" />
+    <bpmn:sequenceFlow id="AdmissionCheck1ToStep2" sourceRef="AdmissionCheck1" targetRef="AdmissionStep2" name="Sim" />
+    <bpmn:sequenceFlow id="AdmissionStep2ToCheck2" sourceRef="AdmissionStep2" targetRef="AdmissionCheck2" />
+    <bpmn:sequenceFlow id="AdmissionCheck2ToStep3" sourceRef="AdmissionCheck2" targetRef="AdmissionStep3" name="Sim" />
+    <bpmn:sequenceFlow id="AdmissionStep3ToCheck3" sourceRef="AdmissionStep3" targetRef="AdmissionCheck3" />
+    <bpmn:sequenceFlow id="AdmissionCheck3ToFinish" sourceRef="AdmissionCheck3" targetRef="AdmissionFinish" name="Sim" />
+    <bpmn:sequenceFlow id="AdmissionFinishToEnd" sourceRef="AdmissionFinish" targetRef="AdmissionEnd" />
+    <bpmn:sequenceFlow id="AdmissionCheck1ToHold1" sourceRef="AdmissionCheck1" targetRef="AdmissionHold1" name="Não" />
+    <bpmn:sequenceFlow id="AdmissionHold1ToStop1" sourceRef="AdmissionHold1" targetRef="AdmissionStop1" />
+    <bpmn:sequenceFlow id="AdmissionCheck2ToHold2" sourceRef="AdmissionCheck2" targetRef="AdmissionHold2" name="Não" />
+    <bpmn:sequenceFlow id="AdmissionHold2ToStop2" sourceRef="AdmissionHold2" targetRef="AdmissionStop2" />
+    <bpmn:sequenceFlow id="AdmissionCheck3ToHold3" sourceRef="AdmissionCheck3" targetRef="AdmissionHold3" name="Não" />
+    <bpmn:sequenceFlow id="AdmissionHold3ToStop3" sourceRef="AdmissionHold3" targetRef="AdmissionStop3" />
+  </bpmn:process>
+  <bpmn:process id="Pair" name="Reconciliar a leitura dupla" isExecutable="false">
+    <bpmn:documentation>O ensaio usa duas origens simuladas. A referência Meta é independente da implementação candidata. Cada lado exige autorização, reserva, execução e consumo próprios. Só aceite igualdade ou tolerância declarada.</bpmn:documentation>
+    <bpmn:startEvent id="PairStart" name="Ensaio admitido">
+      <bpmn:outgoing>PairStartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="PairStep1" name="Executar candidato e referência com reservas distintas">
+      <bpmn:incoming>PairStartToStep1</bpmn:incoming>
+      <bpmn:outgoing>PairStep1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="PairCheck1" name="Dois resultados?">
+      <bpmn:incoming>PairStep1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>PairCheck1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>PairCheck1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="PairHold1" name="Reler os registros sem repetir chamadas">
+      <bpmn:incoming>PairCheck1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>PairHold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PairStop1" name="Suspenso">
+      <bpmn:incoming>PairHold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="PairStep2" name="Comparar impressões, cliques e gasto">
+      <bpmn:incoming>PairCheck1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>PairStep2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="PairCheck2" name="Tudo verificado?">
+      <bpmn:incoming>PairStep2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>PairCheck2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>PairCheck2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="PairHold2" name="Reter divergência ou dado incompleto">
+      <bpmn:incoming>PairCheck2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>PairHold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PairStop2" name="Suspenso">
+      <bpmn:incoming>PairHold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="PairStep3" name="Verificar assinaturas, provas e linhagem">
+      <bpmn:incoming>PairCheck2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>PairStep3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="PairCheck3" name="Prova íntegra?">
+      <bpmn:incoming>PairStep3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>PairCheck3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>PairCheck3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="PairHold3" name="Recusar promoção e registrar motivo">
+      <bpmn:incoming>PairCheck3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>PairHold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PairStop3" name="Suspenso">
+      <bpmn:incoming>PairHold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="PairFinish" name="Emitir transição e certificado, atualizar head por CAS">
+      <bpmn:incoming>PairCheck3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>PairFinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PairEnd" name="Reler o head">
+      <bpmn:incoming>PairFinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="PairStartToStep1" sourceRef="PairStart" targetRef="PairStep1" />
+    <bpmn:sequenceFlow id="PairStep1ToCheck1" sourceRef="PairStep1" targetRef="PairCheck1" />
+    <bpmn:sequenceFlow id="PairCheck1ToStep2" sourceRef="PairCheck1" targetRef="PairStep2" name="Sim" />
+    <bpmn:sequenceFlow id="PairStep2ToCheck2" sourceRef="PairStep2" targetRef="PairCheck2" />
+    <bpmn:sequenceFlow id="PairCheck2ToStep3" sourceRef="PairCheck2" targetRef="PairStep3" name="Sim" />
+    <bpmn:sequenceFlow id="PairStep3ToCheck3" sourceRef="PairStep3" targetRef="PairCheck3" />
+    <bpmn:sequenceFlow id="PairCheck3ToFinish" sourceRef="PairCheck3" targetRef="PairFinish" name="Sim" />
+    <bpmn:sequenceFlow id="PairFinishToEnd" sourceRef="PairFinish" targetRef="PairEnd" />
+    <bpmn:sequenceFlow id="PairCheck1ToHold1" sourceRef="PairCheck1" targetRef="PairHold1" name="Não" />
+    <bpmn:sequenceFlow id="PairHold1ToStop1" sourceRef="PairHold1" targetRef="PairStop1" />
+    <bpmn:sequenceFlow id="PairCheck2ToHold2" sourceRef="PairCheck2" targetRef="PairHold2" name="Não" />
+    <bpmn:sequenceFlow id="PairHold2ToStop2" sourceRef="PairHold2" targetRef="PairStop2" />
+    <bpmn:sequenceFlow id="PairCheck3ToHold3" sourceRef="PairCheck3" targetRef="PairHold3" name="Não" />
+    <bpmn:sequenceFlow id="PairHold3ToStop3" sourceRef="PairHold3" targetRef="PairStop3" />
+  </bpmn:process>
+  <bpmn:process id="Recovery" name="Retomar após registrar a intenção de publicação" isExecutable="false">
+    <bpmn:documentation>A retomada consulta o estado durável. Nenhuma das rotas abaixo repete a chamada ao provedor. Na renovação operacional, confira a mesma identidade e o mesmo fingerprint. Uma mudança exige nova certificação.</bpmn:documentation>
+    <bpmn:startEvent id="RecoveryStart" name="Retomada">
+      <bpmn:outgoing>RecoveryStartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="RecoveryStep1" name="Localizar a execução e os recibos persistidos">
+      <bpmn:incoming>RecoveryStartToStep1</bpmn:incoming>
+      <bpmn:outgoing>RecoveryStep1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="RecoveryCheck1" name="Evidência completa?">
+      <bpmn:incoming>RecoveryStep1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>RecoveryCheck1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>RecoveryCheck1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="RecoveryHold1" name="Manter pendência para análise">
+      <bpmn:incoming>RecoveryCheck1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>RecoveryHold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="RecoveryStop1" name="Suspenso">
+      <bpmn:incoming>RecoveryHold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="RecoveryStep2" name="Reverificar o par e a identidade da execução">
+      <bpmn:incoming>RecoveryCheck1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>RecoveryStep2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="RecoveryCheck2" name="Vínculo válido?">
+      <bpmn:incoming>RecoveryStep2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>RecoveryCheck2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>RecoveryCheck2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="RecoveryHold2" name="Bloquear evidência incompatível">
+      <bpmn:incoming>RecoveryCheck2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>RecoveryHold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="RecoveryStop2" name="Suspenso">
+      <bpmn:incoming>RecoveryHold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="RecoveryStep3" name="Reler o head e comparar com o esperado">
+      <bpmn:incoming>RecoveryCheck2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>RecoveryStep3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="RecoveryCheck3" name="Head confirmado?">
+      <bpmn:incoming>RecoveryStep3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>RecoveryCheck3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>RecoveryCheck3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="RecoveryHold3" name="Suspender sem repetir o CAS">
+      <bpmn:incoming>RecoveryCheck3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>RecoveryHold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="RecoveryStop3" name="Suspenso">
+      <bpmn:incoming>RecoveryHold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="RecoveryFinish" name="Registrar conclusão da mesma execução">
+      <bpmn:incoming>RecoveryCheck3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>RecoveryFinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="RecoveryEnd" name="Confirmado">
+      <bpmn:incoming>RecoveryFinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="RecoveryStartToStep1" sourceRef="RecoveryStart" targetRef="RecoveryStep1" />
+    <bpmn:sequenceFlow id="RecoveryStep1ToCheck1" sourceRef="RecoveryStep1" targetRef="RecoveryCheck1" />
+    <bpmn:sequenceFlow id="RecoveryCheck1ToStep2" sourceRef="RecoveryCheck1" targetRef="RecoveryStep2" name="Sim" />
+    <bpmn:sequenceFlow id="RecoveryStep2ToCheck2" sourceRef="RecoveryStep2" targetRef="RecoveryCheck2" />
+    <bpmn:sequenceFlow id="RecoveryCheck2ToStep3" sourceRef="RecoveryCheck2" targetRef="RecoveryStep3" name="Sim" />
+    <bpmn:sequenceFlow id="RecoveryStep3ToCheck3" sourceRef="RecoveryStep3" targetRef="RecoveryCheck3" />
+    <bpmn:sequenceFlow id="RecoveryCheck3ToFinish" sourceRef="RecoveryCheck3" targetRef="RecoveryFinish" name="Sim" />
+    <bpmn:sequenceFlow id="RecoveryFinishToEnd" sourceRef="RecoveryFinish" targetRef="RecoveryEnd" />
+    <bpmn:sequenceFlow id="RecoveryCheck1ToHold1" sourceRef="RecoveryCheck1" targetRef="RecoveryHold1" name="Não" />
+    <bpmn:sequenceFlow id="RecoveryHold1ToStop1" sourceRef="RecoveryHold1" targetRef="RecoveryStop1" />
+    <bpmn:sequenceFlow id="RecoveryCheck2ToHold2" sourceRef="RecoveryCheck2" targetRef="RecoveryHold2" name="Não" />
+    <bpmn:sequenceFlow id="RecoveryHold2ToStop2" sourceRef="RecoveryHold2" targetRef="RecoveryStop2" />
+    <bpmn:sequenceFlow id="RecoveryCheck3ToHold3" sourceRef="RecoveryCheck3" targetRef="RecoveryHold3" name="Não" />
+    <bpmn:sequenceFlow id="RecoveryHold3ToStop3" sourceRef="RecoveryHold3" targetRef="RecoveryStop3" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram">
+    <bpmndi:BPMNPlane id="Plane" bpmnElement="Map">
+      <bpmndi:BPMNShape id="AdmissionPool_di" bpmnElement="AdmissionPool" isHorizontal="true">
+        <dc:Bounds x="0" y="0" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionStart_di" bpmnElement="AdmissionStart">
+        <dc:Bounds x="72.0" y="116.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="151" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionStep1_di" bpmnElement="AdmissionStep1">
+        <dc:Bounds x="129.0" y="91.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionCheck1_di" bpmnElement="AdmissionCheck1">
+        <dc:Bounds x="321.0" y="109.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="60" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionHold1_di" bpmnElement="AdmissionHold1">
+        <dc:Bounds x="269.0" y="226.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionStop1_di" bpmnElement="AdmissionStop1">
+        <dc:Bounds x="328.0" y="344.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="379" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionStep2_di" bpmnElement="AdmissionStep2">
+        <dc:Bounds x="394.0" y="91.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionCheck2_di" bpmnElement="AdmissionCheck2">
+        <dc:Bounds x="571.0" y="109.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="60" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionHold2_di" bpmnElement="AdmissionHold2">
+        <dc:Bounds x="519.0" y="226.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionStop2_di" bpmnElement="AdmissionStop2">
+        <dc:Bounds x="578.0" y="344.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="379" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionStep3_di" bpmnElement="AdmissionStep3">
+        <dc:Bounds x="644.0" y="91.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionCheck3_di" bpmnElement="AdmissionCheck3">
+        <dc:Bounds x="821.0" y="109.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="60" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionHold3_di" bpmnElement="AdmissionHold3">
+        <dc:Bounds x="769.0" y="226.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionStop3_di" bpmnElement="AdmissionStop3">
+        <dc:Bounds x="828.0" y="344.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="379" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionFinish_di" bpmnElement="AdmissionFinish">
+        <dc:Bounds x="926.0" y="91.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionEnd_di" bpmnElement="AdmissionEnd">
+        <dc:Bounds x="1124.0" y="116.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="151" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="AdmissionStartToStep1_di" bpmnElement="AdmissionStartToStep1">
+        <di:waypoint x="100.0" y="130" />
+        <di:waypoint x="129.0" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionStep1ToCheck1_di" bpmnElement="AdmissionStep1ToCheck1">
+        <di:waypoint x="275.0" y="130" />
+        <di:waypoint x="321.0" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionCheck1ToStep2_di" bpmnElement="AdmissionCheck1ToStep2">
+        <di:waypoint x="363.0" y="130" />
+        <di:waypoint x="394.0" y="130" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="106" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionStep2ToCheck2_di" bpmnElement="AdmissionStep2ToCheck2">
+        <di:waypoint x="540.0" y="130" />
+        <di:waypoint x="571.0" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionCheck2ToStep3_di" bpmnElement="AdmissionCheck2ToStep3">
+        <di:waypoint x="613.0" y="130" />
+        <di:waypoint x="644.0" y="130" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="106" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionStep3ToCheck3_di" bpmnElement="AdmissionStep3ToCheck3">
+        <di:waypoint x="790.0" y="130" />
+        <di:waypoint x="821.0" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionCheck3ToFinish_di" bpmnElement="AdmissionCheck3ToFinish">
+        <di:waypoint x="863.0" y="130" />
+        <di:waypoint x="926.0" y="130" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="106" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionFinishToEnd_di" bpmnElement="AdmissionFinishToEnd">
+        <di:waypoint x="1072.0" y="130" />
+        <di:waypoint x="1124.0" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionCheck1ToHold1_di" bpmnElement="AdmissionCheck1ToHold1">
+        <di:waypoint x="342" y="151.0" />
+        <di:waypoint x="342" y="226.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="174" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionHold1ToStop1_di" bpmnElement="AdmissionHold1ToStop1">
+        <di:waypoint x="342" y="304.0" />
+        <di:waypoint x="342" y="344.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionCheck2ToHold2_di" bpmnElement="AdmissionCheck2ToHold2">
+        <di:waypoint x="592" y="151.0" />
+        <di:waypoint x="592" y="226.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="174" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionHold2ToStop2_di" bpmnElement="AdmissionHold2ToStop2">
+        <di:waypoint x="592" y="304.0" />
+        <di:waypoint x="592" y="344.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionCheck3ToHold3_di" bpmnElement="AdmissionCheck3ToHold3">
+        <di:waypoint x="842" y="151.0" />
+        <di:waypoint x="842" y="226.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="174" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionHold3ToStop3_di" bpmnElement="AdmissionHold3ToStop3">
+        <di:waypoint x="842" y="304.0" />
+        <di:waypoint x="842" y="344.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="PairPool_di" bpmnElement="PairPool" isHorizontal="true">
+        <dc:Bounds x="0" y="450" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PairStart_di" bpmnElement="PairStart">
+        <dc:Bounds x="72.0" y="566.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="601" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PairStep1_di" bpmnElement="PairStep1">
+        <dc:Bounds x="129.0" y="541.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PairCheck1_di" bpmnElement="PairCheck1">
+        <dc:Bounds x="321.0" y="559.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="510" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PairHold1_di" bpmnElement="PairHold1">
+        <dc:Bounds x="269.0" y="676.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PairStop1_di" bpmnElement="PairStop1">
+        <dc:Bounds x="328.0" y="794.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="829" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PairStep2_di" bpmnElement="PairStep2">
+        <dc:Bounds x="394.0" y="541.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PairCheck2_di" bpmnElement="PairCheck2">
+        <dc:Bounds x="571.0" y="559.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="510" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PairHold2_di" bpmnElement="PairHold2">
+        <dc:Bounds x="519.0" y="676.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PairStop2_di" bpmnElement="PairStop2">
+        <dc:Bounds x="578.0" y="794.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="829" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PairStep3_di" bpmnElement="PairStep3">
+        <dc:Bounds x="644.0" y="541.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PairCheck3_di" bpmnElement="PairCheck3">
+        <dc:Bounds x="821.0" y="559.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="510" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PairHold3_di" bpmnElement="PairHold3">
+        <dc:Bounds x="769.0" y="676.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PairStop3_di" bpmnElement="PairStop3">
+        <dc:Bounds x="828.0" y="794.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="829" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PairFinish_di" bpmnElement="PairFinish">
+        <dc:Bounds x="926.0" y="541.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PairEnd_di" bpmnElement="PairEnd">
+        <dc:Bounds x="1124.0" y="566.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="601" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="PairStartToStep1_di" bpmnElement="PairStartToStep1">
+        <di:waypoint x="100.0" y="580" />
+        <di:waypoint x="129.0" y="580" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PairStep1ToCheck1_di" bpmnElement="PairStep1ToCheck1">
+        <di:waypoint x="275.0" y="580" />
+        <di:waypoint x="321.0" y="580" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PairCheck1ToStep2_di" bpmnElement="PairCheck1ToStep2">
+        <di:waypoint x="363.0" y="580" />
+        <di:waypoint x="394.0" y="580" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="556" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PairStep2ToCheck2_di" bpmnElement="PairStep2ToCheck2">
+        <di:waypoint x="540.0" y="580" />
+        <di:waypoint x="571.0" y="580" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PairCheck2ToStep3_di" bpmnElement="PairCheck2ToStep3">
+        <di:waypoint x="613.0" y="580" />
+        <di:waypoint x="644.0" y="580" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="556" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PairStep3ToCheck3_di" bpmnElement="PairStep3ToCheck3">
+        <di:waypoint x="790.0" y="580" />
+        <di:waypoint x="821.0" y="580" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PairCheck3ToFinish_di" bpmnElement="PairCheck3ToFinish">
+        <di:waypoint x="863.0" y="580" />
+        <di:waypoint x="926.0" y="580" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="556" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PairFinishToEnd_di" bpmnElement="PairFinishToEnd">
+        <di:waypoint x="1072.0" y="580" />
+        <di:waypoint x="1124.0" y="580" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PairCheck1ToHold1_di" bpmnElement="PairCheck1ToHold1">
+        <di:waypoint x="342" y="601.0" />
+        <di:waypoint x="342" y="676.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="624" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PairHold1ToStop1_di" bpmnElement="PairHold1ToStop1">
+        <di:waypoint x="342" y="754.0" />
+        <di:waypoint x="342" y="794.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PairCheck2ToHold2_di" bpmnElement="PairCheck2ToHold2">
+        <di:waypoint x="592" y="601.0" />
+        <di:waypoint x="592" y="676.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="624" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PairHold2ToStop2_di" bpmnElement="PairHold2ToStop2">
+        <di:waypoint x="592" y="754.0" />
+        <di:waypoint x="592" y="794.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PairCheck3ToHold3_di" bpmnElement="PairCheck3ToHold3">
+        <di:waypoint x="842" y="601.0" />
+        <di:waypoint x="842" y="676.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="624" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PairHold3ToStop3_di" bpmnElement="PairHold3ToStop3">
+        <di:waypoint x="842" y="754.0" />
+        <di:waypoint x="842" y="794.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="RecoveryPool_di" bpmnElement="RecoveryPool" isHorizontal="true">
+        <dc:Bounds x="0" y="900" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryStart_di" bpmnElement="RecoveryStart">
+        <dc:Bounds x="72.0" y="1016.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="1051" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryStep1_di" bpmnElement="RecoveryStep1">
+        <dc:Bounds x="129.0" y="991.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryCheck1_di" bpmnElement="RecoveryCheck1">
+        <dc:Bounds x="321.0" y="1009.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="960" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryHold1_di" bpmnElement="RecoveryHold1">
+        <dc:Bounds x="269.0" y="1126.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryStop1_di" bpmnElement="RecoveryStop1">
+        <dc:Bounds x="328.0" y="1244.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="1279" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryStep2_di" bpmnElement="RecoveryStep2">
+        <dc:Bounds x="394.0" y="991.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryCheck2_di" bpmnElement="RecoveryCheck2">
+        <dc:Bounds x="571.0" y="1009.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="960" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryHold2_di" bpmnElement="RecoveryHold2">
+        <dc:Bounds x="519.0" y="1126.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryStop2_di" bpmnElement="RecoveryStop2">
+        <dc:Bounds x="578.0" y="1244.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="1279" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryStep3_di" bpmnElement="RecoveryStep3">
+        <dc:Bounds x="644.0" y="991.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryCheck3_di" bpmnElement="RecoveryCheck3">
+        <dc:Bounds x="821.0" y="1009.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="960" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryHold3_di" bpmnElement="RecoveryHold3">
+        <dc:Bounds x="769.0" y="1126.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryStop3_di" bpmnElement="RecoveryStop3">
+        <dc:Bounds x="828.0" y="1244.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="1279" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryFinish_di" bpmnElement="RecoveryFinish">
+        <dc:Bounds x="926.0" y="991.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryEnd_di" bpmnElement="RecoveryEnd">
+        <dc:Bounds x="1124.0" y="1016.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="1051" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="RecoveryStartToStep1_di" bpmnElement="RecoveryStartToStep1">
+        <di:waypoint x="100.0" y="1030" />
+        <di:waypoint x="129.0" y="1030" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryStep1ToCheck1_di" bpmnElement="RecoveryStep1ToCheck1">
+        <di:waypoint x="275.0" y="1030" />
+        <di:waypoint x="321.0" y="1030" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryCheck1ToStep2_di" bpmnElement="RecoveryCheck1ToStep2">
+        <di:waypoint x="363.0" y="1030" />
+        <di:waypoint x="394.0" y="1030" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="1006" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryStep2ToCheck2_di" bpmnElement="RecoveryStep2ToCheck2">
+        <di:waypoint x="540.0" y="1030" />
+        <di:waypoint x="571.0" y="1030" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryCheck2ToStep3_di" bpmnElement="RecoveryCheck2ToStep3">
+        <di:waypoint x="613.0" y="1030" />
+        <di:waypoint x="644.0" y="1030" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="1006" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryStep3ToCheck3_di" bpmnElement="RecoveryStep3ToCheck3">
+        <di:waypoint x="790.0" y="1030" />
+        <di:waypoint x="821.0" y="1030" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryCheck3ToFinish_di" bpmnElement="RecoveryCheck3ToFinish">
+        <di:waypoint x="863.0" y="1030" />
+        <di:waypoint x="926.0" y="1030" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="1006" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryFinishToEnd_di" bpmnElement="RecoveryFinishToEnd">
+        <di:waypoint x="1072.0" y="1030" />
+        <di:waypoint x="1124.0" y="1030" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryCheck1ToHold1_di" bpmnElement="RecoveryCheck1ToHold1">
+        <di:waypoint x="342" y="1051.0" />
+        <di:waypoint x="342" y="1126.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="1074" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryHold1ToStop1_di" bpmnElement="RecoveryHold1ToStop1">
+        <di:waypoint x="342" y="1204.0" />
+        <di:waypoint x="342" y="1244.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryCheck2ToHold2_di" bpmnElement="RecoveryCheck2ToHold2">
+        <di:waypoint x="592" y="1051.0" />
+        <di:waypoint x="592" y="1126.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="1074" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryHold2ToStop2_di" bpmnElement="RecoveryHold2ToStop2">
+        <di:waypoint x="592" y="1204.0" />
+        <di:waypoint x="592" y="1244.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryCheck3ToHold3_di" bpmnElement="RecoveryCheck3ToHold3">
+        <di:waypoint x="842" y="1051.0" />
+        <di:waypoint x="842" y="1126.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="1074" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryHold3ToStop3_di" bpmnElement="RecoveryHold3ToStop3">
+        <di:waypoint x="842" y="1204.0" />
+        <di:waypoint x="842" y="1244.0" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
