@@ -205,6 +205,8 @@ def test_cli_optimized_python_fails_closed():
     assert abbreviated.returncode == 2 and not abbreviated.stdout
     rejected = invoke("--finance", DOCS / "outcomes.schema.json")
     assert rejected.returncode == 1 and json.loads(rejected.stdout)["disposition"] == "rejected"
+    hidden = invoke(DOCS / "missing.json")
+    assert hidden.returncode == 0 and json.loads(hidden.stdout) == {"status": "suppressed"}
     missing = invoke("--finance", DOCS / "missing.json")
     assert missing.returncode == 2 and not missing.stdout and b"missing.json" not in missing.stderr
 
@@ -222,3 +224,57 @@ def test_previous_d30_compares_same_campaign_even_after_reordering():
     assert together["receipt"] == alone["receipt"]
     first["rows"][1]["d30"] = None
     assert evaluate(first, latest)["previous_d30"] is None
+
+
+def test_empty_history_is_distinct_from_invalid_upload():
+    assert evaluate() == {"disposition": "empty", "rejected": []}
+    assert evaluate(b"")["disposition"] == "rejected"
+
+
+@pytest.mark.parametrize("item", [bytearray(PILOT), PILOT.decode()])
+def test_api_expects_original_bytes(item):
+    with pytest.raises(TypeError, match="original bytes"):
+        evaluate_outcomes([item], scope="finance")
+
+
+def test_regressing_cutoff_preserves_only_older_history():
+    second = dict(json.loads(NEXT), cutoff="2025-12-01")
+    third = dict(json.loads(NEXT), revision=3, cutoff="2025-11-30")
+    report = evaluate(third, PILOT, second)
+    assert report["disposition"] == "conflict" and report["history_through"] == 2
+    assert report["contested"] == [sha256(json.dumps(third).encode()).hexdigest()]
+    mixed = evaluate(PILOT, dict(third, tenant="OTHER"))
+    assert mixed == {"disposition": "mixed_scope", "rejected": []}
+
+
+def test_excluded_cash_suspends_historical_financial_comparison():
+    report = evaluate(PILOT, NEXT)
+    assert report["previous_d30"]["revision"] == 1
+    assert report["previous_d30_order_change"] is None
+    assert report["order_change"] is None
+
+
+def test_unattributed_cash_cannot_hide_media_portfolio_sign_change():
+    data = json.loads(PILOT)
+    data["media_controls"] = [dict(channel="META", account="ACCT01", total=600),
+                              dict(channel="UNKNOWN", account="UNKNOWN", total=0)]
+    data["cash_control"] = dict(received=3100, deductions=0)
+    data["campaign_controls"] = []
+    for row, cost, received, reduced in zip(data["rows"], (100, 0, 500), (1100, 2000, 0), (200, 2000, 0)):
+        if not cost:
+            row.update(channel="UNKNOWN", account="UNKNOWN", campaign="UNKNOWN")
+        row.update(media=cost, other=0)
+        data["campaign_controls"].append({k: row[k] for k in ("channel", "account", "campaign", "media", "other")})
+        for name, cash in row["d180"].items():
+            cash.update(received=reduced if name == "without_largest" else received, deductions=0)
+    result = evaluate(data)
+    assert not result["totals"]["sign_change"] and not any(r["sign_change"] for r in result["rows"])
+    assert result["media_attributed"]["sign_change"] and result["review_required"]
+
+
+def test_incomplete_d30_reports_unknown_order_changes():
+    later = json.loads(NEXT)
+    later["rows"][0]["d30"] = None
+    result = evaluate(PILOT, later)
+    assert result["previous_d30"]["revision"] == 1
+    assert result["previous_d30_order_change"] is result["order_change"] is None

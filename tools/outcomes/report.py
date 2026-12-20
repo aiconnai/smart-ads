@@ -170,6 +170,7 @@ def project(data, age, digest, prior):
     totals = _metrics(rows, modes)
     result = dict(receipt=receipt, rows=lines, totals=totals, diagnostics=errors)
     result["media_status"] = "declared"
+    result.update(order_change=None, previous_d30_order_change=None)
     result["previous_d30"] = ({"revision": prior[0]["revision"], "sha256": prior[1]}
                               if prior else None)
     if d30_ready:
@@ -186,5 +187,5 @@ def project(data, age, digest, prior):
             line["concentration"] = ("tested" if (line["front"], line["segment"]) in affected
                                      else "inconclusive")
         result["review_required"] = bool(reasons or len(modes) < 3 or changes or historical or totals["sign_change"]
-                                         or any(line["sign_change"] for line in lines))
+                                         or result["media_attributed"]["sign_change"] or any(line["sign_change"] for line in lines))
     return result

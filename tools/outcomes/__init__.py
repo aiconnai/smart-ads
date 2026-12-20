@@ -12,7 +12,14 @@ def evaluate_outcomes(batches: Iterable[bytes], *, scope: str = "suppressed") ->
         return {"status": "suppressed"}
     accepted = {}
     rejected = []
-    for raw in set(batches):
+    unique = set()
+    for raw in batches:
+        if not isinstance(raw, bytes):
+            raise TypeError("expected original bytes for each batch")
+        unique.add(raw)
+    if not unique:
+        return {"disposition": "empty", "rejected": []}
+    for raw in unique:
         digest = sha256(raw).hexdigest()
         try:
             data, age = admit(raw)
