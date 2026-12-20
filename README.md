@@ -8,6 +8,8 @@ O [mapa de processos em PDF](docs/bpmn/smart-ads.pdf) e o [BPMN editável](docs/
 
 O ensaio de campanhas acompanha a coleta simulada até a consulta MCP, incluindo a retomada após perda de confirmação. Veja o [PDF do ensaio](docs/bpmn/campanhas.pdf), o [BPMN editável](docs/bpmn/campanhas.bpmn) e as [instruções dos testes](tests/integration/README.md).
 
+O [ADR-0003](docs/adr/ADR-0003-smart-ads-outcomes.md) propõe um ensaio offline de contribuição por safra. Consulte o [contrato mínimo e exemplo sintético](docs/outcomes/README.md), o [BPMN do Outcomes](docs/bpmn/outcomes.bpmn) e o [PDF do fluxo](docs/bpmn/outcomes.pdf).
+
 ## Rodar localmente
 
 Use CPython 3.12 para reproduzir o CI e os seletores AST da decomposição. O ambiente de desenvolvimento é definido pelo [uv.lock](uv.lock).

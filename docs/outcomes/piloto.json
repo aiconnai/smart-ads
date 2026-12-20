@@ -1,0 +1,142 @@
+{
+  "version": "outcomes/v0.1",
+  "tenant": "DEMO",
+  "batch": "PILOT01",
+  "revision": 1,
+  "cohort": "2025-01",
+  "cutoff": "2025-07-30",
+  "timezone": "America/Sao_Paulo",
+  "currency": "BRL",
+  "source": "synthetic",
+  "media_controls": [
+    {
+      "channel": "META",
+      "account": "ACCT01",
+      "total": 1500000
+    }
+  ],
+  "cash_control": {
+    "received": 4800000,
+    "deductions": 1300000
+  },
+  "rows": [
+    {
+      "account": "ACCT01",
+      "channel": "META",
+      "campaign": "A",
+      "front": "purchase",
+      "segment": "S1",
+      "media": 600000,
+      "other": 150000,
+      "leads": 120,
+      "d30": {
+        "qualified": 25,
+        "milestones": 6
+      },
+      "d180": {
+        "primary": {
+          "received": 1300000,
+          "deductions": 300000
+        },
+        "split": {
+          "received": 1300000,
+          "deductions": 300000
+        },
+        "without_largest": {
+          "received": 1300000,
+          "deductions": 300000
+        }
+      }
+    },
+    {
+      "account": "ACCT01",
+      "channel": "META",
+      "campaign": "B",
+      "front": "purchase",
+      "segment": "S1",
+      "media": 600000,
+      "other": 150000,
+      "leads": 60,
+      "d30": {
+        "qualified": 20,
+        "milestones": 12
+      },
+      "d180": {
+        "primary": {
+          "received": 3500000,
+          "deductions": 1000000
+        },
+        "split": {
+          "received": 1750000,
+          "deductions": 500000
+        },
+        "without_largest": {
+          "received": 0,
+          "deductions": 0
+        }
+      }
+    },
+    {
+      "account": "ACCT01",
+      "channel": "META",
+      "campaign": "C",
+      "front": "listing",
+      "segment": "S1",
+      "media": 300000,
+      "other": 50000,
+      "leads": 40,
+      "d30": {
+        "qualified": 10,
+        "milestones": 4
+      },
+      "d180": {
+        "primary": {
+          "received": 0,
+          "deductions": 0
+        },
+        "split": {
+          "received": 1750000,
+          "deductions": 500000
+        },
+        "without_largest": {
+          "received": 0,
+          "deductions": 0
+        }
+      }
+    }
+  ],
+  "policy": "oldest-equal-v1",
+  "basis": "gross-v1",
+  "campaign_controls": [
+    {
+      "channel": "META",
+      "account": "ACCT01",
+      "campaign": "A",
+      "media": 600000,
+      "other": 150000
+    },
+    {
+      "channel": "META",
+      "account": "ACCT01",
+      "campaign": "B",
+      "media": 600000,
+      "other": 150000
+    },
+    {
+      "channel": "META",
+      "account": "ACCT01",
+      "campaign": "C",
+      "media": 300000,
+      "other": 50000
+    }
+  ],
+  "bridge": {
+    "late_received": 0,
+    "late_deductions": 0,
+    "outside_received": 0,
+    "outside_deductions": 0,
+    "cross_scope_deals": 0,
+    "outgoing_deals": 0
+  },
+  "stress_status": "removed"
+}
