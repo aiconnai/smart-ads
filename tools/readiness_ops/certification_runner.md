@@ -27,7 +27,7 @@ python -m tools.readiness_ops.certification_runner verify --journal "$JOURNAL" -
 
 ## Host de ensaio isolado
 
-O host confiável injeta as dependências em Python. Não há configuração de produção, descoberta de plugins nem caminho para passar credenciais pela CLI. Construa `OfflinePair` com dois transportes simulados e um selador que grave o par assinado e a referência recuperável antes de retornar. Construa `Publication` com o serviço de certificação, a mesma política do verificador e tempos de ensaio explícitos. Esta versão cobre publicação inicial em identidade descartável sem antecessor.
+O host confiável injeta as dependências em Python. Não há configuração de produção, descoberta de plugins nem caminho para passar credenciais pela CLI. Construa `OfflinePair` com dois transportes simulados, o mesmo armazenamento de evidências usado pelo verificador e um selador que grave o par assinado e a referência recuperável antes de retornar. Construa `Publication` com o serviço de certificação, a mesma política do verificador e tempos de ensaio explícitos. Esta versão cobre publicação inicial em identidade descartável sem antecessor.
 
 ```python
 from tools.readiness_ops.certification_runner import CertificationRunner, OfflineSteps
@@ -57,6 +57,6 @@ O diário usa arquivos JCS imutáveis por etapa, com publicação exclusiva, sin
 | `sealed` | Revalidar as assinaturas e a admissão. Somente `resume` pode avançar uma execução interrompida até a primeira intenção de publicação. |
 | `publication_in_doubt` | Reler a cadeia e o head. Conferir também o digest confirmado se disponível. Nunca repetir a publicação. |
 | `recorded` | Revalidar a cadeia e comparar com o head persistido via `verify` do host. |
-| `blocked` | Interromper e investigar conteúdo divergente, evidência ausente ou admissão inválida. |
+| `blocked` | Uma divergência conhecida do par grava `rejected` e impede a retomada com evidência substituta. Interromper e investigar conteúdo divergente, evidência ausente ou admissão inválida. |
 
 Em caso de perda do diretório, não inicie outro ensaio com o mesmo contexto. Isole os artefatos e reconcilie reservas, recibos e head antes de qualquer decisão. `complete` é um resultado de ensaio com releitura bem-sucedida. Não concede aprovação operacional.
