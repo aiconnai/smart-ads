@@ -1,0 +1,441 @@
+<?xml version='1.0' encoding='utf-8'?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="OutcomesDefinitions" targetNamespace="urn:smart-ads:outcomes:v0.1">
+  <bpmn:process id="OutcomesV01" name="Smart Ads Outcomes · Contribuição por safra" isExecutable="false">
+    <bpmn:documentation>ADR-0003. Proposta offline. Contrato em docs/outcomes/README.md. Comparar somente a mesma frente, segmento e maturidade. Sem execução de efeitos.</bpmn:documentation>
+    <bpmn:startEvent id="Batch" name="Safra recebida">
+      <bpmn:outgoing>Flow_Batch_Check</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="Check" name="Validar datas, funil e custos por campanha">
+      <bpmn:incoming>Flow_Batch_Check</bpmn:incoming>
+      <bpmn:outgoing>Flow_Check_Valid</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="Maturity" name="Conferir D30 e registrar cobertura">
+      <bpmn:incoming>Flow_Fresh_Maturity</bpmn:incoming>
+      <bpmn:outgoing>Flow_Maturity_Ready</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="Milestones" name="Calcular CPL e custo por marco">
+      <bpmn:incoming>Flow_Ready_Milestones</bpmn:incoming>
+      <bpmn:outgoing>Flow_Milestones_Provisional</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="Provisional" name="Apurar leitura D30 interna sem divulgação">
+      <bpmn:incoming>Flow_Milestones_Provisional</bpmn:incoming>
+      <bpmn:outgoing>Flow_Provisional_Mature</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="Cash" name="Conferir caixa, exclusões, rateio e concentração">
+      <bpmn:incoming>Flow_Mature_Cash</bpmn:incoming>
+      <bpmn:outgoing>Flow_Cash_Balanced</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="Stress" name="Classificar sensibilidade e comparar D30 com D180">
+      <bpmn:incoming>Flow_Balanced_Stress</bpmn:incoming>
+      <bpmn:outgoing>Flow_Stress_Release</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="Report" name="Emitir recibo único restrito e aplicar supressão">
+      <bpmn:incoming>Flow_Release_Report</bpmn:incoming>
+      <bpmn:outgoing>Flow_Report_Decision</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="Decision" name="Gestor registra decisão separada se autorizado">
+      <bpmn:incoming>Flow_Report_Decision</bpmn:incoming>
+      <bpmn:outgoing>Flow_Decision_Done</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="Done" name="Leitura concluída">
+      <bpmn:incoming>Flow_Decision_Done</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:exclusiveGateway id="Valid" name="Lote íntegro?">
+      <bpmn:incoming>Flow_Check_Valid</bpmn:incoming>
+      <bpmn:outgoing>Flow_Valid_Series</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Valid_ValidStop</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="ValidStop" name="Recusar lote e registrar divergências">
+      <bpmn:incoming>Flow_Valid_ValidStop</bpmn:incoming>
+      <bpmn:outgoing>Flow_ValidStop_ValidEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="ValidEnd" name="Correção na origem">
+      <bpmn:incoming>Flow_ValidStop_ValidEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:exclusiveGateway id="Series" name="Série coerente?">
+      <bpmn:incoming>Flow_Valid_Series</bpmn:incoming>
+      <bpmn:outgoing>Flow_Series_Fresh</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Series_SeriesStop</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="SeriesStop" name="Bloquear série e contestar recibos afetados">
+      <bpmn:incoming>Flow_Series_SeriesStop</bpmn:incoming>
+      <bpmn:outgoing>Flow_SeriesStop_SeriesEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="SeriesEnd" name="Resolução explícita">
+      <bpmn:incoming>Flow_SeriesStop_SeriesEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:exclusiveGateway id="Fresh" name="Nova seleção?">
+      <bpmn:incoming>Flow_Series_Fresh</bpmn:incoming>
+      <bpmn:outgoing>Flow_Fresh_Maturity</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Fresh_Replay</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="Replay" name="Preservar histórico sem republicar">
+      <bpmn:incoming>Flow_Fresh_Replay</bpmn:incoming>
+      <bpmn:outgoing>Flow_Replay_FreshEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="FreshEnd" name="Repetida ou antiga">
+      <bpmn:incoming>Flow_Replay_FreshEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:exclusiveGateway id="Ready" name="D30 completo?">
+      <bpmn:incoming>Flow_Maturity_Ready</bpmn:incoming>
+      <bpmn:outgoing>Flow_Ready_Milestones</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Ready_ReadyStop</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="ReadyStop" name="Registrar gasto e estado D30: aguardar ou incompleto">
+      <bpmn:incoming>Flow_Ready_ReadyStop</bpmn:incoming>
+      <bpmn:outgoing>Flow_ReadyStop_Route</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="Mature" name="D180, controle e ponte disponíveis?">
+      <bpmn:incoming>Flow_Provisional_Mature</bpmn:incoming>
+      <bpmn:outgoing>Flow_Mature_Cash</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Mature_MatureStop</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="MatureStop" name="Registrar D30 e pendência de D180 com motivo">
+      <bpmn:incoming>Flow_Mature_MatureStop</bpmn:incoming>
+      <bpmn:outgoing>Flow_MatureStop_Partial</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="Balanced" name="Caixa e cenários coerentes?">
+      <bpmn:incoming>Flow_Cash_Balanced</bpmn:incoming>
+      <bpmn:outgoing>Flow_Balanced_Stress</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Balanced_BalancedStop</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="BalancedStop" name="Registrar D30 e divergência financeira">
+      <bpmn:incoming>Flow_Balanced_BalancedStop</bpmn:incoming>
+      <bpmn:outgoing>Flow_BalancedStop_Review</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="Partial" name="" gatewayDirection="Converging">
+      <bpmn:incoming>Flow_Route_Partial</bpmn:incoming>
+      <bpmn:incoming>Flow_MatureStop_Partial</bpmn:incoming>
+      <bpmn:outgoing>Flow_Partial_Review</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:exclusiveGateway id="Review" name="" gatewayDirection="Converging">
+      <bpmn:incoming>Flow_Partial_Review</bpmn:incoming>
+      <bpmn:incoming>Flow_BalancedStop_Review</bpmn:incoming>
+      <bpmn:outgoing>Flow_Review_Release</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:exclusiveGateway id="Release" name="" gatewayDirection="Converging">
+      <bpmn:incoming>Flow_Stress_Release</bpmn:incoming>
+      <bpmn:incoming>Flow_Review_Release</bpmn:incoming>
+      <bpmn:outgoing>Flow_Release_Report</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:sequenceFlow id="Flow_Batch_Check" sourceRef="Batch" targetRef="Check" />
+    <bpmn:sequenceFlow id="Flow_Check_Valid" sourceRef="Check" targetRef="Valid" />
+    <bpmn:sequenceFlow id="Flow_Valid_Series" sourceRef="Valid" targetRef="Series" name="Sim" />
+    <bpmn:sequenceFlow id="Flow_Valid_ValidStop" sourceRef="Valid" targetRef="ValidStop" name="Não" />
+    <bpmn:sequenceFlow id="Flow_ValidStop_ValidEnd" sourceRef="ValidStop" targetRef="ValidEnd" />
+    <bpmn:sequenceFlow id="Flow_Series_Fresh" sourceRef="Series" targetRef="Fresh" name="Sim" />
+    <bpmn:sequenceFlow id="Flow_Series_SeriesStop" sourceRef="Series" targetRef="SeriesStop" name="Não" />
+    <bpmn:sequenceFlow id="Flow_SeriesStop_SeriesEnd" sourceRef="SeriesStop" targetRef="SeriesEnd" />
+    <bpmn:sequenceFlow id="Flow_Fresh_Maturity" sourceRef="Fresh" targetRef="Maturity" name="Sim" />
+    <bpmn:sequenceFlow id="Flow_Fresh_Replay" sourceRef="Fresh" targetRef="Replay" name="Não" />
+    <bpmn:sequenceFlow id="Flow_Replay_FreshEnd" sourceRef="Replay" targetRef="FreshEnd" />
+    <bpmn:sequenceFlow id="Flow_Maturity_Ready" sourceRef="Maturity" targetRef="Ready" />
+    <bpmn:sequenceFlow id="Flow_Ready_Milestones" sourceRef="Ready" targetRef="Milestones" name="Sim" />
+    <bpmn:sequenceFlow id="Flow_Ready_ReadyStop" sourceRef="Ready" targetRef="ReadyStop" name="Não" />
+    <bpmn:sequenceFlow id="Flow_Milestones_Provisional" sourceRef="Milestones" targetRef="Provisional" />
+    <bpmn:sequenceFlow id="Flow_Provisional_Mature" sourceRef="Provisional" targetRef="Mature" />
+    <bpmn:sequenceFlow id="Flow_Mature_Cash" sourceRef="Mature" targetRef="Cash" name="Sim" />
+    <bpmn:sequenceFlow id="Flow_Mature_MatureStop" sourceRef="Mature" targetRef="MatureStop" name="Não" />
+    <bpmn:sequenceFlow id="Flow_Cash_Balanced" sourceRef="Cash" targetRef="Balanced" />
+    <bpmn:sequenceFlow id="Flow_Balanced_Stress" sourceRef="Balanced" targetRef="Stress" name="Sim" />
+    <bpmn:sequenceFlow id="Flow_Balanced_BalancedStop" sourceRef="Balanced" targetRef="BalancedStop" name="Não" />
+    <bpmn:sequenceFlow id="Flow_Stress_Release" sourceRef="Stress" targetRef="Release" />
+    <bpmn:sequenceFlow id="Flow_Release_Report" sourceRef="Release" targetRef="Report" />
+    <bpmn:sequenceFlow id="Flow_Report_Decision" sourceRef="Report" targetRef="Decision" />
+    <bpmn:sequenceFlow id="Flow_Decision_Done" sourceRef="Decision" targetRef="Done" />
+    <bpmn:task id="Route" name="Manter cobertura sem indicadores imaturos">
+      <bpmn:incoming>Flow_ReadyStop_Route</bpmn:incoming>
+      <bpmn:outgoing>Flow_Route_Partial</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:sequenceFlow id="Flow_ReadyStop_Route" sourceRef="ReadyStop" targetRef="Route" />
+    <bpmn:sequenceFlow id="Flow_Route_Partial" sourceRef="Route" targetRef="Partial" />
+    <bpmn:sequenceFlow id="Flow_MatureStop_Partial" sourceRef="MatureStop" targetRef="Partial" />
+    <bpmn:sequenceFlow id="Flow_Partial_Review" sourceRef="Partial" targetRef="Review" />
+    <bpmn:sequenceFlow id="Flow_BalancedStop_Review" sourceRef="BalancedStop" targetRef="Review" />
+    <bpmn:sequenceFlow id="Flow_Review_Release" sourceRef="Review" targetRef="Release" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="OutcomesMap" name="Smart Ads Outcomes">
+    <bpmndi:BPMNPlane id="OutcomesPlane" bpmnElement="OutcomesV01">
+      <bpmndi:BPMNShape id="Batch_di" bpmnElement="Batch">
+        <dc:Bounds x="70" y="92" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="16" y="136" width="144" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Check_di" bpmnElement="Check">
+        <dc:Bounds x="160" y="69" width="148" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Maturity_di" bpmnElement="Maturity">
+        <dc:Bounds x="872" y="69" width="148" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Milestones_di" bpmnElement="Milestones">
+        <dc:Bounds x="1240" y="69" width="148" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Provisional_di" bpmnElement="Provisional">
+        <dc:Bounds x="1432" y="69" width="148" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Cash_di" bpmnElement="Cash">
+        <dc:Bounds x="1800" y="69" width="148" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Stress_di" bpmnElement="Stress">
+        <dc:Bounds x="2168" y="69" width="148" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Report_di" bpmnElement="Report">
+        <dc:Bounds x="2360" y="379" width="148" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Decision_di" bpmnElement="Decision">
+        <dc:Bounds x="2552" y="379" width="148" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Done_di" bpmnElement="Done">
+        <dc:Bounds x="2768" y="402" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2714" y="446" width="144" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Valid_di" bpmnElement="Valid" isMarkerVisible="true">
+        <dc:Bounds x="373" y="85" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="326" y="30" width="144" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ValidStop_di" bpmnElement="ValidStop">
+        <dc:Bounds x="324" y="219" width="148" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ValidEnd_di" bpmnElement="ValidEnd">
+        <dc:Bounds x="380" y="367" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="326" y="411" width="144" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Series_di" bpmnElement="Series" isMarkerVisible="true">
+        <dc:Bounds x="541" y="85" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="494" y="30" width="144" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SeriesStop_di" bpmnElement="SeriesStop">
+        <dc:Bounds x="492" y="219" width="148" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SeriesEnd_di" bpmnElement="SeriesEnd">
+        <dc:Bounds x="548" y="367" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="494" y="411" width="144" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Fresh_di" bpmnElement="Fresh" isMarkerVisible="true">
+        <dc:Bounds x="717" y="85" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="670" y="30" width="144" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Replay_di" bpmnElement="Replay">
+        <dc:Bounds x="668" y="219" width="148" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="FreshEnd_di" bpmnElement="FreshEnd">
+        <dc:Bounds x="724" y="367" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="670" y="411" width="144" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Ready_di" bpmnElement="Ready" isMarkerVisible="true">
+        <dc:Bounds x="1085" y="85" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1038" y="30" width="144" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ReadyStop_di" bpmnElement="ReadyStop">
+        <dc:Bounds x="1036" y="219" width="148" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Mature_di" bpmnElement="Mature" isMarkerVisible="true">
+        <dc:Bounds x="1645" y="85" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1598" y="30" width="144" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="MatureStop_di" bpmnElement="MatureStop">
+        <dc:Bounds x="1596" y="219" width="148" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Balanced_di" bpmnElement="Balanced" isMarkerVisible="true">
+        <dc:Bounds x="2013" y="85" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1966" y="30" width="144" height="44" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="BalancedStop_di" bpmnElement="BalancedStop">
+        <dc:Bounds x="1964" y="219" width="148" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Partial_di" bpmnElement="Partial" isMarkerVisible="true">
+        <dc:Bounds x="1645" y="395" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Review_di" bpmnElement="Review" isMarkerVisible="true">
+        <dc:Bounds x="2013" y="395" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Release_di" bpmnElement="Release" isMarkerVisible="true">
+        <dc:Bounds x="2217" y="395" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_Batch_Check_di" bpmnElement="Flow_Batch_Check">
+        <di:waypoint x="106" y="110" />
+        <di:waypoint x="160" y="110" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Check_Valid_di" bpmnElement="Flow_Check_Valid">
+        <di:waypoint x="308" y="110" />
+        <di:waypoint x="373" y="110" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Valid_Series_di" bpmnElement="Flow_Valid_Series">
+        <di:waypoint x="423" y="110" />
+        <di:waypoint x="541" y="110" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="428" y="86" width="48" height="18" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Valid_ValidStop_di" bpmnElement="Flow_Valid_ValidStop">
+        <di:waypoint x="398" y="135" />
+        <di:waypoint x="398" y="219" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="408" y="149" width="48" height="18" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ValidStop_ValidEnd_di" bpmnElement="Flow_ValidStop_ValidEnd">
+        <di:waypoint x="398" y="301" />
+        <di:waypoint x="398" y="367" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Series_Fresh_di" bpmnElement="Flow_Series_Fresh">
+        <di:waypoint x="591" y="110" />
+        <di:waypoint x="717" y="110" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="596" y="86" width="48" height="18" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Series_SeriesStop_di" bpmnElement="Flow_Series_SeriesStop">
+        <di:waypoint x="566" y="135" />
+        <di:waypoint x="566" y="219" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="576" y="149" width="48" height="18" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_SeriesStop_SeriesEnd_di" bpmnElement="Flow_SeriesStop_SeriesEnd">
+        <di:waypoint x="566" y="301" />
+        <di:waypoint x="566" y="367" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Fresh_Maturity_di" bpmnElement="Flow_Fresh_Maturity">
+        <di:waypoint x="767" y="110" />
+        <di:waypoint x="872" y="110" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="772" y="86" width="48" height="18" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Fresh_Replay_di" bpmnElement="Flow_Fresh_Replay">
+        <di:waypoint x="742" y="135" />
+        <di:waypoint x="742" y="219" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="752" y="149" width="48" height="18" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Replay_FreshEnd_di" bpmnElement="Flow_Replay_FreshEnd">
+        <di:waypoint x="742" y="301" />
+        <di:waypoint x="742" y="367" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Maturity_Ready_di" bpmnElement="Flow_Maturity_Ready">
+        <di:waypoint x="1020" y="110" />
+        <di:waypoint x="1085" y="110" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Ready_Milestones_di" bpmnElement="Flow_Ready_Milestones">
+        <di:waypoint x="1135" y="110" />
+        <di:waypoint x="1240" y="110" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1140" y="86" width="48" height="18" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Ready_ReadyStop_di" bpmnElement="Flow_Ready_ReadyStop">
+        <di:waypoint x="1110" y="135" />
+        <di:waypoint x="1110" y="219" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1120" y="149" width="48" height="18" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Milestones_Provisional_di" bpmnElement="Flow_Milestones_Provisional">
+        <di:waypoint x="1388" y="110" />
+        <di:waypoint x="1432" y="110" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Provisional_Mature_di" bpmnElement="Flow_Provisional_Mature">
+        <di:waypoint x="1580" y="110" />
+        <di:waypoint x="1645" y="110" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Mature_Cash_di" bpmnElement="Flow_Mature_Cash">
+        <di:waypoint x="1695" y="110" />
+        <di:waypoint x="1800" y="110" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1700" y="86" width="48" height="18" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Mature_MatureStop_di" bpmnElement="Flow_Mature_MatureStop">
+        <di:waypoint x="1670" y="135" />
+        <di:waypoint x="1670" y="219" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1680" y="149" width="48" height="18" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Cash_Balanced_di" bpmnElement="Flow_Cash_Balanced">
+        <di:waypoint x="1948" y="110" />
+        <di:waypoint x="2013" y="110" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Balanced_Stress_di" bpmnElement="Flow_Balanced_Stress">
+        <di:waypoint x="2063" y="110" />
+        <di:waypoint x="2168" y="110" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2068" y="86" width="48" height="18" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Balanced_BalancedStop_di" bpmnElement="Flow_Balanced_BalancedStop">
+        <di:waypoint x="2038" y="135" />
+        <di:waypoint x="2038" y="219" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2048" y="149" width="48" height="18" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Stress_Release_di" bpmnElement="Flow_Stress_Release">
+        <di:waypoint x="2242" y="151" />
+        <di:waypoint x="2242" y="395" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Release_Report_di" bpmnElement="Flow_Release_Report">
+        <di:waypoint x="2267" y="420" />
+        <di:waypoint x="2360" y="420" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Report_Decision_di" bpmnElement="Flow_Report_Decision">
+        <di:waypoint x="2508" y="420" />
+        <di:waypoint x="2552" y="420" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Decision_Done_di" bpmnElement="Flow_Decision_Done">
+        <di:waypoint x="2700" y="420" />
+        <di:waypoint x="2768" y="420" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="Route_di" bpmnElement="Route">
+        <dc:Bounds x="1036" y="379" width="148" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_ReadyStop_Route_di" bpmnElement="Flow_ReadyStop_Route">
+        <di:waypoint x="1110" y="301" />
+        <di:waypoint x="1110" y="379" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Route_Partial_di" bpmnElement="Flow_Route_Partial">
+        <di:waypoint x="1184" y="420" />
+        <di:waypoint x="1645" y="420" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_MatureStop_Partial_di" bpmnElement="Flow_MatureStop_Partial">
+        <di:waypoint x="1670" y="301" />
+        <di:waypoint x="1670" y="395" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Partial_Review_di" bpmnElement="Flow_Partial_Review">
+        <di:waypoint x="1695" y="420" />
+        <di:waypoint x="2013" y="420" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_BalancedStop_Review_di" bpmnElement="Flow_BalancedStop_Review">
+        <di:waypoint x="2038" y="301" />
+        <di:waypoint x="2038" y="395" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Review_Release_di" bpmnElement="Flow_Review_Release">
+        <di:waypoint x="2063" y="420" />
+        <di:waypoint x="2217" y="420" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
