@@ -18,6 +18,12 @@ A partir da raiz com o ambiente de testes do projeto, reproduza a referência lo
 python -B -m pytest -q tests/readiness_ops/test_dual_7b_end_to_end.py tests/readiness_ops/test_live_certification_service.py
 ```
 
+Com os três módulos dos PRs #75, #76 e #77 presentes no mesmo checkout, inclua os testes da retomada e da cerimônia. O teste de perda de confirmação simula a perda da resposta após o CAS e verifica que outra instância recupera o head sem publicar de novo.
+
+```sh
+python -B -m pytest -W error -q -rs tests/readiness_ops/test_certification_runner.py tests/readiness_ops/test_7b_integration_rehearsal.py tests/readiness_ops/test_ceremony.py
+```
+
 Registre os casos ignorados quando o PostgreSQL descartável estiver ausente. Confira a execução do [job PostgreSQL](../../.github/workflows/runtime-postgres.yml) para o mesmo SHA. Uma resposta HTTP do simulador não demonstra acesso à Meta ou ao Tigris real.
 
 Cada lado precisa de autorização, nonce, reserva, execução, consumo, resultado e prova próprios. Reconciliar o mesmo universo de linhas, janela, moeda, fuso, granularidade e versão. Impressões, cliques e gasto devem ser `VERIFIED` por igualdade ou dentro da tolerância declarada. Rejeitar divergência, indisponibilidade e dados não comparáveis.
@@ -30,7 +36,7 @@ Consulte o [procedimento de incidente](incident-response.md). Preserve o identif
 
 ## Como distinguir as implementações P0
 
-- [Orquestrador em revisão](https://github.com/aiconnai/smart-ads/pull/75) — a CLI independente consulta o diário e valida objetos offline. O host Python injeta os adaptadores isolados para executar e retomar. O diário local não substitui o ledger.
+- [Orquestrador](https://github.com/aiconnai/smart-ads/pull/75) — a CLI independente consulta o diário e valida objetos offline. O host Python injeta os adaptadores isolados para executar e retomar. O diário local não substitui o ledger.
 - [Ensaio integrado](https://github.com/aiconnai/smart-ads/pull/76) — parte da admissão S15 assinada de teste. O relógio e o armazenamento compatível com S3 usam servidores locais. A cerimônia D4 do ambiente alvo fica fora do teste.
 - [Inventário da cerimônia](https://github.com/aiconnai/smart-ads/pull/77) — avalia os artefatos e as referências esperadas no intervalo informado. Não consulta o relógio do ambiente nem concede poderes.
 

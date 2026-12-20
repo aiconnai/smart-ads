@@ -81,7 +81,7 @@
     <bpmn:sequenceFlow id="AdmissionHold3ToStop3" sourceRef="AdmissionHold3" targetRef="AdmissionStop3" />
   </bpmn:process>
   <bpmn:process id="Pair" name="Reconciliar a leitura dupla" isExecutable="false">
-    <bpmn:documentation>O ensaio usa duas origens simuladas. A referência Meta é independente da implementação candidata. Cada lado exige autorização, reserva, execução e consumo próprios. Só aceite igualdade ou tolerância declarada.</bpmn:documentation>
+    <bpmn:documentation>O ensaio usa duas origens simuladas. A referência Meta é independente da implementação candidata. Confirme a admissão e a ausência de head antes de publicar. Com ou sem resposta ao CAS, siga para a releitura no fluxo 03.</bpmn:documentation>
     <bpmn:startEvent id="PairStart" name="Ensaio admitido">
       <bpmn:outgoing>PairStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
@@ -117,11 +117,11 @@
     <bpmn:endEvent id="PairStop2" name="Suspenso">
       <bpmn:incoming>PairHold2ToStop2</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="PairStep3" name="Verificar assinaturas, provas e linhagem">
+    <bpmn:task id="PairStep3" name="Verificar assinaturas e linhagem, revalidar admissão">
       <bpmn:incoming>PairCheck2ToStep3</bpmn:incoming>
       <bpmn:outgoing>PairStep3ToCheck3</bpmn:outgoing>
     </bpmn:task>
-    <bpmn:exclusiveGateway id="PairCheck3" name="Prova íntegra?">
+    <bpmn:exclusiveGateway id="PairCheck3" name="Prova e admissão válidas, sem head?">
       <bpmn:incoming>PairStep3ToCheck3</bpmn:incoming>
       <bpmn:outgoing>PairCheck3ToFinish</bpmn:outgoing>
       <bpmn:outgoing>PairCheck3ToHold3</bpmn:outgoing>
@@ -133,11 +133,11 @@
     <bpmn:endEvent id="PairStop3" name="Suspenso">
       <bpmn:incoming>PairHold3ToStop3</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="PairFinish" name="Emitir transição e certificado, atualizar head por CAS">
+    <bpmn:task id="PairFinish" name="Registrar intenção, emitir certificado e tentar CAS">
       <bpmn:incoming>PairCheck3ToFinish</bpmn:incoming>
       <bpmn:outgoing>PairFinishToEnd</bpmn:outgoing>
     </bpmn:task>
-    <bpmn:endEvent id="PairEnd" name="Reler o head">
+    <bpmn:endEvent id="PairEnd" name="Seguir para o fluxo 03">
       <bpmn:incoming>PairFinishToEnd</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:sequenceFlow id="PairStartToStep1" sourceRef="PairStart" targetRef="PairStep1" />

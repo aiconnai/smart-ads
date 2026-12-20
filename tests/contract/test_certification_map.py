@@ -1,5 +1,6 @@
 """The 7B diagram separates preflight, isolated exercise and post-intent recovery."""
 from pathlib import Path
+import re
 from xml.etree import ElementTree
 
 import pytest
@@ -57,7 +58,10 @@ def test_stop_at_first_failure_and_never_recollect(key):
     if key == "Pair":
         assert "cliques e gasto" in nodes["PairStep2"].get("name")
         assert "assinaturas" in nodes["PairStep3"].get("name")
+        assert "revalidar admissão" in nodes["PairStep3"].get("name")
+        assert "sem head" in nodes["PairCheck3"].get("name")
         assert "CAS" in nodes["PairFinish"].get("name")
+        assert "fluxo 03" in nodes["PairEnd"].get("name")
     if key == "Admission":
         assert "sem conceder efeito" in nodes["AdmissionFinish"].get("name")
 
@@ -69,3 +73,30 @@ def test_map_has_editable_source_and_pdf(name):
         assert f"(bpmn/{name}.{extension})" in architecture
     pdf = (BPMN / f"{name}.pdf").read_bytes()
     assert pdf.startswith(b"%PDF-") and pdf.rstrip().endswith(b"%%EOF")
+    # The checked-in renderers emit plain page dictionaries, one per process.
+    processes = ElementTree.parse(BPMN / f"{name}.bpmn").getroot().findall("{*}process")
+    assert len(re.findall(rb"/Type\s*/Page\b", pdf)) == len(processes)
+    if name == "certificacao-7b":
+        assert len(processes) == 3
+        assert "PDF em três páginas" in (DOCS.parent / "README.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", ["smart-ads", "campanhas", "certificacao-7b", "outcomes"])
+def test_every_process_has_consistent_flow_and_diagram_references(name):
+    root = ElementTree.parse(BPMN / f"{name}.bpmn").getroot()
+    expected = {p.get("id") for p in root.findall("{*}collaboration/{*}participant")}
+    for process in root.findall("{*}process"):
+        assert process.get("isExecutable") == "false"
+        nodes = {e.get("id"): e for e in process if e.get("id") and not e.tag.endswith("sequenceFlow")}
+        flows = {e.get("id"): e for e in process.findall("{*}sequenceFlow")}
+        assert nodes and flows
+        assert all(f.get("sourceRef") in nodes and f.get("targetRef") in nodes for f in flows.values())
+        for key, node in nodes.items():
+            for direction, attr in (("incoming", "targetRef"), ("outgoing", "sourceRef")):
+                assert sorted(ref.text for ref in node.findall("{*}" + direction)) == sorted(
+                    fid for fid, flow in flows.items() if flow.get(attr) == key
+                )
+        expected.update(nodes)
+        expected.update(flows)
+    plane = root.find(".//{*}BPMNPlane")
+    assert sorted(e.get("bpmnElement") for e in plane) == sorted(expected)
