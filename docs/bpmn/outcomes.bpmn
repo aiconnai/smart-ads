@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="OutcomesDefinitions" targetNamespace="urn:smart-ads:outcomes:v0.1">
   <bpmn:process id="OutcomesV01" name="Smart Ads Outcomes · Contribuição por safra" isExecutable="false">
-    <bpmn:documentation>ADR-0003. Proposta offline. Contrato em docs/outcomes/README.md. Comparar somente a mesma frente, segmento e maturidade. Sem execução de efeitos.</bpmn:documentation>
+    <bpmn:documentation>ADR-0003. Ensaio sintético offline. Registrar cobertura e impedir ranking financeiro com caixa externo ou tardio. A projeção não financeira devolve apenas suppressed. Contrato em docs/outcomes/README.md. Comparar somente a mesma frente, segmento e maturidade. Sem execução de efeitos.</bpmn:documentation>
     <bpmn:startEvent id="Batch" name="Safra recebida">
       <bpmn:outgoing>Flow_Batch_Check</bpmn:outgoing>
     </bpmn:startEvent>
@@ -25,7 +25,7 @@
       <bpmn:incoming>Flow_Mature_Cash</bpmn:incoming>
       <bpmn:outgoing>Flow_Cash_Balanced</bpmn:outgoing>
     </bpmn:task>
-    <bpmn:task id="Stress" name="Classificar sensibilidade e comparar D30 com D180">
+    <bpmn:task id="Stress" name="Verificar exclusões e comparar D30 com D180">
       <bpmn:incoming>Flow_Balanced_Stress</bpmn:incoming>
       <bpmn:outgoing>Flow_Stress_Release</bpmn:outgoing>
     </bpmn:task>

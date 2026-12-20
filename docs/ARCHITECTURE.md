@@ -1,0 +1,31 @@
+# Smart Ads · Da mídia à decisão
+
+Este mapa parte de `26f62ad` (#73). Os ADRs registram decisões no tempo. Para avaliar uma versão, use as evidências do [quadro de prontidão](READINESS.md) e o SHA daquela versão. A declaração histórica de implementação do [ADR-0001](adr/ADR-0001-smart-ads-read-gateway.md) antecede os módulos atuais.
+
+## Onde começa e termina cada responsabilidade
+
+| Pergunta | Quem responde | Evidência e limite |
+| --- | --- | --- |
+| Qual versão passou nos ensaios offline? | Governança, 7A e GOV1 | Mesma execução, build, wheel e SHA. A admissão D4 não concede efeito. |
+| A mídia confere com a fonte independente? | [Reconciliação 7B](operations/certification-7b.md) | Provas dos dois lados, métricas verificadas e certificado vigente para o escopo. A simulação não certifica uma conta. |
+| Qual corte o leitor pode consultar? | [Catálogo](../tools/catalog_runtime/SETUP-AND-RECOVERY.md) e [MCP](../tools/mcp_runtime/README.md) | A publicação transacional conserva o corte. O leitor verifica o índice e a autorização da consulta. |
+| O caixa sustenta a preferência comercial? | [Outcomes](outcomes/README.md) | Lote agregado por safra e revisão, cobertura D30 e D180, cenários, limites de divulgação. A decisão cabe ao gestor. |
+
+## Persistência e recuperação
+
+O pacote em `src/smart_ads` define os contratos. Os adaptadores de execução ficam em `tools`, fora do wheel. O [ADR-0002](adr/ADR-0002-runtime-infrastructure.md) atribui o estado transacional ao PostgreSQL 18, os objetos e âncoras ao armazenamento externo e os processos sem estado ao host. O relógio conserva seu piso em volume próprio. Os [manifests Fly](../deploy/fly/README.md) descrevem MCP e relógio de ensaio. Eles não comprovam uma instalação persistente.
+
+Uma falha após o envio exige releitura do ledger. Uma confirmação de publicação perdida exige releitura do head. Divergências de caixa bloqueiam D180 e preservam o D30 completo. Nenhum desses casos justifica coletar novamente. Consulte a [resposta a incidentes](operations/incident-response.md).
+
+## Contrato entre mídia e Outcomes
+
+Para um futuro piloto privado, o produtor deve vincular o gasto ao snapshot, à conta, ao período e à conversão do fuso para o mês de São Paulo. Identidades, parcelas, deduplicação e rateio por negócio ficam na origem. Só entram agregados e controles independentes. Uma revisão financeira não altera o catálogo de mídia. Até validar permissões, pequenas células e inferência por diferenças, a saída não financeira fica suprimida. O [ADR-0003](adr/ADR-0003-smart-ads-outcomes.md) mantém o ensaio fora dos cinco métodos MCP.
+
+## Mapas de processo
+
+| Mapa | Escopo |
+| --- | --- |
+| [Núcleo](bpmn/smart-ads.bpmn) · [PDF](bpmn/smart-ads.pdf) | Admissão, coleta, publicação, leitura, recuperação e CI |
+| [Campanhas](bpmn/campanhas.bpmn) · [PDF](bpmn/campanhas.pdf) | Dois cenários simulados, retomada do corte e consulta local |
+| [Certificação 7B](bpmn/certificacao-7b.bpmn) · [PDF](bpmn/certificacao-7b.pdf) | Preparação, comparação e retomada. Cada participante descreve uma entrada independente. |
+| [Outcomes](bpmn/outcomes.bpmn) · [PDF](bpmn/outcomes.pdf) | Revisões, comparação de campanhas dentro da mesma safra e decisão humana em ensaio sintético |
