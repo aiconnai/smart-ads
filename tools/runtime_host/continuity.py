@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import asdict
 import fcntl
 import json
@@ -75,6 +75,18 @@ def _decode_backup(raw: object) -> BackupReceipt:
     raise ValueError("backup unavailable")
 
 
+def _validate_ledger_receipt(raw: object) -> None:
+    if type(raw) is not str:
+        raise ValueError
+    fields = loads_strict_json(raw.encode("utf-8"))
+    if not isinstance(fields, dict) or fields.keys() != {"anchor_seq", "ledger_event_seq"}:
+        raise ValueError
+    for key, minimum in (("anchor_seq", 1), ("ledger_event_seq", 0)):
+        value = fields[key]
+        if type(value) is not int or not minimum <= value <= MAX_JCS_SAFE_INT:
+            raise ValueError
+
+
 def latest_backup(directory: Path) -> BackupReceipt:
     """Local restore hint only. Read and verify all chunks before using an archive."""
     with closing(_journal(_directory(directory), "backup", readonly=True)) as db:
@@ -92,8 +104,11 @@ def _probe(directory: Path, role: str, interval: int) -> dict:
         db.execute("BEGIN")
         latest = db.execute("SELECT started, state, cadence FROM attempts ORDER BY id DESC LIMIT 1").fetchone()
         last_ok = db.execute("SELECT started, receipt FROM attempts WHERE state='ok' ORDER BY id DESC LIMIT 1").fetchone()
-        if role == "backup" and last_ok is not None:
-            _decode_backup(last_ok[1])
+        if last_ok is not None:
+            if role == "backup":
+                _decode_backup(last_ok[1])
+            else:
+                _validate_ledger_receipt(last_ok[1])
         finished = db.execute("SELECT state FROM attempts WHERE state!='running' ORDER BY id DESC LIMIT 1").fetchone()
     if not latest:
         return {"alerts": ["missing"], "age_seconds": None}
@@ -119,7 +134,9 @@ def _probe(directory: Path, role: str, interval: int) -> dict:
             alerts.append("rpo")
     # A check that started on schedule gets one slot to finish. Keep the RPO
     # independent, and never grant this grace to a failed or missed slot.
-    on_time = state == "running" and last_ok is not None and started - last_ok[0] <= interval
+    # Integer wall timestamps can straddle a second at scheduler wake-up.
+    on_time = (state == "running" and last_ok is not None and finished == ("ok",)
+               and started - last_ok[0] <= interval + 1)
     if (age is not None and age > interval and not on_time) or now - started > interval:
         alerts.append("delayed")
     return {"alerts": alerts, "age_seconds": age, "running": state == "running"}
@@ -129,8 +146,9 @@ def _worker(directory: Path, role: str, interval: int, stop: threading.Event, fa
     # One owner per role on one POSIX host. A crash releases the lock, but
     # never claims a successful upload for the unfinished attempt.
     fd = os.open(directory / (role + ".lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "r+b") as lock, closing(_journal(directory, role, readonly=False)) as db:
+    with os.fdopen(fd, "r+b") as lock, ExitStack() as resources:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        db = resources.enter_context(closing(_journal(directory, role, readonly=False)))
         db.execute("PRAGMA synchronous=FULL")
         db.execute("""CREATE TABLE IF NOT EXISTS attempts (
             id INTEGER PRIMARY KEY, started INTEGER NOT NULL, cadence INTEGER NOT NULL,

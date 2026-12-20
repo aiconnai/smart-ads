@@ -186,27 +186,31 @@ def test_cadence_mismatch_after_config_change(environment, capsys):
     assert json.loads(capsys.readouterr().out)["backup"]["alerts"] == ["schedule_mismatch"]
 
 
-def test_regular_export_has_one_slot_to_finish_without_masking_rpo(environment, capsys):
+@pytest.mark.parametrize("jitter", [0, 1])
+def test_regular_export_has_one_slot_to_finish_without_masking_rpo(environment, capsys, jitter):
     env, now = environment
     assert c.main(["backup"], env=env, factory=factory, stop=Stop(now)) == 0
     assert c.main(["ledger"], env=env, factory=factory, stop=Stop(now)) == 0
     capsys.readouterr()
-    now[0] += 60
+    now[0] += 60 + jitter
+
+    observations = []
 
     class Checked(Ledger):
         def export_once(self):
-            now[0] += 1
-            assert c.main(["status"], env=env) == 0
-            assert json.loads(capsys.readouterr().out)["ledger"]["age_seconds"] == 61
-            now[0] += 60
-            assert c.main(["status"], env=env) == 1
-            assert json.loads(capsys.readouterr().out)["ledger"]["alerts"] == ["delayed"]
-            now[0] += 179
-            assert c.main(["status"], env=env) == 1
-            assert "rpo" in json.loads(capsys.readouterr().out)["ledger"]["alerts"]
+            for elapsed in (1, 60, 179 - jitter):
+                now[0] += elapsed
+                code = c.main(["status"], env=env)
+                ledger = json.loads(capsys.readouterr().out)["ledger"]
+                observations.append((code, ledger["age_seconds"], ledger["alerts"]))
             return super().export_once()
 
     assert c.main(["ledger"], env=env, factory=lambda _: Checked(), stop=Stop(now)) == 0
+    assert observations == [
+        (0, 61 + jitter, []),
+        (1, 121 + jitter, ["delayed"]),
+        (1, 300, ["rpo", "delayed"]),
+    ]
 
 
 def test_journal_failure_after_upload_exits_with_alert(environment, tmp_path, capsys):
@@ -255,3 +259,34 @@ def test_malformed_last_success_never_reports_healthy(environment, tmp_path, cap
     assert json.loads(capsys.readouterr().out) == {"alert": "continuity_unavailable", "effect_authorized": False}
     with pytest.raises(ValueError, match="backup unavailable"):
         c.latest_backup(tmp_path)
+
+
+@pytest.mark.parametrize("raw", [
+    None, "{}", '{"anchor_seq":0,"ledger_event_seq":0}', '{"anchor_seq":1,"ledger_event_seq":-1}',
+    '{"anchor_seq":true,"ledger_event_seq":1}', '{"anchor_seq":2,"anchor_seq":1,"ledger_event_seq":0}',
+])
+def test_corrupt_last_ledger_receipt_blocks_status(environment, tmp_path, capsys, raw):
+    from contextlib import closing
+    import sqlite3
+
+    env, now = environment
+    for role in ("ledger", "backup"):
+        assert c.main([role], env=env, factory=factory, stop=Stop(now)) == 0
+    capsys.readouterr()
+    with closing(sqlite3.connect(tmp_path / "ledger.sqlite", isolation_level=None)) as db:
+        db.execute("UPDATE attempts SET receipt=?", (raw,))
+    assert c.main(["status"], env=env) == 2
+    assert json.loads(capsys.readouterr().out)["alert"] == "continuity_unavailable"
+
+
+def test_duplicate_worker_does_not_initialize_journal(environment, tmp_path, capsys):
+    import fcntl
+
+    env, now = environment
+    with (tmp_path / "backup.lock").open("wb") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert c.main(["backup"], env=env, factory=factory, stop=Stop(now)) == 2
+        assert not (tmp_path / "backup.sqlite").exists()
+        capsys.readouterr()
+        assert c.main(["status"], env=env) == 1
+        assert json.loads(capsys.readouterr().out)["backup"]["alerts"] == ["missing"]
