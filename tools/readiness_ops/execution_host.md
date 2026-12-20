@@ -10,7 +10,7 @@ Na raiz do repositório, com o ambiente de testes instalado, execute:
 python -B -m pytest -p no:cacheprovider -q -W error tests/readiness_ops/test_execution_host.py
 ```
 
-O teste gera chaves e evidências descartáveis, usa dois ledgers em arquivos SQLite distintos e uma base separada para o certificado. O candidato responde em memória. A referência usa um servidor HTTP temporário em loopback numérico com credencial sintética fixa. A variante PostgreSQL do caso de sucesso requer o ambiente descartável do CI e usa três esquemas isolados removidos ao término. Sem esse ambiente, o pytest marca a variante como ignorada. Não informe credenciais privadas, endereços de provedores nem dados de clientes.
+O teste gera chaves e evidências descartáveis, usa dois ledgers em arquivos SQLite distintos e uma base separada para o certificado. O candidato responde em memória. A referência usa um servidor HTTP temporário em loopback numérico com credencial sintética fixa. A variante PostgreSQL do caso de sucesso requer o ambiente descartável do CI e usa três esquemas isolados removidos ao término. Outra variante abre duas conexões no mesmo esquema e exige bloqueio antes do despacho. Sem esse ambiente, o pytest ignora as variantes PostgreSQL. Não informe credenciais privadas, endereços de provedores nem dados de clientes.
 
 A função `main(["run"], host=host)` exige uma instância de `OfflineHost` injetada pelo programa de ensaio, com `synthetic=True`. Não há carregamento de adaptadores pelo ambiente nem pela linha de comando. Sem essa instância, `python -m tools.readiness_ops.execution_host run` deve retornar `blocked` e código 1. O teste acima mostra a configuração completa.
 

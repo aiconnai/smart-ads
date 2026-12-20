@@ -23,8 +23,11 @@ role_keys = world.role_keys
 @pytest.fixture
 def databases(tmp_path, request):
     with ExitStack() as stack:
-        if getattr(request, "param", "sqlite") == "postgresql":
-            candidate, reference = (open_ledger(stack.enter_context(postgres_provider_schema())) for _ in range(2))
+        mode = getattr(request, "param", "sqlite")
+        if mode in ("postgresql", "shared_schema"):
+            first = stack.enter_context(postgres_provider_schema())
+            second = first if mode == "shared_schema" else stack.enter_context(postgres_provider_schema())
+            candidate, reference = open_ledger(first), open_ledger(second)
             spec = stack.enter_context(postgres_provider_schema(apply_migrations=False))
             backend = heads.Backend("postgresql", lambda: _pg_connect(spec), heads.POSTGRESQL_HEAD_DIALECT)
         else:
@@ -152,3 +155,12 @@ def test_bad_credential_evidence_at_final_preflight_blocks_publication(example):
     assert changed.runner().resume().status == "blocked"
     assert not list(host.journal.glob("*.publish.json"))
     assert len(state.seen_requests) == 1
+
+
+@pytest.mark.parametrize("databases", ["shared_schema"], indirect=True)
+def test_two_postgres_handles_on_one_schema_are_not_independent(example):
+    host, state = example
+    assert host.pair.candidate.ledger is not host.pair.reference.ledger
+    assert host.runner().run().status == "blocked"
+    assert host.runner().status().status == "new"
+    assert not state.seen_requests
