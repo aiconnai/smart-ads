@@ -159,7 +159,7 @@ def test_offline_pair_never_seals_a_divergence(monkeypatch):
     monkeypatch.setattr(runner, "run_dual_7b_calls", Mock())
     reconcile = Mock(return_value=Mock(bundle_outcome="mismatch"))
     monkeypatch.setattr(runner, "reconcile_7b_outcomes", reconcile)
-    pair = runner.OfflinePair(Mock(), Mock(), Mock(), {}, Mock(), "scope", Mock(), Mock())
+    pair = runner.OfflinePair(Mock(), Mock(), Mock(), {}, Mock(), "scope", Mock(), Mock(), Mock())
     with pytest.raises(ValueError, match="reconciliation failed"):
         pair.collect()
     pair.seal.assert_not_called()
@@ -169,3 +169,43 @@ def test_ack_mismatch_remains_blocked_after_restart(rig):
     rig.steps.read_head.side_effect = [None, "2" * 64, "2" * 64, "2" * 64]
     assert rig.run().status == rig.verify().status == rig.resume().status == "blocked"
     rig.steps.publish.assert_called_once()
+
+
+@pytest.mark.parametrize("substitute", [True, False])
+def test_offline_pair_binds_fresh_consumption_not_same_run_seed(signed_base, tmp_path, substitute, monkeypatch):
+    from tests.readiness_ops import test_dual_7b_end_to_end as dual
+    from tools.readiness_ops.certification_runner import OfflinePair
+    from tools.readiness_ops import meta_transport_adapter as transport
+
+    # A fresh process-local registry for each synthetic world, with normal single-use enforcement.
+    monkeypatch.setattr(transport, "_DISPATCH_CLAIMS", transport._DispatchClaims())
+
+    ev = world.build_signed_7b_world(signed_base)
+    with dual._MockProviderServer() as srv:
+        srv.state.meta_body = dual._graph_body()
+        harness = dual.MetaReferenceHarness(dual.MetaReferenceConfig(srv.base_url, allow_insecure_loopback_http=True))
+        candidate = dual.ReservationLedger(tmp_path / "candidate.db")
+        reference = dual.ReservationLedger(tmp_path / "reference.db")
+        meta = dual.MetaReferenceTransportFactory(
+            harness, ledger=reference, retrieved_at_builder=lambda _: dual.b7b.REFERENCE_AT,
+            binding=dual.MetaReferenceBinding("99887766", {"9001": dual.b7b.REF_A, "9002": dual.b7b.REF_B}),
+        )
+
+        def seal(current, result):
+            fresh = dual._sealed_subject(ev, current, result, meta.built[0].native_request_projection.to_dict())
+            assert fresh.record_locator != ev.subject.record_locator
+            return ev.subject if substitute else fresh
+
+        pair = OfflinePair(
+            dual._side(ev, tmp_path, "candidate", dual._candidate_factory(), dual.FakeCredentials(), candidate),
+            dual._side(ev, tmp_path, "reference", meta, dual._BearerMaterializer(), reference),
+            harness, dual._profiles(ev), ev.subject.gate3_selection_locator,
+            ev.fingerprint["authorized_certification_scope"], ev.run_loc, seal, ev.store,
+        )
+        if substitute:
+            steps = OfflineSteps(lambda: True, pair.collect, lambda: ev.subject, Mock(), Mock(), Mock())
+            runner = CertificationRunner(tmp_path, ev.run_loc.content_digest, steps)
+            assert runner.run().status == runner.resume().status == "blocked"
+            steps.publish.assert_not_called()
+        else:
+            assert dual._verify(ev, pair.collect()).effect_authorized is False

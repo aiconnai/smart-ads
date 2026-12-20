@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from smart_ads.contracts.effects import EffectProof
 from smart_ads.contracts.jcs import ArtifactLocator, canonicalize_jcs
 from smart_ads.ports.consumer import P1SignatureVerifierPort
 from smart_ads.ports.storage import CellObjectStorePort
@@ -26,6 +27,10 @@ from tools.readiness_ops.meta_transport_adapter import (
 )
 
 
+class PairMismatch(ValueError):
+    """A known divergent or substituted pair must never be resumed."""
+
+
 @dataclass(frozen=True)
 class OfflinePair:
     """Bind only isolated doubles of both transports. Seal only a fully reconciled pair."""
@@ -38,6 +43,7 @@ class OfflinePair:
     scope: str
     run: ArtifactLocator
     seal: Callable[[Dual7BOutcome, Reconciliation7BResult], Full7BSubject]
+    store: CellObjectStorePort
 
     def collect(self) -> Full7BSubject:
         dual = run_dual_7b_calls(candidate=self.candidate, reference=self.reference)
@@ -49,10 +55,20 @@ class OfflinePair:
             authorized_certification_scope=self.scope, migration_run_context_locator=self.run,
         )
         if result.bundle_outcome != "verified":
-            raise ValueError("reconciliation failed")
+            raise PairMismatch("reconciliation failed")
         subject = self.seal(dual, result)
         if subject.gate3_selection_locator != self.selection or subject.migration_run_context_locator != self.run:
-            raise ValueError("sealed pair mismatch")
+            raise PairMismatch("sealed pair mismatch")
+        for side, locator in ((dual.candidate, subject.candidate_effect_proof_locator),
+                              (dual.reference, subject.reference_effect_proof_locator)):
+            proof = EffectProof.from_dict(self.store.get_json_artifact(locator), require_signed=True)
+            if (proof.locator() != locator or proof.migration_run_context_locator != self.run
+                    or proof.authorization_locator != side.authorization.locator()
+                    or proof.reservation_locator != side.reservation_locator
+                    or proof.execution_locator != side.finalized.execution_locator
+                    or proof.consumption_locator != side.finalized.consumption_locator
+                    or proof.action_result_locator != side.outcome.result_locator):
+                raise PairMismatch("proof does not bind the consumed pair")
         return subject
 
 
@@ -160,6 +176,8 @@ class CertificationRunner:
 
     def _state(self) -> str:
         validate_dir_nofollow(self.journal, label="journal")
+        if self._read("rejected") is not None:
+            return "blocked"
         flags = (
             self._read("collect"), self._read("sealed", "record"),
             self._read("publish", "record"), self._read("complete", "record", "head"),
@@ -201,7 +219,11 @@ class CertificationRunner:
             return Report("blocked")
         try:
             self._write("collect")
-            subject = self.steps.collect()
+            try:
+                subject = self.steps.collect()
+            except PairMismatch:
+                self._write("rejected")
+                return Report("blocked")
         except Exception:
             return Report("collection_in_doubt")
         return self._finish(subject, mutate=True)
