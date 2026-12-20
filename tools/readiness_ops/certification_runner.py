@@ -276,6 +276,12 @@ class CertificationRunner:
             raise ValueError("full verification required")
         return _digest(subject.record_locator.content_digest)
 
+    @staticmethod
+    def _can_publish(steps: OfflineSteps, subject: Full7BSubject) -> bool:
+        if steps.prepare_publication is not None and steps.prepare_publication(subject) is not True:
+            return False
+        return steps.preflight() is True and steps.read_head(subject) is None
+
     def _finish(self, subject: Full7BSubject, *, mutate: bool) -> Report:
         try:
             steps = self.steps
@@ -303,9 +309,7 @@ class CertificationRunner:
             if state == "sealed":
                 if not mutate:
                     return Report("verified")
-                if steps.prepare_publication is not None and steps.prepare_publication(subject) is not True:
-                    return Report("blocked")
-                if steps.preflight() is not True or steps.read_head(subject) is not None:
+                if not self._can_publish(steps, subject):
                     return Report("blocked")
                 self._write("publish", record=record)
                 try:
