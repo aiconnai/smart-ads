@@ -127,7 +127,8 @@ class Publication:
         if head is None:
             return None
         verdict = self.verify(replace(subject, live_certification_head_locator=head.head_locator))
-        if verdict.live_certification_head_locator != head.head_locator:
+        if (verdict.status != FULL_7B_STATUS or verdict.effect_authorized is not False
+                or verdict.live_certification_head_locator != head.head_locator):
             raise ValueError("head readback differs")
         return head.head_locator.content_digest
 
@@ -185,6 +186,11 @@ class CertificationRunner:
         n = sum(item is not None for item in flags)
         if any(item is None for item in flags[:n]) or len({item["record"] for item in flags[1:n] if item}) > 1:
             raise ValueError("inconsistent journal")
+        collected = self._read("collected", "record")
+        if collected and not n:
+            raise ValueError("missing collection intent")
+        if n >= 2 and (not collected or collected["record"] != flags[1]["record"]):
+            raise ValueError("collected record mismatch")
         ack = self._read("ack", "record", "head")
         if ack and (n < 3 or ack["record"] != flags[2]["record"]
                     or (n == 4 and flags[3]["head"] != ack["head"])):
@@ -219,11 +225,17 @@ class CertificationRunner:
             return Report("blocked")
         try:
             self._write("collect")
+        except Exception:
+            # Another claimant or a failed write. This caller never started collection.
+            return self.verify() if self.status().status != "new" else Report("blocked")
+        try:
+            subject = self.steps.collect()
+        except PairMismatch:
             try:
-                subject = self.steps.collect()
-            except PairMismatch:
                 self._write("rejected")
-                return Report("blocked")
+            except Exception:
+                return Report("collection_in_doubt")
+            return Report("blocked")
         except Exception:
             return Report("collection_in_doubt")
         return self._finish(subject, mutate=True)
@@ -265,12 +277,24 @@ class CertificationRunner:
             steps = self.steps
             if not steps:
                 return Report("blocked")
-            record = self._check(subject, steps)
             state = self._state()
-            if state == "collection_in_doubt" and mutate:
+            if state in ("new", "blocked"):
+                return Report("blocked")
+            # Bind the exact result before a verifier failure can interrupt sealing.
+            record = _digest(subject.record_locator.content_digest)
+            pinned = self._read("collected", "record")
+            if pinned and pinned["record"] != record:
+                return Report("blocked")
+            if state == "collection_in_doubt" and not pinned and mutate:
+                self._write("collected", record=record)
+            if self._check(subject, steps) != record:
+                return Report("blocked")
+            if state == "collection_in_doubt":
+                if not mutate:
+                    return Report("verified")
                 self._write("sealed", record=record)
                 state = "sealed"
-            if state in ("new", "collection_in_doubt") or self._read("sealed", "record")["record"] != record:
+            if self._read("sealed", "record")["record"] != record:
                 return Report("blocked")
             if state == "sealed":
                 if not mutate:
@@ -308,7 +332,7 @@ def _inspect(runner: CertificationRunner, args: argparse.Namespace) -> Report:
     if _digest(subject["migration_run_context_locator"]["content_digest"]) != runner.run_digest:
         return Report("blocked")
     state = runner._state()
-    if args.command == "preflight" and state != "new":
+    if state == "blocked" or (args.command == "preflight" and state != "new"):
         return Report("blocked")
     if state != "new":
         sealed = runner._read("sealed", "record")
@@ -316,7 +340,8 @@ def _inspect(runner: CertificationRunner, args: argparse.Namespace) -> Report:
             return Report("blocked")
     if state in ("recorded", "publication_in_doubt"):
         receipt = runner._read("complete", "record", "head") or runner._read("ack", "record", "head")
-        if not receipt or receipt["head"] != _digest(subject["live_certification_head_locator"]["content_digest"]):
+        head = subject.get("live_certification_head_locator")
+        if not head or (receipt and receipt["head"] != _digest(head["content_digest"])):
             return Report("blocked")
     verdict = run_full_verification_cli(params, store_dir=args.store)
     if verdict["status"] != FULL_7B_STATUS or verdict["effect_authorized"] is not False:
@@ -325,7 +350,7 @@ def _inspect(runner: CertificationRunner, args: argparse.Namespace) -> Report:
 
 
 def main(argv: Sequence[str] | None = None, *, steps: OfflineSteps | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = ("preflight", "simulate", "run", "resume", "verify", "status")
     parser.add_argument("command", choices=commands)
     parser.add_argument("--journal", required=True, type=Path)
@@ -334,8 +359,16 @@ def main(argv: Sequence[str] | None = None, *, steps: OfflineSteps | None = None
     parser.add_argument("--store")
     args = parser.parse_args(argv)
     try:
+        _digest(args.run_digest)
+    except ValueError:
+        parser.error("invalid run digest")
+    inspect = args.params is not None or args.store is not None
+    if inspect and (not args.params or not args.store or steps is not None
+                    or args.command not in ("preflight", "simulate", "verify")):
+        parser.error("offline inspection requires --params and --store without a host")
+    try:
         runner = CertificationRunner(args.journal, args.run_digest, steps)
-        report = _inspect(runner, args) if args.params or args.store else getattr(runner, args.command)()
+        report = _inspect(runner, args) if inspect else getattr(runner, args.command)()
     except Exception:
         report = Report("blocked")
     print(canonicalize_jcs(asdict(report)).decode())

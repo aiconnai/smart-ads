@@ -60,3 +60,9 @@ O diário usa arquivos JCS imutáveis por etapa, com publicação exclusiva, sin
 | `blocked` | Uma divergência conhecida do par grava `rejected` e impede a retomada com evidência substituta. Interromper e investigar conteúdo divergente, evidência ausente ou admissão inválida. |
 
 Em caso de perda do diretório, não inicie outro ensaio com o mesmo contexto. Isole os artefatos e reconcilie reservas, recibos e head antes de qualquer decisão. `complete` é um resultado de ensaio com releitura bem-sucedida. Não concede aprovação operacional.
+
+## Vínculo da retomada
+
+O checkpoint `collected` fixa o digest do registro recebido antes da primeira verificação. Se a verificação falhar, a retomada só pode reavaliar o mesmo registro. Uma intenção sem resultado exige recuperação dos recibos originais nos ledgers. A verificação somente leitura pode devolver `verified` sem criar o selo. Ela nunca publica. Diários antigos com selo e sem `collected` ficam bloqueados para reconciliação manual. Não recrie a execução nem edite os checkpoints.
+
+A consulta `status` sempre lê apenas o diário. Nos demais comandos, não misture as opções de verificação de arquivos com um host injetado.
