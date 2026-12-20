@@ -196,3 +196,33 @@ def test_mixed_proofs_and_missing_external_evidence_block_release(rehearsal: Reh
     mock.objects[key] = blob
     assert rehearsal.recover() == subject
     assert rehearsal.read_head(subject) == digest
+
+
+def test_dual_rehearsal_survives_lost_publication_response(rehearsal, tmp_path):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    from tools.readiness_ops.certification_runner import CertificationRunner, OfflineSteps
+
+    def lost_reply(subject):
+        rehearsal.publish(subject)
+        raise TimeoutError("simulated lost acknowledgement")
+
+    steps = OfflineSteps(
+        preflight=rehearsal.preflight, collect=Mock(wraps=rehearsal.collect),
+        recover=rehearsal.recover, verify=rehearsal.verify,
+        publish=Mock(side_effect=lost_reply), read_head=rehearsal.read_head,
+    )
+    journal = tmp_path / "journal"
+    journal.mkdir(mode=0o700)
+    runner = CertificationRunner(journal, rehearsal.run_digest, steps)
+    assert runner.simulate().status == "ready"
+    steps.collect.assert_not_called()
+    assert runner.run().status == "publication_in_doubt"
+    fresh = CertificationRunner(journal, rehearsal.run_digest, replace(steps))
+    result = fresh.resume()
+    assert result.status == "complete" and result.effect_authorized is False
+    assert result.head_digest == rehearsal.read_head(rehearsal.recover()).removeprefix("sha256:")
+    assert fresh.verify() == fresh.run() == result
+    steps.collect.assert_called_once()
+    steps.publish.assert_called_once()

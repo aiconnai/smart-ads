@@ -15,8 +15,8 @@ python -B -m pytest -q -W error -rs -p no:cacheprovider \
   tests/readiness_ops/test_dual_7b_end_to_end.py
 ```
 
-Sem banco configurado, o primeiro arquivo executa dois casos em SQLite e pula
-as duas variantes PostgreSQL. O segundo mantém o teste original de resultado
+Sem banco configurado, o primeiro arquivo executa três casos em SQLite e pula
+as três variantes PostgreSQL. O segundo mantém o teste original de resultado
 sem assinatura. O [CI de PostgreSQL](../../.github/workflows/runtime-postgres.yml)
 seleciona a suíte de readiness e fornece PostgreSQL 18 descartável. Cada variante
 usa três esquemas temporários distintos para candidato, referência e publicação
@@ -48,3 +48,7 @@ A aprovação local com casos pulados não demonstra o resultado em PostgreSQL.
 O ensaio reabre clientes e conexões dentro do processo de teste. Não simula
 queda do host nem recuperação física do banco. Nenhum resultado concede 7B
 real, renovação de autorização ou permissão de entrada em produção.
+
+## Composição com o orquestrador
+
+O terceiro caso perde a resposta após a publicação bem-sucedida, reabre o diário com outra instância do [orquestrador](certification_runner.md) e confirma o head. Verifica uma única coleta e uma única publicação mesmo após nova consulta.
