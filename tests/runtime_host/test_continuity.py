@@ -229,3 +229,29 @@ def test_journal_failure_after_upload_exits_with_alert(environment, tmp_path, ca
     assert failure == {"alert": "continuity_unavailable", "effect_authorized": False}
     with pytest.raises(ValueError):
         c.latest_backup(tmp_path)
+
+
+@pytest.mark.parametrize("running", [False, True])
+@pytest.mark.parametrize("mutation", [
+    None, '{"object_ref":', 'null', '{}', '{"object_ref":"private diagnostic"}',
+    json.dumps(dict(object_ref=REF, size_bytes=8000)),
+    json.dumps(dict(object_ref=REF, size_bytes=8000, chunked=1)),
+    json.dumps(dict(object_ref=REF, size_bytes=8000, chunked=True))[:-1] + ', "chunked":false}',
+])
+def test_malformed_last_success_never_reports_healthy(environment, tmp_path, capsys, mutation, running):
+    from contextlib import closing
+    import sqlite3
+
+    env, now = environment
+    for role in ("ledger", "backup", "backup"):
+        assert c.main([role], env=env, factory=factory, stop=Stop(now)) == 0
+    assert c.main(["status"], env=env) == 0
+    capsys.readouterr()
+    with closing(sqlite3.connect(tmp_path / "backup.sqlite", isolation_level=None)) as con:
+        con.execute("UPDATE attempts SET receipt=? WHERE id=2", (mutation,))
+        if running:
+            con.execute("INSERT INTO attempts(started,cadence,state) VALUES (?,3600,'running')", (now[0],))
+    assert c.main(["status"], env=env) == 2
+    assert json.loads(capsys.readouterr().out) == {"alert": "continuity_unavailable", "effect_authorized": False}
+    with pytest.raises(ValueError, match="backup unavailable"):
+        c.latest_backup(tmp_path)

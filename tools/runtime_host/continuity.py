@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 
+from smart_ads.contracts.jcs import MAX_JCS_SAFE_INT, loads_strict_json
 from ._host_config import integer, load_factory, required
 from .ledger_exporter import (
     BackupReceipt, EXPORT_INTERVAL_SECONDS, LedgerExporter, LogicalBackup, run_periodic,
@@ -55,10 +56,23 @@ def _journal(directory: Path, role: str, *, readonly: bool) -> sqlite3.Connectio
 def _receipt(result: object) -> dict:
     if type(result) is not BackupReceipt:
         raise ValueError
-    if (type(result.size_bytes) is not int or result.size_bytes <= 5 or type(result.chunked) is not bool
+    if (type(result.size_bytes) is not int or not 5 < result.size_bytes <= MAX_JCS_SAFE_INT or type(result.chunked) is not bool
             or not re.fullmatch(r"cell-object:sha256:[0-9a-f]{64}", result.object_ref)):
         raise ValueError
     return asdict(result)
+
+
+def _decode_backup(raw: object) -> BackupReceipt:
+    try:
+        if type(raw) is str:
+            fields = loads_strict_json(raw.encode("utf-8"))
+            if isinstance(fields, dict) and fields.keys() == {"object_ref", "size_bytes", "chunked"}:
+                receipt = BackupReceipt(**fields)
+                _receipt(receipt)
+                return receipt
+    except (TypeError, ValueError, RecursionError):
+        pass
+    raise ValueError("backup unavailable")
 
 
 def latest_backup(directory: Path) -> BackupReceipt:
@@ -67,9 +81,7 @@ def latest_backup(directory: Path) -> BackupReceipt:
         row = db.execute("SELECT receipt FROM attempts WHERE state='ok' ORDER BY id DESC LIMIT 1").fetchone()
     if row is None:
         raise ValueError("backup unavailable")
-    receipt = BackupReceipt(**json.loads(row[0]))
-    _receipt(receipt)
-    return receipt
+    return _decode_backup(row[0])
 
 
 def _probe(directory: Path, role: str, interval: int) -> dict:
@@ -79,7 +91,9 @@ def _probe(directory: Path, role: str, interval: int) -> dict:
     with closing(_journal(directory, role, readonly=True)) as db:
         db.execute("BEGIN")
         latest = db.execute("SELECT started, state, cadence FROM attempts ORDER BY id DESC LIMIT 1").fetchone()
-        last_ok = db.execute("SELECT started FROM attempts WHERE state='ok' ORDER BY id DESC LIMIT 1").fetchone()
+        last_ok = db.execute("SELECT started, receipt FROM attempts WHERE state='ok' ORDER BY id DESC LIMIT 1").fetchone()
+        if role == "backup" and last_ok is not None:
+            _decode_backup(last_ok[1])
         finished = db.execute("SELECT state FROM attempts WHERE state!='running' ORDER BY id DESC LIMIT 1").fetchone()
     if not latest:
         return {"alerts": ["missing"], "age_seconds": None}
