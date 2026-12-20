@@ -209,3 +209,90 @@ def test_offline_pair_binds_fresh_consumption_not_same_run_seed(signed_base, tmp
             steps.publish.assert_not_called()
         else:
             assert dual._verify(ev, pair.collect()).effect_authorized is False
+
+
+def test_failed_verification_cannot_be_replaced_by_another_record(rig):
+    subject = rig.steps.collect.return_value
+    other = replace(subject.record_locator, content_digest="sha256:" + "b" * 64,
+                    object_ref="cell-object:sha256:" + "b" * 64)
+    verdict = rig.steps.verify.return_value
+    rig.steps.verify.side_effect = [replace(verdict, status="shape_only"), replace(verdict, record_locator=other)]
+    rig.steps.recover.return_value = replace(subject, record_locator=other)
+    assert rig.run().status == "blocked"
+    reopened = CertificationRunner(rig.journal, rig.run_digest, rig.steps)
+    assert reopened.resume().status == "blocked"
+    rig.steps.publish.assert_not_called()
+
+
+def test_status_is_local_and_verification_options_cannot_override_host(rig, capsys):
+    args = ["--run-digest", rig.run_digest, "--journal", str(rig.journal)]
+    assert main(["status", *args], steps=rig.steps) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "new"
+    for options in (["status", *args, "--store", "unused"], ["run", *args, "--params", "p", "--store", "s"],
+                    ["verify", *args, "--params", "p"], ["status", *args, "--run-digest", "invalid"],
+                    ["status", *args, "--jour", "unused"]):
+        with pytest.raises(SystemExit) as error:
+            main(options, steps=rig.steps)
+        assert error.value.code == 2
+    rig.steps.collect.assert_not_called()
+
+
+def test_read_only_verification_of_recoverable_pair_does_not_seal(rig):
+    rig.steps.collect.side_effect = TimeoutError()
+    assert rig.run().status == "collection_in_doubt"
+    before = list(rig.journal.iterdir())
+    assert rig.verify().status == "verified"
+    assert list(rig.journal.iterdir()) == before
+    rig.steps.publish.assert_not_called()
+    assert rig.resume().status == "complete"
+
+
+def test_claim_failure_before_collection_is_not_an_uncertain_dispatch(rig, monkeypatch):
+    monkeypatch.setattr(rig, "_write", Mock(side_effect=OSError()))
+    assert rig.run().status == "blocked"
+    rig.steps.collect.assert_not_called()
+
+
+def test_same_collected_record_survives_temporary_verification_failure(rig):
+    rig.steps.verify.side_effect = [TimeoutError(), rig.steps.verify.return_value]
+    assert rig.run().status == "blocked"
+    assert rig.resume().status == "complete"
+    rig.steps.collect.assert_called_once()
+    rig.steps.publish.assert_called_once()
+    next(rig.journal.glob("*.collected.json")).unlink()
+    assert rig.status().status == rig.resume().status == "blocked"
+
+
+def test_cli_lost_ack_requires_verified_head_and_unrejected_journal(tmp_path, signed_base, capsys):
+    from tests.readiness_ops.test_cert7b_external_verify import _cli_params, _write_fs_store
+
+    ev = world.build_signed_7b_world(signed_base)
+    backend = Backend("sqlite", _sqlite_connect(tmp_path / "head.db"), SQLITE_HEAD_DIALECT)
+    publication = Publication(_make_world(backend, ev).service, ev.store, ev.verifier,
+                              world.policy_for(ev), FIN1, ISS1, UNTIL, PUB1)
+
+    def lose_reply(subject):
+        publication.publish(subject)
+        raise TimeoutError()
+
+    steps = OfflineSteps(lambda: True, lambda: ev.subject, lambda: ev.subject,
+                         publication.verify, lose_reply, publication.read_head)
+    runner = CertificationRunner(tmp_path, ev.run_loc.content_digest, steps)
+    assert runner.run().status == "publication_in_doubt"
+    store = _write_fs_store(ev, tmp_path)
+    path = tmp_path / "params.json"
+    params = _cli_params(ev, ev.anchor_key.raw32)
+    args = ["verify", "--journal", str(tmp_path), "--params", str(path), "--store", str(store),
+            "--run-digest", ev.run_loc.content_digest]
+    path.write_text(json.dumps(params))
+    assert main(args) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "blocked"
+    head = _make_world(backend, ev).service.read_current_head(_make_world(backend, ev).identity)
+    params["subject"]["live_certification_head_locator"] = head.head_locator.to_dict()
+    path.write_text(json.dumps(params))
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "verified"
+    assert runner.status().status == "publication_in_doubt"
+    runner._write("rejected")
+    assert main(args) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "blocked"
