@@ -66,3 +66,22 @@ Em caso de perda do diretório, não inicie outro ensaio com o mesmo contexto. I
 O checkpoint `collected` fixa o digest do registro recebido antes da primeira verificação. Se a verificação falhar, a retomada só pode reavaliar o mesmo registro. Uma intenção sem resultado exige recuperação dos recibos originais nos ledgers. A verificação somente leitura pode devolver `verified` sem criar o selo. Ela nunca publica. Diários antigos com selo e sem `collected` ficam bloqueados para reconciliação manual. Não recrie a execução nem edite os checkpoints.
 
 A consulta `status` sempre lê apenas o diário. Nos demais comandos, não misture as opções de verificação de arquivos com um host injetado.
+
+### Recuperação sem seleção local
+
+Use o método `recover` de [ConsumedPairRecovery](certification_recovery.py)
+como callback de `OfflineSteps`. Forneça o contexto da execução, a seleção
+Gate 3 e os dois localizadores de autorização fixados **antes da coleta**,
+os ledgers independentes, o armazenamento enumerável e o verificador
+completo vinculado à política original. O parâmetro opcional `checkpoint`
+recebe o caminho de `selection.json` se o host produzir esse arquivo.
+
+Depois de parar o escritor, use um espaço isolado com listagem completa e
+consistente. A busca lê os objetos do espaço inteiro. Não use uma listagem
+parcial, um índice eventual ou um bucket compartilhado. Um registro elegível
+deve vincular as duas reservas consumidas, as execuções, os consumos e os
+resultados assinados. A recuperação revalida a cadeia completa. A ausência
+de seleção local permite essa busca. Uma seleção presente e incorreta bloqueia
+a retomada. Nenhum checkpoint arbitra entre duas cadeias possíveis.
+
+Veja os [ensaios com interrupção do processo](REHEARSAL.md#interrupção-e-retomada).
