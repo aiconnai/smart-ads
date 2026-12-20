@@ -24,7 +24,7 @@ from smart_ads.contracts.effects import (
 from smart_ads.contracts.schemas import AdmittedCollection, CollectionResult, compute_schema_bundle_digest
 from smart_ads.domain.pipeboard_contract import PipeboardPhase1Contract
 from smart_ads.domain.registry import PrivateRegistrySnapshot
-from smart_ads.ports.cell_runtime import ResolvedGate3SelectionState
+from smart_ads.ports.cell_runtime import ClockAttestationPort, ResolvedGate3SelectionState
 from tests.provider_runtime._fakes import FakeCredentials, FakeTransportFactory, ScriptedAuthority, ScriptedClock, ScriptedSelection, StaticAuthorizations, StaticBundles
 from tests.provider_runtime._world import HEAD0, make_clock, us
 from tests.readiness_ops import _signed_7b_world as world
@@ -91,13 +91,14 @@ def _selection(w: SimpleNamespace, bundle: AdmittedCollectionBundle) -> Resolved
         authorized_certification_scope=receipt["authorized_certification_scope"], certification_fingerprint_digest=w.transition["certified_fingerprint_digest"])
 
 
-def _side(w: SimpleNamespace, root: Path, side: str, factory: Any, credentials: Any, ledger: ReservationLedger) -> Live7BSide:
+def _side(w: SimpleNamespace, root: Path, side: str, factory: Any, credentials: Any, ledger: ReservationLedger,
+          clock: ClockAttestationPort | None = None) -> Live7BSide:
     bundle = _admitted_bundle(w)
     auth = AuthorizationReceipt.from_dict(w.store.get_json_artifact(side_documents(w, side)["authorization"]), require_signed=True)
     signer, auths = _RoleSigner(w, side), StaticAuthorizations(**{side: auth})
     shared: dict[str, Any] = dict(
         ledger=ledger, bundles=StaticBundles(bundle), selection_port=ScriptedSelection(_selection(w, bundle)), authority_port=ScriptedAuthority(HEAD0),
-        clock_port=ScriptedClock(*(make_clock(us(t), att_id=f"clock:{side}-{i}") for i, t in enumerate(CLOCKS[side]))), signer_port=signer)
+        clock_port=clock if clock is not None else ScriptedClock(*(make_clock(us(t), att_id=f"clock:{side}-{i}") for i, t in enumerate(CLOCKS[side]))), signer_port=signer)
     inventory = app.SpyInventoryPort(app._make_expected_inventory(
         registry_snapshot_locator=bundle.admitted.registry_snapshot_locator, campaign_refs=(b7b.REF_A, b7b.REF_B)))
     return Live7BSide(side, bundle, LiveReservationService(authorizations=auths, **shared), auths,
@@ -162,19 +163,19 @@ def _verify(w: SimpleNamespace, subject: Full7BSubject) -> Any:
                                 expected_reference_digests=digests, registry_anchor_check=anchor_check(w))
 
 
-def test_live_dual_run_is_accepted_by_the_full_external_verification(signed_base: SimpleNamespace, tmp_path: Path) -> None:
-    """H3: collection results signed through ``signer_port`` survive ``verify-7b-full``; unsigned copies do not."""
-    w = build_signed_7b_world(signed_base)
+def collect_signed_pair(
+    w: SimpleNamespace, tmp_path: Path, ledgers: dict[str, ReservationLedger], *, clock: ClockAttestationPort | None = None,
+) -> tuple[Full7BSubject, Dual7BOutcome]:
+    """Execute both simulated sides once, reconcile and seal their signed evidence."""
     with _MockProviderServer() as srv:
         srv.state.meta_body = _graph_body()
         assert srv.state.required_token == TOKEN
         harness = MetaReferenceHarness(MetaReferenceConfig(srv.base_url, allow_insecure_loopback_http=True))
-        ledgers = {side: ReservationLedger(tmp_path / f"{side}.db") for side in ("candidate", "reference")}
         meta = MetaReferenceTransportFactory(harness, ledger=ledgers["reference"], retrieved_at_builder=lambda _c: b7b.REFERENCE_AT,
                                              binding=MetaReferenceBinding("99887766", {"9001": b7b.REF_A, "9002": b7b.REF_B}))
         dual = run_dual_7b_calls(
-            candidate=_side(w, tmp_path, "candidate", _candidate_factory(), FakeCredentials(), ledgers["candidate"]),
-            reference=_side(w, tmp_path, "reference", meta, _BearerMaterializer(), ledgers["reference"]))
+            candidate=_side(w, tmp_path, "candidate", _candidate_factory(), FakeCredentials(), ledgers["candidate"], clock),
+            reference=_side(w, tmp_path, "reference", meta, _BearerMaterializer(), ledgers["reference"], clock))
         assert len(srv.state.seen_requests) == 1
     for done in (dual.candidate, dual.reference):
         stored = w.store.get_json_artifact(done.outcome.result_locator)
@@ -188,6 +189,14 @@ def test_live_dual_run_is_accepted_by_the_full_external_verification(signed_base
     assert projection is not None
     subject = _sealed_subject(w, dual, reconciliation, projection.to_dict())
     assert subject.record_locator != w.subject.record_locator
+    return subject, dual
+
+
+def test_live_dual_run_is_accepted_by_the_full_external_verification(signed_base: SimpleNamespace, tmp_path: Path) -> None:
+    """H3: collection results signed through ``signer_port`` survive ``verify-7b-full``; unsigned copies do not."""
+    w = build_signed_7b_world(signed_base)
+    ledgers = {side: ReservationLedger(tmp_path / f"{side}.db") for side in ("candidate", "reference")}
+    subject, dual = collect_signed_pair(w, tmp_path, ledgers)
     verdict = _verify(w, subject)
     assert verdict.status == FULL_7B_STATUS and verdict.effect_authorized is False
     assert verdict.candidate_executed_at_us == us(CLOCKS["candidate"][2]) and verdict.reference_executed_at_us == us(CLOCKS["reference"][2])
