@@ -43,9 +43,8 @@ from tools.readiness_ops import (
     MetaReferenceConfig,
     MetaReferenceHarness,
     MetaReferenceTransportFactory,
-    reconcile_7b_outcomes,
-    run_dual_7b_calls,
 )
+from tools.readiness_ops.certification_runner import OfflinePair
 from tools.readiness_ops.cert7b_external_verify import (
     FULL_7B_STATUS,
     ExpectedReferenceDigests,
@@ -173,21 +172,26 @@ def collect_signed_pair(
         harness = MetaReferenceHarness(MetaReferenceConfig(srv.base_url, allow_insecure_loopback_http=True))
         meta = MetaReferenceTransportFactory(harness, ledger=ledgers["reference"], retrieved_at_builder=lambda _c: b7b.REFERENCE_AT,
                                              binding=MetaReferenceBinding("99887766", {"9001": b7b.REF_A, "9002": b7b.REF_B}))
-        dual = run_dual_7b_calls(
+        sealed = []
+
+        def seal(dual, reconciliation):
+            projection = meta.built[0].native_request_projection
+            assert projection is not None
+            sealed.append(dual)
+            return _sealed_subject(w, dual, reconciliation, projection.to_dict())
+
+        pair = OfflinePair(
             candidate=_side(w, tmp_path, "candidate", _candidate_factory(), FakeCredentials(), ledgers["candidate"], clock),
-            reference=_side(w, tmp_path, "reference", meta, _BearerMaterializer(), ledgers["reference"], clock))
+            reference=_side(w, tmp_path, "reference", meta, _BearerMaterializer(), ledgers["reference"], clock),
+            harness=harness, tolerance_profiles=_profiles(w), selection=w.subject.gate3_selection_locator,
+            scope=w.fingerprint["authorized_certification_scope"], run=w.run_loc, seal=seal, store=w.store,
+        )
+        subject = pair.collect()
+        dual, = sealed
         assert len(srv.state.seen_requests) == 1
     for done in (dual.candidate, dual.reference):
         stored = w.store.get_json_artifact(done.outcome.result_locator)
         assert CollectionResult.from_dict(stored, require_signed=True) == done.outcome.result
-    reconciliation = reconcile_7b_outcomes(
-        dual, candidate_ledger=ledgers["candidate"], reference_ledger=ledgers["reference"], harness=harness, tolerance_profiles=_profiles(w),
-        gate3_selection_locator=w.subject.gate3_selection_locator, canonical_query_contract=_admitted_bundle(w).admitted.canonical_query_contract,
-        authorized_certification_scope=w.fingerprint["authorized_certification_scope"], migration_run_context_locator=w.run_loc)
-    assert reconciliation.bundle_outcome == "verified"
-    projection = meta.built[0].native_request_projection
-    assert projection is not None
-    subject = _sealed_subject(w, dual, reconciliation, projection.to_dict())
     assert subject.record_locator != w.subject.record_locator
     return subject, dual
 
