@@ -1,11 +1,11 @@
-"""One offline diagnosis. Never dispatch, reserve, publish or consume an authorization."""
+"""NON-PRODUCTION. One offline diagnosis. Never dispatch, reserve, publish or consume an authorization."""
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Callable
 
 from tools.readiness_ops import ceremony, operational_host, release_manifest
 from tools.readiness_ops.execution_host import OfflineHost
-from tools.runtime_host.continuity_rehearsal import run_rehearsal
 
 
 def _overlap(a: Path, b: Path) -> bool:
@@ -13,10 +13,45 @@ def _overlap(a: Path, b: Path) -> bool:
     return a.samefile(b) or a in b.parents or b in a.parents
 
 
+def _simulate(executor, contract, identity, at, uncertainty_ms):
+    if (type(executor) is not OfflineHost or executor.synthetic is not True
+            or executor.instant() != (at, uncertainty_ms)
+            or executor.evidence_digest != identity["evidence_digest"]
+            or executor.pins_digest != identity["pins_digest"]
+            or executor.pair.run.content_digest != contract.run_digest
+            or _overlap(executor.journal, contract.journal)
+            or executor.runner().simulate().status != "ready"):
+        raise ValueError
+
+
+def _restore(rehearsal, continuity_dir, executor, contract, report):
+    if _overlap(continuity_dir, executor.journal) or _overlap(continuity_dir, contract.journal):
+        raise ValueError
+    outcome = rehearsal(continuity_dir)
+    if (outcome["status"] != "PASS" or outcome["synthetic"] is not True
+            or outcome["effect_authorized"] is not False
+            or outcome["operational_targets"] != "NOT_EVALUATED"):
+        raise ValueError
+    for metric in ("restart_ms", "recovery_ms"):
+        if type(outcome[metric]) is not int or outcome[metric] < 0:
+            raise ValueError
+        report[metric] = outcome[metric]
+
+
+def _inventory(evidence, pins, clock, release, report):
+    inventory = ceremony.assess(evidence, pins, **clock)
+    identity = {k: inventory[k] for k in ("evidence_digest", "pins_digest")}
+    if inventory["effect_authorized"] is not False or any(release[k] != v for k, v in identity.items()):
+        raise ValueError
+    report.update(identity, **clock)
+    report["inventory_checks"] = inventory["checks"]
+    return identity, inventory["status"]
+
+
 def assess(*, evidence: dict, pins: dict, at: str, uncertainty_ms: int,
            wheel: bytes | None, archive: bytes | None, ci: dict | None,
            contract: operational_host.HostContract | None, executor: OfflineHost | None,
-           continuity_dir: Path | None) -> dict:
+           continuity_dir: Path | None, rehearsal: Callable[[Path], dict]) -> dict:
     """Run in a standalone process with disposable fixtures and independent pins."""
     checks = dict(release="NOT_EVALUATED", inventory="NOT_EVALUATED",
                   contract="NOT_EVALUATED", executor="NOT_EVALUATED", continuity="NOT_EVALUATED")
@@ -32,13 +67,7 @@ def assess(*, evidence: dict, pins: dict, at: str, uncertainty_ms: int,
         if release["status"] != "PASS":
             return report
         stage = "inventory"
-        inventory = ceremony.assess(evidence, pins, **clock)
-        identity = {k: inventory[k] for k in ("evidence_digest", "pins_digest")}
-        if inventory["effect_authorized"] is not False or any(release[k] != v for k, v in identity.items()):
-            raise ValueError
-        report.update(identity, **clock)
-        report["inventory_checks"] = inventory["checks"]
-        checks[stage] = inventory["status"]
+        identity, checks[stage] = _inventory(evidence, pins, clock, release, report)
         if checks[stage] != "PASS":
             return report
         stage = "contract"
@@ -54,28 +83,13 @@ def assess(*, evidence: dict, pins: dict, at: str, uncertainty_ms: int,
         if executor is None:
             checks[stage] = "MISSING"
             return report
-        if (type(executor) is not OfflineHost or executor.synthetic is not True
-                or executor.instant() != (at, uncertainty_ms)
-                or executor.evidence_digest != identity["evidence_digest"]
-                or executor.pins_digest != identity["pins_digest"]
-                or executor.pair.run.content_digest != contract.run_digest
-                or _overlap(executor.journal, contract.journal)
-                or executor.runner().simulate().status != "ready"):
-            raise ValueError
+        _simulate(executor, contract, identity, at, uncertainty_ms)
         checks[stage] = "PASS"
         stage = "continuity"
         if continuity_dir is None:
             checks[stage] = "MISSING"
             return report
-        if _overlap(continuity_dir, executor.journal) or _overlap(continuity_dir, contract.journal):
-            raise ValueError
-        outcome = run_rehearsal(continuity_dir)
-        if (outcome["status"] != "PASS" or outcome["synthetic"] is not True
-                or outcome["effect_authorized"] is not False
-                or outcome["operational_targets"] != "NOT_EVALUATED"):
-            raise ValueError
-        report["restart_ms"] = outcome["restart_ms"]
-        report["recovery_ms"] = outcome["recovery_ms"]
+        _restore(rehearsal, continuity_dir, executor, contract, report)
         checks[stage] = "PASS"
         report["status"] = "PASS"
     except Exception:

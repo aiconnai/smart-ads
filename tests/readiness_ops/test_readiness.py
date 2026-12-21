@@ -1,5 +1,6 @@
 """The same signed synthetic packet goes through all Round 2 boundaries."""
 from dataclasses import replace
+from functools import partial
 
 import pytest
 
@@ -7,7 +8,10 @@ from smart_ads.contracts.effects import AuthorizationReceipt
 from tests.readiness_ops import test_execution_host as fixture
 from tests.readiness_ops.test_release_manifest import release_inputs
 from tools.readiness_ops import operational_host as op
-from tools.readiness_ops.readiness import assess
+from tools.readiness_ops.readiness import assess as diagnose
+from tools.runtime_host.continuity_rehearsal import run_rehearsal
+
+assess = partial(diagnose, rehearsal=run_rehearsal)
 
 role_keys = fixture.role_keys
 databases = fixture.databases
