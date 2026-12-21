@@ -6,11 +6,11 @@
     <bpmn:participant id="RecoveryPool" name="Recovery" processRef="Recovery" />
   </bpmn:collaboration>
   <bpmn:process id="Admission" name="Preparar a cerimônia" isExecutable="false">
-    <bpmn:documentation>O executor isolado confere o inventário e o vínculo com a execução. O diagnóstico não concede autorização. Use dados sintéticos. Revalide o inventário antes da coleta e da publicação. Se houver divergência, interrompa o ensaio.</bpmn:documentation>
+    <bpmn:documentation>Confira o manifesto da release e o contrato do executor. O diagnóstico não autoriza a coleta. Use dados sintéticos e referências independentes. Revalide o inventário antes da coleta e da publicação. Se houver divergência, interrompa o ensaio.</bpmn:documentation>
     <bpmn:startEvent id="AdmissionStart" name="Build candidato">
       <bpmn:outgoing>AdmissionStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="AdmissionStep1" name="Vincular SHA, wheel e 7A + GOV1 à execução">
+    <bpmn:task id="AdmissionStep1" name="Conferir SHA, wheel, OCI, schemas e 7A + GOV1">
       <bpmn:incoming>AdmissionStartToStep1</bpmn:incoming>
       <bpmn:outgoing>AdmissionStep1ToCheck1</bpmn:outgoing>
     </bpmn:task>
@@ -58,7 +58,7 @@
     <bpmn:endEvent id="AdmissionStop3" name="Suspenso">
       <bpmn:incoming>AdmissionHold3ToStop3</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="AdmissionFinish" name="Validar isolamento sem conceder efeito">
+    <bpmn:task id="AdmissionFinish" name="Validar journal e isolamento sem conceder efeito">
       <bpmn:incoming>AdmissionCheck3ToFinish</bpmn:incoming>
       <bpmn:outgoing>AdmissionFinishToEnd</bpmn:outgoing>
     </bpmn:task>
@@ -156,7 +156,7 @@
     <bpmn:sequenceFlow id="PairHold3ToStop3" sourceRef="PairHold3" targetRef="PairStop3" />
   </bpmn:process>
   <bpmn:process id="Recovery" name="Retomar após registrar a intenção de publicação" isExecutable="false">
-    <bpmn:documentation>Após queda do processo, releia a cadeia publicada. Se a confirmação se perdeu, mantenha a intenção registrada. Na renovação operacional, confira a mesma identidade e o mesmo fingerprint. Uma mudança exige nova certificação.</bpmn:documentation>
+    <bpmn:documentation>Em outro processo, recupere o journal e releia a publicação. A perda de confirmação não autoriza repetir o CAS. Na renovação operacional, confira a mesma identidade e o mesmo fingerprint. Uma mudança exige nova certificação.</bpmn:documentation>
     <bpmn:startEvent id="RecoveryStart" name="Retomada">
       <bpmn:outgoing>RecoveryStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
@@ -192,7 +192,7 @@
     <bpmn:endEvent id="RecoveryStop2" name="Suspenso">
       <bpmn:incoming>RecoveryHold2ToStop2</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="RecoveryStep3" name="Reler o head e comparar com o esperado">
+    <bpmn:task id="RecoveryStep3" name="Reler o head com as referências originais">
       <bpmn:incoming>RecoveryCheck2ToStep3</bpmn:incoming>
       <bpmn:outgoing>RecoveryStep3ToCheck3</bpmn:outgoing>
     </bpmn:task>

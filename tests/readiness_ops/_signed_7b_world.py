@@ -128,6 +128,7 @@ def seed_signed_base(keys: Mapping[str, Any], root: Path, *, historical: bool = 
         mp.setattr(gov_artifacts, "build_protected_merge_evidence", _fix_merge)
         if ceremony:
             from functools import partial
+            mp.setattr(s16.up, "seed_7b_record", partial(s16.up.seed_7b_record, bind_wheel=True))
             mp.setattr(s16.up, "seed_gate3", partial(s16.up.seed_gate3, use_runtime_digests=True))
         seeded = s16.seed_s15_cutover_world(root / "seed", store, keys, reg_loc, reg_by_schema=by_schema)
     return SimpleNamespace(base_blobs={ref: store.get_bytes(ref) for ref in store.iter_object_refs()}, keys=keys, anchor_key=anchor,

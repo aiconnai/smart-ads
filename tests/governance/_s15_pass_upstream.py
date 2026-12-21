@@ -282,7 +282,7 @@ def _7b_evidence(env: Env) -> tuple[Any, ...]:
     return query, signed["candidate"], signed["reference"], profiles
 
 
-def seed_7b_record(env: Env) -> None:
+def seed_7b_record(env: Env, *, bind_wheel: bool = False) -> None:
     """The reconciled, re-sealed 7B record (pinned packaged projector digests) and both PR4 provider-call chains."""
     lc = env.locs
     query, cand, ref, profiles = _7b_evidence(env)
@@ -291,6 +291,8 @@ def seed_7b_record(env: Env) -> None:
     locators = {"driver": lc["driver"], "registry": lc["reg_snap"], "candidate_admission": lc["admission"], "reference_admission": lc["admission"]}
     candidate, reference = b7w._execution_dicts(locators=locators, cand=cand, ref=ref, row_count=len(rec.fact_reconciliations),
                                                 row_digest=b7w._row_digest(rec.fact_reconciliations), fp=fp, query=query)
+    if bind_wheel:
+        candidate["wheel_digest"] = lc["can"]["whl_obj"].wheel_digest
     for side, ex in (("candidate", candidate), ("reference", reference)):
         ex["native_request_projection"] = native = env.signed_dict(ex["native_request_projection"], f"{side}_execution")
         ex["native_request_digest"] = jcs_sha256(native)

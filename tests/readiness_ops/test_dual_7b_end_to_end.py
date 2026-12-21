@@ -143,6 +143,7 @@ def _sealed_subject(w: SimpleNamespace, dual: Dual7BOutcome, reconciliation: Any
         locators=locators, cand=dual.candidate.outcome.result, ref=dual.reference.outcome.result, row_count=len(reconciliation.fact_reconciliations),
         row_digest=b7w._row_digest(reconciliation.fact_reconciliations), fp=w.fingerprint, query=query), strict=True))
     sides["reference"]["native_request_projection"] = native_reference
+    sides["candidate"]["wheel_digest"] = ce["wheel_digest"]
     proofs = {}
     for name, execution in sides.items():
         native = sign_as(w, execution["native_request_projection"], f"{name}_execution")

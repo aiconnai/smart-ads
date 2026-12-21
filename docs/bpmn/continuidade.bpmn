@@ -81,7 +81,7 @@
     <bpmn:sequenceFlow id="LedgerHold3ToStop3" sourceRef="LedgerHold3" targetRef="LedgerStop3" />
   </bpmn:process>
   <bpmn:process id="Backup" name="Preservar uma cópia independente" isExecutable="false">
-    <bpmn:documentation>O processo backup opera em agenda própria. O operador confirma a separação das contas e a política de retenção. Uma cópia gravada ainda precisa passar por restauração. Registre separadamente o exercício mensal e a medição do tempo.</bpmn:documentation>
+    <bpmn:documentation>O processo backup opera em agenda própria. O operador confirma a separação das contas e a política de retenção. Simule perda do destino e reinício. Restaure em isolamento e registre o tempo. Repita o exercício mensal no alvo autorizado.</bpmn:documentation>
     <bpmn:startEvent id="BackupStart" name="Agenda local">
       <bpmn:outgoing>BackupStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
@@ -156,7 +156,7 @@
     <bpmn:sequenceFlow id="BackupHold3ToStop3" sourceRef="BackupHold3" targetRef="BackupStop3" />
   </bpmn:process>
   <bpmn:process id="Monitor" name="Verificar a continuidade" isExecutable="false">
-    <bpmn:documentation>O monitor consulta status sem iniciar os processos. A resposta local orienta a triagem e não comprova recuperação. No ambiente alvo, comprove PITR de 7 dias ou mais, perda máxima de 5 minutos e recuperação em até 30 minutos.</bpmn:documentation>
+    <bpmn:documentation>Confira o heartbeat por um monitor independente. O ensaio local não comprova as metas do ambiente real. No ambiente alvo, comprove PITR de 7 dias ou mais, perda máxima de 5 minutos e recuperação em até 30 minutos.</bpmn:documentation>
     <bpmn:startEvent id="MonitorStart" name="Sondagem">
       <bpmn:outgoing>MonitorStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
@@ -169,7 +169,7 @@
       <bpmn:outgoing>MonitorCheck1ToStep2</bpmn:outgoing>
       <bpmn:outgoing>MonitorCheck1ToHold1</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:task id="MonitorHold1" name="Verificar diretório e supervisor">
+    <bpmn:task id="MonitorHold1" name="Verificar heartbeat, diretório e supervisor">
       <bpmn:incoming>MonitorCheck1ToHold1</bpmn:incoming>
       <bpmn:outgoing>MonitorHold1ToStop1</bpmn:outgoing>
     </bpmn:task>
@@ -192,7 +192,7 @@
     <bpmn:endEvent id="MonitorStop2" name="Suspenso">
       <bpmn:incoming>MonitorHold2ToStop2</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="MonitorStep3" name="Em incidente, confrontar recibos e âncoras">
+    <bpmn:task id="MonitorStep3" name="Após reinício, confrontar recibos e âncoras">
       <bpmn:incoming>MonitorCheck2ToStep3</bpmn:incoming>
       <bpmn:outgoing>MonitorStep3ToCheck3</bpmn:outgoing>
     </bpmn:task>
