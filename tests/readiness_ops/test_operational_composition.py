@@ -69,13 +69,33 @@ def test_replacement_is_inspection_only(setup, packet):
     runner._write("collected", record="1"*64)
     runner._write("sealed", record="1"*64)
     assert assess(config, e, packet[2], deps, replacement=True)["status"] == "BLOCKED"
-    for file in config.journal.iterdir():
-        file.chmod(0o600)
-    enrolled = replace(config, checkpoint_digest=checkpoint_digest(config.journal, config.run_digest))
-    assert assess(enrolled, e, packet[2], deps)["status"] == "BLOCKED"
-    result = assess(enrolled, e, packet[2], deps, replacement=True)
-    assert result["status"] == "PASS" and result["journal_state"] == "sealed"
-    assert result["effect_authorized"] is result["dispatch_available"] is False
+    def inspect():
+        for file in config.journal.iterdir():
+            file.chmod(0o600)
+        enrolled = replace(config, checkpoint_digest=checkpoint_digest(config.journal, config.run_digest))
+        assert assess(enrolled, e, packet[2], deps)["status"] == "BLOCKED"
+        return assess(enrolled, e, packet[2], deps, replacement=True)
+
+    assert inspect()["status"] == "BLOCKED"
+    entry = runner._file("inventory")
+    entry.write_text("{")
+    assert inspect()["status"] == "BLOCKED"
+    entry.unlink()
+    report = ceremony.assess(e, packet[2], at=deps.clock.attestation.now_utc, uncertainty_ms=0)
+    expected = {key: report[key + "_digest"].removeprefix("sha256:") for key in ("evidence", "pins")}
+    for key in expected:
+        runner._write("inventory", **(expected | {key: "0" * 64}))
+        assert inspect()["status"] == "BLOCKED"
+        entry.unlink()
+    runner._write("inventory", **expected)
+    for stage in ("sealed", "publication_in_doubt", "recorded"):
+        if stage == "publication_in_doubt":
+            runner._write("publish", record="1" * 64)
+        if stage == "recorded":
+            runner._write("complete", record="1" * 64, head="2" * 64)
+        result = inspect()
+        assert result["status"] == "PASS" and result["journal_state"] == stage
+        assert result["effect_authorized"] is result["dispatch_available"] is False
     (config.journal / "foreign").touch(mode=0o600)
     changed = replace(config, checkpoint_digest=checkpoint_digest(config.journal, config.run_digest))
     assert assess(changed, e, packet[2], deps, replacement=True)["status"] == "BLOCKED"

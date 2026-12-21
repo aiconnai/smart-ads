@@ -49,6 +49,11 @@ def _inspect(config: HostContract, evidence: dict, pins: dict, *, at: str, uncer
         with _exclusive(config.journal, config.run_digest) as directory:
             result["journal_state"] = runner.status().status
             if replacement:
+                saved = runner._read("inventory", "evidence", "pins")
+                _require(saved is not None and all(
+                    saved[key] == inventory[key + "_digest"].removeprefix("sha256:")
+                    for key in ("evidence", "pins")
+                ))
                 _require(has_only_runner_entries(directory, config.run_digest))
                 _require(result["journal_state"] in {"sealed", "publication_in_doubt", "recorded"})
             else:
