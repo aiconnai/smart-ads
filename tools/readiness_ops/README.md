@@ -23,3 +23,5 @@ Veja o [roteiro integrado](../../docs/operations/certification-7b.md) para execu
 | [Orquestrador #75](https://github.com/aiconnai/smart-ads/pull/75) | `certification_runner.md` | Releitura e primeira publicação em host de ensaio |
 | [Composição #76](https://github.com/aiconnai/smart-ads/pull/76) | `REHEARSAL.md` | Relógio e armazenamento simulados, PostgreSQL descartável no CI |
 | [Inventário #77](https://github.com/aiconnai/smart-ads/pull/77) | `CEREMONY.md` | Comparação com referências independentes, sem autorização |
+
+Veja o [diagnóstico offline da Rodada 3](diagnose.md) para conferir um pacote local sem executar a coleta.
