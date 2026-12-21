@@ -56,6 +56,8 @@ def diagnose(command: str, directory: Path, pins_path: Path) -> dict:
         pins = loads_strict_json(pins_path.read_bytes())
         packet = loads_strict_json((directory / "packet.json").read_bytes())
         clock = dict(at=packet["at"], uncertainty_ms=packet["uncertainty_ms"])
+        for receipt in ("run", "artifact"):
+            packet.setdefault(receipt, None)
         admission = assess_admission(**packet, pins=pins, archive=(directory / "artifact.zip").read_bytes(),
                                      wheel=(directory / "candidate.whl").read_bytes())
         checks.update(admission["checks"])
