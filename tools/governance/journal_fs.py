@@ -44,7 +44,7 @@ def _exclusive(journal: Path, run_digest: str):
         os.close(directory)
 
 
-def _snapshot(directory: int, run_digest: str) -> str:
+def journal_members(directory: int) -> dict[str, str]:
     files = {}
     for name in os.listdir(directory):
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -52,6 +52,11 @@ def _snapshot(directory: int, run_digest: str) -> str:
             _private(stream.fileno(), 0o600)
             _require(os.fstat(stream.fileno()).st_size <= 65536)
             files[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return files
+
+
+def _snapshot(directory: int, run_digest: str) -> str:
+    files = journal_members(directory)
     return "sha256:" + hashlib.sha256(canonicalize_jcs({"run": run_digest, "files": files})).hexdigest()
 
 
