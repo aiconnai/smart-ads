@@ -42,34 +42,44 @@ def example(tmp_path, role_keys, monkeypatch, databases):
 
     monkeypatch.setattr(transport, "_DISPATCH_CLAIMS", transport._DispatchClaims())
     ev, evidence, pins = build_packet(tmp_path, role_keys)
-    report = ceremony.assess(evidence, pins, at=AT, uncertainty_ms=0)
-    assert report["status"] == "PASS"
-    candidate_ledger, ledger, backend = databases
-    service = heads._make_world(backend, ev).service
-    pub = Publication(service, ev.store, ev.verifier, world.policy_for(ev), heads.FIN1, heads.ISS1, heads.UNTIL, heads.PUB1)
     with dual._MockProviderServer() as server:
         server.state.meta_body = dual._graph_body()
         server.state.required_token = "synthetic-loopback-only"
-        harness = dual.MetaReferenceHarness(dual.MetaReferenceConfig(server.base_url, allow_insecure_loopback_http=True))
-        factory = dual.MetaReferenceTransportFactory(
-            harness, ledger=ledger, retrieved_at_builder=lambda _: dual.b7b.REFERENCE_AT,
-            binding=dual.MetaReferenceBinding("99887766", {"9001": dual.b7b.REF_A, "9002": dual.b7b.REF_B}),
-        )
-        candidate = dual._side(ev, tmp_path, "candidate", FixtureCandidate(dual._candidate_factory().batch),
-                               FixtureCredentials(), candidate_ledger)
-        reference = dual._side(ev, tmp_path, "reference", factory, FixtureCredentials(), ledger)
-        authority = AuthorityHead(evidence["head"]["epoch"], ceremony._loc(evidence["head"]).content_digest)
-        for side in (candidate, reference):
-            side.executor._authority = side.reservations._authority = dual.ScriptedAuthority(authority)
+        yield make_host(tmp_path, databases, (ev, evidence, pins), server.base_url), server.state
 
-        def seal(current, result):
-            return dual._sealed_subject(ev, current, result, factory.built[0].native_request_projection.to_dict())
 
-        pair = OfflinePair(candidate, reference, harness, dual._profiles(ev), ev.subject.gate3_selection_locator,
-                           ev.fingerprint["authorized_certification_scope"], ev.run_loc, seal, ev.store)
-        host = OfflineHost(tmp_path, pair, pub, lambda: (evidence, pins), lambda: (AT, 0),
-                           report["evidence_digest"], report["pins_digest"], synthetic=True)
-        yield host, server.state
+def make_host(tmp_path, databases, packet, url, *, reopen=False):
+    ev, evidence, pins = packet
+    report = ceremony.assess(evidence, pins, at=AT, uncertainty_ms=0)
+    assert report["status"] == "PASS"
+    candidate_ledger, ledger, backend = databases
+    if reopen:
+        db = heads.LiveCertHeadStore(backend.connect, backend.dialect)
+        db.verify_schema()
+        service = heads._service(ev, db)
+    else:
+        service = heads._make_world(backend, ev).service
+    pub = Publication(service, ev.store, ev.verifier, world.policy_for(ev), heads.FIN1, heads.ISS1, heads.UNTIL, heads.PUB1)
+    harness = dual.MetaReferenceHarness(dual.MetaReferenceConfig(url, allow_insecure_loopback_http=True))
+    factory = dual.MetaReferenceTransportFactory(
+        harness, ledger=ledger, retrieved_at_builder=lambda _: dual.b7b.REFERENCE_AT,
+        binding=dual.MetaReferenceBinding("99887766", {"9001": dual.b7b.REF_A, "9002": dual.b7b.REF_B}),
+    )
+    candidate = dual._side(ev, tmp_path, "candidate", FixtureCandidate(dual._candidate_factory().batch),
+                           FixtureCredentials(), candidate_ledger)
+    reference = dual._side(ev, tmp_path, "reference", factory, FixtureCredentials(), ledger)
+    authority = AuthorityHead(evidence["head"]["epoch"], ceremony._loc(evidence["head"]).content_digest)
+    for side in (candidate, reference):
+        side.executor._authority = side.reservations._authority = dual.ScriptedAuthority(authority)
+
+    def seal(current, result):
+        return dual._sealed_subject(ev, current, result, factory.built[0].native_request_projection.to_dict())
+
+    pair = OfflinePair(candidate, reference, harness, dual._profiles(ev), ev.subject.gate3_selection_locator,
+                       ev.fingerprint["authorized_certification_scope"], ev.run_loc, seal, ev.store)
+    host = OfflineHost(tmp_path, pair, pub, lambda: (evidence, pins), lambda: (AT, 0),
+                       report["evidence_digest"], report["pins_digest"], synthetic=True)
+    return host
 
 
 @pytest.mark.parametrize("databases", ["sqlite", "postgresql"], indirect=True)
