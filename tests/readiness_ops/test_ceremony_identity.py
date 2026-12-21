@@ -92,3 +92,29 @@ def test_new_observation_and_binding_changes(cycle, packet):
     args = (deps.candidate, deps.reference, deps.clock, "slot:changed", "slot:two")
     changed = composition.Composition(*args, composition.composition_digest(*args, **identity(e)))
     assert inspect(dependencies=changed)["status"] == "BLOCKED"
+
+
+@pytest.mark.parametrize(("instant", "expected"), [
+    ("2026-11-11T04:12:01.000000Z", "PASS"),
+    ("2026-11-11T04:11:59.000000Z", "BLOCKED"),
+])
+def test_new_clock_observation_keeps_identity_but_cannot_regress(cycle, packet, instant, expected):
+    from smart_ads.adapters.storage import InMemoryCellObjectStore
+    from smart_ads.ports.cell_runtime import ClockAttestation, ResolvedClockState
+    from tests.readiness_ops.test_authenticated_clock import _signed_clock_envelope
+
+    _, prior, inspect = cycle
+    evidence = packet[1]
+    deps = dependencies(evidence)
+    env = _signed_clock_envelope(
+        InMemoryCellObjectStore(), ceremony._loc(evidence["registry"]), now_utc=instant, uncertainty_ms=0,
+        issued_at_utc="2026-11-11T04:11:00Z", valid_until_utc="2026-11-11T04:15:00Z",
+    )
+    clock = ResolvedClockState(ceremony._loc(env), ClockAttestation.from_dict(env, require_signed=True), 1000)
+    args = (deps.candidate, deps.reference, clock, "slot:one", "slot:two")
+    updated = composition.Composition(*args, composition.composition_digest(*args, **identity(evidence)))
+    result = inspect(dependencies=updated)
+    assert result["status"] == expected and result["effect_authorized"] is False
+    if expected == "PASS":
+        assert result["ceremony_digest"] == prior["ceremony_digest"]
+        assert result["checkpoint"]["composition_digest"] != prior["checkpoint"]["composition_digest"]
