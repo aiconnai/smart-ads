@@ -6,11 +6,11 @@
     <bpmn:participant id="RecoveryPool" name="Recovery" processRef="Recovery" />
   </bpmn:collaboration>
   <bpmn:process id="Admission" name="Preparar a cerimônia" isExecutable="false">
-    <bpmn:documentation>Confira o manifesto da release e o contrato do executor. O diagnóstico não autoriza a coleta. Use dados sintéticos e referências independentes. Revalide o inventário antes da coleta e da publicação. Se houver divergência, interrompa o ensaio.</bpmn:documentation>
+    <bpmn:documentation>Confronte o candidato do CI com 7A e GOV1 finais. Verifique o relógio e a composição sem materializar credenciais. Use dados sintéticos e referências independentes. Revalide o inventário antes da coleta e da publicação. Se houver divergência, interrompa o ensaio.</bpmn:documentation>
     <bpmn:startEvent id="AdmissionStart" name="Build candidato">
       <bpmn:outgoing>AdmissionStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="AdmissionStep1" name="Conferir SHA, wheel, OCI, schemas e 7A + GOV1">
+    <bpmn:task id="AdmissionStep1" name="Vincular CI, SHA, wheel e OCI à admissão final">
       <bpmn:incoming>AdmissionStartToStep1</bpmn:incoming>
       <bpmn:outgoing>AdmissionStep1ToCheck1</bpmn:outgoing>
     </bpmn:task>
@@ -101,7 +101,7 @@
     <bpmn:endEvent id="PairStop1" name="Suspenso">
       <bpmn:incoming>PairHold1ToStop1</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="PairStep2" name="Comparar impressões, cliques e gasto">
+    <bpmn:task id="PairStep2" name="Alinhar escopo e comparar impressões, cliques e gasto">
       <bpmn:incoming>PairCheck1ToStep2</bpmn:incoming>
       <bpmn:outgoing>PairStep2ToCheck2</bpmn:outgoing>
     </bpmn:task>
@@ -169,7 +169,7 @@
       <bpmn:outgoing>RecoveryCheck1ToStep2</bpmn:outgoing>
       <bpmn:outgoing>RecoveryCheck1ToHold1</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:task id="RecoveryHold1" name="Manter pendência para análise">
+    <bpmn:task id="RecoveryHold1" name="Isolar estado ambíguo sem novo envio">
       <bpmn:incoming>RecoveryCheck1ToHold1</bpmn:incoming>
       <bpmn:outgoing>RecoveryHold1ToStop1</bpmn:outgoing>
     </bpmn:task>
@@ -192,7 +192,7 @@
     <bpmn:endEvent id="RecoveryStop2" name="Suspenso">
       <bpmn:incoming>RecoveryHold2ToStop2</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="RecoveryStep3" name="Reler o head com as referências originais">
+    <bpmn:task id="RecoveryStep3" name="Revalidar o checkpoint e reler o head">
       <bpmn:incoming>RecoveryCheck2ToStep3</bpmn:incoming>
       <bpmn:outgoing>RecoveryStep3ToCheck3</bpmn:outgoing>
     </bpmn:task>

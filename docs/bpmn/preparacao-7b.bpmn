@@ -1,0 +1,231 @@
+<?xml version='1.0' encoding='utf-8'?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="Preparation7B" targetNamespace="urn:smart-ads:preparation-7b">
+  <bpmn:collaboration id="Map">
+    <bpmn:participant id="PreparationPool" name="Preparation" processRef="Preparation" />
+  </bpmn:collaboration>
+  <bpmn:process id="Preparation" name="Separar evidência, capacidade e autorização" isExecutable="false">
+    <bpmn:documentation>A preparação termina com um parecer. A cerimônia real exige uma decisão humana e uma nova admissão. O CI fornece candidatos. A autorização de leitura exige Gate 3 vigente e poderes independentes. Nenhum relatório concede essa autorização.</bpmn:documentation>
+    <bpmn:startEvent id="PreparationStart" name="Release candidata">
+      <bpmn:outgoing>PreparationStartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="PreparationStep1" name="Confrontar CI, ZIP e 7A + GOV1 com a admissão">
+      <bpmn:incoming>PreparationStartToStep1</bpmn:incoming>
+      <bpmn:outgoing>PreparationStep1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="PreparationCheck1" name="Origem válida?">
+      <bpmn:incoming>PreparationStep1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>PreparationCheck1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>PreparationCheck1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="PreparationHold1" name="Rever origem e assinaturas finais">
+      <bpmn:incoming>PreparationCheck1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>PreparationHold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PreparationStop1" name="Suspenso">
+      <bpmn:incoming>PreparationHold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="PreparationStep2" name="Avaliar relógio, journal, provedores e recuperação">
+      <bpmn:incoming>PreparationCheck1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>PreparationStep2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="PreparationCheck2" name="Ensaio passou?">
+      <bpmn:incoming>PreparationStep2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>PreparationCheck2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>PreparationCheck2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="PreparationHold2" name="Registrar a falha sem repetir efeitos">
+      <bpmn:incoming>PreparationCheck2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>PreparationHold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PreparationStop2" name="Suspenso">
+      <bpmn:incoming>PreparationHold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="PreparationStep3" name="Conferir evidências privadas do ambiente alvo">
+      <bpmn:incoming>PreparationCheck2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>PreparationStep3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="PreparationCheck3" name="Alvo elegível?">
+      <bpmn:incoming>PreparationStep3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>PreparationCheck3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>PreparationCheck3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="PreparationHold3" name="Registrar pendências e responsáveis">
+      <bpmn:incoming>PreparationCheck3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>PreparationHold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PreparationStop3" name="Suspenso">
+      <bpmn:incoming>PreparationHold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="PreparationFinish" name="Encaminhar para decisão humana separada">
+      <bpmn:incoming>PreparationCheck3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>PreparationFinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PreparationEnd" name="Sem despacho">
+      <bpmn:incoming>PreparationFinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="PreparationStartToStep1" sourceRef="PreparationStart" targetRef="PreparationStep1" />
+    <bpmn:sequenceFlow id="PreparationStep1ToCheck1" sourceRef="PreparationStep1" targetRef="PreparationCheck1" />
+    <bpmn:sequenceFlow id="PreparationCheck1ToStep2" sourceRef="PreparationCheck1" targetRef="PreparationStep2" name="Sim" />
+    <bpmn:sequenceFlow id="PreparationStep2ToCheck2" sourceRef="PreparationStep2" targetRef="PreparationCheck2" />
+    <bpmn:sequenceFlow id="PreparationCheck2ToStep3" sourceRef="PreparationCheck2" targetRef="PreparationStep3" name="Sim" />
+    <bpmn:sequenceFlow id="PreparationStep3ToCheck3" sourceRef="PreparationStep3" targetRef="PreparationCheck3" />
+    <bpmn:sequenceFlow id="PreparationCheck3ToFinish" sourceRef="PreparationCheck3" targetRef="PreparationFinish" name="Sim" />
+    <bpmn:sequenceFlow id="PreparationFinishToEnd" sourceRef="PreparationFinish" targetRef="PreparationEnd" />
+    <bpmn:sequenceFlow id="PreparationCheck1ToHold1" sourceRef="PreparationCheck1" targetRef="PreparationHold1" name="Não" />
+    <bpmn:sequenceFlow id="PreparationHold1ToStop1" sourceRef="PreparationHold1" targetRef="PreparationStop1" />
+    <bpmn:sequenceFlow id="PreparationCheck2ToHold2" sourceRef="PreparationCheck2" targetRef="PreparationHold2" name="Não" />
+    <bpmn:sequenceFlow id="PreparationHold2ToStop2" sourceRef="PreparationHold2" targetRef="PreparationStop2" />
+    <bpmn:sequenceFlow id="PreparationCheck3ToHold3" sourceRef="PreparationCheck3" targetRef="PreparationHold3" name="Não" />
+    <bpmn:sequenceFlow id="PreparationHold3ToStop3" sourceRef="PreparationHold3" targetRef="PreparationStop3" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram">
+    <bpmndi:BPMNPlane id="Plane" bpmnElement="Map">
+      <bpmndi:BPMNShape id="PreparationPool_di" bpmnElement="PreparationPool" isHorizontal="true">
+        <dc:Bounds x="0" y="0" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PreparationStart_di" bpmnElement="PreparationStart">
+        <dc:Bounds x="72.0" y="116.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="151" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PreparationStep1_di" bpmnElement="PreparationStep1">
+        <dc:Bounds x="129.0" y="91.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PreparationCheck1_di" bpmnElement="PreparationCheck1">
+        <dc:Bounds x="321.0" y="109.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="60" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PreparationHold1_di" bpmnElement="PreparationHold1">
+        <dc:Bounds x="269.0" y="226.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PreparationStop1_di" bpmnElement="PreparationStop1">
+        <dc:Bounds x="328.0" y="344.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="379" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PreparationStep2_di" bpmnElement="PreparationStep2">
+        <dc:Bounds x="394.0" y="91.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PreparationCheck2_di" bpmnElement="PreparationCheck2">
+        <dc:Bounds x="571.0" y="109.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="60" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PreparationHold2_di" bpmnElement="PreparationHold2">
+        <dc:Bounds x="519.0" y="226.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PreparationStop2_di" bpmnElement="PreparationStop2">
+        <dc:Bounds x="578.0" y="344.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="379" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PreparationStep3_di" bpmnElement="PreparationStep3">
+        <dc:Bounds x="644.0" y="91.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PreparationCheck3_di" bpmnElement="PreparationCheck3">
+        <dc:Bounds x="821.0" y="109.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="60" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PreparationHold3_di" bpmnElement="PreparationHold3">
+        <dc:Bounds x="769.0" y="226.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PreparationStop3_di" bpmnElement="PreparationStop3">
+        <dc:Bounds x="828.0" y="344.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="379" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PreparationFinish_di" bpmnElement="PreparationFinish">
+        <dc:Bounds x="926.0" y="91.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PreparationEnd_di" bpmnElement="PreparationEnd">
+        <dc:Bounds x="1124.0" y="116.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="151" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="PreparationStartToStep1_di" bpmnElement="PreparationStartToStep1">
+        <di:waypoint x="100.0" y="130" />
+        <di:waypoint x="129.0" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PreparationStep1ToCheck1_di" bpmnElement="PreparationStep1ToCheck1">
+        <di:waypoint x="275.0" y="130" />
+        <di:waypoint x="321.0" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PreparationCheck1ToStep2_di" bpmnElement="PreparationCheck1ToStep2">
+        <di:waypoint x="363.0" y="130" />
+        <di:waypoint x="394.0" y="130" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="106" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PreparationStep2ToCheck2_di" bpmnElement="PreparationStep2ToCheck2">
+        <di:waypoint x="540.0" y="130" />
+        <di:waypoint x="571.0" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PreparationCheck2ToStep3_di" bpmnElement="PreparationCheck2ToStep3">
+        <di:waypoint x="613.0" y="130" />
+        <di:waypoint x="644.0" y="130" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="106" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PreparationStep3ToCheck3_di" bpmnElement="PreparationStep3ToCheck3">
+        <di:waypoint x="790.0" y="130" />
+        <di:waypoint x="821.0" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PreparationCheck3ToFinish_di" bpmnElement="PreparationCheck3ToFinish">
+        <di:waypoint x="863.0" y="130" />
+        <di:waypoint x="926.0" y="130" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="106" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PreparationFinishToEnd_di" bpmnElement="PreparationFinishToEnd">
+        <di:waypoint x="1072.0" y="130" />
+        <di:waypoint x="1124.0" y="130" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PreparationCheck1ToHold1_di" bpmnElement="PreparationCheck1ToHold1">
+        <di:waypoint x="342" y="151.0" />
+        <di:waypoint x="342" y="226.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="174" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PreparationHold1ToStop1_di" bpmnElement="PreparationHold1ToStop1">
+        <di:waypoint x="342" y="304.0" />
+        <di:waypoint x="342" y="344.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PreparationCheck2ToHold2_di" bpmnElement="PreparationCheck2ToHold2">
+        <di:waypoint x="592" y="151.0" />
+        <di:waypoint x="592" y="226.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="174" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PreparationHold2ToStop2_di" bpmnElement="PreparationHold2ToStop2">
+        <di:waypoint x="592" y="304.0" />
+        <di:waypoint x="592" y="344.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PreparationCheck3ToHold3_di" bpmnElement="PreparationCheck3ToHold3">
+        <di:waypoint x="842" y="151.0" />
+        <di:waypoint x="842" y="226.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="174" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PreparationHold3ToStop3_di" bpmnElement="PreparationHold3ToStop3">
+        <di:waypoint x="842" y="304.0" />
+        <di:waypoint x="842" y="344.0" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

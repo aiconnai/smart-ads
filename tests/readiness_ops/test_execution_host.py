@@ -48,7 +48,7 @@ def example(tmp_path, role_keys, monkeypatch, databases):
         yield make_host(tmp_path, databases, (ev, evidence, pins), server.base_url), server.state
 
 
-def make_host(tmp_path, databases, packet, url, *, reopen=False):
+def make_host(tmp_path, databases, packet, url, *, reopen=False, binding=None):
     ev, evidence, pins = packet
     report = ceremony.assess(evidence, pins, at=AT, uncertainty_ms=0)
     assert report["status"] == "PASS"
@@ -63,7 +63,7 @@ def make_host(tmp_path, databases, packet, url, *, reopen=False):
     harness = dual.MetaReferenceHarness(dual.MetaReferenceConfig(url, allow_insecure_loopback_http=True))
     factory = dual.MetaReferenceTransportFactory(
         harness, ledger=ledger, retrieved_at_builder=lambda _: dual.b7b.REFERENCE_AT,
-        binding=dual.MetaReferenceBinding("99887766", {"9001": dual.b7b.REF_A, "9002": dual.b7b.REF_B}),
+        binding=binding or dual.MetaReferenceBinding("99887766", {"9001": dual.b7b.REF_A, "9002": dual.b7b.REF_B}),
     )
     candidate = dual._side(ev, tmp_path, "candidate", FixtureCandidate(dual._candidate_factory().batch),
                            FixtureCredentials(), candidate_ledger)

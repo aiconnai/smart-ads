@@ -41,7 +41,25 @@ def _index(rows, ids, day, account_id):
     return indexed
 
 
-def _compare(metrics, graph, profiles):
+def _observations(batch, day, ids):
+    if batch is None:
+        return None
+    observations = {}
+    for resource in batch.resource_observations:
+        _require(resource.metric_date == day and resource.resource_ref not in observations)
+        values = {}
+        for item in resource.metric_observations:
+            _require(item.metric_semantic_ref not in values)
+            values[item.metric_semantic_ref] = ComparisonSide(
+                item.presence_status, item.value_type, item.raw_numeric_value, item.unit, item.currency)
+        observations[resource.resource_ref] = values
+    _require(set(observations) == set(ids.values()))
+    return observations
+
+
+def _compare(metrics, graph, profiles, observed):
+    if observed is not None:
+        _require(set(observed) == set(profiles))
     for metric, field in (("metric:clicks_v1", "clicks"), ("metric:impressions_v1", "impressions"),
                           ("metric:spend_v1", "spend_minor")):
         meta = _convert_metric(metric, graph, currency="BRL")
@@ -49,11 +67,13 @@ def _compare(metrics, graph, profiles):
         money = field == "spend_minor"
         cand = ComparisonSide("observed", "int64_minor_currency" if money else "int64_count",
                               str(metrics[field]), "minor_currency" if money else "count", "BRL" if money else None)
+        if observed is not None:
+            _require(observed[metric] == cand)
         result = compare_sides(cand, ref, profiles[metric][0], canonical_metric_ref=metric)
         _require(result.metric_verification_status == "VERIFIED")
 
 
-def assess_pair(*, query, profiles, gate3, run, scope, ids, account_id, version, candidate, reference):
+def assess_pair(*, query, profiles, gate3, run, scope, ids, account_id, version, candidate, reference, batch=None):
     """Use trusted query, bindings, ID mapping and profiles. Never issue a certificate."""
     report = dict(scope="offline_provider_equivalence", effect_authorized=False, status="BLOCKED")
     try:
@@ -78,9 +98,10 @@ def assess_pair(*, query, profiles, gate3, run, scope, ids, account_id, version,
             _validate_paging_object(graph["paging"])
         meta = _index(graph["data"], ids, day, account_id)
         report["stage"] = "metrics"
+        observations = _observations(batch, day, ids)
         for key, row in pipe.items():
             metrics = parse_campaign_row_metrics(row).to_reducer_record()
-            _compare(metrics, meta[key], resolved)
+            _compare(metrics, meta[key], resolved, observations[ids[key]] if observations is not None else None)
         report.update(status="PASS", stage="complete", canonical_query_digest=query.canonical_query_digest)
     except Exception:
         report.setdefault("stage", "projection")

@@ -487,6 +487,10 @@ def test_r06_catalog_cross_store_verification_after_restore_and_corrupted_store_
 
 
 def test_r07_two_independent_pg18_instances_exit_drill_with_measured_rto(tmp_path: Path) -> None:
+    run_exit_drill(tmp_path)
+
+
+def run_exit_drill(tmp_path: Path):
     source_base = _require_dsn(DSN_ENV)
     target_base = _require_dsn(TARGET_DSN_ENV)
     _require_pg18_clis()
@@ -526,3 +530,4 @@ def test_r07_two_independent_pg18_instances_exit_drill_with_measured_rto(tmp_pat
         assert report.rto_ms >= 1
         assert b"user=" not in encoded and b"host=" not in encoded
         _verify_restored_invariants(psycopg, dst_dsn, seeded, seeded.cat_store_root, probe_mutations=True)
+        return report
