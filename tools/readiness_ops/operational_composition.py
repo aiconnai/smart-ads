@@ -24,15 +24,23 @@ class Composition:
     expected_digest: str
 
 
-def composition_digest(candidate, reference, clock, candidate_credential_ref, reference_credential_ref,
+def _binding(candidate, reference, clock, candidate_credential_ref, reference_credential_ref,
                        *, run_digest, candidate_target, reference_target):
     """Independent enrollment only. Bind even non-default transport limits."""
     config = asdict(candidate)
     config["connect_timeout_seconds"] = str(config["connect_timeout_seconds"])
     body = dict(run=run_digest, candidate_target=candidate_target, reference_target=reference_target,
-                candidate=config, reference=asdict(reference), clock=clock.locator.to_dict(),
+                candidate=config, reference=asdict(reference),
                 clock_limit=clock.configured_max_uncertainty_ms,
                 candidate_slot=candidate_credential_ref, reference_slot=reference_credential_ref)
+    return body
+
+
+def composition_digest(candidate, reference, clock, candidate_credential_ref, reference_credential_ref,
+                       *, run_digest, candidate_target, reference_target):
+    body = _binding(candidate, reference, clock, candidate_credential_ref, reference_credential_ref,
+                    run_digest=run_digest, candidate_target=candidate_target, reference_target=reference_target)
+    body["clock"] = clock.locator.to_dict()
     return "sha256:" + hashlib.sha256(canonicalize_jcs(body)).hexdigest()
 
 
