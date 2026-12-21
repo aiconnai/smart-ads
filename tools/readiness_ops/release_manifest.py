@@ -53,6 +53,9 @@ def _verify(inv: _Inventory, ci: dict, archive: bytes, wheel: bytes) -> None:
         for key in ("source_commit_sha", "build_run_id", "wheel_digest", "build_backend_digest",
                     "schema_bundle_digest", "oci_image_digest"):
             _require(summary[key] == manifest[key])
+        _require(summary["migration_run_context_locator"] == cert["migration_run_context_locator"])
+        for key in ("runner_binary_digest", "seccomp_profile_digest"):
+            _require(all(case["runtime_readback"][key] == summary[key] for case in cases))
         members = [m for m in bundle.infolist() if m.filename.endswith(".whl")]
         _require(len(members) == 1 and re.fullmatch(r"wheel/[\w.+-]+\.whl", members[0].filename) is not None)
         _require(members[0].file_size == len(wheel))
