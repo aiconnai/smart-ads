@@ -17,6 +17,8 @@ from tests.readiness_ops.test_integrated_rehearsal import _enroll
 from tests.readiness_ops.test_operational_composition import dependencies
 from tests.runtime_ops import test_pg18_restore_and_exit_drills as pg
 from tools.governance.journal_fs import _exclusive, checkpoint_digest
+from tools.provider_runtime.ports import LedgerIntegrityError
+from tools.readiness_ops.live_certification_db import LiveCertHeadTamperError
 from tools.readiness_ops.certification_runner import OfflinePair, Publication
 from tools.readiness_ops.ceremony_identity import inspect_checkpoint
 
@@ -73,14 +75,28 @@ def _relocate(specs, destination):
     return [replace(s, target=destination) for s in specs]
 
 
+def _reject_missing_schemas(target, restored, packet, url):
+    for index, spec in enumerate(restored):
+        incomplete = restored.copy()
+        incomplete[index] = replace(spec, schema=spec.schema + "_absent")
+        isolated = (copy(packet[0]), *packet[1:])
+        error = LiveCertHeadTamperError if index == 2 else LedgerIntegrityError
+        with pytest.raises(error):
+            crash._open(target, incomplete, isolated, url, reopen=True)
+
+
 def _reject_incomplete(archive, root, packet, url):
-    for missing in ("store", "candidate.db", "reference.db"):
+    for missing in ("store", "candidate.db", "reference.db", "head.db"):
         damaged = root / ("without-" + missing)
         shutil.copytree(archive, damaged)
         (damaged / missing).rename(root / ("lost-" + missing))
         for suffix in ("-shm", "-wal"):
             (damaged / (missing + suffix)).unlink(missing_ok=True)
         isolated = (copy(packet[0]), *packet[1:])
+        if missing == "head.db":
+            with pytest.raises(LiveCertHeadTamperError):
+                crash._open(damaged, None, isolated, url, reopen=True)
+            continue
         if missing == "store":
             with pytest.raises(ClosedValidationError, match="object missing"):
                 crash._open(damaged, None, isolated, url, reopen=True)
@@ -135,8 +151,14 @@ def run_drill(tmp_path, role_keys, postgres):
         host = replace(crash._open(target, restored, packet, server.base_url, reopen=True),
                        journal=contract.journal)
         restore = _ms(start)
-        with patch.object(OfflinePair, "collect") as collect, patch.object(Publication, "publish") as publish:
-            if not specs:
+        with (
+            patch.object(OfflinePair, "collect") as collect,
+            patch.object(Publication, "publish") as publish,
+            patch.object(type(host.publication.service), "compare_and_set_head") as cas,
+        ):
+            if restored:
+                _reject_missing_schemas(target, restored, packet, server.base_url)
+            else:
                 _reject_incomplete(archive, root, packet, server.base_url)
             start = monotonic_ns()
             runner = host.runner()
@@ -146,6 +168,7 @@ def run_drill(tmp_path, role_keys, postgres):
             assert runner.verify() == runner.run() == result
             collect.assert_not_called()
             publish.assert_not_called()
+            cas.assert_not_called()
         assert len(server.state.seen_requests) == 1
         return dict(status="PASS", synthetic=True, operational_targets="NOT_EVALUATED",
                     effect_authorized=False, detection_ms=detection, restore_ms=restore, resume_ms=_ms(start))
