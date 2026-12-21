@@ -56,6 +56,9 @@ def test_stop_at_first_failure_and_never_recollect(key):
         assert "intenção de publicação" in process.get("name")
         assert "sem repetir o CAS" in nodes["RecoveryHold3"].get("name")
     if key == "Pair":
+        assert "único" in nodes["PairCheck1"].get("name")
+        assert "sem repetir chamadas" in nodes["PairHold1"].get("name")
+        assert "recibos duráveis" in process.find("{*}documentation").text
         assert "cliques e gasto" in nodes["PairStep2"].get("name")
         assert "assinaturas" in nodes["PairStep3"].get("name")
         assert "revalidar admissão" in nodes["PairStep3"].get("name")

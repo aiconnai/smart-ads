@@ -81,7 +81,7 @@
     <bpmn:sequenceFlow id="AdmissionHold3ToStop3" sourceRef="AdmissionHold3" targetRef="AdmissionStop3" />
   </bpmn:process>
   <bpmn:process id="Pair" name="Reconciliar a leitura dupla" isExecutable="false">
-    <bpmn:documentation>O ensaio usa duas origens simuladas. A referência Meta é independente da implementação candidata. Confirme a admissão e a ausência de head antes de publicar. Com ou sem resposta ao CAS, siga para a releitura no fluxo 03.</bpmn:documentation>
+    <bpmn:documentation>Na retomada sem seleção local, procure um único par verificável nos recibos duráveis. Nunca repita a coleta. Confirme a admissão e a ausência de head antes de publicar. Com ou sem resposta ao CAS, siga para a releitura no fluxo 03.</bpmn:documentation>
     <bpmn:startEvent id="PairStart" name="Ensaio admitido">
       <bpmn:outgoing>PairStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
@@ -89,12 +89,12 @@
       <bpmn:incoming>PairStartToStep1</bpmn:incoming>
       <bpmn:outgoing>PairStep1ToCheck1</bpmn:outgoing>
     </bpmn:task>
-    <bpmn:exclusiveGateway id="PairCheck1" name="Dois resultados?">
+    <bpmn:exclusiveGateway id="PairCheck1" name="Par único e completo?">
       <bpmn:incoming>PairStep1ToCheck1</bpmn:incoming>
       <bpmn:outgoing>PairCheck1ToStep2</bpmn:outgoing>
       <bpmn:outgoing>PairCheck1ToHold1</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:task id="PairHold1" name="Reler os registros sem repetir chamadas">
+    <bpmn:task id="PairHold1" name="Isolar o par sem repetir chamadas">
       <bpmn:incoming>PairCheck1ToHold1</bpmn:incoming>
       <bpmn:outgoing>PairHold1ToStop1</bpmn:outgoing>
     </bpmn:task>
@@ -156,11 +156,11 @@
     <bpmn:sequenceFlow id="PairHold3ToStop3" sourceRef="PairHold3" targetRef="PairStop3" />
   </bpmn:process>
   <bpmn:process id="Recovery" name="Retomar após registrar a intenção de publicação" isExecutable="false">
-    <bpmn:documentation>A retomada consulta o estado durável. Nenhuma das rotas abaixo repete a chamada ao provedor. Na renovação operacional, confira a mesma identidade e o mesmo fingerprint. Uma mudança exige nova certificação.</bpmn:documentation>
+    <bpmn:documentation>Após queda do processo, releia a cadeia publicada. Se a confirmação se perdeu, mantenha a intenção registrada. Na renovação operacional, confira a mesma identidade e o mesmo fingerprint. Uma mudança exige nova certificação.</bpmn:documentation>
     <bpmn:startEvent id="RecoveryStart" name="Retomada">
       <bpmn:outgoing>RecoveryStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="RecoveryStep1" name="Localizar a execução e os recibos persistidos">
+    <bpmn:task id="RecoveryStep1" name="Vincular a execução aos recibos dos dois lados">
       <bpmn:incoming>RecoveryStartToStep1</bpmn:incoming>
       <bpmn:outgoing>RecoveryStep1ToCheck1</bpmn:outgoing>
     </bpmn:task>
