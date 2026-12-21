@@ -91,3 +91,27 @@ def test_first_failure_stops_before_collection(exercise):
         assert report["effect_authorized"] is False
     assert not state.seen_requests
     assert not list(args["executor"].journal.iterdir())
+
+
+@pytest.mark.parametrize("defect", ["mapping", "account", "amount"])
+def test_sample_must_represent_the_executors_actual_binding(exercise, defect):
+    import json
+
+    args, state, _ = exercise
+    sample = args["samples"]
+    candidate = json.loads(sample.candidate["result"]["content"][0]["text"])
+    graph = json.loads(sample.reference["body"])
+    if defect == "mapping":
+        sample = replace(sample, campaigns=dict(zip(sample.campaigns, reversed(list(sample.campaigns.values())))))
+    elif defect == "account":
+        sample = replace(sample, account_id="88776655")
+        for row in candidate["data"] + graph["data"]:
+            row["account_id"] = sample.account_id
+    else:
+        for row in candidate["data"] + graph["data"]:
+            row["spend"] = "1.00"
+    sample = replace(sample, reference=dict(sample.reference, body=json.dumps(graph).encode()),
+                     candidate=dict(sample.candidate, result={"content": [{"type": "text", "text": json.dumps(candidate)}]}))
+    result = rehearse(**(args | {"samples": sample}))
+    assert result["checks"]["equivalence"] == "BLOCKED"
+    assert not state.seen_requests and not list(args["continuity_dir"].iterdir())

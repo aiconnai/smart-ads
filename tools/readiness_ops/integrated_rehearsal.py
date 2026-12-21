@@ -8,7 +8,7 @@ from tools.readiness_ops.execution_host import OfflineHost
 from tools.readiness_ops.release_admission import assess_admission
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class ProviderSamples:
     candidate: dict
     reference: dict
@@ -23,10 +23,15 @@ def _compare(executor, samples, gate):
     query = pair.candidate.bundle.admitted.canonical_query_contract
     if query.canonical_query_digest != gate["canonical_query_digest"] or pair.selection != ceremony._loc(gate):
         raise ValueError
+    binding = pair.reference.executor._factory._binding
+    batch = pair.candidate.executor._factory.batch
+    if (batch is None or binding.provider_id_to_resource_ref != samples.campaigns
+            or binding.account_id != samples.account_id or binding.currency != query.currency):
+        raise ValueError
     return provider_equivalence.assess_pair(
         query=query, profiles=pair.tolerance_profiles, gate3=pair.selection, run=pair.run, scope=pair.scope,
         ids=samples.campaigns, account_id=samples.account_id, version=gate["selected_meta_api_version"],
-        candidate=samples.candidate, reference=samples.reference,
+        candidate=samples.candidate, reference=samples.reference, batch=batch,
     )
 
 
