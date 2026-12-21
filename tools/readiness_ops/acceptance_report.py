@@ -145,7 +145,7 @@ def markdown(report):
     for section in ("inventory", "valid_until", "ci"):
         for key, value in report.get(section, {}).items():
             lines.append(f"\n**{section}.{key}** `{value}`")
-    for key in ("schema", "status", "source_commit_sha", "at", "artifact_expires_at", "build_digest",
+    for key in ("schema", "status", "source_commit_sha", "at", "uncertainty_ms", "artifact_expires_at", "build_digest",
                 "release_digest", "ceremony_digest", "checkpoint_digest", "evidence_digest", "pins_digest"):
         if key in report:
             lines.append(f"\n**{key}** `{report[key]}`")

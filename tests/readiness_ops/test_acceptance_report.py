@@ -37,6 +37,7 @@ def test_acceptance_offline(tmp_path, flags, capsys):
         assert report["effect_authorized"] is report["dispatch_available"] is False
         assert main([*args, "--format", "markdown"]) == 0
         md = capsys.readouterr().out
+        assert "**uncertainty_ms**" in md
         assert str(tmp_path) not in md and report["checkpoint_digest"] in md
         sock.assert_not_called()
 
