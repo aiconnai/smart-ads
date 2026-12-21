@@ -6,7 +6,7 @@
     <bpmn:participant id="RecoveryPool" name="Recovery" processRef="Recovery" />
   </bpmn:collaboration>
   <bpmn:process id="Admission" name="Preparar a cerimônia" isExecutable="false">
-    <bpmn:documentation>Confronte o candidato do CI com 7A e GOV1 finais. Verifique o relógio e a composição sem materializar credenciais. Use dados sintéticos e referências independentes. Revalide o inventário antes da coleta e da publicação. Se houver divergência, interrompa o ensaio.</bpmn:documentation>
+    <bpmn:documentation>Separe a identidade da release e da cerimônia das amostras de relógio e dos checkpoints do executor. Use dados sintéticos e referências independentes. Revalide o inventário antes da coleta e da publicação. Se houver divergência, interrompa o ensaio.</bpmn:documentation>
     <bpmn:startEvent id="AdmissionStart" name="Build candidato">
       <bpmn:outgoing>AdmissionStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
@@ -42,7 +42,7 @@
     <bpmn:endEvent id="AdmissionStop2" name="Suspenso">
       <bpmn:incoming>AdmissionHold2ToStop2</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="AdmissionStep3" name="Conferir Gate 3 e autorizações de ambos os lados">
+    <bpmn:task id="AdmissionStep3" name="Conferir janela Gate 3 e autorizações independentes">
       <bpmn:incoming>AdmissionCheck2ToStep3</bpmn:incoming>
       <bpmn:outgoing>AdmissionStep3ToCheck3</bpmn:outgoing>
     </bpmn:task>
@@ -81,11 +81,11 @@
     <bpmn:sequenceFlow id="AdmissionHold3ToStop3" sourceRef="AdmissionHold3" targetRef="AdmissionStop3" />
   </bpmn:process>
   <bpmn:process id="Pair" name="Reconciliar a leitura dupla" isExecutable="false">
-    <bpmn:documentation>Na retomada sem seleção local, procure um único par verificável nos recibos duráveis. Nunca repita a coleta. Confirme a admissão e a ausência de head antes de publicar. Com ou sem resposta ao CAS, siga para a releitura no fluxo 03.</bpmn:documentation>
+    <bpmn:documentation>Janela de 900 s, incerteza até 1 s e prazo de até 60 s. Na retomada, verifique os recibos duráveis sem nova coleta. Confirme a admissão e a ausência de head antes de publicar. Com ou sem resposta ao CAS, siga para a releitura no fluxo 03.</bpmn:documentation>
     <bpmn:startEvent id="PairStart" name="Ensaio admitido">
       <bpmn:outgoing>PairStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="PairStep1" name="Executar candidato e referência com reservas distintas">
+    <bpmn:task id="PairStep1" name="Revalidar cada lado antes da reserva e do envio">
       <bpmn:incoming>PairStartToStep1</bpmn:incoming>
       <bpmn:outgoing>PairStep1ToCheck1</bpmn:outgoing>
     </bpmn:task>
@@ -156,7 +156,7 @@
     <bpmn:sequenceFlow id="PairHold3ToStop3" sourceRef="PairHold3" targetRef="PairStop3" />
   </bpmn:process>
   <bpmn:process id="Recovery" name="Retomar após registrar a intenção de publicação" isExecutable="false">
-    <bpmn:documentation>Em outro processo, recupere o journal e releia a publicação. A perda de confirmação não autoriza repetir o CAS. Na renovação operacional, confira a mesma identidade e o mesmo fingerprint. Uma mudança exige nova certificação.</bpmn:documentation>
+    <bpmn:documentation>Isole o executor anterior e restaure as cópias verificadas. Uma confirmação perdida não permite novo envio. Na renovação operacional, confira a mesma identidade e o mesmo fingerprint. Uma mudança exige nova certificação.</bpmn:documentation>
     <bpmn:startEvent id="RecoveryStart" name="Retomada">
       <bpmn:outgoing>RecoveryStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
@@ -192,7 +192,7 @@
     <bpmn:endEvent id="RecoveryStop2" name="Suspenso">
       <bpmn:incoming>RecoveryHold2ToStop2</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="RecoveryStep3" name="Revalidar o checkpoint e reler o head">
+    <bpmn:task id="RecoveryStep3" name="Conferir a sequência de checkpoints e reler o head">
       <bpmn:incoming>RecoveryCheck2ToStep3</bpmn:incoming>
       <bpmn:outgoing>RecoveryStep3ToCheck3</bpmn:outgoing>
     </bpmn:task>
