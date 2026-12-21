@@ -62,3 +62,22 @@ Uma etapa pode retornar `PASS`, `MISSING`, `EXPIRED` ou `BLOCKED`. Após a prime
 2. O responsável pela confiança entrega referências independentes, confere D4, épocas, validade das chaves e separação dos signatários. Nunca derive as referências do pacote apresentado.
 3. O operador comprova persistência, supervisão externa, restauração e disponibilidade das duas fontes. Confere período, moeda, fuso, granularidade, escopo e métricas antes de solicitar a janela.
 4. Registre responsáveis, validade, localizadores privados e impedimentos. Exija decisão humana específica e nova admissão Gate 3 antes de qualquer leitura. Não emita autorizações antecipadas nem reutilize as do ensaio.
+
+## Rodada 3 · da release à decisão
+
+[Visão geral BPMN](../bpmn/preparacao-7b.bpmn) · [PDF](../bpmn/preparacao-7b.pdf) · [Diagnóstico offline](../../tools/readiness_ops/diagnose.md)
+
+1. Compare os recibos autenticados de run e artefato com as referências independentes, o ZIP original e as evidências admitidas. O material candidato do GitHub não pode ser usado como envelope final.
+2. Execute o diagnóstico local com o relógio previamente autenticado. Mantenha o relatório privado. A troca do executor exige impedir o acesso da máquina anterior, validar o checkpoint e comparar o inventário salvo. Arquivos do journal devem nascer com modo 0600. Se um volume antigo divergir, interrompa e reconcilie antes de prosseguir.
+3. Confira escopo, fuso, métricas, tolerâncias e integralidade da página nas duas projeções. O ensaio limitado a uma página diária em BRL rejeita continuação. Uma nova versão do contrato precisa de nova validação.
+4. Registre separadamente as evidências do ambiente alvo. Encaminhe para decisão humana somente depois de resolver as pendências. O ensaio não concede acesso às fontes nem autoriza a janela.
+
+### Reprodução sintética
+
+```sh
+python -B -m pytest -q -rs -W error tests/readiness_ops/test_integrated_rehearsal.py tests/readiness_ops/test_execution_host_crash.py
+```
+
+O diagnóstico integrado usa o contrato da consulta do executor e as amostras nativas. Só o teste positivo executa o par local com candidato simulado e referência em loopback. Ele reabre o journal, verifica o recibo e exige uma única chamada local. Os testes de queda exercitam a morte do processo separadamente.
+
+O job PostgreSQL repete a execução com ledgers PostgreSQL e chama o exercício R-07 em dois clusters descartáveis do CI. O R-07 restaura uma base sintética separada de D4, catálogo e provedores. Essa prova não restaura o journal POSIX do executor nem mede PITR, RPO ou RTO do ambiente definitivo. Sem esses clusters o caso fica ignorado e deve ser conferido no CI.

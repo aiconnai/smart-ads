@@ -438,10 +438,10 @@ def _check_existing_out_target(parent_fd: int, out_name: str, *, allow_overwrite
 
 
 def _write_commit_readback_via_dirfd(
-    parent_fd: int, tmp_name: str, out_name: str, canonical: bytes, *, allow_overwrite: bool, label: str
+    parent_fd: int, tmp_name: str, out_name: str, canonical: bytes, *, allow_overwrite: bool, label: str, private: bool
 ) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    tmp_fd = os.open(tmp_name, flags, 0o644, dir_fd=parent_fd)
+    tmp_fd = os.open(tmp_name, flags, 0o600 if private else 0o644, dir_fd=parent_fd)
     try:
         view, written = memoryview(canonical), 0
         while written < len(canonical):
@@ -468,9 +468,10 @@ def _write_commit_readback_via_dirfd(
 def atomic_write_b2_json_out(
     out_raw: str | Path, payload: Mapping[str, Any], *, allow_overwrite: bool,
     store_root: str | Path | None = None, runtime_state_dir: str | Path | None = None,
-    protected_dir_fds: Mapping[str, int] | None = None,
+    protected_dir_fds: Mapping[str, int] | None = None, private: bool = False,
 ) -> dict[str, Any]:
     """Atomically write canonical JCS JSON through a single validated `dir_fd`."""
+    require(type(private) is bool, "private: expected bool")
     require(type(allow_overwrite) is bool, "allow_overwrite: expected bool")
     raw_str, out = _validate_out_path_parts(out_raw)
     _check_syntactic_out_path(raw_str, store_root=store_root, runtime_state_dir=runtime_state_dir)
@@ -484,7 +485,7 @@ def atomic_write_b2_json_out(
     try:
         _check_dirfd_outside_protected(parent_fd, out.name, protected_ids=protected_ids)
         _check_existing_out_target(parent_fd, out.name, allow_overwrite=allow_overwrite, label=str(out))
-        _write_commit_readback_via_dirfd(parent_fd, tmp_name, out.name, canonical, allow_overwrite=allow_overwrite, label=str(out))
+        _write_commit_readback_via_dirfd(parent_fd, tmp_name, out.name, canonical, allow_overwrite=allow_overwrite, label=str(out), private=private)
         committed = True
     finally:
         if not committed:

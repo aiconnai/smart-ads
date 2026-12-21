@@ -29,6 +29,7 @@ Para um futuro piloto privado, o produtor deve vincular o gasto ao snapshot, à 
 | --- | --- |
 | [Núcleo](bpmn/smart-ads.bpmn) · [PDF](bpmn/smart-ads.pdf) | Admissão, coleta, publicação, leitura, recuperação e CI |
 | [Campanhas](bpmn/campanhas.bpmn) · [PDF](bpmn/campanhas.pdf) | Dois cenários simulados, retomada do corte e consulta local |
+| [Preparação 7B](bpmn/preparacao-7b.bpmn) · [PDF](bpmn/preparacao-7b.pdf) | Origem da release, capacidade do alvo e decisão humana separada |
 | [Certificação 7B](bpmn/certificacao-7b.bpmn) · [PDF](bpmn/certificacao-7b.pdf) | Preparação, comparação e retomada. Cada participante descreve uma entrada independente. |
 | [Continuidade](bpmn/continuidade.bpmn) · [PDF](bpmn/continuidade.pdf) | Exportação, backup independente e monitoramento dos dois processos |
 | [Outcomes](bpmn/outcomes.bpmn) · [PDF](bpmn/outcomes.pdf) | Revisões, comparação de campanhas dentro da mesma safra e decisão humana em ensaio sintético |

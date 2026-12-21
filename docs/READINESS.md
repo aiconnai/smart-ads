@@ -2,7 +2,21 @@
 
 **7B real e produção bloqueadas.** O diagnóstico desta revisão usa dados sintéticos. Uma aprovação no CI não concede autorização. Registre resultados de cada release separadamente, vinculados ao SHA final.
 
-## Preparação da Rodada 2
+## Rodada 3 · evidências para a decisão
+
+Consulte o [mapa de preparação](bpmn/preparacao-7b.bpmn) e o [PDF](bpmn/preparacao-7b.pdf). Cada resultado vale somente para o escopo e o instante verificados.
+
+| Etapa | Evidência a conferir | Responsável pela pendência |
+| --- | --- | --- |
+| Release | [Origem do CI e admissão final](../tools/readiness_ops/RELEASE_ADMISSION.md) com registros independentes e vigentes | Responsáveis pela release e pela confiança |
+| Provedores | [Equivalência das amostras](../tools/readiness_ops/PROVIDER_EQUIVALENCE.md) para a mesma consulta e perfis | Responsável pela medição |
+| Executor | [Composição e substituição](../tools/readiness_ops/operational_composition.md) com inventário e checkpoint | Operador da célula |
+| Diagnóstico | [Relatório local](../tools/readiness_ops/diagnose.md) em JSON ou Markdown, com escopo por comando | Operador da cerimônia |
+| Ensaio | [Teste integrado](../tests/readiness_ops/test_integrated_rehearsal.py) e exercício R-07 no CI PostgreSQL | Responsável pela recuperação |
+
+Um PASS de composição cobre apenas a inspeção local. O operador ainda precisa comprovar custódia, persistência, supervisão, exclusividade entre máquinas e disponibilidade dos provedores. A autorização humana permanece separada da avaliação técnica.
+
+## Controles da Rodada 2
 
 | Verificação | Evidência reproduzível | Limite |
 | --- | --- | --- |

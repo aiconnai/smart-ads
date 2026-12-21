@@ -161,7 +161,7 @@ class CertificationRunner:
 
     def _write(self, stage: str, **data: str) -> None:
         doc = {"run": self.run_digest, "stage": stage, **data}
-        atomic_write_b2_json_out(self._file(stage), doc, allow_overwrite=False)
+        atomic_write_b2_json_out(self._file(stage), doc, allow_overwrite=False, private=True)
 
     def _read(self, stage: str, *keys: str) -> dict[str, str] | None:
         path = self._file(stage)

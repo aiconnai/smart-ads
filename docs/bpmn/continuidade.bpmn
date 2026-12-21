@@ -81,7 +81,7 @@
     <bpmn:sequenceFlow id="LedgerHold3ToStop3" sourceRef="LedgerHold3" targetRef="LedgerStop3" />
   </bpmn:process>
   <bpmn:process id="Backup" name="Preservar uma cópia independente" isExecutable="false">
-    <bpmn:documentation>O processo backup opera em agenda própria. O operador confirma a separação das contas e a política de retenção. Simule perda do destino e reinício. Restaure em isolamento e registre o tempo. Repita o exercício mensal no alvo autorizado.</bpmn:documentation>
+    <bpmn:documentation>O processo backup opera em agenda própria. O operador confirma a separação das contas e a política de retenção. Separe o ensaio SQLite da restauração PostgreSQL em dois ambientes descartáveis. Registre o tempo e confira os dados recuperados.</bpmn:documentation>
     <bpmn:startEvent id="BackupStart" name="Agenda local">
       <bpmn:outgoing>BackupStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
@@ -192,7 +192,7 @@
     <bpmn:endEvent id="MonitorStop2" name="Suspenso">
       <bpmn:incoming>MonitorHold2ToStop2</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="MonitorStep3" name="Após reinício, confrontar recibos e âncoras">
+    <bpmn:task id="MonitorStep3" name="Após reinício, conferir recibos, âncoras e inventários">
       <bpmn:incoming>MonitorCheck2ToStep3</bpmn:incoming>
       <bpmn:outgoing>MonitorStep3ToCheck3</bpmn:outgoing>
     </bpmn:task>
