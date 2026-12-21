@@ -8,6 +8,11 @@ from tools.readiness_ops.execution_host import OfflineHost
 from tools.runtime_host.continuity_rehearsal import run_rehearsal
 
 
+def _overlap(a: Path, b: Path) -> bool:
+    a, b = a.resolve(strict=True), b.resolve(strict=True)
+    return a.samefile(b) or a in b.parents or b in a.parents
+
+
 def assess(*, evidence: dict, pins: dict, at: str, uncertainty_ms: int,
            wheel: bytes | None, archive: bytes | None, ci: dict | None,
            contract: operational_host.HostContract | None, executor: OfflineHost | None,
@@ -54,7 +59,7 @@ def assess(*, evidence: dict, pins: dict, at: str, uncertainty_ms: int,
                 or executor.evidence_digest != identity["evidence_digest"]
                 or executor.pins_digest != identity["pins_digest"]
                 or executor.pair.run.content_digest != contract.run_digest
-                or executor.journal.resolve() == contract.journal.resolve()
+                or _overlap(executor.journal, contract.journal)
                 or executor.runner().simulate().status != "ready"):
             raise ValueError
         checks[stage] = "PASS"
@@ -62,6 +67,8 @@ def assess(*, evidence: dict, pins: dict, at: str, uncertainty_ms: int,
         if continuity_dir is None:
             checks[stage] = "MISSING"
             return report
+        if _overlap(continuity_dir, executor.journal) or _overlap(continuity_dir, contract.journal):
+            raise ValueError
         outcome = run_rehearsal(continuity_dir)
         if (outcome["status"] != "PASS" or outcome["synthetic"] is not True
                 or outcome["effect_authorized"] is not False

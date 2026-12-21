@@ -32,10 +32,12 @@ def rehearsal(tmp_path, role_keys, databases, monkeypatch):
     contract = op.HostContract(journal, run, op.checkpoint_digest(journal, run),
                                a.subject.provider_target_ref, b.subject.provider_target_ref,
                                persistent=True, fenced=True, supervised=True)
+    simulation = tmp_path.resolve() / "simulation"
+    simulation.mkdir(mode=0o700)
     with fixture.dual._MockProviderServer() as server:
         server.state.meta_body = fixture.dual._graph_body()
         server.state.required_token = "synthetic-loopback-only"
-        host = fixture.make_host(tmp_path, databases, (packet[0], evidence, args["pins"]), server.base_url)
+        host = fixture.make_host(simulation, databases, (packet[0], evidence, args["pins"]), server.base_url)
         yield dict(args, contract=contract, executor=host, continuity_dir=restore), server.state
 
 
@@ -63,6 +65,7 @@ def test_stops_without_dispatch(rehearsal):
         (dict(contract=None), "contract", "MISSING"),
         (dict(contract=replace(args["contract"], fenced=False)), "contract", "BLOCKED"),
         (dict(executor=replace(args["executor"], pins_digest="other")), "executor", "BLOCKED"),
+        (dict(continuity_dir=args["executor"].journal), "continuity", "BLOCKED"),
         (dict(continuity_dir=None), "continuity", "MISSING"),
     ]:
         report = assess(**(args | changes))
@@ -70,4 +73,5 @@ def test_stops_without_dispatch(rehearsal):
         assert report["checks"][stage] == status, report
         if stage != "continuity":
             assert report["checks"]["continuity"] == "NOT_EVALUATED"
+    assert not list(args["executor"].journal.iterdir())
     assert not state.seen_requests and not list(args["continuity_dir"].iterdir())
