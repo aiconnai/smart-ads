@@ -81,9 +81,9 @@ def test_window_on_both_sides(example, monkeypatch, index, instant, uncertainty)
             expected = one if index >= 3 else []
             expected += ["clock"] if index in (0, 3) else ["clock", "reserve", "handle", "clock"]
             assert events == expected
-            assert result.status in ("blocked", "collection_in_doubt")
+            assert result.status == "collection_in_doubt"
         before = events.copy()
-        assert runner.run().status == runner.resume().status
+        assert runner.run().status == runner.resume().status == result.status
         assert events == before
         assert len(server.seen_requests) == int(index is None)
         assert result.effect_authorized is False
