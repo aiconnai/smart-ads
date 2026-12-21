@@ -15,14 +15,17 @@ Os exportadores são sintéticos e não carregam a configuração de produção.
 
 1. Grave um evento e seu backup. Acrescente outro evento e simule falha de armazenamento.
 2. Interrompa com SIGKILL um subprocesso após gravar apenas um fragmento da segunda cópia.
-3. Simule ausência de heartbeat do monitor e avanço do relógio de observação. Exija
+3. Confronte o journal com a presença do subprocesso antes e depois do SIGKILL.
+   Avance o relógio monotônico simulado em 61 segundos sem renovar o heartbeat
+   do processo morto, mesmo quando o journal ainda registra execução. Exija
    detecção de atraso do backup e alerta de RPO no ledger.
 4. Restaure o último backup completo em outro arquivo SQLite. Confira o recibo, tamanho,
    digest, integridade e conteúdo antes de reiniciar. O evento ainda sem backup deve faltar.
 5. Confira o alerta de interrupção na retomada, a nova cópia e os dois journals saudáveis.
 
 `PASS` vale somente para o ensaio. `recovery_ms` mede a leitura e restauração local
-até a validação do conteúdo. `simulated_gap_events=1` registra a perda simulada.
+até a validação do conteúdo. `restart_ms` mede separadamente a retomada local
+dos workers até a confirmação dos recibos e sondas saudáveis. `simulated_gap_events=1` registra a perda simulada.
 Em falha, descarte o ensaio e investigue em isolamento. Nunca promova o fragmento.
 
 `operational_targets=NOT_EVALUATED` permanece obrigatório. Em ambiente autorizado,

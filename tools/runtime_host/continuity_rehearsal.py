@@ -86,6 +86,12 @@ def heartbeat_missing(last_probe: int | None, now: int, interval: int = 60) -> b
     return last_probe is None or now < last_probe or now - last_probe > interval
 
 
+def _observe(root: Path, child, previous: int | None, now: int) -> int | None:
+    """A stale running journal cannot renew a dead worker's heartbeat."""
+    running = c._probe(root, "backup", 60)["running"]
+    return now if running and child.is_alive() else previous
+
+
 def run_rehearsal(directory: Path) -> dict:
     """Run in an empty private directory. Call from a standalone process."""
     root = c._directory(directory)
@@ -106,9 +112,14 @@ def run_rehearsal(directory: Path) -> dict:
     child.start()
     try:
         _require(ready.wait(20))
+        observed = int(time.monotonic())
+        last_probe = _observe(root, child, None, observed)
+        _require(not heartbeat_missing(last_probe, observed))
         child.kill()
         child.join(20)
         _require(child.exitcode == -signal.SIGKILL)
+        later = observed + 61
+        _require(heartbeat_missing(_observe(root, child, last_probe, later), later))
     finally:
         if child.is_alive():
             child.kill()
@@ -116,20 +127,20 @@ def run_rehearsal(directory: Path) -> dict:
         child.close()
     _require((root / "partial").stat().st_size == 32)
     _require(c._probe(root, "backup", 60)["running"])
-    last_probe = int(time.monotonic())
-    _require(heartbeat_missing(last_probe, last_probe + 61))
     future = c._now() + c.RPO_SECONDS
     _require("delayed" in c._probe(root, "backup", 60, now=future)["alerts"])
     _require("rpo" in c._probe(root, "ledger", 60, now=future)["alerts"])
     started = time.monotonic_ns()
     _restore(root, checkpoint)
     elapsed = time.monotonic_ns() - started
+    restart_started = time.monotonic_ns()
     _require(_attempt(root, "backup")[0]["alert"] == "interrupted")
     _require(c.latest_backup(root) == _receipt((root / "source.db").read_bytes()))
     _attempt(root, "ledger")
     for role in ("ledger", "backup"):
         _require(c._probe(root, role, 60)["alerts"] == [])
-    return dict(status="PASS", effect_authorized=False, synthetic=True, recovery_ms=(elapsed + 999999) // 1000000,
+    restart = time.monotonic_ns() - restart_started
+    return dict(restart_ms=(restart + 999999) // 1000000, status="PASS", effect_authorized=False, synthetic=True, recovery_ms=(elapsed + 999999) // 1000000,
                 operational_targets="NOT_EVALUATED", simulated_gap_events=1)
 
 
