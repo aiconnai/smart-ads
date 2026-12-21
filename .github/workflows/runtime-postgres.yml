@@ -68,4 +68,11 @@ jobs:
           if [[ -d tests/mcp_runtime ]]; then suites+=(tests/mcp_runtime); fi
           if [[ -d tests/readiness_ops ]]; then suites+=(tests/readiness_ops); fi
           if [[ -d tests/runtime_host ]]; then suites+=(tests/runtime_host); fi
-          python3 -m pytest -q -W error -p no:cacheprovider "${suites[@]}"
+          python3 -m pytest -q --junitxml="$RUNNER_TEMP/acceptance.xml" -W error -p no:cacheprovider "${suites[@]}"
+      - name: Verify mandatory synthetic cases and emit a minimal receipt
+        run: python3 -I tools/ci/acceptance_evidence.py "$RUNNER_TEMP/acceptance.xml" "$RUNNER_TEMP/acceptance.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-7b-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/acceptance.json
+          if-no-files-found: error

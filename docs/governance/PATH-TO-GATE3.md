@@ -1,5 +1,7 @@
 # Caminho do Gate 2 ao Gate 3
 
+Consulte a [matriz da Rodada 4](../operations/acceptance-7b.md) para o ensaio offline, as pendências privadas e os critérios de parada. A 7B real continua bloqueada.
+
 > Estado em 2026-09-04. Gate 2 **GRANTED** em `82e98f7`.
 > Este documento mapeia o que separa o Gate 2 do Gate 3, derivado do fluxo normativo
 > do ADR-0001 (linhas 2336-2365) e das seções 5.3, 9 e 12.

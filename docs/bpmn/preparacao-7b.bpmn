@@ -3,8 +3,8 @@
   <bpmn:collaboration id="Map">
     <bpmn:participant id="PreparationPool" name="Preparation" processRef="Preparation" />
   </bpmn:collaboration>
-  <bpmn:process id="Preparation" name="Separar evidência, capacidade e autorização" isExecutable="false">
-    <bpmn:documentation>A preparação termina com um parecer. A cerimônia real exige uma decisão humana e uma nova admissão. O CI fornece candidatos. A autorização de leitura exige Gate 3 vigente e poderes independentes. Nenhum relatório concede essa autorização.</bpmn:documentation>
+  <bpmn:process id="Preparation" name="Avaliar a preparação sem autorizar leitura" isExecutable="false">
+    <bpmn:documentation>Reúna os resultados por requisito e identifique quem resolve cada pendência. A autorização continua independente. O relatório vincula o ensaio sintético ao SHA testado. A decisão humana exige evidências privadas atuais e nova admissão Gate 3.</bpmn:documentation>
     <bpmn:startEvent id="PreparationStart" name="Release candidata">
       <bpmn:outgoing>PreparationStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
@@ -24,7 +24,7 @@
     <bpmn:endEvent id="PreparationStop1" name="Suspenso">
       <bpmn:incoming>PreparationHold1ToStop1</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="PreparationStep2" name="Avaliar relógio, journal, provedores e recuperação">
+    <bpmn:task id="PreparationStep2" name="Verificar provas de janela, equivalência e retomada">
       <bpmn:incoming>PreparationCheck1ToStep2</bpmn:incoming>
       <bpmn:outgoing>PreparationStep2ToCheck2</bpmn:outgoing>
     </bpmn:task>
@@ -33,14 +33,14 @@
       <bpmn:outgoing>PreparationCheck2ToStep3</bpmn:outgoing>
       <bpmn:outgoing>PreparationCheck2ToHold2</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:task id="PreparationHold2" name="Registrar a falha sem repetir efeitos">
+    <bpmn:task id="PreparationHold2" name="Corrigir lacunas e repetir o ensaio local">
       <bpmn:incoming>PreparationCheck2ToHold2</bpmn:incoming>
       <bpmn:outgoing>PreparationHold2ToStop2</bpmn:outgoing>
     </bpmn:task>
     <bpmn:endEvent id="PreparationStop2" name="Suspenso">
       <bpmn:incoming>PreparationHold2ToStop2</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="PreparationStep3" name="Conferir evidências privadas do ambiente alvo">
+    <bpmn:task id="PreparationStep3" name="Conferir custódia e capacidade do alvo em ambiente privado">
       <bpmn:incoming>PreparationCheck2ToStep3</bpmn:incoming>
       <bpmn:outgoing>PreparationStep3ToCheck3</bpmn:outgoing>
     </bpmn:task>
