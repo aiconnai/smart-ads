@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from tools.readiness_ops import acceptance_report
 from pathlib import Path
 
 from smart_ads.contracts.jcs import canonicalize_jcs, loads_strict_json
@@ -104,13 +105,19 @@ def markdown(result):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("inspect", "verify-release", "rehearse", "report"))
+    parser.add_argument("command", choices=("inspect", "verify-release", "rehearse", "report", "acceptance"))
     parser.add_argument("--inputs", required=True, type=Path)
     parser.add_argument("--pins", required=True, type=Path)
     parser.add_argument("--format", choices=("json", "markdown"), default="json")
+    parser.add_argument("--acceptance-pin", type=Path)
     args = parser.parse_args(argv)
-    result = diagnose(args.command, args.inputs, args.pins)
-    print(markdown(result) if args.format == "markdown" else canonicalize_jcs(result).decode())
+    if args.command == "acceptance":
+        result = acceptance_report.assess(args.inputs, args.pins, args.acceptance_pin, _dependencies)
+        render = acceptance_report.markdown
+    else:
+        result = diagnose(args.command, args.inputs, args.pins)
+        render = markdown
+    print(render(result) if args.format == "markdown" else canonicalize_jcs(result).decode())
     return 0 if result["status"] == "PASS" else 1
 
 
