@@ -43,3 +43,22 @@ Consulte o [procedimento de incidente](incident-response.md). Preserve o identif
 - [Inventário da cerimônia](https://github.com/aiconnai/smart-ads/pull/77) — avalia os artefatos e as referências esperadas no intervalo informado. Não consulta o relógio do ambiente nem concede poderes.
 
 A terceira página do PDF começa **após** a intenção de publicar. Antes dela, com o par selado e sem head, a retomada pode iniciar a primeira publicação após revalidar a admissão. Depois da intenção, limitar a recuperação à releitura das provas e do head e ao registro local do resultado.
+
+## Ensaio integrado da Rodada 2
+
+Em um checkout isolado, com as dependências de desenvolvimento instaladas, execute o ensaio geral e a prova de interrupção.
+
+```sh
+python -B -m pytest -q -rs -W error tests/readiness_ops/test_readiness.py tests/readiness_ops/test_execution_host_crash.py tests/runtime_host/test_continuity_rehearsal.py
+```
+
+O [diagnóstico](../../tools/readiness_ops/readiness.py) recebe dependências locais confiáveis por injeção. O teste fornece a função sintética `tools.runtime_host.continuity_rehearsal.run_rehearsal` como argumento `rehearsal`. Use um processo dedicado, um journal de contrato previamente cadastrado e diretórios descartáveis distintos para simulação e restauração. O diagnóstico confere a release, o inventário assinado, o contrato do executor e a simulação antes de iniciar o exercício de continuidade. Ele não faz coleta. O teste positivo executa depois o par sintético, retoma e verifica uma única leitura no servidor local.
+
+Uma etapa pode retornar `PASS`, `MISSING`, `EXPIRED` ou `BLOCKED`. Após a primeira falha, as etapas seguintes ficam em `NOT_EVALUATED`. O resultado global bloqueia qualquer conjunto incompleto. Examine também os detalhes do inventário. Registre os digests do pacote e das referências quando disponíveis e separe os tempos locais de reinício e restauração das metas operacionais. Mesmo com sucesso, `effect_authorized=false` e a execução real permanece sem avaliação.
+
+### Conferência privada antes de pedir autorização
+
+1. O responsável pela release fixa o SHA final, run, tentativa, artefato, wheel e imagem. Confere 7A e GOV1 assinados para a mesma origem e verifica a admissão protegida.
+2. O responsável pela confiança entrega referências independentes, confere D4, épocas, validade das chaves e separação dos signatários. Nunca derive as referências do pacote apresentado.
+3. O operador comprova persistência, supervisão externa, restauração e disponibilidade das duas fontes. Confere período, moeda, fuso, granularidade, escopo e métricas antes de solicitar a janela.
+4. Registre responsáveis, validade, localizadores privados e impedimentos. Exija decisão humana específica e nova admissão Gate 3 antes de qualquer leitura. Não emita autorizações antecipadas nem reutilize as do ensaio.
