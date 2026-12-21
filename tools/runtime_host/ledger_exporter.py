@@ -163,7 +163,7 @@ class LedgerExporter:
         on_success: Callable[[ExternalAnchorRecord], Any] | None = None,
     ) -> ExternalAnchorRecord | None:
         """Report each successful export and return the latest anchor when stopped."""
-        return _periodic(
+        return run_periodic(
             self.export_once, EXPORT_INTERVAL_SECONDS, stop, on_failure, "ledger_export_failed",
             on_success=on_success, callback_failure_code="ledger_export_callback_failed",
         )
@@ -291,13 +291,13 @@ class LogicalBackup:
         on_success: Callable[[BackupReceipt], None] | None = None,
     ) -> BackupReceipt | None:
         """Report each archived backup and return the latest receipt when stopped."""
-        return _periodic(
+        return run_periodic(
             self.export_once, interval_seconds, stop, on_failure, "logical_backup_failed",
             on_success=on_success, callback_failure_code="logical_backup_callback_failed",
         )
 
 
-def _periodic(
+def run_periodic(
     action: Callable[[], _Result], interval: int, stop: threading.Event, on_failure: Callable[[str], None],
     export_failure_code: str, *, on_success: Callable[[_Result], Any] | None, callback_failure_code: str,
 ) -> _Result | None:

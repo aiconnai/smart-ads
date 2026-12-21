@@ -9,3 +9,9 @@ Este roteiro é uma lista de verificação. Não executa a mudança. Qualquer co
 5. Durante a estabilização, acompanhar disponibilidade, frescor, reconciliação e reservas incertas. Em caso de falha, [interromper e reconciliar](incident-response.md). Aplicar o plano de reversão autorizado e guardar as provas antes de encerrar a operação paralela.
 
 O piloto privado de Outcomes exige decisão separada, permissões e reconciliação por negócio na origem. A aprovação de mídia não valida o CRM, o caixa ou qualquer alteração de orçamento.
+
+## Evidências de continuidade
+
+Consulte o [BPMN](../bpmn/continuidade.bpmn), o [PDF](../bpmn/continuidade.pdf) e o [manual dos processos](../../tools/runtime_host/README.md). Confira o processo de exportação a cada minuto e o de backup em agenda separada. Um monitor independente deve consultar `status` e alertar também quando o próprio monitor parar de responder.
+
+Em caso de atraso ou erro, preserve os recibos, confira a última âncora externa e investigue a sequência do ledger. Um ciclo sem eventos novos pode manter a âncora anterior. Antes de liberar a operação, confronte o arquivo com a origem, restaure em ambiente isolado e registre a perda e a duração medidas. Uma sondagem local bem-sucedida não substitui esse ensaio.
