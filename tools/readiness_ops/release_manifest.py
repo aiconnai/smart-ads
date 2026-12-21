@@ -1,13 +1,12 @@
-"""Offline release identity only. No network, reservation or authorization."""
+"""NON-PRODUCTION. Offline release identity only. No network, reservation or authorization."""
 from __future__ import annotations
 
 import hashlib
-import io
 import re
-import zipfile
 
 from smart_ads.contracts import canonicalize_jcs
 from smart_ads.contracts.jcs import loads_strict_json
+from tools.governance.release_archive import read_release_summary
 from smart_ads.contracts.schemas import compute_schema_bundle_digest
 from tools.readiness_ops.ceremony import _Inventory, _Expired, _Missing, _require, _required, _us
 
@@ -44,23 +43,15 @@ def _verify(inv: _Inventory, ci: dict, archive: bytes, wheel: bytes) -> None:
         raise _Expired()
     _require(ci["expired"] is False)
     _require(_digest(archive) == ci["digest"] and _digest(wheel) == cert["wheel_digest"])
-    with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
-        summaries = [m for m in bundle.infolist() if m.filename == "etapa11_oci_summary.json"]
-        _require(len(summaries) == 1 and summaries[0].file_size <= 1024 * 1024)
-        summary = loads_strict_json(bundle.read(summaries[0]))
-        _require(summary["status"] == "PASS" and summary["candidate_convergence_verified"] is True)
-        _require(summary["mode"] == "candidate" and summary["authority"] == "none" and summary["signable"] is False)
-        for key in ("source_commit_sha", "build_run_id", "wheel_digest", "build_backend_digest",
-                    "schema_bundle_digest", "oci_image_digest"):
-            _require(summary[key] == manifest[key])
-        _require(summary["migration_run_context_locator"] == cert["migration_run_context_locator"])
-        for key in ("runner_binary_digest", "seccomp_profile_digest"):
-            _require(all(case["runtime_readback"][key] == summary[key] for case in cases))
-        members = [m for m in bundle.infolist() if m.filename.endswith(".whl")]
-        _require(len(members) == 1 and re.fullmatch(r"wheel/[\w.+-]+\.whl", members[0].filename) is not None)
-        _require(members[0].file_size == len(wheel))
-        with bundle.open(members[0]) as stream:
-            _require(stream.read(len(wheel) + 1) == wheel)
+    summary = loads_strict_json(read_release_summary(archive, wheel))
+    _require(summary["status"] == "PASS" and summary["candidate_convergence_verified"] is True)
+    _require(summary["mode"] == "candidate" and summary["authority"] == "none" and summary["signable"] is False)
+    for key in ("source_commit_sha", "build_run_id", "wheel_digest", "build_backend_digest",
+                "schema_bundle_digest", "oci_image_digest"):
+        _require(summary[key] == manifest[key])
+    _require(summary["migration_run_context_locator"] == cert["migration_run_context_locator"])
+    for key in ("runner_binary_digest", "seccomp_profile_digest"):
+        _require(all(case["runtime_readback"][key] == summary[key] for case in cases))
 
 
 def assess_release(evidence: dict, pins: dict, *, at: str, uncertainty_ms: int,
