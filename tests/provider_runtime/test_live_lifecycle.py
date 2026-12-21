@@ -251,6 +251,8 @@ SECOND_CHECK_CASES = [
     ("clock_regressed", {"clocks": _clocks(make_clock(T_RES - 2_000_000, att_id="clock:exec-1"))}, "clock_lower_bound_regressed"),
     ("clock_unavailable", {"clocks": _clocks(RuntimeError(SECRET))}, "clock_unavailable"),
     ("auth_expires_before_dispatch", {"auth_valid_until": "2026-11-11T15:01:15Z"}, "authorization_dispatch_deadline_exceeds_validity"),
+    ("auth_expired_after_materialization", {"auth_valid_until": "2026-11-11T15:01:15Z",
+     "clocks": _clocks(make_clock(us("2026-11-11T15:01:16Z"), att_id="clock:exec-1"))}, "authorization_expired"),
     ("superseded", {"selections": (GATE3, replace(GATE3, locator=OTHER_SELECTION))}, "gate3_selection_superseded"),
     ("fingerprint_changed", {"selections": (GATE3, replace(GATE3, certification_fingerprint_digest="sha256:" + "0" * 64))}, "gate3_fingerprint_changed"),
     ("resolver_error", {"selections": (GATE3, RuntimeError(SECRET))}, "selection_resolution_failed"),
