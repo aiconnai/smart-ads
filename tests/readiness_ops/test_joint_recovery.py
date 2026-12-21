@@ -18,7 +18,7 @@ from tests.readiness_ops.test_operational_composition import dependencies
 from tests.runtime_ops import test_pg18_restore_and_exit_drills as pg
 from tools.governance.journal_fs import _exclusive, checkpoint_digest
 from tools.provider_runtime.ports import LedgerIntegrityError
-from tools.readiness_ops.live_certification_db import LiveCertHeadTamperError
+from tools.readiness_ops.live_certification_db import LiveCertHeadError, LiveCertHeadTamperError
 from tools.readiness_ops.certification_runner import OfflinePair, Publication
 from tools.readiness_ops.ceremony_identity import inspect_checkpoint
 
@@ -80,8 +80,8 @@ def _reject_missing_schemas(target, restored, packet, url):
         incomplete = restored.copy()
         incomplete[index] = replace(spec, schema=spec.schema + "_absent")
         isolated = (copy(packet[0]), *packet[1:])
-        error = LiveCertHeadTamperError if index == 2 else LedgerIntegrityError
-        with pytest.raises(error):
+        error = LiveCertHeadError if index == 2 else LedgerIntegrityError
+        with pytest.raises(error, match="permanent current_schema required" if index == 2 else None):
             crash._open(target, incomplete, isolated, url, reopen=True)
 
 
