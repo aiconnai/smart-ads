@@ -90,7 +90,7 @@ def genesis_entries(entries: list[dict[str, Any]], keys: Mapping[str, Any], *wit
     return [{**e, "allowed_actions": [a for a in e["allowed_actions"] if a["action"] not in without]} for e in entries if e["key_id"] in first]
 
 
-def seed_signed_base(keys: Mapping[str, Any], root: Path, *, historical: bool = False, **registry_overrides: Any) -> SimpleNamespace:
+def seed_signed_base(keys: Mapping[str, Any], root: Path, *, historical: bool = False, ceremony: bool = False, **registry_overrides: Any) -> SimpleNamespace:
     """Sign a registry (``registry_overrides`` edit its entries) and seed the whole S15 world under it.
 
     ``historical`` reproduces the real governance history: Gate-2 evidence signed under epoch 1, the run context
@@ -98,11 +98,16 @@ def seed_signed_base(keys: Mapping[str, Any], root: Path, *, historical: bool = 
     """
     anchor, store = keys["trust_anchor"], FilesystemCellObjectStore(root / "store")
     entries, by_schema = registry_entries(keys, **registry_overrides), {}
+    if ceremony:
+        assert not historical
+        for entry in entries:
+            actions = entry["allowed_actions"]
+            entry["allowed_actions"] = list({(a["schema"], a["action"]): a for a in actions}.values())
     if historical:
         epoch1 = put_registry(store, anchor, genesis_entries(entries, keys, "run_context_initialize"), epoch=1, issued_at_utc="2026-09-01T00:00:00Z")
         epoch2 = put_registry(store, anchor, genesis_entries(entries, keys), epoch=2, issued_at_utc="2026-09-01T18:00:00Z")
         by_schema = {**{f"smart_ads/{name}/v1": epoch1 for name in LINEAGE[:3]}, f"smart_ads/{LINEAGE[3]}/v1": epoch2}
-    reg_loc = put_registry(store, anchor, entries, epoch=3 if historical else 1, issued_at_utc="2026-10-01T00:00:00Z" if historical else "2026-09-01T00:00:00Z")
+    reg_loc = put_registry(store, anchor, entries, epoch=3 if historical else (6 if ceremony else 1), issued_at_utc="2026-10-01T00:00:00Z" if historical else "2026-09-01T00:00:00Z")
     with pytest.MonkeyPatch.context() as mp:
         for role, schema in DEDICATED_ROLES.items():
             mp.setitem(s16._SCHEMA_SIGNER_ROLE, schema, role)
@@ -121,6 +126,9 @@ def seed_signed_base(keys: Mapping[str, Any], root: Path, *, historical: bool = 
 
         mp.setattr(gov_artifacts, "build_gate2_authority_policy", _cap_pol)
         mp.setattr(gov_artifacts, "build_protected_merge_evidence", _fix_merge)
+        if ceremony:
+            from functools import partial
+            mp.setattr(s16.up, "seed_gate3", partial(s16.up.seed_gate3, use_runtime_digests=True))
         seeded = s16.seed_s15_cutover_world(root / "seed", store, keys, reg_loc, reg_by_schema=by_schema)
     return SimpleNamespace(base_blobs={ref: store.get_bytes(ref) for ref in store.iter_object_refs()}, keys=keys, anchor_key=anchor,
                            verifier=stv._S16UnitVerifier(keys, anchor), reg_loc=reg_loc, head_loc=seeded["head"], run_loc=seeded["run"], cut_core={})
