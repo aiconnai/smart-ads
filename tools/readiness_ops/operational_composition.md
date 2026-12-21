@@ -23,6 +23,6 @@ Na troca do executor, suspenda o anterior e comprove o isolamento do volume.
 Restaure o journal em diretório 0700 com arquivos privados 0600. Confira o
 checkpoint previamente registrado em custódia independente. Use `replacement=True`
 para inspecionar um journal selado, com publicação incerta ou conclusão registrada.
-Um journal vazio ou coleta incerta bloqueia essa inspeção. A retomada permanece
+O inventário restaurado deve coincidir com os digests das evidências e das referências da cerimônia, mesmo com checkpoint válido. Um journal vazio ou coleta incerta bloqueia essa inspeção. A retomada permanece
 responsabilidade do CertificationRunner e exige verificação integral dos recibos.
 Um PASS indica apenas consistência local e nunca concede exclusividade futura.
