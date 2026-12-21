@@ -232,15 +232,20 @@ def seed_driver(env: Env) -> None:
     lc["adm_clock"] = env.clock("adm-7b", "2026-11-11T04:05:00.000000Z", "2026-11-11T04:04:50Z", "2026-11-11T04:05:30Z")
 
 
-def seed_gate3(env: Env) -> None:
+def seed_gate3(env: Env, *, use_runtime_digests: bool = False) -> None:
     """Certification-role Gate-3 selection matching the 7B driver contract, canonical query, scope and freshness window."""
     lc, put, driver = env.locs, env.sign, env.locs["driver"]
     fresh = put(Gate3FreshnessProfile("gate3-freshness-s15", "principal:gate3-owner", 900, 1000, 60, "2026-11-01T00:00:00Z", "2027-11-01T00:00:00Z"))
     official, versions = s12._official_sources(put), ("v20.0", "v21.0")
     ident = Gate3ReferenceClientIdentity(s12._CLIENT_NAME, s12._CLIENT_VERSION, s12._digest("sdk-wheel"))
+    schema, mapping = s12._digest("schema-bundle"), s12._digest("resource-mapping")
+    if use_runtime_digests:
+        from smart_ads.contracts.schemas import compute_schema_bundle_digest
+        schema = compute_schema_bundle_digest()
+        mapping = env.store.get_json_artifact(lc["reg_snap"])["resource_mapping_contract_digest"]
     lc["fp_contract"] = fp = Gate3CertificationFingerprintContract(
         "v21.0", ident.digest(), official_source_locators_digest(official), driver.content_digest, b7b.QUERY_DIGEST, s12._digest("parser"),
-        s12._digest("adapter"), s12._digest("mapping"), s12._digest("schema-bundle"), s12._digest("resource-mapping"), SCOPE)
+        s12._digest("adapter"), s12._digest("mapping"), schema, mapping, SCOPE)
     packet = put(Gate3EvidencePacket(lc["run"], fresh, SCOPE, b7b.QUERY_DIGEST, driver, driver.content_digest, official,
                                      official_source_locators_digest(official), versions, supported_versions_observed_digest(versions),
                                      *GATE3_WINDOW, "principal:gate3-verifier"))

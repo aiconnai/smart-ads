@@ -5,6 +5,7 @@ O operador interrompe o agendamento e confirma que o executor anterior parou. Em
 | Sinal | Conferência | Decisão |
 | --- | --- | --- |
 | Reserva consumida ou incerta | Consultar o ledger de cada lado e conferir resultados e recibos | Não reenviar. Com par incompleto, manter em quarentena. |
+| Seleção local ausente após coleta | Com o diário preservado, vincular os dois recibos ao mesmo run e reverificar as provas duráveis | Só retomar com um par único e válido. Se faltar prova ou houver ambiguidade, isolar sem nova coleta. |
 | Par selado sem intenção de publicar | Conferir diário, admissão, provas, vínculo ao run e ausência de head | Só a retomada do host isolado pode iniciar a primeira publicação. |
 | Intenção de publicação registrada, confirmação ausente | Conferir head, certificado, transição, identidade, registro e confirmação local quando houver | Com correspondência integral, registrar conclusão. Com ausência ou divergência, suspender. Nunca repetir o CAS. |
 | Perda do diário ou da âncora | Preservar objetos e comparar estado transacional com a última sequência independente | Bloquear a continuidade. Não criar outro diário para o mesmo run. |

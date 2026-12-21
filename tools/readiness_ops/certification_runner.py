@@ -82,6 +82,8 @@ class OfflineSteps:
     verify: Callable[[Full7BSubject], Full7BVerdict]
     publish: Callable[[Full7BSubject], str]
     read_head: Callable[[Full7BSubject], str | None]
+    prepare_publication: Callable[[Full7BSubject], bool] | None = None
+    check_journal: Callable[[bool], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -186,6 +188,8 @@ class CertificationRunner:
         n = sum(item is not None for item in flags)
         if any(item is None for item in flags[:n]) or len({item["record"] for item in flags[1:n] if item}) > 1:
             raise ValueError("inconsistent journal")
+        if self.steps and self.steps.check_journal:
+            self.steps.check_journal(n > 0)
         collected = self._read("collected", "record")
         if collected and not n:
             raise ValueError("missing collection intent")
@@ -272,6 +276,12 @@ class CertificationRunner:
             raise ValueError("full verification required")
         return _digest(subject.record_locator.content_digest)
 
+    @staticmethod
+    def _can_publish(steps: OfflineSteps, subject: Full7BSubject) -> bool:
+        if steps.prepare_publication is not None and steps.prepare_publication(subject) is not True:
+            return False
+        return steps.preflight() is True and steps.read_head(subject) is None
+
     def _finish(self, subject: Full7BSubject, *, mutate: bool) -> Report:
         try:
             steps = self.steps
@@ -299,7 +309,7 @@ class CertificationRunner:
             if state == "sealed":
                 if not mutate:
                     return Report("verified")
-                if steps.preflight() is not True or steps.read_head(subject) is not None:
+                if not self._can_publish(steps, subject):
                     return Report("blocked")
                 self._write("publish", record=record)
                 try:

@@ -20,7 +20,7 @@ from tests.readiness_ops import test_live_certification_service as heads
 from tests.readiness_ops.test_dual_7b_end_to_end import CLOCKS, _admitted_bundle, collect_signed_pair
 from tests.runtime_host.conftest import http_loopback as http_loopback
 from tests.runtime_host.test_tigris_store import tigris as tigris
-from smart_ads.contracts.effects import AuthorizationConsumptionRecord, ExecutionReceipt
+from tools.readiness_ops.certification_recovery import ConsumedSide, ConsumedPairRecovery
 from tools.governance.decomposition_fs import atomic_write_b2_json_out
 from tools.readiness_ops.certification_runner import Publication
 from tools.readiness_ops import ClockReading
@@ -45,6 +45,7 @@ class Rehearsal:
     build_store: Callable[[], Any]
     specs: dict[str, ProviderBackendSpec]
     db: heads.Backend
+    authorizations: dict[str, ArtifactLocator]
 
     @property
     def run_digest(self) -> str:
@@ -90,33 +91,13 @@ class Rehearsal:
         return subject
 
     def recover(self) -> Full7BSubject | None:
-        checkpoint = self.root / "selection.json"
-        if not checkpoint.exists():
-            return None
-        locators = loads_strict_json(checkpoint.read_bytes())
-        fields = {"record_locator", "candidate_effect_proof_locator", "reference_effect_proof_locator"}
-        if type(locators) is not dict or set(locators) != fields:
-            raise ValueError("incomplete or unexpected rehearsal evidence")
-        subject = replace(self.seed.subject, **{k: ArtifactLocator.from_dict(v) for k, v in locators.items()})
-        store = self.build_store()
-        for side in SIDES:
-            proof = store.get_json_artifact(getattr(subject, f"{side}_effect_proof_locator"))
-            ledger = open_ledger(self.specs[side])
-            row = ledger.get(world.loc_of(proof, "reservation_locator"))
-            if row is None or row.state != "consumed":
-                raise ValueError("missing consumed reservation")
-            stored = ledger.get_consumption(row.key)
-            if stored is None:
-                raise ValueError("missing consumption")
-            execution = ExecutionReceipt.from_dict(loads_strict_json(stored.execution_json), require_signed=True)
-            consumption = AuthorizationConsumptionRecord.from_dict(
-                loads_strict_json(stored.consumption_json), require_signed=True)
-            if (row.authorization.locator() != world.loc_of(proof, "authorization_locator")
-                    or execution.locator() != world.loc_of(proof, "execution_locator")
-                    or consumption.locator() != world.loc_of(proof, "consumption_locator")
-                    or execution.action_result_locator != world.loc_of(proof, "action_result_locator")):
-                raise ValueError("proof differs from consumed receipts")
-        return subject
+        def side(name: str) -> ConsumedSide:
+            return ConsumedSide(open_ledger(self.specs[name]), self.authorizations[name])
+
+        return ConsumedPairRecovery(
+            self.build_store(), self.seed.run_loc, self.seed.subject.gate3_selection_locator,
+            side("candidate"), side("reference"), self.verify, self.root / "selection.json",
+        ).recover()
 
     def _publication(self, state: heads.World) -> Publication:
         ev = state.ev
@@ -153,9 +134,10 @@ def rehearsal(backend: heads.Backend, tigris, tmp_path: Path) -> Iterator[Rehear
         remote = build()
         for ref in seed.store.iter_object_refs():
             assert remote.put_bytes(seed.store.get_bytes(ref)) == ref
+        auths = {side: world.side_documents(seed, side)["authorization"] for side in SIDES}
         del seed.store
         assert LiveCertHeadStore(backend.connect, backend.dialect).install_schema()
-        yield Rehearsal(tmp_path, seed, build, specs, backend)
+        yield Rehearsal(tmp_path, seed, build, specs, backend, auths)
 
 
 def test_reopen_consumed_pair_publish_once_and_reverify(rehearsal: Rehearsal) -> None:
