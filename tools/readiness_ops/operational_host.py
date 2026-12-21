@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from smart_ads.contracts.effects import AuthorizationReceipt
-from tools.governance.journal_fs import _exclusive, _snapshot, checkpoint_digest, is_fresh
+from tools.governance.journal_fs import _exclusive, _snapshot, checkpoint_digest, is_fresh, has_only_runner_entries
 from tools.readiness_ops import ceremony
 from tools.readiness_ops.certification_runner import CertificationRunner
 
@@ -29,6 +29,11 @@ def _require(ok: bool) -> None:
 
 def assess(config: HostContract, evidence: dict, pins: dict, *, at: str, uncertainty_ms: int) -> dict:
     """Diagnose a fresh start only. Previous intent always requires separate recovery."""
+    return _inspect(config, evidence, pins, at=at, uncertainty_ms=uncertainty_ms, replacement=False)
+
+
+def _inspect(config: HostContract, evidence: dict, pins: dict, *, at: str, uncertainty_ms: int,
+             replacement: bool) -> dict:
     result = {"scope": "operational_contract", "status": "BLOCKED", "effect_authorized": False,
               "journal_state": "not_evaluated"}
     try:
@@ -43,7 +48,16 @@ def assess(config: HostContract, evidence: dict, pins: dict, *, at: str, uncerta
         runner = CertificationRunner(config.journal, config.run_digest)
         with _exclusive(config.journal, config.run_digest) as directory:
             result["journal_state"] = runner.status().status
-            _require(result["journal_state"] == "new" and is_fresh(directory))
+            if replacement:
+                saved = runner._read("inventory", "evidence", "pins")
+                _require(saved is not None and all(
+                    saved[key] == inventory[key + "_digest"].removeprefix("sha256:")
+                    for key in ("evidence", "pins")
+                ))
+                _require(has_only_runner_entries(directory, config.run_digest))
+                _require(result["journal_state"] in {"sealed", "publication_in_doubt", "recorded"})
+            else:
+                _require(result["journal_state"] == "new" and is_fresh(directory))
             _require(_snapshot(directory, config.run_digest) == config.checkpoint_digest)
         return dict(result, status="PASS", evidence_digest=inventory["evidence_digest"],
                     pins_digest=inventory["pins_digest"])
