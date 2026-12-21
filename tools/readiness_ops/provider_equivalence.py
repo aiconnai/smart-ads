@@ -1,12 +1,12 @@
 """NON-PRODUCTION. Single-day Pipeboard MCP versus Meta Graph fixture diagnostic."""
 from smart_ads.adapters.pipeboard.reducer import META_CAMPAIGN_ID_RE, parse_campaign_row_metrics
-from smart_ads.adapters.pipeboard.wire import parse_pipeboard_mcp_result
+from smart_ads.adapters.pipeboard.wire import _validate_paging_object, parse_pipeboard_mcp_result
 from smart_ads.contracts.jcs import loads_strict_json
 from smart_ads.contracts.schemas import CanonicalQueryContract
 from smart_ads.reconciliation.bundle_native import NativeRequestProjection
 from smart_ads.reconciliation.bundle_reconcile import binding_members, resolve_profiles
 from smart_ads.reconciliation.tolerance import ComparisonSide, compare_sides
-from tools.readiness_ops.meta_reference_harness import _check_paging_single_page, _convert_metric
+from tools.readiness_ops.meta_reference_harness import _ACCOUNT_ID_RE, _check_paging_single_page, _convert_metric
 
 
 def _require(ok):
@@ -61,7 +61,7 @@ def assess_pair(*, query, profiles, gate3, run, scope, ids, account_id, version,
         day = query.date_range.start_date
         _require(day == query.date_range.end_date and query.ad_platform_ref == "meta")
         _require(bool(ids) and len(ids) == len(set(ids.values())))
-        _require(type(account_id) is str and account_id.isascii() and account_id.isdigit())
+        _require(type(account_id) is str and _ACCOUNT_ID_RE.fullmatch(account_id) is not None)
         _projection(candidate, query, ids, version, "insights")
         _projection(reference, query, ids, version, "act/insights")
         binding = binding_members(gate3_selection_locator=gate3, canonical_query_digest=query.canonical_query_digest,
@@ -74,7 +74,8 @@ def assess_pair(*, query, profiles, gate3, run, scope, ids, account_id, version,
         pipe = _index(rows, ids, day, account_id)
         graph = loads_strict_json(reference["body"])
         _check_paging_single_page(graph)
-        _require(set(graph.get("paging") or {}) <= {"next", "previous", "cursors"})
+        if "paging" in graph:
+            _validate_paging_object(graph["paging"])
         meta = _index(graph["data"], ids, day, account_id)
         report["stage"] = "metrics"
         for key, row in pipe.items():

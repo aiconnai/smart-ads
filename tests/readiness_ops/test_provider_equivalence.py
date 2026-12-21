@@ -49,28 +49,24 @@ def test_projection_mismatch(side, field, value):
                                      "day", "account", "campaign", "absent", "precision"])
 def test_response_mismatch(side, defect):
     args = pair_inputs()
-    wire = args[side]
-    mcp = side == "candidate"
-    data = json.loads(wire["result"]["content"][0]["text"] if mcp else wire["body"])
-    rows = data["data"]
-    row = rows[0 if mcp else 1]
-    if defect == "missing":
-        rows.pop()
-    elif defect == "duplicate":
-        rows.append(row)
-    elif defect == "page":
-        data["paging"] = {"next": "more"}
-    elif defect == "absent":
-        row.pop("clicks")
-    else:
-        row.update({"spend": {"spend": "500.01"}, "clicks": {"clicks": "120"},
-                    "impressions": {"impressions": "1001"}, "day": {"date_stop": "2026-11-11"},
-                    "account": {"account_id": "87654321"}, "campaign": {"campaign_id": "999999"},
-                    "precision": {"spend": "500.001"}}[defect])
-    if mcp:
-        wire["result"]["content"][0]["text"] = json.dumps(data)
-    else:
-        wire["body"] = json.dumps(data).encode()
+    def edit(data):
+        rows = data["data"]
+        row = rows[0 if side == "candidate" else 1]
+        if defect == "missing":
+            rows.pop()
+        elif defect == "duplicate":
+            rows.append(row)
+        elif defect == "page":
+            data["paging"] = {"next": "more"}
+        elif defect == "absent":
+            row.pop("clicks")
+        else:
+            row.update({"spend": {"spend": "500.01"}, "clicks": {"clicks": "120"},
+                        "impressions": {"impressions": "1001"}, "day": {"date_stop": "2026-11-11"},
+                        "account": {"account_id": "87654321"}, "campaign": {"campaign_id": "999999"},
+                        "precision": {"spend": "500.001"}}[defect])
+
+    _edit_payload(args, side, edit)
     report = assess_pair(**args)
     assert report["status"] == "BLOCKED" and report["effect_authorized"] is False
     assert "900001" not in str(report)
@@ -79,4 +75,40 @@ def test_response_mismatch(side, defect):
 def test_reject_profile_from_another_query():
     args = pair_inputs()
     args["profiles"][b.CLICKS] = b.profile_dict(b.CLICKS, query_digest=b.sha("e"))
+    assert assess_pair(**args)["status"] == "BLOCKED"
+
+
+def _edit_payload(args, side, edit):
+    wire = args[side]
+    mcp = side == "candidate"
+    data = json.loads(wire["result"]["content"][0]["text"] if mcp else wire["body"])
+    edit(data)
+    if mcp:
+        wire["result"]["content"][0]["text"] = json.dumps(data)
+    else:
+        wire["body"] = json.dumps(data).encode()
+
+
+@pytest.mark.parametrize("side", ["candidate", "reference"])
+@pytest.mark.parametrize("paging, expected", [
+    (None, "BLOCKED"), ({"cursors": 4}, "BLOCKED"), ({"cursors": {"next": "more"}}, "BLOCKED"),
+    ({"cursors": {"after": 7}}, "BLOCKED"), ({"cursors": {"after": "cursor"}}, "PASS"),
+])
+def test_closed_paging_contract(side, paging, expected):
+    args = pair_inputs()
+    _edit_payload(args, side, lambda data: data.update(paging=paging))
+    assert assess_pair(**args)["status"] == expected
+
+
+@pytest.mark.parametrize("account_id", ["0", "000001", "1" * 33])
+def test_invalid_native_account_even_when_both_sides_agree(account_id):
+    args = pair_inputs()
+    args["account_id"] = account_id
+
+    def update(data):
+        for row in data["data"]:
+            row["account_id"] = account_id
+
+    for side in ("candidate", "reference"):
+        _edit_payload(args, side, update)
     assert assess_pair(**args)["status"] == "BLOCKED"
