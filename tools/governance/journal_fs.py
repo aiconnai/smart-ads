@@ -8,7 +8,6 @@ import stat
 from contextlib import contextmanager
 from pathlib import Path
 
-from smart_ads.contracts.effects import AuthorizationReceipt
 from tools.governance.jcs import canonicalize as canonicalize_jcs
 from tools.governance.decomposition_fs import open_dir_nofollow
 
