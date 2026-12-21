@@ -3,8 +3,8 @@
 Execute na raiz do checkout com as dependências do projeto. O comando não importa testes, não resolve credenciais e não acessa provedores. Use uma área privada controlada pelo operador com arquivos regulares locais. Não use links, arquivos especiais ou dados de campanha. Uma pasta vazia retorna pendências.
 
 ```sh
-python -B -m tools.readiness_ops.diagnose report --inputs /private/rehearsal --pins /private/trust/pins.json
-python -B -m tools.readiness_ops.diagnose report --inputs /private/rehearsal --pins /private/trust/pins.json --format markdown
+PYTHONPATH=src python -B -m tools.readiness_ops.diagnose report --inputs /private/rehearsal --pins /private/trust/pins.json
+PYTHONPATH=src python -B -m tools.readiness_ops.diagnose report --inputs /private/rehearsal --pins /private/trust/pins.json --format markdown
 ```
 
 | Comando | Escopo cumulativo |

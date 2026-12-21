@@ -1,4 +1,6 @@
 import json
+import os
+from pathlib import Path
 import subprocess
 import sys
 from dataclasses import asdict
@@ -49,8 +51,10 @@ def test_report_offline(flags, capsys):
 
 
 def test_markdown_subprocess(flags):
+    root = Path(__file__).resolve().parents[2]
     proc = subprocess.run([sys.executable, "-B", "-m", "tools.readiness_ops.diagnose", "report",
-                           *flags, "--format", "markdown"], capture_output=True, text=True, check=True)
+                           *flags, "--format", "markdown"], cwd=root, capture_output=True, text=True,
+                          env=dict(os.environ, PYTHONPATH=str(root / "src")), check=True)
     assert "| composition | PASS | operator |" in proc.stdout
     assert "slot:" not in proc.stdout and flags[1] not in proc.stdout
 
