@@ -77,3 +77,16 @@ def test_wrong_instant_and_changed_slot_block_composition(flags, tmp_path, capsy
         assert result["checks"]["composition"] == "BLOCKED"
         assert result["engineering"] == "NOT_EVALUATED"
         path.write_bytes(before)
+
+
+@pytest.mark.parametrize("key", ["run", "artifact"])
+def test_missing_rest_receipts_are_provenance_gaps(key, flags, tmp_path, capsys):
+    path = tmp_path / "packet.json"
+    data = json.loads(path.read_bytes())
+    del data[key]
+    path.write_text(json.dumps(data))
+    assert main(["report", *flags]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["checks"]["release"] == "PASS"
+    assert result["checks"]["provenance"] == "MISSING"
+    assert result["checks"]["d4"] == "NOT_EVALUATED"
