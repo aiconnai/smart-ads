@@ -96,7 +96,7 @@ def latest_backup(directory: Path) -> BackupReceipt:
     return _decode_backup(row[0])
 
 
-def _probe(directory: Path, role: str, interval: int) -> dict:
+def _probe(directory: Path, role: str, interval: int, *, now: int | None = None) -> dict:
     path = directory / (role + ".sqlite")
     if not path.exists():
         return {"alerts": ["missing"], "age_seconds": None}
@@ -112,7 +112,7 @@ def _probe(directory: Path, role: str, interval: int) -> dict:
         finished = db.execute("SELECT state FROM attempts WHERE state!='running' ORDER BY id DESC LIMIT 1").fetchone()
     if not latest:
         return {"alerts": ["missing"], "age_seconds": None}
-    now = _now()
+    now = _now() if now is None else now
     started, state, cadence = latest
     if state not in ("ok", "failed", "running") or not 0 < started <= now:
         raise ValueError
