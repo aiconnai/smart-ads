@@ -63,3 +63,9 @@ def checkpoint_digest(journal: Path, run_digest: str) -> str:
 
 def is_fresh(directory: int) -> bool:
     return os.listdir(directory) == ["executor.lock"]
+
+
+def has_only_runner_entries(directory: int, run_digest: str) -> bool:
+    prefix = run_digest.removeprefix("sha256:")
+    stages = ("collect", "collected", "sealed", "publish", "ack", "complete", "inventory")
+    return set(os.listdir(directory)) <= {"executor.lock", *(f"{prefix}.{s}.json" for s in stages)}
