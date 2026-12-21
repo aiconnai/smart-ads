@@ -15,6 +15,7 @@ def test_restore_last_complete_snapshot_before_restart(tmp_path, monkeypatch):
     assert result["operational_targets"] == "NOT_EVALUATED"
     assert result["effect_authorized"] is False and result["synthetic"] is True
     assert result["recovery_ms"] >= 0
+    assert result["restart_ms"] >= 0
     with closing(sqlite3.connect(tmp_path / "backup.sqlite")) as db:
         assert db.execute("SELECT state FROM attempts ORDER BY id").fetchall() == [
             ("ok",), ("failed",), ("failed",), ("ok",),
@@ -47,3 +48,13 @@ def test_corrupt_archive_never_reaches_restore(tmp_path):
 @pytest.mark.parametrize("last,now,missing", [(None, 1, True), (2, 1, True), (1, 61, False), (1, 62, True)])
 def test_supervisor_heartbeat_independent_of_worker_status(last, now, missing):
     assert drill.heartbeat_missing(last, now) is missing
+
+
+@pytest.mark.parametrize("alive,running", [(False, True), (True, False), (True, True)])
+def test_only_live_worker_and_running_probe_refresh_heartbeat(tmp_path, monkeypatch, alive, running):
+    from types import SimpleNamespace
+
+    child = SimpleNamespace(is_alive=lambda: alive)
+    monkeypatch.setattr(drill.c, "_probe", lambda *_: {"running": running})
+    observed = drill._observe(tmp_path, child, 1, 62)
+    assert drill.heartbeat_missing(observed, 62) == (not (alive and running))

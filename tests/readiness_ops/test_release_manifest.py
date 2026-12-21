@@ -10,7 +10,7 @@ from tests.unit.test_certification_7a_record import build_valid_7a_world
 from tools.readiness_ops.release_manifest import assess_release, _digest
 
 
-def release_inputs(packet):
+def release_inputs(packet, *, alter_summary=None):
     _, evidence, pins = packet
     evidence, pins = copy.deepcopy((evidence, pins))
     cert = evidence["cert7a"]
@@ -23,6 +23,11 @@ def release_inputs(packet):
     with zipfile.ZipFile(data, "w") as bundle:
         summary = dict(manifest, mode="candidate", authority="none", signable=False, status="PASS",
                        candidate_convergence_verified=True)
+        summary["migration_run_context_locator"] = cert["migration_run_context_locator"]
+        for key in ("runner_binary_digest", "seccomp_profile_digest"):
+            summary[key] = cert["fixture_evidence"]["cases"][0]["runtime_readback"][key]
+        if alter_summary:
+            alter_summary(summary)
         bundle.writestr("etapa11_oci_summary.json", json.dumps(summary))
         bundle.writestr("wheel/smart_ads-1.whl", wheel)
     archive = data.getvalue()
@@ -73,4 +78,20 @@ def test_ci(packet):
 def test_mixed_governance(packet):
     args = release_inputs(packet)
     args["evidence"]["gov1"]["build_run_id"] = "other"
+    assert assess_release(**args)["status"] == "BLOCKED"
+
+
+@pytest.mark.parametrize("field", ["migration_run_context_locator", "runner_binary_digest", "seccomp_profile_digest"])
+@pytest.mark.parametrize("missing", [True, False])
+def test_repinned_summary_must_match_signed_release(packet, field, missing):
+    def alter(summary):
+        if missing:
+            del summary[field]
+        elif field == "migration_run_context_locator":
+            summary[field] = dict(summary[field], content_digest=_digest(b"other"))
+        else:
+            summary[field] = _digest(b"other")
+
+    args = release_inputs(packet, alter_summary=alter)
+    assert args["pins"]["release"]["ci"]["digest"] == _digest(args["archive"])
     assert assess_release(**args)["status"] == "BLOCKED"
