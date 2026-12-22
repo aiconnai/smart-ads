@@ -19,6 +19,8 @@ O supervisor pausa o escritor na barreira anterior à publicação e captura uma
 
 SQLite inclui bancos e arquivos auxiliares no volume. PostgreSQL usa um único pg_dump com os três schemas na mesma visão consistente e pg_restore em transação única no segundo cluster descartável do CI. O teste também remove cada componente individualmente ou aponta para schema ausente e exige recusa. Sem PostgreSQL descartável, o caso local é ignorado.
 
+Este ensaio mantém seu próprio auxiliar de cópia. A implementação reutilizável, fora dos testes, está em [cópia e restauração conjunta](../runtime_host/joint_backup.md).
+
 ## Medição sintética
 
 O resultado de `run_drill` separa `detection_ms` (ordem de parada até confirmação da morte), `restore_ms` (cópia, conferência de membros e importação), `validation_ms` (sucessão e reabertura) e `resume_ms` (chamada de retomada). `earlier_copy=POTENTIAL_LOSS` indica risco na cópia anterior e `mixed_copy=BLOCKED` indica rejeição da divergência entre banco e journal.
