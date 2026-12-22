@@ -1,0 +1,97 @@
+"""NON-PRODUCTION. Separate offline engineering evidence, operational eligibility and approval."""
+from tools.readiness_ops import acceptance_report as v2, ceremony, ceremony_identity, ci_bundle, custody
+
+ACTIONS = {
+    "release": "Conferir SHA, wheel e arquivo OCI",
+    "provenance": "Conferir a origem da execução OCI",
+    "d4": "Reverificar D4 e registro de chaves",
+    "inventory": "Revalidar escopo, assinaturas e janela",
+    "ci": "Conferir ZIP, execução e tentativa PostgreSQL",
+    "checkpoint": "Reconciliar journal, fase e predecessor sem repetir a coleta",
+    "head": "Conferir a cabeça em canal independente",
+    "custody": "Comprovar exclusividade entre máquinas",
+    "target": "Validar restauração e metas no alvo",
+    "providers": "Validar equivalência no escopo autorizado",
+    "authorization": "Solicitar decisão humana após a validação operacional",
+}
+PRIVATE = ("custody", "target", "providers", "authorization")
+
+
+def _head(report, directory, packet, trust, pins, dependencies, path):
+    try:
+        if path is None:
+            raise FileNotFoundError
+        anchor = v2._json(path)
+        succession = {}
+        if anchor["mode"] == "successor":
+            ceremony._require(set(anchor) == {"mode", "digest", "previous_digest", "snapshot"})
+            succession = dict(previous=v2._json(directory / "previous.json"),
+                              trusted_previous_digest=anchor["previous_digest"],
+                              trusted_checkpoint_digest=anchor["snapshot"])
+        else:
+            ceremony._require(anchor["mode"] == "initial" and set(anchor) == {"mode", "digest"})
+        checkpoint = v2._checkpoint(report, directory, packet, trust, pins, dependencies, **succession)
+        if checkpoint is not None:
+            report["checks"]["head"] = custody.assess(checkpoint, anchor["digest"])["status"]
+            report.update(sequence=checkpoint["sequence"], stage=checkpoint["stage"])
+    except Exception as error:
+        report["checks"]["head"] = v2._state(error)
+
+
+def _bundle(report, directory, packet, pins, path):
+    try:
+        if path is None:
+            raise FileNotFoundError
+        report["ci"] = ci_bundle._postgres(directory, packet, pins, v2._json(path))
+        report["valid_until"].update(oci=report["artifact_expires_at"], postgres=report["ci"]["expires_at"])
+        report["checks"]["ci"] = "PASS"
+    except ceremony._Expired:
+        report["checks"]["ci"] = "EXPIRED"
+    except Exception as error:
+        report["checks"]["ci"] = v2._state(error)
+
+
+def assess(directory, pins_path, pin_path, head_path, dependencies):
+    checks = dict.fromkeys(ACTIONS, "NOT_EVALUATED")
+    result = dict(schema="smart_ads/readiness/v3", scope="offline_decision", status="BLOCKED",
+                  engineering="BLOCKED", operational="BLOCKED", authorization="NOT_GRANTED",
+                  dispatch_available=False, effect_authorized=False, checks=checks, valid_until={},
+                  owners={k: (v2.OWNERS | {"head": "trust"})[k] for k in checks})
+    try:
+        packet = v2._json(directory / "packet.json")
+        clock = dict(at=packet["at"], uncertainty_ms=packet["uncertainty_ms"])
+        window = ceremony._Inventory({}, {}, **clock)
+        result.update(clock)
+        trust = v2._json(pins_path)
+        pins = ceremony_identity.split_pins(trust)
+        v2._admission(result, directory, packet, pins)
+        v2._inventory(result, packet, pins, clock)
+        _head(result, directory, packet, trust, pins, dependencies, head_path)
+        if "source_commit_sha" in result:
+            _bundle(result, directory, packet, pins, pin_path)
+        result["remaining_ms"] = {key: (ceremony._us(end) - window.deadline) // 1000
+                                  for key, end in result["valid_until"].items()}
+        if all(checks[key] == "PASS" for key in checks if key not in PRIVATE):
+            result["engineering"] = "PASS"
+    except Exception as error:
+        checks["release"] = v2._state(error)
+    result["blockers"] = [key for key in checks if checks[key] != "PASS"]
+    result["next_actions"] = {key: ACTIONS[key] for key in result["blockers"]}
+    return result
+
+
+def markdown(report):
+    lines = ["# Decisão 7B · diagnóstico offline", "", "Sem autorização de leitura ou despacho.", "",
+             "| Requisito | Estado | Responsável | Próxima ação |", "| --- | --- | --- | --- |"]
+    for key, value in report["checks"].items():
+        action = report["next_actions"].get(key, "—")
+        lines.append(f"| {key} | {value} | {report['owners'][key]} | {action} |")
+    lines.append("")
+    for key, value in report.items():
+        if key in ("owners", "checks", "next_actions"):
+            continue
+        if isinstance(value, dict):
+            lines.extend(f"- **{key}.{name}** `{item}`" for name, item in value.items())
+        else:
+            lines.append(f"- **{key}** `{value}`")
+    return "\n".join(lines)
