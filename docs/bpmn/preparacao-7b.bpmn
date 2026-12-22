@@ -8,7 +8,7 @@
     <bpmn:startEvent id="PreparationStart" name="Release candidata">
       <bpmn:outgoing>PreparationStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="PreparationStep1" name="Conferir OCI e PostgreSQL no SHA de 7A e GOV1">
+    <bpmn:task id="PreparationStep1" name="Conferir OCI e matriz v2 no SHA de 7A e GOV1">
       <bpmn:incoming>PreparationStartToStep1</bpmn:incoming>
       <bpmn:outgoing>PreparationStep1ToCheck1</bpmn:outgoing>
     </bpmn:task>
@@ -24,7 +24,7 @@
     <bpmn:endEvent id="PreparationStop1" name="Suspenso">
       <bpmn:incoming>PreparationHold1ToStop1</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="PreparationStep2" name="Validar janela, sucessão e cópia sem origem">
+    <bpmn:task id="PreparationStep2" name="Reobservar a fase e testar cópia sem origem">
       <bpmn:incoming>PreparationCheck1ToStep2</bpmn:incoming>
       <bpmn:outgoing>PreparationStep2ToCheck2</bpmn:outgoing>
     </bpmn:task>

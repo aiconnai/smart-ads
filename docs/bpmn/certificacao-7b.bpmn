@@ -4,6 +4,7 @@
     <bpmn:participant id="AdmissionPool" name="Admission" processRef="Admission" />
     <bpmn:participant id="PairPool" name="Pair" processRef="Pair" />
     <bpmn:participant id="RecoveryPool" name="Recovery" processRef="Recovery" />
+    <bpmn:participant id="SealedPool" name="Sealed" processRef="Sealed" />
   </bpmn:collaboration>
   <bpmn:process id="Admission" name="Preparar a cerimônia" isExecutable="false">
     <bpmn:documentation>Confira a inscrição ou a sucessão da cabeça sob custódia. A decisão v3 não concede autoridade ao executor. Use dados sintéticos e referências independentes. Revalide o inventário antes da coleta e da publicação. Se houver divergência, interrompa o ensaio.</bpmn:documentation>
@@ -156,7 +157,7 @@
     <bpmn:sequenceFlow id="PairHold3ToStop3" sourceRef="PairHold3" targetRef="PairStop3" />
   </bpmn:process>
   <bpmn:process id="Recovery" name="Retomar após registrar a intenção de publicação" isExecutable="false">
-    <bpmn:documentation>Isole o executor anterior e restaure as cópias verificadas. Uma confirmação perdida não permite novo envio. Na renovação operacional, confira a mesma identidade e o mesmo fingerprint. Uma mudança exige nova certificação.</bpmn:documentation>
+    <bpmn:documentation>Isole o executor anterior e restaure as cópias verificadas. Uma confirmação perdida não permite novo envio. Sem confirmação, exija prova independente para encerrar sem sucesso. Na renovação, confira identidade e fingerprint.</bpmn:documentation>
     <bpmn:startEvent id="RecoveryStart" name="Retomada">
       <bpmn:outgoing>RecoveryStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
@@ -229,6 +230,81 @@
     <bpmn:sequenceFlow id="RecoveryHold2ToStop2" sourceRef="RecoveryHold2" targetRef="RecoveryStop2" />
     <bpmn:sequenceFlow id="RecoveryCheck3ToHold3" sourceRef="RecoveryCheck3" targetRef="RecoveryHold3" name="Não" />
     <bpmn:sequenceFlow id="RecoveryHold3ToStop3" sourceRef="RecoveryHold3" targetRef="RecoveryStop3" />
+  </bpmn:process>
+  <bpmn:process id="Sealed" name="Retomar o par selado antes da intenção" isExecutable="false">
+    <bpmn:documentation>Sem intenção registrada, confira o estado durável antes de considerar a primeira publicação. Se o estado for incerto, interrompa a retomada. Só o supervisor libera nova análise após conferir a geração e a custódia.</bpmn:documentation>
+    <bpmn:startEvent id="SealedStart" name="Par selado">
+      <bpmn:outgoing>SealedStartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="SealedStep1" name="Revogar escritor e conferir geração e journal">
+      <bpmn:incoming>SealedStartToStep1</bpmn:incoming>
+      <bpmn:outgoing>SealedStep1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="SealedCheck1" name="Sem intenção?">
+      <bpmn:incoming>SealedStep1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>SealedCheck1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>SealedCheck1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="SealedHold1" name="Se houver intenção, seguir para o fluxo 03">
+      <bpmn:incoming>SealedCheck1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>SealedHold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="SealedStop1" name="Suspenso">
+      <bpmn:incoming>SealedHold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="SealedStep2" name="Revalidar recibos e o par sem nova coleta">
+      <bpmn:incoming>SealedCheck1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>SealedStep2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="SealedCheck2" name="Provas íntegras?">
+      <bpmn:incoming>SealedStep2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>SealedCheck2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>SealedCheck2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="SealedHold2" name="Operador isola a execução e apura a falha">
+      <bpmn:incoming>SealedCheck2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>SealedHold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="SealedStop2" name="Suspenso">
+      <bpmn:incoming>SealedHold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="SealedStep3" name="Reobservar a fase e conferir admissão e head">
+      <bpmn:incoming>SealedCheck2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>SealedStep3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="SealedCheck3" name="Apto e sem head?">
+      <bpmn:incoming>SealedStep3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>SealedCheck3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>SealedCheck3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="SealedHold3" name="Suspender até nova análise independente">
+      <bpmn:incoming>SealedCheck3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>SealedHold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="SealedStop3" name="Suspenso">
+      <bpmn:incoming>SealedHold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="SealedFinish" name="Registrar intenção e tentar o primeiro CAS">
+      <bpmn:incoming>SealedCheck3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>SealedFinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="SealedEnd" name="Seguir para o fluxo 03">
+      <bpmn:incoming>SealedFinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="SealedStartToStep1" sourceRef="SealedStart" targetRef="SealedStep1" />
+    <bpmn:sequenceFlow id="SealedStep1ToCheck1" sourceRef="SealedStep1" targetRef="SealedCheck1" />
+    <bpmn:sequenceFlow id="SealedCheck1ToStep2" sourceRef="SealedCheck1" targetRef="SealedStep2" name="Sim" />
+    <bpmn:sequenceFlow id="SealedStep2ToCheck2" sourceRef="SealedStep2" targetRef="SealedCheck2" />
+    <bpmn:sequenceFlow id="SealedCheck2ToStep3" sourceRef="SealedCheck2" targetRef="SealedStep3" name="Sim" />
+    <bpmn:sequenceFlow id="SealedStep3ToCheck3" sourceRef="SealedStep3" targetRef="SealedCheck3" />
+    <bpmn:sequenceFlow id="SealedCheck3ToFinish" sourceRef="SealedCheck3" targetRef="SealedFinish" name="Sim" />
+    <bpmn:sequenceFlow id="SealedFinishToEnd" sourceRef="SealedFinish" targetRef="SealedEnd" />
+    <bpmn:sequenceFlow id="SealedCheck1ToHold1" sourceRef="SealedCheck1" targetRef="SealedHold1" name="Não" />
+    <bpmn:sequenceFlow id="SealedHold1ToStop1" sourceRef="SealedHold1" targetRef="SealedStop1" />
+    <bpmn:sequenceFlow id="SealedCheck2ToHold2" sourceRef="SealedCheck2" targetRef="SealedHold2" name="Não" />
+    <bpmn:sequenceFlow id="SealedHold2ToStop2" sourceRef="SealedHold2" targetRef="SealedStop2" />
+    <bpmn:sequenceFlow id="SealedCheck3ToHold3" sourceRef="SealedCheck3" targetRef="SealedHold3" name="Não" />
+    <bpmn:sequenceFlow id="SealedHold3ToStop3" sourceRef="SealedHold3" targetRef="SealedStop3" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram">
     <bpmndi:BPMNPlane id="Plane" bpmnElement="Map">
@@ -669,6 +745,152 @@
       <bpmndi:BPMNEdge id="RecoveryHold3ToStop3_di" bpmnElement="RecoveryHold3ToStop3">
         <di:waypoint x="842" y="1204.0" />
         <di:waypoint x="842" y="1244.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="SealedPool_di" bpmnElement="SealedPool" isHorizontal="true">
+        <dc:Bounds x="0" y="1350" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SealedStart_di" bpmnElement="SealedStart">
+        <dc:Bounds x="72.0" y="1466.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="1501" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SealedStep1_di" bpmnElement="SealedStep1">
+        <dc:Bounds x="129.0" y="1441.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SealedCheck1_di" bpmnElement="SealedCheck1">
+        <dc:Bounds x="321.0" y="1459.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="1410" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SealedHold1_di" bpmnElement="SealedHold1">
+        <dc:Bounds x="269.0" y="1576.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SealedStop1_di" bpmnElement="SealedStop1">
+        <dc:Bounds x="328.0" y="1694.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="1729" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SealedStep2_di" bpmnElement="SealedStep2">
+        <dc:Bounds x="394.0" y="1441.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SealedCheck2_di" bpmnElement="SealedCheck2">
+        <dc:Bounds x="571.0" y="1459.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="1410" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SealedHold2_di" bpmnElement="SealedHold2">
+        <dc:Bounds x="519.0" y="1576.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SealedStop2_di" bpmnElement="SealedStop2">
+        <dc:Bounds x="578.0" y="1694.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="1729" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SealedStep3_di" bpmnElement="SealedStep3">
+        <dc:Bounds x="644.0" y="1441.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SealedCheck3_di" bpmnElement="SealedCheck3">
+        <dc:Bounds x="821.0" y="1459.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="1410" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SealedHold3_di" bpmnElement="SealedHold3">
+        <dc:Bounds x="769.0" y="1576.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SealedStop3_di" bpmnElement="SealedStop3">
+        <dc:Bounds x="828.0" y="1694.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="1729" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SealedFinish_di" bpmnElement="SealedFinish">
+        <dc:Bounds x="926.0" y="1441.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SealedEnd_di" bpmnElement="SealedEnd">
+        <dc:Bounds x="1124.0" y="1466.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="1501" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="SealedStartToStep1_di" bpmnElement="SealedStartToStep1">
+        <di:waypoint x="100.0" y="1480" />
+        <di:waypoint x="129.0" y="1480" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SealedStep1ToCheck1_di" bpmnElement="SealedStep1ToCheck1">
+        <di:waypoint x="275.0" y="1480" />
+        <di:waypoint x="321.0" y="1480" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SealedCheck1ToStep2_di" bpmnElement="SealedCheck1ToStep2">
+        <di:waypoint x="363.0" y="1480" />
+        <di:waypoint x="394.0" y="1480" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="1456" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SealedStep2ToCheck2_di" bpmnElement="SealedStep2ToCheck2">
+        <di:waypoint x="540.0" y="1480" />
+        <di:waypoint x="571.0" y="1480" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SealedCheck2ToStep3_di" bpmnElement="SealedCheck2ToStep3">
+        <di:waypoint x="613.0" y="1480" />
+        <di:waypoint x="644.0" y="1480" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="1456" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SealedStep3ToCheck3_di" bpmnElement="SealedStep3ToCheck3">
+        <di:waypoint x="790.0" y="1480" />
+        <di:waypoint x="821.0" y="1480" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SealedCheck3ToFinish_di" bpmnElement="SealedCheck3ToFinish">
+        <di:waypoint x="863.0" y="1480" />
+        <di:waypoint x="926.0" y="1480" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="1456" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SealedFinishToEnd_di" bpmnElement="SealedFinishToEnd">
+        <di:waypoint x="1072.0" y="1480" />
+        <di:waypoint x="1124.0" y="1480" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SealedCheck1ToHold1_di" bpmnElement="SealedCheck1ToHold1">
+        <di:waypoint x="342" y="1501.0" />
+        <di:waypoint x="342" y="1576.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="1524" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SealedHold1ToStop1_di" bpmnElement="SealedHold1ToStop1">
+        <di:waypoint x="342" y="1654.0" />
+        <di:waypoint x="342" y="1694.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SealedCheck2ToHold2_di" bpmnElement="SealedCheck2ToHold2">
+        <di:waypoint x="592" y="1501.0" />
+        <di:waypoint x="592" y="1576.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="1524" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SealedHold2ToStop2_di" bpmnElement="SealedHold2ToStop2">
+        <di:waypoint x="592" y="1654.0" />
+        <di:waypoint x="592" y="1694.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SealedCheck3ToHold3_di" bpmnElement="SealedCheck3ToHold3">
+        <di:waypoint x="842" y="1501.0" />
+        <di:waypoint x="842" y="1576.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="1524" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SealedHold3ToStop3_di" bpmnElement="SealedHold3ToStop3">
+        <di:waypoint x="842" y="1654.0" />
+        <di:waypoint x="842" y="1694.0" />
       </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>

@@ -33,3 +33,7 @@ Para um futuro piloto privado, o produtor deve vincular o gasto ao snapshot, à 
 | [Certificação 7B](bpmn/certificacao-7b.bpmn) · [PDF](bpmn/certificacao-7b.pdf) | Preparação, comparação e retomada. Cada participante descreve uma entrada independente. |
 | [Continuidade](bpmn/continuidade.bpmn) · [PDF](bpmn/continuidade.pdf) | Exportação, backup independente e monitoramento dos dois processos |
 | [Outcomes](bpmn/outcomes.bpmn) · [PDF](bpmn/outcomes.pdf) | Revisões, comparação de campanhas dentro da mesma safra e decisão humana em ensaio sintético |
+
+## Rodada 6
+
+O [executor isolado](../tools/readiness_ops/OPERATIONAL_EXECUTOR.md) reutiliza o runner de certificação. A admissão assinada vincula execução, cabeça e geração. O PostgreSQL verifica a posse na transação da publicação. Essa transação não inclui chamadas externas, arquivos do journal ou o ledger. A recuperação cruza os recibos e a cabeça antes de decidir.

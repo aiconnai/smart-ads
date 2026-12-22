@@ -45,7 +45,7 @@
       <bpmn:outgoing>Flow_Valid_Series</bpmn:outgoing>
       <bpmn:outgoing>Flow_Valid_ValidStop</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:task id="ValidStop" name="Recusar lote e registrar divergências">
+    <bpmn:task id="ValidStop" name="Recusar lote e manter a última revisão válida">
       <bpmn:incoming>Flow_Valid_ValidStop</bpmn:incoming>
       <bpmn:outgoing>Flow_ValidStop_ValidEnd</bpmn:outgoing>
     </bpmn:task>
