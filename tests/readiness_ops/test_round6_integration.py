@@ -307,8 +307,8 @@ def _close(env, ledger, head):
     """Administrative closure from an independent readback of the restored head table."""
     run = env.contract.run_digest.removeprefix("sha256:")
     record = json.loads((env.contract.journal / f"{run}.publish.json").read_text())["record"]
-    evidence = dict(schema="smart_ads/publication_evidence/v1", run=run, record=record,
-                    source="publication_store_readback", observer="principal:observer",
+    evidence = dict(schema="smart_ads/publication_evidence/v2", run=run, record=record,
+                    journal_snapshot=env.contract.checkpoint_digest, source="publication_store_readback", observer="principal:observer",
                     observed_at=ex._iso("04:18:01"), head=head, history_complete=False, writer_fenced=True)
     request = dict(disposition="confirmed", responsible="principal:closure", reason="synthetic readback",
                    decided_at=ex._iso("04:18:02"))

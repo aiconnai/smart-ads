@@ -17,13 +17,13 @@ from tools.readiness_ops.ceremony_identity import _digest
 from tools.readiness_ops.cert7b_cli import _read_regular_json_object
 from tools.readiness_ops.certification_runner import CertificationRunner
 
-_SCHEMA = "smart_ads/publication_closure/v1"
+_SCHEMA = "smart_ads/publication_closure/v2"
 _COLLECTION = "smart_ads/collection_closure/v1"
 _COLLECTION_FIELDS = frozenset({"schema", "run", "journal_snapshot", "side", "observer", "observed_at",
                                 "history_complete", "writer_fenced", "dispatch_observed"})
-_EVIDENCE = "smart_ads/publication_evidence/v1"
+_EVIDENCE = "smart_ads/publication_evidence/v2"
 _SOURCES = ("publication_store_readback", "publication_store_audit")
-_FIELDS = frozenset({"schema", "run", "record", "source", "observer", "observed_at", "head",
+_FIELDS = frozenset({"schema", "run", "record", "journal_snapshot", "source", "observer", "observed_at", "head",
                      "history_complete", "writer_fenced"})
 _NEXT = {
     None: ("confirmed", "proven_absent", "insufficient"),
@@ -61,6 +61,7 @@ def _evidence(doc, trusted_digest, facts, decided_us):
     ceremony._require(set(saved) == _FIELDS and saved["schema"] == _EVIDENCE)
     ceremony._require(_digest(saved) == trusted_digest)
     ceremony._require(saved["run"] == facts["run"] and saved["record"] == facts["record"])
+    ceremony._require(saved["journal_snapshot"] == facts["journal_snapshot"])
     ceremony._require(saved["source"] in _SOURCES and _principal(saved["observer"]))
     ceremony._require(saved["head"] is None or _hex(saved["head"]))
     ceremony._require(all(type(saved[key]) is bool for key in ("history_complete", "writer_fenced")))
@@ -68,11 +69,19 @@ def _evidence(doc, trusted_digest, facts, decided_us):
     return saved
 
 
+def _fenced_history(evidence):
+    """A complete audit must postdate every known gap in writer exclusion, including ties."""
+    unfenced = [ceremony._us(item["observed_at"]) for item in evidence if not item["writer_fenced"]]
+    last_gap = max(unfenced) if unfenced else None
+    return any(item["history_complete"] and item["writer_fenced"]
+               and (last_gap is None or ceremony._us(item["observed_at"]) > last_gap) for item in evidence)
+
+
 def _classify(expected_head, evidence):
     """Absence needs complete history and a fenced writer. An empty readback alone proves nothing."""
     seen = [item for item in evidence if item["head"] is not None]
     if not seen:
-        fenced = any(item["history_complete"] and item["writer_fenced"] for item in evidence)
+        fenced = _fenced_history(evidence)
         return "proven_absent" if fenced and expected_head is None else "insufficient"
     heads = {item["head"] for item in seen}
     first = min(ceremony._us(item["observed_at"]) for item in seen)
@@ -97,8 +106,9 @@ def _collection_disposition(facts, evidence):
     # Even one possibly consumed side rules out a fresh run on the basis of absence.
     if facts["record"] is not None or any(item["dispatch_observed"] for item in evidence):
         return "insufficient"
-    absent = {item["side"] for item in evidence if item["history_complete"] and item["writer_fenced"]}
-    return "proven_absent" if absent == {"candidate", "reference"} else "insufficient"
+    absent = all(_fenced_history([item for item in evidence if item["side"] == side])
+                 for side in ("candidate", "reference"))
+    return "proven_absent" if absent else "insufficient"
 
 
 def _entry(facts, prior, request, documents, digests):

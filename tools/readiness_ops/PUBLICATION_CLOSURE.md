@@ -7,7 +7,7 @@ Use `reconcile` em `publication_in_doubt` ou `reconcile-collection` em `collecti
 ## Entradas
 
 - Livro: diretório existente, privado (`0700`), fora do journal.
-- Evidência `smart_ads/publication_evidence/v1`, com exatamente os campos `schema`, `run`, `record`, `source`, `observer`, `observed_at`, `head`, `history_complete` e `writer_fenced`. `run`, `record` e `head` são digests hexadecimais de 64 caracteres, sem `sha256:`. `head` é `null` quando nada foi encontrado. `source` é `publication_store_readback` ou `publication_store_audit`.
+- Evidência `smart_ads/publication_evidence/v2`, com exatamente os campos `schema`, `run`, `record`, `journal_snapshot`, `source`, `observer`, `observed_at`, `head`, `history_complete` e `writer_fenced`. `run`, `record` e `head` são digests hexadecimais de 64 caracteres, sem `sha256:`. `head` é `null` quando nada foi encontrado. `source` é `publication_store_readback` ou `publication_store_audit`.
 - Pedido: `disposition`, `responsible`, `reason` e `decided_at`. Identidades usam o formato `principal:nome`. O responsável não pode ter sido observador de nenhuma evidência do caso.
 - Referências independentes (`pins`): `journal_snapshot`, `evidence` (um digest por documento, na ordem) e `tip` (digest da última decisão, `null` na primeira). Obtenha-as por canal separado do pacote.
 
@@ -19,6 +19,10 @@ Use `reconcile` em `publication_in_doubt` ou `reconcile-collection` em `collecti
 | `proven_absent` | Nenhum head observado, sem recibo no journal, e uma observação com histórico completo e escritor bloqueado no destino |
 | `insufficient` | Qualquer outro caso, inclusive conflito |
 | `closed_inconclusive` | Encerramento pelo responsável, somente após `insufficient` e enquanto a evidência continuar insuficiente |
+
+O observador inclui em `journal_snapshot` o digest do diário após a intenção, conferido com o canal independente. Evidências e entradas de publicação v1 não comprovam esse vínculo e não são aceitas para retomar. Preserve o histórico anterior em arquivo separado e exija nova avaliação do incidente antes de qualquer reentrada.
+
+Para provar ausência, a auditoria completa precisa ser estritamente posterior a toda observação que indique um escritor sem bloqueio. Um empate é inconclusivo. Para coleta, confira essa ordem separadamente em cada lado.
 
 As evidências anteriores permanecem na avaliação. Um conflito não pode ser descartado em decisão posterior.
 

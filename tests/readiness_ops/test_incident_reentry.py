@@ -115,8 +115,8 @@ def test_confirmation_cannot_replace_live_readback(env):
     assert first.status == "publication_in_doubt" and env.takeover(first.time_floor)
     run, journal = env.contract.run_digest, env.contract.journal
     record = json.loads(next(journal.glob("*.publish.json")).read_text())["record"]
-    doc = dict(schema="smart_ads/publication_evidence/v1", run=run.removeprefix("sha256:"), record=record,
-               source="publication_store_readback", observer="principal:auditor", head="a" * 64,
+    doc = dict(schema="smart_ads/publication_evidence/v2", run=run.removeprefix("sha256:"), record=record,
+               journal_snapshot=env.contract.checkpoint_digest, source="publication_store_readback", observer="principal:auditor", head="a" * 64,
                observed_at=_iso("04:18:01"), history_complete=False, writer_fenced=True)
     pins = dict(journal_snapshot=env.contract.checkpoint_digest, evidence=[_digest(doc)], tip=None)
     result = closure.reconcile(journal, run, env.closure_ledger, _request("confirmed"), [doc], pins)
@@ -169,8 +169,8 @@ def test_conflicting_heads_block_resume_even_after_empty_followup(env):
     assert first.status == "publication_in_doubt" and env.takeover(first.time_floor)
     run, journal = env.contract.run_digest, env.contract.journal
     record = json.loads(next(journal.glob("*.publish.json")).read_text())["record"]
-    docs = [dict(schema="smart_ads/publication_evidence/v1", run=run.removeprefix("sha256:"), record=record,
-                 source="publication_store_readback", observer="principal:auditor", head=h * 64,
+    docs = [dict(schema="smart_ads/publication_evidence/v2", run=run.removeprefix("sha256:"), record=record,
+                 journal_snapshot=env.contract.checkpoint_digest, source="publication_store_readback", observer="principal:auditor", head=h * 64,
                  observed_at=_iso("04:18:01"), history_complete=False, writer_fenced=True) for h in ("a", "b")]
     pins = dict(journal_snapshot=env.contract.checkpoint_digest, evidence=[_digest(doc) for doc in docs], tip=None)
     with patch.object(Publication, "read_head", return_value="a" * 64) as read:
@@ -185,3 +185,74 @@ def test_conflicting_heads_block_resume_even_after_empty_followup(env):
             pins.update(tip=tip, evidence=[])
         read.assert_not_called()
     assert len(env.state.seen_requests) == 1
+
+
+@pytest.mark.parametrize("second", [0, 1])
+def test_publication_absence_requires_audit_after_last_unfenced_sample(case, second):
+    case.steps.publish.side_effect = TimeoutError()
+    assert case.runner.run().status == "publication_in_doubt"
+    documents = (case.evidence(second=second), case.evidence(fenced=True))
+    assert case.decide("proven_absent", *documents)["status"] == "BLOCKED"
+    opened = case.decide("insufficient", *documents)
+    assert opened["reentry"]["same_run"] == "administrative_only"
+    later = case.evidence(second=2, fenced=True)
+    result = case.decide("proven_absent", later, tip=opened["entry_digest"])
+    assert result["status"] == "PASS"
+
+
+@pytest.mark.parametrize("second", ["04:18:00", "04:18:01"])
+def test_collection_absence_requires_latest_fence_per_side(incident, second):
+    docs = (incident.audit("candidate", writer_fenced=False, observed_at=_iso(second)),
+            incident.audit("candidate", observed_at=_iso("04:18:00")), incident.audit("reference"))
+    assert incident.decide("proven_absent", *docs)["status"] == "BLOCKED"
+    opened = incident.decide("insufficient", *docs)
+    later = incident.audit("candidate", observed_at=_iso("04:18:02"))
+    result = incident.decide("proven_absent", later, tip=opened["entry_digest"])
+    assert result["status"] == "PASS"
+
+
+def test_pre_intent_publication_audit_is_not_incident_evidence(case):
+    before = case.evidence(fenced=True)
+    case.steps.publish.side_effect = TimeoutError()
+    assert case.runner.run().status == "publication_in_doubt"
+    assert case.decide("proven_absent", before)["status"] == "BLOCKED"
+    legacy = case.evidence(fenced=True, schema="smart_ads/publication_evidence/v1")
+    del legacy["journal_snapshot"]
+    assert case.decide("proven_absent", legacy)["status"] == "BLOCKED"
+    assert not list(case.ledger.iterdir())
+
+
+def test_open_without_conflict_allows_only_readback(env):
+    env.lose = True
+    first = env.executor().execute("run")
+    env.lose = False
+    assert first.status == "publication_in_doubt" and env.takeover(first.time_floor)
+    pins = dict(journal_snapshot=env.contract.checkpoint_digest, tip=None, evidence=[])
+    result = closure.reconcile(env.contract.journal, env.contract.run_digest, env.closure_ledger,
+                               _request("insufficient"), [], pins)
+    assert result["reentry"]["same_run"] == "readback_only"
+    with patch.object(OfflinePair, "collect") as collect, patch.object(Publication, "publish") as publish:
+        signed = env.admission(action="resume", closure_tip=result["entry_digest"])
+        assert env.executor(admission=signed).execute("resume").status == "complete"
+        collect.assert_not_called()
+        publish.assert_not_called()
+    assert len(env.state.seen_requests) == 1
+
+
+def test_closed_uncertain_collection_cannot_resume_executor(env):
+    env.clock.after[7] = lambda: env.fence.revoke(env.head["ceremony_digest"], expected_generation=1)
+    first = env.executor().execute("run")
+    assert first.status == "collection_in_doubt"
+    run, journal = env.contract.run_digest, env.contract.journal
+    pins = dict(journal_snapshot=checkpoint_digest(journal, run), tip=None, evidence=[])
+    for disposition in ("insufficient", "closed_inconclusive"):
+        result = closure.reconcile_collection(journal, run, env.closure_ledger, _request(disposition), [], pins)
+        assert result["status"] == "PASS"
+        pins.update(tip=result["entry_digest"])
+    assert not env.takeover(first.time_floor)
+    signed = env.admission(action="resume", closure_tip=pins["tip"])
+    with patch.object(OfflinePair, "collect") as collect, patch.object(Publication, "publish") as publish:
+        assert env.executor(admission=signed, clock=env.new_clock("04:18:10")).execute("resume") == op.Outcome("blocked")
+        collect.assert_not_called()
+        publish.assert_not_called()
+    assert checkpoint_digest(journal, run) == pins["journal_snapshot"]
