@@ -51,3 +51,18 @@ O [workflow](../../.github/workflows/runtime-postgres.yml) exige todos os [casos
 4. Com coleta incerta, congelar o journal e reconciliar os registros sem repetir a leitura. Se faltar registro, cabeça ou checkpoint confiável, manter a parada. Com publicação incerta, verificar o recibo e a cabeça antes de qualquer retomada. Fora da janela, limitar-se a confirmar o efeito já ocorrido. Nunca renovar a janela alterando o pacote antigo.
 
 Consulte [preparação](../bpmn/preparacao-7b.pdf), [certificação](../bpmn/certificacao-7b.pdf) e [continuidade](../bpmn/continuidade.pdf).
+
+## Rodada 6 · Critérios para encaminhar à homologação
+
+1. Engenharia confere o SHA testado, a tentativa do workflow e o digest independente do [manifesto](../../tools/ci/acceptance_cases.txt). Exija cada caso uma vez, sem falhas nem saltos, e confira as versões de Python e pytest. O recibo v1 serve ao histórico. A decisão v3 exige v2. O SHA de merge simulado de um PR vale só para o ensaio.
+2. Operações separa o resultado da simulação local do teste com PostgreSQL descartável. Com escritores suspensos, preserve banco, journal e objetos no [mesmo conjunto](../../tools/runtime_host/joint_backup.md). Guarde o digest separadamente. Restaure sem origem em destino vazio e compare a geração e a cabeça com a última referência independente. Recuse uma cópia defasada mesmo se o journal não mudou.
+3. O supervisor exercita [retomada e encerramento](certification-7b.md) com perda de resposta antes e depois da intenção. Registre a fase observada, o responsável e o motivo de cada bloqueio.
+
+### Pendências privadas antes de qualquer operação
+
+- [ ] Responsável pela release confirma proveniência no SHA integrado e revisa a proteção vigente da branch.
+- [ ] Custodiante valida isolamento do alvo, privilégios de escrita, revogação, retenção e restauração independente.
+- [ ] Operador demonstra relógio autenticado, persistência do piso temporal entre processos e observabilidade de incidentes.
+- [ ] Revisores independentes homologam provedores, escopos, limites de tempo e a autorização específica em uma release própria.
+
+O parecer favorável permite submeter as evidências à revisão humana. O [executor](../../tools/readiness_ops/OPERATIONAL_EXECUTOR.md) permanece bloqueado por padrão. Nenhuma tarefa desta lista habilita uma 7B real.

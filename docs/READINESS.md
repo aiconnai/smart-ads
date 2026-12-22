@@ -38,3 +38,7 @@ Os D4 versionados expiraram em 09/12/2026 conforme o [ADR-0002 §2.2](adr/ADR-00
 - **Produção bloqueada.** Exigir revisão de privacidade, operação paralela, Gate 4, exercício de reversão e autorização humana para a transição.
 
 Para cada nova versão, registre SHA, run, escopo, responsável, data, validade e localizador verificável em ambiente restrito. Refaça a conferência na mudança de build ou de escopo. Não copie recibos privados para o repositório público. Um teste ignorado não conta como aprovação.
+
+## Rodada 6
+
+O [roteiro de aceitação](operations/acceptance-7b.md) separa a matriz v2 do CI, a decisão v3 e a admissão assinada. Permanecem pendentes a homologação privada, a comprovação de custódia e o aceite independente. O executor desta versão só admite ensaio sintético.

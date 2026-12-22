@@ -4,7 +4,7 @@ Consulte a [matriz da Rodada 5](acceptance-7b.md) para o ensaio offline, as pend
 
 [BPMN](../bpmn/certificacao-7b.bpmn) · [PDF](../bpmn/certificacao-7b.pdf) · [Contratos de execução](../../tools/readiness_ops/README.md)
 
-O diagrama descreve três entradas. Use apenas dados sintéticos e provedores simulados no ensaio. Uma execução real exige decisão e evidências próprias. O registro da pré-checagem nunca substitui uma assinatura ou concede permissão.
+O diagrama descreve quatro entradas. Use apenas dados sintéticos e provedores simulados no ensaio. Uma execução real exige decisão e evidências próprias. O registro da pré-checagem nunca substitui uma assinatura ou concede permissão.
 
 ## 1. Preparar a cerimônia
 
@@ -77,9 +77,24 @@ Uma etapa pode retornar `PASS`, `MISSING`, `EXPIRED` ou `BLOCKED`. Após a prime
 ### Reprodução sintética
 
 ```sh
-python -B -m pytest -q -rs -W error tests/readiness_ops/test_integrated_rehearsal.py tests/readiness_ops/test_execution_host_crash.py
+python -B -m pytest -q -rs -W error tests/readiness_ops/test_integrated_rehearsal.py tests/readiness_ops/test_execution_host_crash.py tests/readiness_ops/test_round6_integration.py
 ```
+
+O ensaio da Rodada 6 amplia o R-07 com a restauração conjunta do banco, journal e objetos após perda da resposta. A simulação SQLite roda localmente. O caso PostgreSQL exige os dois clusters descartáveis do CI. Um salto local não comprova recuperação no banco.
 
 O diagnóstico integrado usa o contrato da consulta do executor e as amostras nativas. Só o teste positivo executa o par local com candidato simulado e referência em loopback. Ele reabre o journal, verifica o recibo e exige uma única chamada local. Os testes de queda exercitam a morte do processo separadamente.
 
 O job PostgreSQL repete a execução com ledgers PostgreSQL e chama o exercício R-07 em dois clusters descartáveis do CI. O R-07 restaura uma base sintética separada de D4, catálogo e provedores. Essa prova não restaura o journal POSIX do executor nem mede PITR, RPO ou RTO do ambiente definitivo. Sem esses clusters o caso fica ignorado e deve ser conferido no CI.
+
+## Retomada e encerramento na Rodada 6
+
+A quarta página cobre o par selado sem intenção. Antes de considerar o primeiro CAS, o supervisor revoga o escritor anterior, confere a geração e reobserva a mesma fase. Revalide os recibos, o relógio, a margem de 60 segundos e a ausência de head. Qualquer dúvida sobre a intenção interrompe o processo. A terceira página vale quando há intenção registrada.
+
+| Situação | Quem intervém e quando | Condição para prosseguir |
+| --- | --- | --- |
+| Relógio ou recibo fora da janela | Operador antes da próxima chamada | Obter nova evidência e admissão assinada para a mesma cabeça. |
+| Resposta de publicação perdida | Supervisor imediatamente após o timeout | Isolar o escritor e ler a loja e a auditoria de forma independente. Nunca repetir o CAS. |
+| Evidência insuficiente | Revisor independente antes de encerrar o incidente | Registrar `insufficient` e preservar o bloqueio até nova prova ou encerramento inconclusivo. |
+| Cópia antiga ou destino incerto | Custodiante antes de restaurar | Reconciliar o destino visível, comparar com a referência externa e rejeitar qualquer retrocesso. |
+
+O registro administrativo de [publicação](../../tools/readiness_ops/publication_closure.py) fica separado do journal. Confirmação requer prova da mesma execução. Ausência comprovada e encerramento inconclusivo não conferem sucesso nem autorização para nova tentativa. Preserve o digest da última entrada fora do registro.
