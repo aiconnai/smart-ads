@@ -225,3 +225,41 @@ def test_command_line(case, capsys):
     assert json.loads(capsys.readouterr().out)["disposition"] == "confirmed"
     assert closure.main(["review", *common]) == 1
     assert str(case.root) not in capsys.readouterr().out
+
+
+def test_relative_alias_cannot_write_into_journal(case, monkeypatch):
+    _doubt(case)
+    monkeypatch.chdir(case.root)
+    before = checkpoint_digest(case.journal, case.run)
+    request = dict(disposition="insufficient", responsible="principal:operator", reason="review", decided_at=DECIDED)
+    pins = dict(journal_snapshot=before, evidence=[], tip=None)
+    result = closure.reconcile(case.journal, case.run, case.journal.relative_to(case.root), request, [], pins)
+    assert result["status"] == "BLOCKED"
+    assert checkpoint_digest(case.journal, case.run) == before
+
+
+def test_retry_requires_durable_directory(case, monkeypatch):
+    import os
+    import stat
+    _doubt(case)
+    sync = os.fsync
+
+    def fail(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("directory unavailable")
+        sync(fd)
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(os, "fsync", fail)
+        assert case.decide("insufficient")["status"] == "BLOCKED"
+        assert len(list(case.ledger.glob("*.closure.*.json"))) == 1
+        assert case.decide("insufficient")["status"] == "BLOCKED"
+    assert case.decide("insufficient")["status"] == "PASS"
+
+
+def test_no_inherited_observations_on_record_change(case, monkeypatch):
+    _doubt(case)
+    prior = case.decide("insufficient", case.evidence())
+    facts = closure._journal(case.journal, case.run)
+    monkeypatch.setattr(closure, "_journal", lambda *_: dict(facts, record="a"*64))
+    assert case.decide("closed_inconclusive", tip=prior["entry_digest"])["status"] == "BLOCKED"
