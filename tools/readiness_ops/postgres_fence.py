@@ -434,6 +434,8 @@ def fenced_connection_factory(connect: ConnectionFactory, lease: WriterLease, *,
     held = _lease(lease)
 
     def register(cur: Any) -> None:
+        for setting in _SETTINGS:
+            cur.execute(setting)
         fence_effect(cur, held, expected_head_digest=expected_head_digest, effect_id=effect_id,
                      payload_digest=payload_digest)
 
@@ -488,11 +490,17 @@ def _protect(cur: Any, table: str) -> bool:
     found = {name: state for name, state in _triggers(cur, schema, (table, table)).items()
              if name in {_ROW_GUARD, _TRUNCATE_GUARD}}
     if found:
+        cur.execute("SELECT t.tgtype FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+                    "WHERE n.nspname=%s AND c.relname=%s AND t.tgname=%s", (schema, table, _ROW_GUARD))
+        # AFTER ROW for insert, update and delete. Reject older BEFORE-only installations.
+        if cur.fetchone() != (29,):
+            raise FenceTamperError("fence: destination requires final row validation")
         if len(found) != 2 or set(found.values()) != {"A"}:
             raise FenceTamperError("fence: destination guard is partial or disabled")
         return False
     target = f'"{schema}"."{table}"'
-    cur.execute(f"CREATE TRIGGER {_ROW_GUARD} BEFORE INSERT OR UPDATE OR DELETE ON {target} FOR EACH ROW "
+    cur.execute(f"CREATE TRIGGER {_ROW_GUARD} AFTER INSERT OR UPDATE OR DELETE ON {target} FOR EACH ROW "
                 f"EXECUTE FUNCTION \"{schema}\".ceremony_fence_destination_fn('{schema}')")
     cur.execute(f"CREATE TRIGGER {_TRUNCATE_GUARD} BEFORE TRUNCATE ON {target} FOR EACH STATEMENT "
                 f"EXECUTE FUNCTION \"{schema}\".ceremony_fence_forbidden_fn()")

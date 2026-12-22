@@ -149,6 +149,7 @@ def test_adapted_store_needs_an_explicit_transaction() -> None:
     # Registration fails on this fake: the write transaction must stay unusable except for ROLLBACK.
     with pytest.raises(FenceError):
         cur.execute("BEGIN")
+    assert fake.log[3:5] == ["SET LOCAL lock_timeout = '5s'", "SET LOCAL statement_timeout = '30s'"]
     with pytest.raises(FenceError, match="explicit transaction"):
         cur.execute("INSERT INTO t VALUES (1)")
     cur.execute("ROLLBACK")
@@ -226,11 +227,10 @@ def test_races_have_one_winner_and_no_duplicate_effect(db: SimpleNamespace) -> N
     assert _markers(db) == ["one"] and db.fence.reconcile_effect(db.ceremony, "effect:stale") is None
 
 
-def _wait_for_blocked_replacement(db: SimpleNamespace) -> None:
+def _wait_for_blocked_replacement(db: SimpleNamespace, writer_pid: int) -> None:
     deadline = monotonic() + 4
-    query = ("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-             "AND query LIKE 'UPDATE ceremony_writer_fence SET generation%'")
-    while _sql(db.connect, query)[0][0] != 1:
+    query = "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid)))"
+    while not _sql(db.connect, query, (writer_pid,))[0][0]:
         assert monotonic() < deadline, "replacement did not wait for the writer"
         sleep(0.01)
 
@@ -238,8 +238,11 @@ def _wait_for_blocked_replacement(db: SimpleNamespace) -> None:
 def test_replacement_waits_for_the_writer_already_in_its_transaction(db: SimpleNamespace) -> None:
     old = db.fence.enroll(db.initial, db.first)
     entered, release = Event(), Event()
+    pids = []
 
     def apply(cur: FencedCursor) -> None:
+        cur.execute("SELECT pg_backend_pid()")
+        pids.append(cur.fetchone()[0])
         _put(db.ceremony, "inflight")(cur)
         entered.set()
         if not release.wait(timeout=15):
@@ -250,7 +253,7 @@ def test_replacement_waits_for_the_writer_already_in_its_transaction(db: SimpleN
         try:
             assert entered.wait(timeout=15)
             replacing = pool.submit(_replace, db, 1)
-            _wait_for_blocked_replacement(db)
+            _wait_for_blocked_replacement(db, pids[0])
             assert not replacing.done() and _markers(db) == []
         finally:
             release.set()
@@ -461,3 +464,14 @@ def test_real_certification_head_store_commits_with_its_effect(db: SimpleNamespa
     assert db.fence.reconcile_effect(db.ceremony, "publish:2") is None
     assert db.fence.reconcile_effect(db.ceremony, "publish:1").generation == 2
     assert plain.read_head(heads._IDENT) == row
+
+
+def test_destination_checks_final_row(db):
+    lease = db.fence.enroll(db.initial, db.first)
+    _sql(db.connect, f"""CREATE FUNCTION rewrite_sink() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN NEW.ceremony_digest := '{CEREMONY}'; RETURN NEW; END; $$""")
+    _sql(db.connect, "CREATE TRIGGER z_rewrite BEFORE INSERT ON fence_sink "
+                     "FOR EACH ROW EXECUTE FUNCTION rewrite_sink()")
+    with pytest.raises(FenceError, match="database guard"):
+        _write(db, lease, "rewrite")
+    assert not _markers(db) and db.fence.reconcile_effect(db.ceremony, "effect:rewrite") is None
