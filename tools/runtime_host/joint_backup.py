@@ -249,14 +249,25 @@ def backup(volume: Path, destination: Path, database: SnapshotDatabase, *,
     return JointReceipt(digest, timings)
 
 
+def _read_manifest(stream: BinaryIO) -> bytes:
+    """Bound allocation to this regular file and reject changes in length before digest verification."""
+    info = os.fstat(stream.fileno())
+    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= _MAX_MANIFEST:
+        raise JointBackupError("joint_backup: invalid manifest size or type")
+    raw = stream.read(info.st_size + 1)
+    if len(raw) != info.st_size:
+        raise JointBackupError("joint_backup: manifest size changed")
+    return raw
+
+
 def _load(backup_set: Path, trusted_digest: str) -> dict[str, Any]:
     """Authenticate the manifest against the external digest, then every member against the manifest."""
     _require(type(trusted_digest) is str and _SHA.fullmatch(trusted_digest) is not None)
     _require(backup_set.is_absolute() and set(os.listdir(backup_set)) == {_MANIFEST, _DUMP, _VOLUME})
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(backup_set / _MANIFEST, flags), "rb") as stream:
-        raw = stream.read(_MAX_MANIFEST + 1)
-    if len(raw) > _MAX_MANIFEST or _sha256(raw) != trusted_digest:
+        raw = _read_manifest(stream)
+    if _sha256(raw) != trusted_digest:
         raise JointBackupError("joint_backup: not the trusted set (older, replaced or altered)")
     manifest = loads_strict_json(raw)
     _require(manifest["schema"] == SCHEMA and canonicalize_jcs(manifest) == raw)
