@@ -67,7 +67,7 @@ def test_missing_evidence(tmp_path, flags, file):
 
 def test_baseline_loss(monkeypatch):
     lines = Path("tools/ci/acceptance_cases.txt").read_text().splitlines()
-    monkeypatch.setattr(Path, "read_bytes", lambda self: "\n".join(lines[1:]).encode())
+    monkeypatch.setattr(Path, "read_bytes", lambda self: "\n".join(lines[1:] + [""]).encode())
     with pytest.raises(ValueError, match="baseline"):
         required()
 

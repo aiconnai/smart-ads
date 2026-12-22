@@ -20,6 +20,14 @@ def suite():
     return root
 
 
+def evidence(raw):
+    pin = dict(matrix_digest=matrix()[1], digest="sha256:" + hashlib.sha256(raw).hexdigest(), run_id=8, run_attempt=2,
+               artifact_id=88, conclusion="success", head_sha=SHA, created_at="2026-11-10T00:00:00Z",
+               expires_at="2026-11-12T00:00:00Z")
+    clock = dict(at="2026-11-11T04:12:00Z", uncertainty_ms=1)
+    return pin, clock
+
+
 @pytest.mark.parametrize("event", ["push", "pull_request"])
 def test_receipt_against_offline_verifier(event):
     env = dict(ENV, GITHUB_EVENT_NAME=event)
@@ -27,10 +35,7 @@ def test_receipt_against_offline_verifier(event):
         env["GITHUB_REF"] = "refs/pull/123/merge"
     raw = json.dumps(receipt(suite(), env, SHA)).encode()
     assert b"private" not in raw
-    pin = dict(matrix_digest=matrix()[1], digest="sha256:" + hashlib.sha256(raw).hexdigest(), run_id=8, run_attempt=2,
-               artifact_id=88, conclusion="success", head_sha=SHA, created_at="2026-11-10T00:00:00Z",
-               expires_at="2026-11-12T00:00:00Z")
-    clock = dict(at="2026-11-11T04:12:00Z", uncertainty_ms=1)
+    pin, clock = evidence(raw)
     if event == "push":
         assert _check_proof(raw, pin, SHA, clock)["artifact_id"] == 88
     else:
@@ -55,7 +60,7 @@ def test_no_receipt_for_incomplete_coverage(change):
 def test_round_five_case_cannot_disappear(monkeypatch):
     from pathlib import Path
     lines = Path("tools/ci/acceptance_cases.txt").read_text().splitlines()
-    monkeypatch.setattr(Path, "read_bytes", lambda self: "\n".join(lines[:105] + lines[106:]).encode())
+    monkeypatch.setattr(Path, "read_bytes", lambda self: "\n".join(lines[:105] + lines[106:] + [""]).encode())
     with pytest.raises(ValueError, match="baseline"):
         required()
 
@@ -71,10 +76,7 @@ def test_current_decision_refuses_other_coverage(change):
         for key in ("required_cases", "passed_cases", "skipped_cases", "matrix_digest", "python_version", "pytest_version"):
             del payload[key]
     raw = json.dumps(payload).encode()
-    pin = dict(matrix_digest=matrix()[1], digest="sha256:" + hashlib.sha256(raw).hexdigest(),
-               run_id=8, run_attempt=2, artifact_id=88, conclusion="success", head_sha=SHA,
-               created_at="2026-11-10T00:00:00Z", expires_at="2026-11-12T00:00:00Z")
-    clock = dict(at="2026-11-11T04:12:00Z", uncertainty_ms=1)
+    pin, clock = evidence(raw)
     if payload["schema"].endswith("/v1"):
         assert _check_proof(raw, pin, SHA, clock)["artifact_id"] == 88
     with pytest.raises((ValueError, KeyError)):
