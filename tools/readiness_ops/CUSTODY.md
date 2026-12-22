@@ -10,7 +10,7 @@ Uma instância de `SimulatedCustody` representa uma autoridade independente para
 
 A função pura `assess(checkpoint, trusted_head_digest)` compara um checkpoint já inspecionado com a cabeça independente. Não comprova atualidade, posse da concessão ou existência de supervisão externa. Um PASS é sempre sintético.
 
-O teste usa threads e uma trava em memória. A separação entre supervisor e escritor é lógica. Se a autoridade for perdida, interrompa o ensaio. Recriá-la vazia não recupera seu histórico. Para operação real ainda são necessárias persistência externa, autorização de supervisores, isolamento de máquinas e aplicação da exclusividade pelo próprio destino.
+O teste usa threads e uma trava em memória. A separação entre supervisor e escritor é lógica. Se a autoridade for perdida, interrompa o ensaio. Recriá-la vazia não recupera seu histórico. A versão persistente está em [exclusividade no PostgreSQL](POSTGRES_FENCE.md), também restrita a ensaio. Para operação real ainda são necessárias persistência externa, autorização de supervisores, isolamento de máquinas e aplicação da exclusividade pelo próprio destino.
 
 ```sh
 PYTHONPATH=.:src python3 -B -m pytest -q -W error tests/readiness_ops/test_custody.py
