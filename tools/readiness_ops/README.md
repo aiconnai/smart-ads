@@ -25,3 +25,5 @@ Veja o [roteiro integrado](../../docs/operations/certification-7b.md) para execu
 | [Inventário #77](https://github.com/aiconnai/smart-ads/pull/77) | `CEREMONY.md` | Comparação com referências independentes, sem autorização |
 
 Veja o [diagnóstico offline da Rodada 3](diagnose.md) para conferir um pacote local sem executar a coleta.
+
+Para `publication_in_doubt`, siga a [reconciliação administrativa](PUBLICATION_CLOSURE.md). Para nova observação sem mover a custódia, veja [custódia](CUSTODY.md).

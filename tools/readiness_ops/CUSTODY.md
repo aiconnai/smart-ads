@@ -8,6 +8,17 @@ Uma instância de `SimulatedCustody` representa uma autoridade independente para
 4. Após nova inspeção, `advance(lease, inspection, trusted_digest)` compara o predecessor com a cabeça e valida a sucessão antes de atualizar. A concessão permanece, a referência anterior perde a validade. Em disputa, pare o perdedor e reconcilie o estado.
 5. `set_available(False)` suspende escritas e progressão. Restabelecer o serviço não reativa uma concessão interrompida. Após reconciliação e isolamento, o supervisor precisa obter nova concessão com `replace`.
 
+## Observação posterior na mesma fase
+
+`reobservation.reobserve(contract, evidence, pins, dependencies, head=..., trusted_head_digest=..., trusted_checkpoint_digest=...)` gera uma observação `smart_ads/ceremony_observation/v1` sem criar checkpoint nem mover a cabeça. Exige:
+
+- relógio assinado por chave ativa de papel `clock` no registro fixado;
+- instante estritamente posterior e limite inferior sem regressão;
+- mesma fase, mesmo escopo e journal idêntico ao registrado na cabeça;
+- inventário ainda dentro das janelas.
+
+Para encadear, informe `previous` e `trusted_previous_digest` da última observação. `observe(lease, resultado, observation_digest)` guarda o piso de tempo na autoridade, e `advance` recusa sucessor anterior a ele. O piso fica em memória. `inspect_checkpoint` e a conferência `successor` não o conhecem.
+
 A função pura `assess(checkpoint, trusted_head_digest)` compara um checkpoint já inspecionado com a cabeça independente. Não comprova atualidade, posse da concessão ou existência de supervisão externa. Um PASS é sempre sintético.
 
 O teste usa threads e uma trava em memória. A separação entre supervisor e escritor é lógica. Se a autoridade for perdida, interrompa o ensaio. Recriá-la vazia não recupera seu histórico. Para operação real ainda são necessárias persistência externa, autorização de supervisores, isolamento de máquinas e aplicação da exclusividade pelo próprio destino.
