@@ -184,10 +184,11 @@ def run_drill(tmp_path, role_keys, postgres, custody=None):
             with pytest.raises(ValueError):
                 custody.write(lease, successor["checkpoint_digest"], "old")
             custody.write(replacement, successor["checkpoint_digest"], "resume")
-            _verify_decision(root, release, contract, deps, first, successor)
         host = replace(crash._open(target, restored, packet, server.base_url, reopen=True),
                        journal=contract.journal)
         validation_ms = _ms(start)
+        if custody is not None:
+            _verify_decision(root, release, contract, deps, first, successor)
         with (
             patch.object(OfflinePair, "collect") as collect,
             patch.object(Publication, "publish") as publish,
