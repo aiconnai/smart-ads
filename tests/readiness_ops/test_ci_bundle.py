@@ -7,12 +7,14 @@ import zipfile
 import pytest
 
 from tests.readiness_ops.test_acceptance_report import flags, packet, receipt, role_keys, setup
-from tools.ci.acceptance_evidence import required
+from tools.ci.acceptance_evidence import coverage, matrix, required
 from tools.readiness_ops.ci_bundle import assess
 
 
 def bundle(tmp_path, flags):
-    argv = receipt(tmp_path, flags)
+    cases, digest = matrix()
+    argv = receipt(tmp_path, flags, dict(schema="smart_ads/acceptance_ci/v2", **coverage(len(cases), digest)),
+                   matrix_digest=digest)
     pin_path = Path(argv[-1])
     pin = json.loads(pin_path.read_text())
     archive = tmp_path / "acceptance.zip"
@@ -65,7 +67,7 @@ def test_missing_evidence(tmp_path, flags, file):
 
 def test_baseline_loss(monkeypatch):
     lines = Path("tools/ci/acceptance_cases.txt").read_text().splitlines()
-    monkeypatch.setattr(Path, "read_text", lambda self: "\n".join(lines[1:]))
+    monkeypatch.setattr(Path, "read_bytes", lambda self: "\n".join(lines[1:]).encode())
     with pytest.raises(ValueError, match="baseline"):
         required()
 

@@ -12,7 +12,7 @@ O resultado exige admissão final OCI e D4, os dois workflows distintos no mesmo
 
 ## Proteção de branch pendente de aprovação administrativa
 
-1. Verificar no PR e na main a conclusão de postgres e postgres-governance. Este último depende de sucesso e do identificador publicado pelo upload. A matriz preserva as 92 linhas originais como base. Acrescentar casos no fim e revisar explicitamente qualquer mudança do resumo da base.
+1. Verificar no PR e na main a conclusão de postgres e postgres-governance. Este último depende de sucesso e do identificador publicado pelo upload. Exigir o recibo v2 e o matrix_digest independente da matriz completa conforme ACCEPTANCE.md.
 2. Após autorização específica, registrar em ambiente privado a configuração anterior e acrescentar postgres-governance do GitHub Actions aos checks obrigatórios da main. Preservar pytest, oci-governance, atualização estrita e as demais proteções.
 3. Relê-la após a alteração e confirmar em PR descartável que falha ou ausência do check impede integração. Se o contexto estiver incorreto, manter os merges suspensos e restaurar a configuração anterior sob aprovação.
 4. Até a confirmação administrativa, conferir manualmente os três controles antes de integrar. Publicar o workflow sozinho não torna o contexto obrigatório na branch.
