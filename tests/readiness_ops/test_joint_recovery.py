@@ -2,6 +2,11 @@
 from contextlib import ExitStack
 from copy import copy
 from dataclasses import replace
+from tests.readiness_ops.test_release_admission import admission_inputs
+from tests.readiness_ops.test_decision import prepare
+from tests.readiness_ops.test_diagnose import write_bundle
+from tools.readiness_ops.custody import SimulatedCustody
+from tools.readiness_ops import decision, diagnose
 import multiprocessing
 import shutil
 import signal
@@ -109,6 +114,8 @@ def run_drill(tmp_path, role_keys, postgres, custody=None):
         path.mkdir(mode=0o700)
     packet = crash.fixture.build_packet(source, role_keys)
     world, evidence, pins = packet
+    release = admission_inputs(packet)
+    pins.update(release["pins"])
     deps = dependencies(evidence)
     del world.store
     initial = _enroll(source / "journal", evidence)
@@ -180,6 +187,8 @@ def run_drill(tmp_path, role_keys, postgres, custody=None):
         host = replace(crash._open(target, restored, packet, server.base_url, reopen=True),
                        journal=contract.journal)
         validation_ms = _ms(start)
+        if custody is not None:
+            _verify_decision(root, release, contract, deps, first, successor)
         with (
             patch.object(OfflinePair, "collect") as collect,
             patch.object(Publication, "publish") as publish,
@@ -208,8 +217,27 @@ def run_drill(tmp_path, role_keys, postgres, custody=None):
 
 @pytest.mark.parametrize("postgres", [False, True], ids=["sqlite", "postgresql"])
 def test_joint_recovery(tmp_path, role_keys, postgres):
-    report = run_drill(tmp_path, role_keys, postgres)
+    custody = SimulatedCustody()
+    report = run_drill(tmp_path, role_keys, postgres, custody)
+    assert custody.markers == ("resume",)
     assert report["status"] == "PASS"
     assert report["earlier_copy"] == "POTENTIAL_LOSS" and report["mixed_copy"] == "BLOCKED"
     assert report["source_required"] is False
     assert all(report[key] >= 0 for key in ("detection_ms", "restore_ms", "validation_ms", "resume_ms"))
+
+def _verify_decision(root, release, contract, deps, first, successor):
+    inputs = root / "decision"
+    inputs.mkdir(mode=0o700)
+    flags = write_bundle(inputs, release, contract, deps)
+    prepare(inputs, flags, successor, first)
+    args = (inputs, inputs / "pins.json", inputs / "independent.json", inputs / "head.json", diagnose._dependencies)
+    report = decision.assess(*args)
+    assert report["engineering"] == "PASS", report["blockers"]
+    assert report["checkpoint_digest"] == successor["checkpoint_digest"]
+    assert report["ceremony_digest"] == first["ceremony_digest"]
+    assert report["stage"] == "publication_in_doubt"
+    assert report["authorization"] == "NOT_GRANTED" and report["operational"] == "BLOCKED"
+    assert report["blockers"] == ["custody", "target", "providers", "authorization"]
+    assert not report["dispatch_available"] and not report["effect_authorized"]
+    (inputs / "previous.json").unlink()
+    assert decision.assess(*args)["engineering"] == "BLOCKED"

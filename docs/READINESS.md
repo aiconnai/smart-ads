@@ -1,6 +1,6 @@
 # Prontidão operacional
 
-Consulte a [matriz da Rodada 4](operations/acceptance-7b.md) para o ensaio offline, as pendências privadas e os critérios de parada. A 7B real continua bloqueada.
+Consulte a [matriz da Rodada 5](operations/acceptance-7b.md) para o ensaio offline, as pendências privadas e os critérios de parada. A 7B real continua bloqueada.
 
 **7B real e produção bloqueadas.** O diagnóstico desta revisão usa dados sintéticos. Uma aprovação no CI não concede autorização. Registre resultados de cada release separadamente, vinculados ao SHA final.
 

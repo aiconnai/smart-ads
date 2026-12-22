@@ -6,11 +6,11 @@
     <bpmn:participant id="RecoveryPool" name="Recovery" processRef="Recovery" />
   </bpmn:collaboration>
   <bpmn:process id="Admission" name="Preparar a cerimônia" isExecutable="false">
-    <bpmn:documentation>Separe a identidade da release e da cerimônia das amostras de relógio e dos checkpoints do executor. Use dados sintéticos e referências independentes. Revalide o inventário antes da coleta e da publicação. Se houver divergência, interrompa o ensaio.</bpmn:documentation>
+    <bpmn:documentation>Confira a inscrição ou a sucessão da cabeça sob custódia. A decisão v3 não concede autoridade ao executor. Use dados sintéticos e referências independentes. Revalide o inventário antes da coleta e da publicação. Se houver divergência, interrompa o ensaio.</bpmn:documentation>
     <bpmn:startEvent id="AdmissionStart" name="Build candidato">
       <bpmn:outgoing>AdmissionStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="AdmissionStep1" name="Vincular CI, SHA, wheel e OCI à admissão final">
+    <bpmn:task id="AdmissionStep1" name="Vincular wheel, OCI e PostgreSQL ao mesmo SHA">
       <bpmn:incoming>AdmissionStartToStep1</bpmn:incoming>
       <bpmn:outgoing>AdmissionStep1ToCheck1</bpmn:outgoing>
     </bpmn:task>
