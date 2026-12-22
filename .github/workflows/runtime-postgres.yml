@@ -12,6 +12,8 @@ jobs:
   postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      receipt: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,7 +74,21 @@ jobs:
       - name: Verify mandatory synthetic cases and emit a minimal receipt
         run: python3 -I tools/ci/acceptance_evidence.py "$RUNNER_TEMP/acceptance.xml" "$RUNNER_TEMP/acceptance.json"
       - uses: actions/upload-artifact@v4
+        id: upload
         with:
           name: acceptance-7b-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/acceptance.json
           if-no-files-found: error
+
+  postgres-governance:
+    needs: postgres
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Require successful PostgreSQL and uploaded acceptance evidence
+        env:
+          RESULT: ${{ needs.postgres.result }}
+          RECEIPT: ${{ needs.postgres.outputs.receipt }}
+        run: |
+          [[ "$RESULT" == success && "$RECEIPT" =~ ^[1-9][0-9]*$ ]] || exit 1
