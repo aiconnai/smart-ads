@@ -25,7 +25,10 @@ def _members(root):
 
 
 def _invoke(command, data=None):
-    result = subprocess.run(command, input=data, capture_output=True, timeout=120, check=False)
+    try:
+        result = subprocess.run(command, input=data, capture_output=True, timeout=120, check=False)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise ValueError("disposable database transfer failed") from None
     if result.returncode:
         raise ValueError("disposable database transfer failed")
     return result.stdout

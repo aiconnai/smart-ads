@@ -23,4 +23,6 @@ SQLite inclui bancos e arquivos auxiliares no volume. PostgreSQL usa um único p
 
 O resultado de `run_drill` separa `detection_ms` (ordem de parada até confirmação da morte), `restore_ms` (cópia, conferência de membros e importação), `validation_ms` (sucessão e reabertura) e `resume_ms` (chamada de retomada). `earlier_copy=POTENTIAL_LOSS` indica risco na cópia anterior e `mixed_copy=BLOCKED` indica rejeição da divergência entre banco e journal.
 
+A medição de `detection_ms` começa imediatamente antes do SIGKILL e termina após o join do filho. Exclui a descoberta da falha, as barreiras de publicação e o tempo para decidir o isolamento.
+
 A janela entre a última cópia e uma perda efetiva não é mensurada. O ensaio não demonstra PITR, RPO, RTO, exclusão distribuída ou latência de monitor real. A origem precisa existir na captura, sem dependência dela na restauração. Os resultados não autorizam operação real.
