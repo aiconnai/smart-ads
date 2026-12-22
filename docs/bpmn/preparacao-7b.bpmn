@@ -2,6 +2,7 @@
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="Preparation7B" targetNamespace="urn:smart-ads:preparation-7b">
   <bpmn:collaboration id="Map">
     <bpmn:participant id="PreparationPool" name="Preparation" processRef="Preparation" />
+    <bpmn:participant id="HomologationPool" name="Homologation" processRef="Homologation" />
   </bpmn:collaboration>
   <bpmn:process id="Preparation" name="Avaliar a preparação sem autorizar leitura" isExecutable="false">
     <bpmn:documentation>Reúna os resultados por requisito e identifique quem resolve cada pendência. A autorização continua independente. Mesmo com engenharia aprovada, a decisão v3 bloqueia a operação. Custódia, alvo, provedores e autorização exigem análise privada.</bpmn:documentation>
@@ -77,6 +78,81 @@
     <bpmn:sequenceFlow id="PreparationHold2ToStop2" sourceRef="PreparationHold2" targetRef="PreparationStop2" />
     <bpmn:sequenceFlow id="PreparationCheck3ToHold3" sourceRef="PreparationCheck3" targetRef="PreparationHold3" name="Não" />
     <bpmn:sequenceFlow id="PreparationHold3ToStop3" sourceRef="PreparationHold3" targetRef="PreparationStop3" />
+  </bpmn:process>
+  <bpmn:process id="Homologation" name="Examinar o pacote de homologação" isExecutable="false">
+    <bpmn:documentation>Use apenas o pacote sintético. A avaliação de engenharia e a aprovação humana permanecem separadas. A consulta à proteção é somente leitura. O pacote sintético não comprova a homologação do ambiente real.</bpmn:documentation>
+    <bpmn:startEvent id="HomologationStart" name="Parecer v3">
+      <bpmn:outgoing>HomologationStartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="HomologationStep1" name="Conferir SHA, ambiente, escopo e cerimônia">
+      <bpmn:incoming>HomologationStartToStep1</bpmn:incoming>
+      <bpmn:outgoing>HomologationStep1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="HomologationCheck1" name="Vínculos válidos?">
+      <bpmn:incoming>HomologationStep1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>HomologationCheck1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>HomologationCheck1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="HomologationHold1" name="Reunir evidências da mesma versão">
+      <bpmn:incoming>HomologationCheck1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>HomologationHold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="HomologationStop1" name="Suspenso">
+      <bpmn:incoming>HomologationHold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="HomologationStep2" name="Validar custódia, alvo e provedores">
+      <bpmn:incoming>HomologationCheck1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>HomologationStep2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="HomologationCheck2" name="Provas vigentes?">
+      <bpmn:incoming>HomologationStep2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>HomologationCheck2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>HomologationCheck2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="HomologationHold2" name="Pedir renovação ou apurar revogação">
+      <bpmn:incoming>HomologationCheck2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>HomologationHold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="HomologationStop2" name="Suspenso">
+      <bpmn:incoming>HomologationHold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="HomologationStep3" name="Comparar checks exigidos com a política">
+      <bpmn:incoming>HomologationCheck2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>HomologationStep3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="HomologationCheck3" name="Política atendida?">
+      <bpmn:incoming>HomologationStep3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>HomologationCheck3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>HomologationCheck3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="HomologationHold3" name="Registrar divergência para o responsável">
+      <bpmn:incoming>HomologationCheck3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>HomologationHold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="HomologationStop3" name="Suspenso">
+      <bpmn:incoming>HomologationHold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="HomologationFinish" name="Encaminhar diagnóstico para análise humana">
+      <bpmn:incoming>HomologationCheck3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>HomologationFinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="HomologationEnd" name="Sem autorização">
+      <bpmn:incoming>HomologationFinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="HomologationStartToStep1" sourceRef="HomologationStart" targetRef="HomologationStep1" />
+    <bpmn:sequenceFlow id="HomologationStep1ToCheck1" sourceRef="HomologationStep1" targetRef="HomologationCheck1" />
+    <bpmn:sequenceFlow id="HomologationCheck1ToStep2" sourceRef="HomologationCheck1" targetRef="HomologationStep2" name="Sim" />
+    <bpmn:sequenceFlow id="HomologationStep2ToCheck2" sourceRef="HomologationStep2" targetRef="HomologationCheck2" />
+    <bpmn:sequenceFlow id="HomologationCheck2ToStep3" sourceRef="HomologationCheck2" targetRef="HomologationStep3" name="Sim" />
+    <bpmn:sequenceFlow id="HomologationStep3ToCheck3" sourceRef="HomologationStep3" targetRef="HomologationCheck3" />
+    <bpmn:sequenceFlow id="HomologationCheck3ToFinish" sourceRef="HomologationCheck3" targetRef="HomologationFinish" name="Sim" />
+    <bpmn:sequenceFlow id="HomologationFinishToEnd" sourceRef="HomologationFinish" targetRef="HomologationEnd" />
+    <bpmn:sequenceFlow id="HomologationCheck1ToHold1" sourceRef="HomologationCheck1" targetRef="HomologationHold1" name="Não" />
+    <bpmn:sequenceFlow id="HomologationHold1ToStop1" sourceRef="HomologationHold1" targetRef="HomologationStop1" />
+    <bpmn:sequenceFlow id="HomologationCheck2ToHold2" sourceRef="HomologationCheck2" targetRef="HomologationHold2" name="Não" />
+    <bpmn:sequenceFlow id="HomologationHold2ToStop2" sourceRef="HomologationHold2" targetRef="HomologationStop2" />
+    <bpmn:sequenceFlow id="HomologationCheck3ToHold3" sourceRef="HomologationCheck3" targetRef="HomologationHold3" name="Não" />
+    <bpmn:sequenceFlow id="HomologationHold3ToStop3" sourceRef="HomologationHold3" targetRef="HomologationStop3" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram">
     <bpmndi:BPMNPlane id="Plane" bpmnElement="Map">
@@ -225,6 +301,152 @@
       <bpmndi:BPMNEdge id="PreparationHold3ToStop3_di" bpmnElement="PreparationHold3ToStop3">
         <di:waypoint x="842" y="304.0" />
         <di:waypoint x="842" y="344.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="HomologationPool_di" bpmnElement="HomologationPool" isHorizontal="true">
+        <dc:Bounds x="0" y="450" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="HomologationStart_di" bpmnElement="HomologationStart">
+        <dc:Bounds x="72.0" y="566.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="601" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="HomologationStep1_di" bpmnElement="HomologationStep1">
+        <dc:Bounds x="129.0" y="541.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="HomologationCheck1_di" bpmnElement="HomologationCheck1">
+        <dc:Bounds x="321.0" y="559.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="510" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="HomologationHold1_di" bpmnElement="HomologationHold1">
+        <dc:Bounds x="269.0" y="676.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="HomologationStop1_di" bpmnElement="HomologationStop1">
+        <dc:Bounds x="328.0" y="794.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="829" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="HomologationStep2_di" bpmnElement="HomologationStep2">
+        <dc:Bounds x="394.0" y="541.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="HomologationCheck2_di" bpmnElement="HomologationCheck2">
+        <dc:Bounds x="571.0" y="559.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="510" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="HomologationHold2_di" bpmnElement="HomologationHold2">
+        <dc:Bounds x="519.0" y="676.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="HomologationStop2_di" bpmnElement="HomologationStop2">
+        <dc:Bounds x="578.0" y="794.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="829" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="HomologationStep3_di" bpmnElement="HomologationStep3">
+        <dc:Bounds x="644.0" y="541.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="HomologationCheck3_di" bpmnElement="HomologationCheck3">
+        <dc:Bounds x="821.0" y="559.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="510" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="HomologationHold3_di" bpmnElement="HomologationHold3">
+        <dc:Bounds x="769.0" y="676.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="HomologationStop3_di" bpmnElement="HomologationStop3">
+        <dc:Bounds x="828.0" y="794.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="829" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="HomologationFinish_di" bpmnElement="HomologationFinish">
+        <dc:Bounds x="926.0" y="541.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="HomologationEnd_di" bpmnElement="HomologationEnd">
+        <dc:Bounds x="1124.0" y="566.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="601" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="HomologationStartToStep1_di" bpmnElement="HomologationStartToStep1">
+        <di:waypoint x="100.0" y="580" />
+        <di:waypoint x="129.0" y="580" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="HomologationStep1ToCheck1_di" bpmnElement="HomologationStep1ToCheck1">
+        <di:waypoint x="275.0" y="580" />
+        <di:waypoint x="321.0" y="580" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="HomologationCheck1ToStep2_di" bpmnElement="HomologationCheck1ToStep2">
+        <di:waypoint x="363.0" y="580" />
+        <di:waypoint x="394.0" y="580" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="556" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="HomologationStep2ToCheck2_di" bpmnElement="HomologationStep2ToCheck2">
+        <di:waypoint x="540.0" y="580" />
+        <di:waypoint x="571.0" y="580" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="HomologationCheck2ToStep3_di" bpmnElement="HomologationCheck2ToStep3">
+        <di:waypoint x="613.0" y="580" />
+        <di:waypoint x="644.0" y="580" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="556" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="HomologationStep3ToCheck3_di" bpmnElement="HomologationStep3ToCheck3">
+        <di:waypoint x="790.0" y="580" />
+        <di:waypoint x="821.0" y="580" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="HomologationCheck3ToFinish_di" bpmnElement="HomologationCheck3ToFinish">
+        <di:waypoint x="863.0" y="580" />
+        <di:waypoint x="926.0" y="580" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="556" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="HomologationFinishToEnd_di" bpmnElement="HomologationFinishToEnd">
+        <di:waypoint x="1072.0" y="580" />
+        <di:waypoint x="1124.0" y="580" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="HomologationCheck1ToHold1_di" bpmnElement="HomologationCheck1ToHold1">
+        <di:waypoint x="342" y="601.0" />
+        <di:waypoint x="342" y="676.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="624" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="HomologationHold1ToStop1_di" bpmnElement="HomologationHold1ToStop1">
+        <di:waypoint x="342" y="754.0" />
+        <di:waypoint x="342" y="794.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="HomologationCheck2ToHold2_di" bpmnElement="HomologationCheck2ToHold2">
+        <di:waypoint x="592" y="601.0" />
+        <di:waypoint x="592" y="676.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="624" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="HomologationHold2ToStop2_di" bpmnElement="HomologationHold2ToStop2">
+        <di:waypoint x="592" y="754.0" />
+        <di:waypoint x="592" y="794.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="HomologationCheck3ToHold3_di" bpmnElement="HomologationCheck3ToHold3">
+        <di:waypoint x="842" y="601.0" />
+        <di:waypoint x="842" y="676.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="624" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="HomologationHold3ToStop3_di" bpmnElement="HomologationHold3ToStop3">
+        <di:waypoint x="842" y="754.0" />
+        <di:waypoint x="842" y="794.0" />
       </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>

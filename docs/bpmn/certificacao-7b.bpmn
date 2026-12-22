@@ -5,6 +5,7 @@
     <bpmn:participant id="PairPool" name="Pair" processRef="Pair" />
     <bpmn:participant id="RecoveryPool" name="Recovery" processRef="Recovery" />
     <bpmn:participant id="SealedPool" name="Sealed" processRef="Sealed" />
+    <bpmn:participant id="IncidentPool" name="Incident" processRef="Incident" />
   </bpmn:collaboration>
   <bpmn:process id="Admission" name="Preparar a cerimônia" isExecutable="false">
     <bpmn:documentation>Confira a inscrição ou a sucessão da cabeça sob custódia. A decisão v3 não concede autoridade ao executor. Use dados sintéticos e referências independentes. Revalide o inventário antes da coleta e da publicação. Se houver divergência, interrompa o ensaio.</bpmn:documentation>
@@ -86,7 +87,7 @@
     <bpmn:startEvent id="PairStart" name="Ensaio admitido">
       <bpmn:outgoing>PairStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="PairStep1" name="Revalidar cada lado antes da reserva e do envio">
+    <bpmn:task id="PairStep1" name="Conferir geração e piso antes de reservar e enviar">
       <bpmn:incoming>PairStartToStep1</bpmn:incoming>
       <bpmn:outgoing>PairStep1ToCheck1</bpmn:outgoing>
     </bpmn:task>
@@ -95,7 +96,7 @@
       <bpmn:outgoing>PairCheck1ToStep2</bpmn:outgoing>
       <bpmn:outgoing>PairCheck1ToHold1</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:task id="PairHold1" name="Isolar o par sem repetir chamadas">
+    <bpmn:task id="PairHold1" name="Isolar sem repetir chamadas · fluxo 05">
       <bpmn:incoming>PairCheck1ToHold1</bpmn:incoming>
       <bpmn:outgoing>PairHold1ToStop1</bpmn:outgoing>
     </bpmn:task>
@@ -202,7 +203,7 @@
       <bpmn:outgoing>RecoveryCheck3ToFinish</bpmn:outgoing>
       <bpmn:outgoing>RecoveryCheck3ToHold3</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:task id="RecoveryHold3" name="Suspender sem repetir o CAS">
+    <bpmn:task id="RecoveryHold3" name="Fluxo 05 sem repetir o CAS">
       <bpmn:incoming>RecoveryCheck3ToHold3</bpmn:incoming>
       <bpmn:outgoing>RecoveryHold3ToStop3</bpmn:outgoing>
     </bpmn:task>
@@ -305,6 +306,81 @@
     <bpmn:sequenceFlow id="SealedHold2ToStop2" sourceRef="SealedHold2" targetRef="SealedStop2" />
     <bpmn:sequenceFlow id="SealedCheck3ToHold3" sourceRef="SealedCheck3" targetRef="SealedHold3" name="Não" />
     <bpmn:sequenceFlow id="SealedHold3ToStop3" sourceRef="SealedHold3" targetRef="SealedStop3" />
+  </bpmn:process>
+  <bpmn:process id="Incident" name="Resolver uma execução incerta" isExecutable="false">
+    <bpmn:documentation>Suspenda novos efeitos. Examine o registro administrativo antes de qualquer tentativa de retomada. Encerramento inconclusivo nunca equivale a sucesso. Uma nova cerimônia exige identidade e autorização próprias.</bpmn:documentation>
+    <bpmn:startEvent id="IncidentStart" name="Incidente">
+      <bpmn:outgoing>IncidentStartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="IncidentStep1" name="Isolar escritor e conferir geração e piso">
+      <bpmn:incoming>IncidentStartToStep1</bpmn:incoming>
+      <bpmn:outgoing>IncidentStep1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="IncidentCheck1" name="Posse resolvida?">
+      <bpmn:incoming>IncidentStep1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>IncidentCheck1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>IncidentCheck1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="IncidentHold1" name="Manter bloqueio e acionar supervisor">
+      <bpmn:incoming>IncidentCheck1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>IncidentHold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="IncidentStop1" name="Suspenso">
+      <bpmn:incoming>IncidentHold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="IncidentStep2" name="Conferir diário e provas independentes">
+      <bpmn:incoming>IncidentCheck1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>IncidentStep2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="IncidentCheck2" name="Identidade válida?">
+      <bpmn:incoming>IncidentStep2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>IncidentCheck2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>IncidentCheck2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="IncidentHold2" name="Exigir revisão independente">
+      <bpmn:incoming>IncidentCheck2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>IncidentHold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="IncidentStop2" name="Suspenso">
+      <bpmn:incoming>IncidentHold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="IncidentStep3" name="Consultar o registro de encerramentos">
+      <bpmn:incoming>IncidentCheck2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>IncidentStep3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="IncidentCheck3" name="Estado terminal?">
+      <bpmn:incoming>IncidentStep3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>IncidentCheck3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>IncidentCheck3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="IncidentHold3" name="Manter em análise sem novo envio">
+      <bpmn:incoming>IncidentCheck3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>IncidentHold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="IncidentStop3" name="Suspenso">
+      <bpmn:incoming>IncidentHold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="IncidentFinish" name="Preservar resultado e impedir reabertura">
+      <bpmn:incoming>IncidentCheck3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>IncidentFinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="IncidentEnd" name="Execução fechada">
+      <bpmn:incoming>IncidentFinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="IncidentStartToStep1" sourceRef="IncidentStart" targetRef="IncidentStep1" />
+    <bpmn:sequenceFlow id="IncidentStep1ToCheck1" sourceRef="IncidentStep1" targetRef="IncidentCheck1" />
+    <bpmn:sequenceFlow id="IncidentCheck1ToStep2" sourceRef="IncidentCheck1" targetRef="IncidentStep2" name="Sim" />
+    <bpmn:sequenceFlow id="IncidentStep2ToCheck2" sourceRef="IncidentStep2" targetRef="IncidentCheck2" />
+    <bpmn:sequenceFlow id="IncidentCheck2ToStep3" sourceRef="IncidentCheck2" targetRef="IncidentStep3" name="Sim" />
+    <bpmn:sequenceFlow id="IncidentStep3ToCheck3" sourceRef="IncidentStep3" targetRef="IncidentCheck3" />
+    <bpmn:sequenceFlow id="IncidentCheck3ToFinish" sourceRef="IncidentCheck3" targetRef="IncidentFinish" name="Sim" />
+    <bpmn:sequenceFlow id="IncidentFinishToEnd" sourceRef="IncidentFinish" targetRef="IncidentEnd" />
+    <bpmn:sequenceFlow id="IncidentCheck1ToHold1" sourceRef="IncidentCheck1" targetRef="IncidentHold1" name="Não" />
+    <bpmn:sequenceFlow id="IncidentHold1ToStop1" sourceRef="IncidentHold1" targetRef="IncidentStop1" />
+    <bpmn:sequenceFlow id="IncidentCheck2ToHold2" sourceRef="IncidentCheck2" targetRef="IncidentHold2" name="Não" />
+    <bpmn:sequenceFlow id="IncidentHold2ToStop2" sourceRef="IncidentHold2" targetRef="IncidentStop2" />
+    <bpmn:sequenceFlow id="IncidentCheck3ToHold3" sourceRef="IncidentCheck3" targetRef="IncidentHold3" name="Não" />
+    <bpmn:sequenceFlow id="IncidentHold3ToStop3" sourceRef="IncidentHold3" targetRef="IncidentStop3" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram">
     <bpmndi:BPMNPlane id="Plane" bpmnElement="Map">
@@ -891,6 +967,152 @@
       <bpmndi:BPMNEdge id="SealedHold3ToStop3_di" bpmnElement="SealedHold3ToStop3">
         <di:waypoint x="842" y="1654.0" />
         <di:waypoint x="842" y="1694.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="IncidentPool_di" bpmnElement="IncidentPool" isHorizontal="true">
+        <dc:Bounds x="0" y="1800" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IncidentStart_di" bpmnElement="IncidentStart">
+        <dc:Bounds x="72.0" y="1916.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="1951" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IncidentStep1_di" bpmnElement="IncidentStep1">
+        <dc:Bounds x="129.0" y="1891.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IncidentCheck1_di" bpmnElement="IncidentCheck1">
+        <dc:Bounds x="321.0" y="1909.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="1860" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IncidentHold1_di" bpmnElement="IncidentHold1">
+        <dc:Bounds x="269.0" y="2026.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IncidentStop1_di" bpmnElement="IncidentStop1">
+        <dc:Bounds x="328.0" y="2144.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="2179" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IncidentStep2_di" bpmnElement="IncidentStep2">
+        <dc:Bounds x="394.0" y="1891.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IncidentCheck2_di" bpmnElement="IncidentCheck2">
+        <dc:Bounds x="571.0" y="1909.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="1860" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IncidentHold2_di" bpmnElement="IncidentHold2">
+        <dc:Bounds x="519.0" y="2026.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IncidentStop2_di" bpmnElement="IncidentStop2">
+        <dc:Bounds x="578.0" y="2144.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="2179" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IncidentStep3_di" bpmnElement="IncidentStep3">
+        <dc:Bounds x="644.0" y="1891.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IncidentCheck3_di" bpmnElement="IncidentCheck3">
+        <dc:Bounds x="821.0" y="1909.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="1860" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IncidentHold3_di" bpmnElement="IncidentHold3">
+        <dc:Bounds x="769.0" y="2026.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IncidentStop3_di" bpmnElement="IncidentStop3">
+        <dc:Bounds x="828.0" y="2144.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="2179" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IncidentFinish_di" bpmnElement="IncidentFinish">
+        <dc:Bounds x="926.0" y="1891.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IncidentEnd_di" bpmnElement="IncidentEnd">
+        <dc:Bounds x="1124.0" y="1916.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="1951" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="IncidentStartToStep1_di" bpmnElement="IncidentStartToStep1">
+        <di:waypoint x="100.0" y="1930" />
+        <di:waypoint x="129.0" y="1930" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IncidentStep1ToCheck1_di" bpmnElement="IncidentStep1ToCheck1">
+        <di:waypoint x="275.0" y="1930" />
+        <di:waypoint x="321.0" y="1930" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IncidentCheck1ToStep2_di" bpmnElement="IncidentCheck1ToStep2">
+        <di:waypoint x="363.0" y="1930" />
+        <di:waypoint x="394.0" y="1930" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="1906" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IncidentStep2ToCheck2_di" bpmnElement="IncidentStep2ToCheck2">
+        <di:waypoint x="540.0" y="1930" />
+        <di:waypoint x="571.0" y="1930" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IncidentCheck2ToStep3_di" bpmnElement="IncidentCheck2ToStep3">
+        <di:waypoint x="613.0" y="1930" />
+        <di:waypoint x="644.0" y="1930" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="1906" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IncidentStep3ToCheck3_di" bpmnElement="IncidentStep3ToCheck3">
+        <di:waypoint x="790.0" y="1930" />
+        <di:waypoint x="821.0" y="1930" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IncidentCheck3ToFinish_di" bpmnElement="IncidentCheck3ToFinish">
+        <di:waypoint x="863.0" y="1930" />
+        <di:waypoint x="926.0" y="1930" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="1906" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IncidentFinishToEnd_di" bpmnElement="IncidentFinishToEnd">
+        <di:waypoint x="1072.0" y="1930" />
+        <di:waypoint x="1124.0" y="1930" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IncidentCheck1ToHold1_di" bpmnElement="IncidentCheck1ToHold1">
+        <di:waypoint x="342" y="1951.0" />
+        <di:waypoint x="342" y="2026.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="1974" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IncidentHold1ToStop1_di" bpmnElement="IncidentHold1ToStop1">
+        <di:waypoint x="342" y="2104.0" />
+        <di:waypoint x="342" y="2144.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IncidentCheck2ToHold2_di" bpmnElement="IncidentCheck2ToHold2">
+        <di:waypoint x="592" y="1951.0" />
+        <di:waypoint x="592" y="2026.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="1974" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IncidentHold2ToStop2_di" bpmnElement="IncidentHold2ToStop2">
+        <di:waypoint x="592" y="2104.0" />
+        <di:waypoint x="592" y="2144.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IncidentCheck3ToHold3_di" bpmnElement="IncidentCheck3ToHold3">
+        <di:waypoint x="842" y="1951.0" />
+        <di:waypoint x="842" y="2026.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="1974" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IncidentHold3ToStop3_di" bpmnElement="IncidentHold3ToStop3">
+        <di:waypoint x="842" y="2104.0" />
+        <di:waypoint x="842" y="2144.0" />
       </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
