@@ -48,6 +48,8 @@ def test_synthetic_rehearsal_never_grants_or_calls_network(tmp_path, flags, enro
     report = read(args, capsys)
     assert report["rehearsal"] == "PASS" and report["status"] == "BLOCKED", report
     assert report["blockers"] == [] and report["missing_contexts"] == []
+    assert report["subject"] == json.loads(pin.read_text())["subject"]
+    assert report["at"] == original["at"] and report["uncertainty_ms"] == original["uncertainty_ms"]
     assert main([*args, "--format", "markdown"]) == 1
     output = capsys.readouterr().out
     assert "NOT_GRANTED" in output and str(tmp_path) not in output
@@ -86,7 +88,7 @@ def test_signed_but_unrelated_scope(tmp_path, synthetic, field):
     assert _assess(tmp_path, synthetic, path)["blockers"] == ["providers"]
 
 
-@pytest.mark.parametrize("defect", ["strict", "context", "deadline", "future", "unsupported", "integer"])
+@pytest.mark.parametrize("defect", ["strict", "context", "both", "deadline", "future", "unsupported", "integer"])
 def test_signed_observations_are_evaluated(tmp_path, synthetic, defect):
     def mutate(role, doc):
         if role != "protection":
@@ -95,6 +97,8 @@ def test_signed_observations_are_evaluated(tmp_path, synthetic, defect):
             doc["facts"]["strict"] = False
         elif defect == "context":
             doc["facts"]["contexts"].remove("postgres-governance")
+        elif defect == "both":
+            doc["facts"].update(strict=False, contexts=["postgres-governance"])
         elif defect == "deadline":
             doc["valid_until_utc"] = "2026-11-11T04:13:00.100000Z"
         elif defect == "future":
@@ -107,8 +111,18 @@ def test_signed_observations_are_evaluated(tmp_path, synthetic, defect):
     path = prepare_private(tmp_path, synthetic, mutate)
     result = _assess(tmp_path, synthetic, path)
     assert result["blockers"] == ["protection"]
+    action = result["next_actions"]["protection"]
     if defect == "context":
         assert result["missing_contexts"] == ["postgres-governance"]
+        assert "postgres-governance" in action and "estrita" not in action
+    elif defect == "strict":
+        assert result["missing_contexts"] == []
+        assert "estrita" in action and "postgres-governance" not in action
+    elif defect == "both":
+        assert "estrita" in action and "pytest, oci-governance" in action
+        assert "postgres-governance" not in action
+    else:
+        assert "Solicitar aprovação" not in action
     if defect == "deadline":
         assert result["checks"]["protection"] == "EXPIRED"
 
@@ -145,3 +159,63 @@ def test_independent_trust_and_revocation(tmp_path, synthetic, defect):
         assert checks["package"] == "BLOCKED"
     else:
         assert checks["target"] == ("MISSING" if defect == "missing" else "BLOCKED")
+
+
+@pytest.mark.parametrize("defect", ["list", "bad_hex", "non_string", "extra"])
+def test_invalid_digest_map_blocks_trust_before_role_checks(tmp_path, synthetic, defect):
+    path = prepare_private(tmp_path, synthetic)
+    pin = json.loads(path.read_text())
+    digests = pin["evidence_digests"]
+    if defect == "list":
+        pin["evidence_digests"] = list(digests)
+    elif defect == "extra":
+        digests["other"] = digests["target"]
+    else:
+        digests["target"] = "sha256:" + "G" * 64 if defect == "bad_hex" else 7
+    path.write_text(json.dumps(pin))
+    checks = _assess(tmp_path, synthetic, path)["checks"]
+    assert checks["trust"] == "BLOCKED"
+    assert all(checks[role] == "NOT_EVALUATED" for role in h.ROLES)
+
+
+@pytest.mark.parametrize("field", ["source_commit_sha", "scope_digest"])
+def test_whole_package_for_another_release_or_scope(tmp_path, synthetic, field):
+    other = dict(synthetic)
+    packet = tmp_path / "packet.json"
+    original = packet.read_bytes()
+    if field == "source_commit_sha":
+        other[field] = "4" * 40
+    else:
+        evidence = dict(gate3=dict(authorized_certification_scope="other-scope"))
+        packet.write_text(json.dumps({"evidence": evidence}))
+        other["evidence_digest"] = _digest(evidence)
+    path = prepare_private(tmp_path, other)
+    packet.write_bytes(original)
+    assert _assess(tmp_path, synthetic, path)["checks"]["trust"] == "BLOCKED"
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+def test_signed_envelope_replaced_in_trusted_pin(tmp_path, synthetic, revoked):
+    path = prepare_private(tmp_path, synthetic)
+    pin = json.loads(path.read_text())
+    if revoked:
+        pin["revoked_evidence"].append(pin["evidence_digests"]["target"])
+    pin["evidence_digests"]["target"] = "sha256:" + "0" * 64
+    path.write_text(json.dumps(pin))
+    checks = _assess(tmp_path, synthetic, path)["checks"]
+    assert checks["trust"] == "PASS"
+    assert checks["target"] == ("REVOKED" if revoked else "BLOCKED")
+
+
+@pytest.mark.parametrize("registry,anchor", [("registry", True), ("cert7a_registry", False), ("gov1_registry", True)])
+def test_reuse_of_ceremony_or_anchor_key_blocks_trust(tmp_path, synthetic, registry, anchor):
+    path = prepare_private(tmp_path, synthetic)
+    doc = json.loads((tmp_path / "private.json").read_text())["observations"]["target"]
+    signer = doc["integrity"]["key_id"]
+    packet = tmp_path / "packet.json"
+    evidence = json.loads(packet.read_text())["evidence"]
+    evidence[registry] = {"integrity": {"key_id": signer if anchor else "key:ed25519:" + "1" * 64},
+                          "entries": [] if anchor else [{"key_id": signer}]}
+    packet.write_text(json.dumps({"evidence": evidence}))
+    synthetic["evidence_digest"] = _digest(evidence)
+    assert _assess(tmp_path, synthetic, path)["checks"]["trust"] == "BLOCKED"

@@ -21,7 +21,7 @@ ACTIONS = {
     "engineering": "Recalcular decisão v3 e resolver bloqueios de engenharia",
     "trust": "Conferir referência privada, chaves, revogações e validade",
     "package": "Conferir pacote sintético e conjunto de papéis",
-    "protection": "Conferir proteção estrita e propor postgres-governance para aprovação",
+    "protection": "Conferir a validade e a origem da observação de proteção",
     **{key: decision.ACTIONS[key] for key in FACTS},
 }
 
@@ -40,7 +40,10 @@ def _policy(pin, binding, evidence, window):
                           "issued_at_utc", "valid_until_utc", "evidence_digests"})
     _require(pin["$schema"] == TRUST and pin["subject"] == binding)
     window.window(pin)
-    _require(set(pin["keys"]) == set(pin["evidence_digests"]) == set(ROLES))
+    digests = pin["evidence_digests"]
+    _require(type(pin["keys"]) is dict and type(digests) is dict)
+    _require(set(pin["keys"]) == set(digests) == set(ROLES))
+    _require(all(type(value) is str and re.fullmatch("sha256:[a-f0-9]{64}", value) for value in digests.values()))
     for name, prefix in (("revoked_keys", "key:ed25519:"), ("revoked_evidence", "sha256:")):
         entries = pin[name]
         _require(type(entries) is list and len(entries) == len(set(entries)))
@@ -75,11 +78,13 @@ def _verify(role, doc, key, pin, window, result):
     _require(set(doc) == {"$schema", "role", "subject", "facts", "issued_at_utc", "valid_until_utc", "integrity"})
     _require(doc["$schema"] == EVIDENCE and doc["role"] == role and doc["subject"] == pin["subject"])
     _require(set(doc["integrity"]) == {"key_id", "content_digest", "signature_base64"})
-    p1.verify_envelope(doc, DOMAIN, key)
     digest = _digest(doc)
-    _require(digest == pin["evidence_digests"][role])
-    if p1.key_id_for(key) in pin["revoked_keys"] or digest in pin["revoked_evidence"]:
+    if digest in pin["revoked_evidence"]:
         return "REVOKED"
+    p1.verify_envelope(doc, DOMAIN, key)
+    if p1.key_id_for(key) in pin["revoked_keys"]:
+        return "REVOKED"
+    _require(digest == pin["evidence_digests"][role])
     window.window(doc)
     missing = _facts(role, doc["facts"])
     if role == "protection":
@@ -97,6 +102,7 @@ def _check(result, report, directory, private_pin):
         window = ceremony._Inventory({}, {}, report["at"], report["uncertainty_ms"])
         evidence = _json(directory / "packet.json")["evidence"]
         binding = subject(report, evidence)
+        result.update(subject=binding, at=report["at"], uncertainty_ms=report["uncertainty_ms"])
         if private_pin is None:
             raise FileNotFoundError
         pin = _json(private_pin)
@@ -143,4 +149,11 @@ def assess(directory, pins_path, pin_path, head_path, dependencies, private_pin)
     result["rehearsal"] = "BLOCKED" if blockers else "PASS"
     result["blockers"] = blockers
     result["next_actions"] = {key: ACTIONS[key] for key in blockers}
+    proposals = []
+    if result.get("strict") is False:
+        proposals.append("exigir atualização estrita da branch")
+    if result.get("missing_contexts"):
+        proposals.append("tornar obrigatórios os checks " + ", ".join(result["missing_contexts"]))
+    if proposals:
+        result["next_actions"]["protection"] = "Solicitar aprovação para " + " e ".join(proposals)
     return result
