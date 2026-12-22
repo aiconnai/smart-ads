@@ -30,7 +30,9 @@ assinatura nunca autoriza.
 1. Antes de tocar banco, relógio ou diário: assinatura, escopo, transportes, geração e digests.
 2. Em cada amostra de relógio: lease e head no PostgreSQL, assinatura do relógio, piso de tempo e validade.
 3. Antes de cada credencial e da publicação: também o inventário completo, com margem de 60 segundos.
-4. Na publicação: o efeito `publication:initial` e o head são gravados na mesma transação cercada.
+4. Antes de cada reserva, credencial, chamada e publicação: uma [marca de início](TRANSITION_CUSTODY.md) permanente,
+   que um escritor revogado não consegue gravar.
+5. Na publicação: o efeito `publication:initial` e o head são gravados na mesma transação cercada.
 
 Uma execução altera o diário, então a mesma admissão não inicia outra. Coleta incerta nunca é repetida.
 
@@ -50,8 +52,8 @@ de evidência já venceu, use a [reconciliação administrativa](PUBLICATION_CLO
 
 - A chave do aprovador e as portas injetadas são raízes de confiança. As barreiras pegam erro de montagem, não um
   processo hostil.
-- A cerca cobre só a transação do head. Transição, certificado, reservas e diário ficam fora dela, com a custódia
-  conferida apenas antes.
+- A cerca cobre só a transação do head e as marcas de início. Transição, certificado, reservas e chamadas ficam fora
+  dela, com a custódia conferida ao gravar a marca. O diário não tem marca.
 - `live_certification_head` não tem gatilho de destino. O acesso direto precisa ser retirado por permissões do banco.
 - A composição matriculada descreve endpoints HTTPS futuros e não está vinculada ao transporte local do ensaio.
 - As datas assinadas são verificadas em ordem. Antes do CAS, o instante publicado deve estar no passado ou no limite inferior da amostra autenticada. A data continua declarada pelo aprovador.

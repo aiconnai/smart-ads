@@ -132,19 +132,20 @@ class FenceShim:
 
 
 class LostAck:
-    """The effect transaction commits, but its answer never arrives. Other transactions are unaffected."""
+    """The transaction of one effect commits, but its answer never arrives. Other transactions are unaffected."""
 
-    def __init__(self, inner: Any) -> None:
-        self._inner, self._effect = inner, False
+    def __init__(self, inner: Any, effect_id: str = "publication:initial") -> None:
+        self._inner, self._effect_id, self._effect = inner, effect_id, False
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
 
     def cursor(self) -> LostAck:
-        return LostAck(self._inner.cursor())
+        return LostAck(self._inner.cursor(), self._effect_id)
 
     def execute(self, sql: str, params: Any = None) -> None:
         self._inner.execute(sql, params)
-        self._effect = self._effect or sql.startswith("INSERT INTO ceremony_writer_effect")
+        if sql.startswith("INSERT INTO ceremony_writer_effect") and params[1] == self._effect_id:
+            self._effect = True
         if self._effect and sql == "COMMIT":
             raise ConnectionError("private driver text")

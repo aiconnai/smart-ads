@@ -309,7 +309,7 @@ def test_refused_before_any_intent(env, defect):
 ])
 @pytest.mark.parametrize("database", ["shim", "postgresql"], indirect=True)
 def test_custody_revoked_mid_run(env, monkeypatch, sample, credentials, status):
-    """Revoke once the floor of ``sample`` committed. After sample 12 only the destination transaction can refuse."""
+    """Revoke once the floor of ``sample`` committed. After samples 7 and 12 the next start mark is what refuses."""
     issued = Mock(side_effect=op.ZeroizableCredentialHandle)
     monkeypatch.setattr(op, "ZeroizableCredentialHandle", issued)
     raise_floor = op._Gate._raise_floor
