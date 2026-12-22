@@ -11,7 +11,7 @@ from pathlib import Path
 
 from smart_ads.contracts.jcs import canonicalize_jcs, loads_strict_json
 from tools.governance.decomposition_fs import atomic_write_b2_json_out, validate_dir_nofollow
-from tools.governance.journal_fs import _exclusive, _snapshot
+from tools.governance.journal_fs import _exclusive, _snapshot, durable_ledger
 from tools.readiness_ops import ceremony
 from tools.readiness_ops.ceremony_identity import _digest
 from tools.readiness_ops.cert7b_cli import _read_regular_json_object
@@ -114,6 +114,7 @@ def _load(ledger, run):
         doc = _read_regular_json_object(str(ledger / f"{prefix}{number}.json"))
         ceremony._require(doc["schema"] == _SCHEMA and doc["run"] == run and doc["sequence"] == number)
         ceremony._require(doc["previous"] == previous and doc["disposition"] in _NEXT[state])
+        ceremony._require(not entries or doc["record"] == entries[0]["record"])
         entries.append(doc)
         previous, state = _digest(doc), doc["disposition"]
     return entries
@@ -131,6 +132,7 @@ def _journal(journal, run_digest):
 
 def _append(ledger, facts, request, evidence, pins):
     entries = _load(ledger, facts["run"])
+    ceremony._require(not entries or facts["record"] == entries[0]["record"])
     # A retry after interruption finds its own entry right above the pinned tip.
     retry = bool(entries) and entries[-1]["previous"] == pins["tip"]
     prior = entries[:-1] if retry else entries
@@ -158,12 +160,13 @@ def reconcile(journal: Path, run_digest: str, ledger: Path, request: dict, evide
     result = _result()
     try:
         ceremony._require(set(pins) == {"journal_snapshot", "evidence", "tip"})
-        ceremony._require(ledger != journal and journal not in ledger.parents)
+        ledger = validate_dir_nofollow(ledger, label="ledger")
         with _exclusive(journal, run_digest) as directory:
             snapshot = _snapshot(directory, run_digest)
             ceremony._require(snapshot == pins["journal_snapshot"])
             facts = dict(_journal(journal, run_digest), journal_snapshot=snapshot)
-            entry = _append(ledger, facts, request, evidence, pins)
+            with durable_ledger(ledger, directory):
+                entry = _append(ledger, facts, request, evidence, pins)
         result.update(_view(entry))
     except Exception:
         pass
