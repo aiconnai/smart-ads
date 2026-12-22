@@ -408,6 +408,10 @@ class _Session:
         self._policy()
         LiveCertHeadStore(self.config.custody.connect, POSTGRESQL_HEAD_DIALECT).verify_schema()
         self.gate.admit()
+        contract = self.config.contract
+        if CertificationRunner(contract.journal, contract.run_digest)._state() == "sealed":
+            published = ceremony._us(self.gate.admission["publication"]["published_at"])
+            _require(published <= self.gate.floor["lower_us"])
         return True
 
     def _collect(self) -> Full7BSubject:

@@ -370,7 +370,7 @@ def test_release_rechecked_before_next_credential(env, monkeypatch):
         return original(*args) | {"expires_at": _iso("04:17:30")}
 
     monkeypatch.setattr(op.ci_bundle, "_postgres", near_expiry)
-    assert env.executor().execute("run").status != "published"
+    assert env.executor().execute("run").status == "collection_in_doubt"
     assert env.clock.calls == 8 and not env.state.seen_requests
 
 
@@ -382,7 +382,13 @@ def test_invalid_publication_schedule_blocks_before_collection(env, expiry):
 
 
 def test_future_publication_cannot_write_head(env):
-    schedule = env.admission()["publication"] | {"published_at": heads.PUB1}
+    schedule = env.admission()["publication"] | {"published_at": _iso("04:17:55")}
     result = env.executor(admission=env.admission(publication=schedule)).execute("run")
-    assert result.status != "complete"
-    assert env.effect() is None
+    assert result.status == "blocked" and env.effect() is None
+    assert len(env.state.seen_requests) == 1
+    assert any(name.endswith(".sealed.json") for name in env.files())
+    assert not any(name.endswith(".publish.json") for name in env.files())
+    assert env.takeover(result.time_floor)
+    resume = env.executor(admission=env.admission(action="resume", publication=schedule))
+    assert resume.execute("resume").status == "complete"
+    assert len(env.state.seen_requests) == 1
