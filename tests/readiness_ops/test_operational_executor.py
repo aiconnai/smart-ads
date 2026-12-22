@@ -210,6 +210,7 @@ def test_disabled_by_default(capsys):
 
 @pytest.mark.parametrize("database", ["shim", "postgresql"], indirect=True)
 def test_run_once_through_the_existing_runner(env, capsys):
+    env.clock = env.new_clock(TIMES[0])  # The durable floor would refuse a run that starts before the preflight.
     assert env.executor().execute("preflight").status == "ready"
     env.clock = env.new_clock()
     executor = env.executor()
@@ -308,10 +309,17 @@ def test_refused_before_any_intent(env, defect):
 ])
 @pytest.mark.parametrize("database", ["shim", "postgresql"], indirect=True)
 def test_custody_revoked_mid_run(env, monkeypatch, sample, credentials, status):
-    """After sample 12 the gate has nothing left to ask, so only the destination transaction can refuse."""
+    """Revoke once the floor of ``sample`` committed. After sample 12 only the destination transaction can refuse."""
     issued = Mock(side_effect=op.ZeroizableCredentialHandle)
     monkeypatch.setattr(op, "ZeroizableCredentialHandle", issued)
-    env.clock.after[sample] = lambda: env.fence.revoke(env.head["ceremony_digest"], expected_generation=1)
+    raise_floor = op._Gate._raise_floor
+
+    def then_revoke(gate, *args):
+        raise_floor(gate, *args)
+        if env.clock.calls == sample:
+            env.fence.revoke(env.head["ceremony_digest"], expected_generation=1)
+
+    monkeypatch.setattr(op._Gate, "_raise_floor", then_revoke)
     result = env.executor().execute("run")
     assert result.status == status and result.head_digest is None
     assert env.clock.calls == sample

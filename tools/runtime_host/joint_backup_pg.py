@@ -189,10 +189,12 @@ class Postgres18Database:
         fence = self._fence()
         fence.install_schema()
         status = fence.status(ceremony_digest)
-        head = status.checkpoint
+        head, floor = status.checkpoint, status.time_floor
         return {"ceremony_digest": status.ceremony_digest, "release_digest": head["release_digest"],
                 "head_digest": status.head_digest, "head_sequence": head["sequence"],
                 "generation": status.generation, "lease_state": status.lease_state,
+                "time_floor": {"generation": floor.generation, "instant_us": floor.instant_us,
+                               "lower_us": floor.lower_us},
                 "snapshot": head["snapshot"], "members": head["members"]}
 
     def quarantine(self, ceremony_digest: str, generation: int) -> None:
