@@ -24,7 +24,20 @@ def _json(path):
     return loads_strict_json(path.read_bytes())
 
 
-def _check_proof(raw, pin, sha, clock):
+def _coverage(proof, pin):
+    raw = (Path(__file__).resolve().parents[1] / "ci" / "acceptance_cases.txt").read_bytes()
+    digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+    count = len(raw.splitlines())
+    ceremony._require(count > 0 and pin["matrix_digest"] == digest)
+    versions = {}
+    for name in ("python_version", "pytest_version"):
+        ceremony._require(re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", proof[name]))
+        versions[name] = proof[name]
+    return dict(schema="smart_ads/acceptance_ci/v2", matrix_digest=digest, required_cases=count,
+                passed_cases=count, skipped_cases=0, **versions)
+
+
+def _check_proof(raw, pin, sha, clock, *, current=False):
     """Independent receipt for the exact raw file from an authenticated, completed main run."""
     proof = loads_strict_json(raw)
     digest = "sha256:" + hashlib.sha256(raw).hexdigest()
@@ -36,13 +49,17 @@ def _check_proof(raw, pin, sha, clock):
                     workflow=".github/workflows/runtime-postgres.yml", event="push", ref="refs/heads/main",
                     tested_sha=sha, synthetic=True, effect_authorized=False,
                     run_id=pin["run_id"], run_attempt=pin["run_attempt"], groups=list(GROUPS))
+    coverage = {}
+    if current or proof["schema"] == "smart_ads/acceptance_ci/v2":
+        coverage = _coverage(proof, pin)
+        expected.update(coverage)
     ceremony._require(ceremony.canonicalize_jcs(proof) == ceremony.canonicalize_jcs(expected))
     window = ceremony._Inventory({}, {}, **clock)
     ceremony._require(ceremony._us(pin["created_at"]) <= window.low)
     if ceremony._us(pin["expires_at"]) <= window.deadline:
         raise ceremony._Expired()
     return dict(digest=digest, run_id=pin["run_id"], run_attempt=pin["run_attempt"],
-                artifact_id=pin["artifact_id"], expires_at=pin["expires_at"])
+                artifact_id=pin["artifact_id"], expires_at=pin["expires_at"], **coverage)
 
 
 def _ci(report, directory, pin_path, sha, clock):

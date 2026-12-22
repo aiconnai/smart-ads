@@ -1,5 +1,7 @@
 """Produce a synthetic test receipt only after the PostgreSQL suite succeeds."""
 import hashlib
+import importlib.metadata
+import platform
 import json
 import os
 from pathlib import Path
@@ -17,28 +19,34 @@ GROUPS = {
 }
 
 
-def required():
-    lines = Path(__file__).with_name("acceptance_cases.txt").read_text().splitlines()
-    baseline = ("\n".join(lines[:92]) + "\n").encode()
-    if hashlib.sha256(baseline).hexdigest() != "870f52eba0c598a07d506c8a9a2802867b23f7f70a203b514e44ee99d1751878":
-        raise ValueError("mandatory Round 4 baseline changed")
-    matrix = ("\n".join(lines[:131]) + "\n").encode()
-    if hashlib.sha256(matrix).hexdigest() != "1f02073d0cb03dc52c4f101a7d36b3127d4b7869b179ecfa412693c98782c847":
-        raise ValueError("mandatory Round 5 matrix changed")
+def matrix():
+    raw = Path(__file__).with_name("acceptance_cases.txt").read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != "36fb63d3748e5e0d4bde95158e697f97843bb37c16f68458ca833d44780b1d9b":
+        raise ValueError("mandatory acceptance baseline changed")
+    lines = raw.decode("utf-8").splitlines()
     cases = set()
     for line in lines:
         path, name = line.split("::", 1)
-        cases.add((path.removesuffix(".py").replace("/", "."), name))
-    modules = {module for module, _ in cases}
-    expected = {"tests.readiness_ops." + m for m in (*GROUPS.values(), "test_acceptance_report")}
-    expected.update("tests.readiness_ops.test_" + m for m in ("ci_bundle", "custody", "backup_errors", "decision"))
-    if modules != expected or len(cases) != len(lines):
+        if not path.startswith("tests/") or not path.endswith(".py") or not name:
+            raise ValueError("invalid test identifier")
+        cases.add((path[:-3].replace("/", "."), name))
+    if not cases or len(cases) != len(lines):
         raise ValueError("invalid acceptance matrix")
-    return cases
+    return cases, "sha256:" + digest
+
+
+def required():
+    return matrix()[0]
+
+
+def coverage(count, digest):
+    return dict(matrix_digest=digest, required_cases=count, passed_cases=count, skipped_cases=0,
+                python_version=platform.python_version(), pytest_version=importlib.metadata.version("pytest"))
 
 
 def receipt(root, env, sha):
-    expected = required()
+    expected, digest = matrix()
     seen = set()
     for case in root.iter("testcase"):
         key = case.get("classname"), case.get("name")
@@ -54,10 +62,10 @@ def receipt(root, env, sha):
         raise ValueError("unexpected workflow trigger")
     if sha != env["GITHUB_SHA"] or not re.fullmatch("[a-f0-9]{40}", sha):
         raise ValueError("checkout mismatch")
-    return dict(schema="smart_ads/acceptance_ci/v1", repository=env["GITHUB_REPOSITORY"],
+    return dict(schema="smart_ads/acceptance_ci/v2", repository=env["GITHUB_REPOSITORY"],
                 workflow=".github/workflows/runtime-postgres.yml", event=event, ref=ref, tested_sha=sha,
                 synthetic=True, effect_authorized=False, run_id=int(env["GITHUB_RUN_ID"]),
-                run_attempt=int(env["GITHUB_RUN_ATTEMPT"]), groups=list(GROUPS))
+                run_attempt=int(env["GITHUB_RUN_ATTEMPT"]), groups=list(GROUPS), **coverage(len(seen), digest))
 
 
 if __name__ == "__main__":

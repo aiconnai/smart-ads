@@ -27,7 +27,7 @@ PYTHONPATH=.:src python3 -B -m pytest -q -rs -W error \
 
 O teste monta o pacote temporário de uma única cerimônia, interrompe o escritor após a publicação, restaura em outro destino e verifica o checkpoint e a decisão sobre essa cópia. O predecessor é retirado em um cenário negativo isolado. A retomada do ensaio sintético é comandada pelo teste. O diagnóstico nunca libera o executor.
 
-A matriz exige os 92 casos da Rodada 4 e 39 adicionais. Os cinco grupos do recibo v1 permanecem compatíveis. Confira o SHA para conhecer a versão exata da matriz. O job postgres-governance exige sucesso e confirmação de upload. Torná-lo obrigatório na proteção da main requer a etapa administrativa independente descrita em CI_BUNDLE.md.
+A matriz inclui os 131 casos anteriores e os novos testes do recibo. Confira o SHA da release, a contagem e o digest da matriz no recibo v2. O job postgres-governance exige sucesso e confirmação de upload. Torná-lo obrigatório na proteção da main requer a etapa administrativa independente descrita em CI_BUNDLE.md.
 
 ## Controles herdados da Rodada 4
 
