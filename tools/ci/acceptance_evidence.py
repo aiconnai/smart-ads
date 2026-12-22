@@ -1,4 +1,5 @@
 """Produce a synthetic test receipt only after the PostgreSQL suite succeeds."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,9 @@ GROUPS = {
 
 def required():
     lines = Path(__file__).with_name("acceptance_cases.txt").read_text().splitlines()
+    baseline = ("\n".join(lines[:92]) + "\n").encode()
+    if hashlib.sha256(baseline).hexdigest() != "870f52eba0c598a07d506c8a9a2802867b23f7f70a203b514e44ee99d1751878":
+        raise ValueError("mandatory Round 4 baseline changed")
     cases = set()
     for line in lines:
         path, name = line.split("::", 1)

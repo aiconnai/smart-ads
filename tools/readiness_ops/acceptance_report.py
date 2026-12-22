@@ -95,7 +95,7 @@ def _inventory(report, packet, pins, clock):
         report["checks"]["inventory"] = _state(error)
 
 
-def _checkpoint(report, directory, packet, trust, pins, dependencies):
+def _checkpoint(report, directory, packet, trust, pins, dependencies, **succession):
     try:
         data = _json(directory / "composition.json")
         contract = HostContract(**dict(trust["host"], journal=Path(trust["host"]["journal"])))
@@ -103,11 +103,12 @@ def _checkpoint(report, directory, packet, trust, pins, dependencies):
         att = deps.clock.attestation
         ceremony._require(ceremony._us(packet["at"]) == ceremony._us(att.now_utc))
         ceremony._require(packet["uncertainty_ms"] == att.uncertainty_ms)
-        result = ceremony_identity.inspect_checkpoint(contract, packet["evidence"], pins, deps)
+        result = ceremony_identity.inspect_checkpoint(contract, packet["evidence"], pins, deps, **succession)
         report["checks"]["checkpoint"] = result["status"]
         if result["status"] == "PASS":
             report.update({k: result[k] for k in ("ceremony_digest", "release_digest", "checkpoint_digest")})
             report["valid_until"]["clock"] = att.valid_until_utc
+            return result["checkpoint"]
     except Exception as error:
         report["checks"]["checkpoint"] = _state(error)
 
