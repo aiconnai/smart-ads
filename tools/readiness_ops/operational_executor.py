@@ -309,7 +309,7 @@ def _start(config: OperationalExecutor, command: str) -> _Session:
     # The approver must not hold any key that signs evidence of this ceremony.
     _require(all(entry["key_id"] != admission["integrity"]["key_id"] for entry in evidence["registry"]["entries"]))
     approver = admission["integrity"]["key_id"]
-    _require(approver != evidence["registry"]["trust_anchor_id"])
+    _require(approver != evidence["registry"]["integrity"]["key_id"])
     for name in ("cert7a_registry", "gov1_registry"):
         if name in evidence:
             _require(all(entry["key_id"] != approver for entry in evidence[name]["entries"]))
@@ -435,7 +435,10 @@ class _Session:
                                     self._verify).recover()
 
     def _publish(self, subject: Full7BSubject) -> str:
-        self.gate.admit()
+        state = self.gate.admit()
+        schedule = self.gate.admission["publication"]
+        now = ceremony._us(state.attestation.now_utc)
+        _require(ceremony._us(schedule["published_at"]) <= now - 1000 * state.attestation.uncertainty_ms)
         return self._publication(subject).publish(subject)
 
     def _read_head(self, subject: Full7BSubject) -> str | None:

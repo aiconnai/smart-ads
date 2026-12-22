@@ -152,8 +152,8 @@ class Env:
                 "writer_generation": self.lease.generation, "evidence_digest": _digest(self.evidence),
                 "pins_digest": _digest(self.pins), "release_pin_digest": _digest(self.release_pin),
                 "time_floor": self.floor, "issued_at_utc": _iso("04:12:00"), "valid_until_utc": _iso("04:30:00"),
-                "publication": dict(finalized_at=heads.FIN1, issued_at=heads.ISS1, valid_until=heads.UNTIL,
-                                    published_at=heads.PUB1),
+                "publication": dict(finalized_at=_iso("04:17:32"), issued_at=_iso("04:17:33"), valid_until=heads.UNTIL,
+                                    published_at=_iso("04:17:34")),
                 "integrity": {"key_id": p1.key_id_for(key.raw32)}, **changes}
         return p1.sign_envelope(body, op.ADMISSION_DOMAIN, key.pem)
 
@@ -379,3 +379,10 @@ def test_invalid_publication_schedule_blocks_before_collection(env, expiry):
     schedule = env.admission()["publication"] | {"valid_until": expiry}
     assert env.executor(admission=env.admission(publication=schedule)).execute("run") == op.Outcome("blocked")
     assert not env.state.seen_requests
+
+
+def test_future_publication_cannot_write_head(env):
+    schedule = env.admission()["publication"] | {"published_at": heads.PUB1}
+    result = env.executor(admission=env.admission(publication=schedule)).execute("run")
+    assert result.status != "complete"
+    assert env.effect() is None
