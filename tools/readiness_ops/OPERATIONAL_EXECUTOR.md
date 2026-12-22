@@ -54,7 +54,7 @@ de evidência já venceu, use a [reconciliação administrativa](PUBLICATION_CLO
   conferida apenas antes.
 - `live_certification_head` não tem gatilho de destino. O acesso direto precisa ser retirado por permissões do banco.
 - A composição matriculada descreve endpoints HTTPS futuros e não está vinculada ao transporte local do ensaio.
-- As datas da publicação são assinadas pelo aprovador, mas não comparadas com o relógio.
+- As datas assinadas são verificadas em ordem. Antes do CAS, o instante publicado deve estar no passado ou no limite inferior da amostra autenticada. A data continua declarada pelo aprovador.
 - Uma queda perde o piso de tempo em memória. Restam o do head e o da admissão assinada.
 - `collection_in_doubt` não tem retomada. O executor também não consulta o livro de encerramentos.
 - Os testes usam SQLite no lugar da cerca. Bloqueio, gatilhos e reinício só são exercitados nos casos PostgreSQL,
