@@ -9,6 +9,7 @@ from tools.readiness_ops import ceremony, operational_composition as composition
 
 _SCHEMA = "smart_ads/ceremony_checkpoint/v1"
 _STATES = ("new", "sealed", "publication_in_doubt", "recorded")
+_OBSERVATION = "smart_ads/ceremony_observation/v1"
 
 
 def split_pins(pins: dict) -> dict:
