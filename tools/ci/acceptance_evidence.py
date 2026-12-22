@@ -22,12 +22,16 @@ def required():
     baseline = ("\n".join(lines[:92]) + "\n").encode()
     if hashlib.sha256(baseline).hexdigest() != "870f52eba0c598a07d506c8a9a2802867b23f7f70a203b514e44ee99d1751878":
         raise ValueError("mandatory Round 4 baseline changed")
+    matrix = ("\n".join(lines[:131]) + "\n").encode()
+    if hashlib.sha256(matrix).hexdigest() != "1f02073d0cb03dc52c4f101a7d36b3127d4b7869b179ecfa412693c98782c847":
+        raise ValueError("mandatory Round 5 matrix changed")
     cases = set()
     for line in lines:
         path, name = line.split("::", 1)
         cases.add((path.removesuffix(".py").replace("/", "."), name))
     modules = {module for module, _ in cases}
     expected = {"tests.readiness_ops." + m for m in (*GROUPS.values(), "test_acceptance_report")}
+    expected.update("tests.readiness_ops.test_" + m for m in ("ci_bundle", "custody", "backup_errors", "decision"))
     if modules != expected or len(cases) != len(lines):
         raise ValueError("invalid acceptance matrix")
     return cases

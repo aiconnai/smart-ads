@@ -50,3 +50,11 @@ def test_no_receipt_for_incomplete_coverage(change):
         ET.SubElement(pg, change)
     with pytest.raises(ValueError):
         receipt(root, ENV, SHA if change != "sha" else "b" * 40)
+
+
+def test_round_five_case_cannot_disappear(monkeypatch):
+    from pathlib import Path
+    lines = Path("tools/ci/acceptance_cases.txt").read_text().splitlines()
+    monkeypatch.setattr(Path, "read_text", lambda self: "\n".join(lines[:105] + lines[106:]))
+    with pytest.raises(ValueError, match="Round 5"):
+        required()

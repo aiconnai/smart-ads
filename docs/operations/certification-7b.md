@@ -1,6 +1,6 @@
 # Certificação 7B · roteiro de ensaio
 
-Consulte a [matriz da Rodada 4](acceptance-7b.md) para o ensaio offline, as pendências privadas e os critérios de parada. A 7B real continua bloqueada.
+Consulte a [matriz da Rodada 5](acceptance-7b.md) para o ensaio offline, as pendências privadas e os critérios de parada. A 7B real continua bloqueada.
 
 [BPMN](../bpmn/certificacao-7b.bpmn) · [PDF](../bpmn/certificacao-7b.pdf) · [Contratos de execução](../../tools/readiness_ops/README.md)
 

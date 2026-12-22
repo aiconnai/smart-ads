@@ -1,6 +1,35 @@
-# Rodada 4 · critérios de aceitação offline da 7B
+# Rodada 5 · critérios de aceitação offline da 7B
 
 Os ADRs continuam normativos. Esta matriz orienta a decisão de engenharia. O ensaio não autoriza leitura de conta, provisionamento, certificação real ou entrada em produção.
+
+## Decisão integrada
+
+O [roteiro v3](../../tools/readiness_ops/DECISION.md) reúne a identidade da release, os dois artefatos de CI e a inscrição ou sucessão da cerimônia. A decisão operacional continua bloqueada mesmo com engenharia aprovada. A saída 1 é intencional. Os comandos antigos conservam os contratos anteriores.
+
+| Frente | Entrada e critério de saída | Interromper quando |
+| --- | --- | --- |
+| A | Confrontar o [pacote OCI e PostgreSQL](../../tools/readiness_ops/CI_BUNDLE.md) com os pins da release e verificar as duas execuções do mesmo SHA | Faltar prova, divergir a tentativa ou expirar um artefato |
+| B | Conferir engenharia, elegibilidade, autorização, margens e responsáveis em JSON ou Markdown | Verificação incompleta, predecessor ausente na sucessão ou divergência da cabeça |
+| C | Disputar a mesma [custódia simulada](../../tools/readiness_ops/CUSTODY.md) e recusar escrita da geração revogada | Perda da custódia ou retorno do escritor anterior |
+| D | Restaurar a [cópia integral](../../tools/readiness_ops/JOINT_RECOVERY.md) sem a origem e conferir banco e journal | Cópia antiga, conjunto misturado ou perda potencial |
+| E | Revalidar a mesma cerimônia após troca do escritor em SQLite e PostgreSQL, conferir decisão v3 e confirmar o efeito sintético anterior | Qualquer repetição da coleta ou publicação, ou diagnóstico que autorize efeito |
+
+## Ensaio reproduzível
+
+Na raiz do checkout, use as dependências de desenvolvimento. Os dados são sintéticos. Os dois clusters descartáveis já pertencem ao job PostgreSQL. A ausência deles localmente produz um caso ignorado e impede comprovar a matriz completa.
+
+```sh
+PYTHONPATH=.:src python3 -B -m pytest -q -rs -W error \
+  tests/readiness_ops/test_joint_recovery.py tests/readiness_ops/test_decision.py \
+  tests/readiness_ops/test_ci_bundle.py tests/readiness_ops/test_custody.py \
+  tests/readiness_ops/test_backup_errors.py tests/readiness_ops/test_ci_receipt.py
+```
+
+O teste monta o pacote temporário de uma única cerimônia, interrompe o escritor após a publicação, restaura em outro destino e verifica o checkpoint e a decisão sobre essa cópia. O predecessor é retirado em um cenário negativo isolado. A retomada do ensaio sintético é comandada pelo teste. O diagnóstico nunca libera o executor.
+
+A matriz exige os 92 casos da Rodada 4 e 39 adicionais. Os cinco grupos do recibo v1 permanecem compatíveis. Confira o SHA para conhecer a versão exata da matriz. O job postgres-governance exige sucesso e confirmação de upload. Torná-lo obrigatório na proteção da main requer a etapa administrativa independente descrita em CI_BUNDLE.md.
+
+## Controles herdados da Rodada 4
 
 | Frente | Critério de saída | Evidência obrigatória | Responsável |
 | --- | --- | --- | --- |

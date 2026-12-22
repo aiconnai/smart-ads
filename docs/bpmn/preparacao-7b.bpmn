@@ -4,11 +4,11 @@
     <bpmn:participant id="PreparationPool" name="Preparation" processRef="Preparation" />
   </bpmn:collaboration>
   <bpmn:process id="Preparation" name="Avaliar a preparação sem autorizar leitura" isExecutable="false">
-    <bpmn:documentation>Reúna os resultados por requisito e identifique quem resolve cada pendência. A autorização continua independente. O relatório vincula o ensaio sintético ao SHA testado. A decisão humana exige evidências privadas atuais e nova admissão Gate 3.</bpmn:documentation>
+    <bpmn:documentation>Reúna os resultados por requisito e identifique quem resolve cada pendência. A autorização continua independente. Mesmo com engenharia aprovada, a decisão v3 bloqueia a operação. Custódia, alvo, provedores e autorização exigem análise privada.</bpmn:documentation>
     <bpmn:startEvent id="PreparationStart" name="Release candidata">
       <bpmn:outgoing>PreparationStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="PreparationStep1" name="Confrontar CI, ZIP e 7A + GOV1 com a admissão">
+    <bpmn:task id="PreparationStep1" name="Conferir OCI e PostgreSQL no SHA de 7A e GOV1">
       <bpmn:incoming>PreparationStartToStep1</bpmn:incoming>
       <bpmn:outgoing>PreparationStep1ToCheck1</bpmn:outgoing>
     </bpmn:task>
@@ -24,7 +24,7 @@
     <bpmn:endEvent id="PreparationStop1" name="Suspenso">
       <bpmn:incoming>PreparationHold1ToStop1</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="PreparationStep2" name="Verificar provas de janela, equivalência e retomada">
+    <bpmn:task id="PreparationStep2" name="Validar janela, sucessão e cópia sem origem">
       <bpmn:incoming>PreparationCheck1ToStep2</bpmn:incoming>
       <bpmn:outgoing>PreparationStep2ToCheck2</bpmn:outgoing>
     </bpmn:task>
@@ -40,7 +40,7 @@
     <bpmn:endEvent id="PreparationStop2" name="Suspenso">
       <bpmn:incoming>PreparationHold2ToStop2</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="PreparationStep3" name="Conferir custódia e capacidade do alvo em ambiente privado">
+    <bpmn:task id="PreparationStep3" name="Separar parecer v3 e validação privada do alvo">
       <bpmn:incoming>PreparationCheck2ToStep3</bpmn:incoming>
       <bpmn:outgoing>PreparationStep3ToCheck3</bpmn:outgoing>
     </bpmn:task>

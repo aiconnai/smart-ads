@@ -81,7 +81,7 @@
     <bpmn:sequenceFlow id="LedgerHold3ToStop3" sourceRef="LedgerHold3" targetRef="LedgerStop3" />
   </bpmn:process>
   <bpmn:process id="Backup" name="Preservar uma cópia independente" isExecutable="false">
-    <bpmn:documentation>O processo backup opera em agenda própria. O operador confirma a separação das contas e a política de retenção. Meça detecção, restauração e retomada separadamente. A restauração do banco não comprova a recuperação do journal.</bpmn:documentation>
+    <bpmn:documentation>O processo backup opera em agenda própria. O operador confirma a separação das contas e a política de retenção. No ensaio sem origem, confira a cópia completa do banco e do journal. Uma publicação pode mudar o banco sem alterar o journal.</bpmn:documentation>
     <bpmn:startEvent id="BackupStart" name="Agenda local">
       <bpmn:outgoing>BackupStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
@@ -156,7 +156,7 @@
     <bpmn:sequenceFlow id="BackupHold3ToStop3" sourceRef="BackupHold3" targetRef="BackupStop3" />
   </bpmn:process>
   <bpmn:process id="Monitor" name="Verificar a continuidade" isExecutable="false">
-    <bpmn:documentation>Monitore o heartbeat de forma independente. Antes da substituição, comprove o isolamento do executor anterior. No ambiente alvo, comprove PITR de 7 dias ou mais, perda máxima de 5 minutos e recuperação em até 30 minutos.</bpmn:documentation>
+    <bpmn:documentation>Monitore o heartbeat de forma independente. Na substituição, revogue o escritor anterior e confira a geração na escrita. No ambiente alvo, comprove PITR de 7 dias ou mais, perda máxima de 5 minutos e recuperação em até 30 minutos.</bpmn:documentation>
     <bpmn:startEvent id="MonitorStart" name="Sondagem">
       <bpmn:outgoing>MonitorStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
@@ -192,7 +192,7 @@
     <bpmn:endEvent id="MonitorStop2" name="Suspenso">
       <bpmn:incoming>MonitorHold2ToStop2</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="MonitorStep3" name="Cruzar journal, ledger, objetos e banco restaurado">
+    <bpmn:task id="MonitorStep3" name="Cruzar cópia, journal, registros e cabeça externa">
       <bpmn:incoming>MonitorCheck2ToStep3</bpmn:incoming>
       <bpmn:outgoing>MonitorStep3ToCheck3</bpmn:outgoing>
     </bpmn:task>
