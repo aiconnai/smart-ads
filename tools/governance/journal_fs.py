@@ -74,3 +74,17 @@ def has_only_runner_entries(directory: int, run_digest: str) -> bool:
     prefix = run_digest.removeprefix("sha256:")
     stages = ("collect", "collected", "sealed", "publish", "ack", "complete", "inventory")
     return set(os.listdir(directory)) <= {"executor.lock", *(f"{prefix}.{s}.json" for s in stages)}
+
+
+@contextmanager
+def durable_ledger(ledger: Path, journal_fd: int):
+    """Keep closure entries outside the journal and sync even an idempotent retry."""
+    info = os.fstat(journal_fd)
+    fd = open_dir_nofollow(ledger, protected_ids={(info.st_dev, info.st_ino): "journal"})
+    try:
+        _private(fd, 0o700)
+        yield
+        _require(os.path.samestat(os.fstat(fd), os.stat(ledger, follow_symlinks=False)))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
