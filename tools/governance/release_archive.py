@@ -21,3 +21,11 @@ def read_release_summary(archive: bytes, wheel: bytes) -> bytes:
         with bundle.open(members[0]) as stream:
             _require(stream.read(len(wheel) + 1) == wheel)
         return summary
+
+
+def read_acceptance(archive: bytes) -> bytes:
+    """Require the single, bounded CI receipt before comparing the detached copy."""
+    with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+        member, = bundle.infolist()
+        _require(member.orig_filename == "acceptance.json" and member.file_size <= 16384)
+        return bundle.read(member)
