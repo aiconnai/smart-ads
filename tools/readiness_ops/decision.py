@@ -1,5 +1,9 @@
 """NON-PRODUCTION. Separate offline engineering evidence, operational eligibility and approval."""
+from pathlib import Path
+
 from tools.readiness_ops import acceptance_report as v2, ceremony, ceremony_identity, ci_bundle, custody
+from tools.readiness_ops import reobservation
+from tools.readiness_ops.operational_host import HostContract
 
 ACTIONS = {
     "release": "Conferir SHA, wheel e arquivo OCI",
@@ -17,11 +21,41 @@ ACTIONS = {
 PRIVATE = ("custody", "target", "providers", "authorization")
 
 
+def _reobserve(report, directory, packet, trust, pins, dependencies, anchor):
+    """Current head in checkpoint.json, optional last observation in observation.json."""
+    ceremony._require(set(anchor) - {"previous_observation"} == {"mode", "digest", "snapshot"})
+    head, prior = v2._json(directory / "checkpoint.json"), {}
+    if "previous_observation" in anchor:
+        ceremony._require(type(anchor["previous_observation"]) is str)
+        prior = dict(previous=v2._json(directory / "observation.json"),
+                     trusted_previous_digest=anchor["previous_observation"])
+        ceremony._require(type(prior["previous"]) is dict)
+    report["checks"]["head"] = custody.assess(head, anchor["digest"])["status"]
+    data = v2._json(directory / "composition.json")
+    contract = HostContract(**dict(trust["host"], journal=Path(trust["host"]["journal"])))
+    deps = dependencies(data, trust)
+    attestation = deps.clock.attestation
+    ceremony._require(ceremony._us(packet["at"]) == ceremony._us(attestation.now_utc))
+    ceremony._require(packet["uncertainty_ms"] == attestation.uncertainty_ms)
+    result = reobservation.reobserve(contract, packet["evidence"], pins, deps, head=head,
+                                     trusted_head_digest=anchor["digest"],
+                                     trusted_checkpoint_digest=anchor["snapshot"], **prior)
+    report["checks"]["checkpoint"] = result["status"]
+    if result["status"] == "PASS":
+        seen = result["observation"]
+        report.update({k: seen[k] for k in ("ceremony_digest", "release_digest", "sequence", "stage")})
+        report.update({k: result[k] for k in ("checkpoint_digest", "observation_digest", "observation")})
+        report["valid_until"]["clock"] = attestation.valid_until_utc
+
+
 def _head(report, directory, packet, trust, pins, dependencies, path):
     try:
         if path is None:
             raise FileNotFoundError
         anchor = v2._json(path)
+        if anchor["mode"] == "reobserve":
+            _reobserve(report, directory, packet, trust, pins, dependencies, anchor)
+            return
         succession = {}
         if anchor["mode"] == "successor":
             ceremony._require(set(anchor) == {"mode", "digest", "previous_digest", "snapshot"})

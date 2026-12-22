@@ -16,7 +16,7 @@ def _postgres(directory, packet, pins, pin):
     artifact = acceptance_report._json(directory / "postgres-artifact.json")
     ceremony._require(_digest(archive) == pin["archive_digest"])
     ceremony._require(read_acceptance(archive) == raw)
-    receipt = acceptance_report._check_proof(raw, pin, ci["head_sha"], clock)
+    receipt = acceptance_report._check_proof(raw, pin, ci["head_sha"], clock, current=True)
     if artifact["expired"] is True:
         raise ceremony._Expired()
     ceremony._require(pin["workflow_id"] != pins["github"]["workflow_id"])

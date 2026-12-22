@@ -5,6 +5,7 @@ import pytest
 
 from tests.readiness_ops.test_ci_bundle import bundle, flags, packet, role_keys, setup
 from tests.readiness_ops.test_ceremony_identity import _seal, _current, dependencies, inspect_checkpoint
+from tests.readiness_ops.test_reobservation import with_clock
 from tools.readiness_ops.ceremony_identity import split_pins
 from tools.readiness_ops.diagnose import main
 
@@ -84,6 +85,39 @@ def test_successor_decision(tmp_path, flags, enrolled, capsys, change):
         assert result["engineering"] == "BLOCKED"
     if change == "mixed":
         assert {"ci", "head"} <= set(result["blockers"])
+
+
+@pytest.mark.parametrize("change", ["none", "stale", "snapshot", "missing_head", "prior"])
+def test_reobservation_decision(tmp_path, flags, enrolled, packet, capsys, change):
+    initial, _ = enrolled
+    args = prepare(tmp_path, flags, initial)
+    instant = f"2026-11-11T04:12:{'00' if change == 'stale' else '05'}.000000Z"
+    deps = with_clock(packet, instant)
+
+    def rewrite(name, **values):
+        path = tmp_path / name
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), **values)))
+
+    rewrite("composition.json", clock=deps.clock.attestation.to_dict())
+    rewrite("pins.json", composition_digest=deps.expected_digest)
+    rewrite("packet.json", at=instant)
+    if change != "missing_head":
+        (tmp_path / "checkpoint.json").write_text(json.dumps(initial["checkpoint"]))
+    anchor = dict(mode="reobserve", digest=initial["checkpoint_digest"], snapshot=initial["checkpoint"]["snapshot"])
+    if change == "snapshot":
+        anchor["snapshot"] = "sha256:" + "0" * 64
+    if change == "prior":
+        anchor["previous_observation"] = "sha256:" + "0" * 64
+        (tmp_path / "observation.json").write_text("{}")
+    (tmp_path / "head.json").write_text(json.dumps(anchor))
+    result = read(args, capsys)
+    if change == "none":
+        assert result["engineering"] == "PASS", result["blockers"]
+        assert result["checkpoint_digest"] == initial["checkpoint_digest"]
+        assert (result["sequence"], result["stage"]) == (1, "new")
+        assert result["observation"]["head_digest"] == initial["checkpoint_digest"]
+    else:
+        assert result["engineering"] == "BLOCKED" and "observation" not in result
 
 
 def test_null_predecessor_cannot_be_initial(tmp_path, flags, enrolled, capsys):

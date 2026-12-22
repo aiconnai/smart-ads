@@ -5,7 +5,7 @@ from threading import Lock
 
 from smart_ads.contracts.jcs import canonicalize_jcs, loads_strict_json
 from tools.readiness_ops.ceremony import _require
-from tools.readiness_ops.ceremony_identity import _digest, _SCHEMA, _STATES, _successor
+from tools.readiness_ops.ceremony_identity import _digest, _OBSERVATION, _SCHEMA, _STATES, _successor
 
 
 def _validated(checkpoint, trusted_head_digest):
@@ -46,7 +46,7 @@ class SimulatedCustody:
 
     def __init__(self):
         self._lock = Lock()
-        self._head = self._lease = None
+        self._head = self._lease = self._observed = None
         self._markers = []
         self._available = True
         self._revoked = False
@@ -92,7 +92,23 @@ class SimulatedCustody:
             _require(not self._revoked)
             _successor(self._head, current["predecessor"], current)
             _require(_digest(current) == trusted_digest)
-            self._head = current
+            if self._observed is not None:
+                _require(all(current[key] >= self._observed[key] for key in ("instant_us", "lower_us")))
+            self._head, self._observed = current, None
+
+    def observe(self, lease, inspection, trusted_digest):
+        """Retain a later time floor from ``reobserve``. The head and the lease stay unchanged."""
+        with self._lock:
+            _require(inspection["status"] == "PASS" and inspection["effect_authorized"] is False)
+            seen = loads_strict_json(canonicalize_jcs(inspection["observation"]))
+            _require(seen["schema"] == _OBSERVATION and _digest(seen) == trusted_digest)
+            self._check(lease, seen["head_digest"])
+            _require(not self._revoked)
+            _require(all(seen[key] == self._head[key]
+                         for key in ("ceremony_digest", "release_digest", "snapshot", "stage", "sequence")))
+            floor = self._observed or self._head
+            _require(seen["instant_us"] > floor["instant_us"] and seen["lower_us"] >= floor["lower_us"])
+            self._observed = seen
 
     def write(self, lease, expected_digest, marker):
         with self._lock:
