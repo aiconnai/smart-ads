@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from smart_ads.contracts.scalars import ClosedValidationError
+from tests.readiness_ops._isolated_backup import backup, restore
 from tests.provider_runtime._support import postgres_provider_schema
 from tests.readiness_ops import test_execution_host_crash as crash
 from tests.readiness_ops.test_integrated_rehearsal import _enroll
@@ -29,13 +30,15 @@ def _ms(start):
     return (monotonic_ns() - start + 999999) // 1000000
 
 
-def _writer(args, guard, run, committed):
+def _writer(args, guard, run, paused, proceed, committed):
     root = args[0]
     host = replace(crash._open(*args), journal=root / "journal")
     service = type(host.publication.service)
     publish = service.compare_and_set_head
 
     def pause(self, **kwargs):
+        paused.set()
+        assert proceed.wait(timeout=180)
         publish(self, **kwargs)
         committed.set()
         signal.pause()
@@ -44,12 +47,15 @@ def _writer(args, guard, run, committed):
         raise AssertionError(host.runner().run())
 
 
-def _lose_writer(args, guard, run):
+def _lose_writer(args, guard, run, snapshot):
     ctx = multiprocessing.get_context("spawn")
-    event = ctx.Event()
-    process = ctx.Process(target=_writer, args=(args, guard, run, event))
+    paused, proceed, event = ctx.Event(), ctx.Event(), ctx.Event()
+    process = ctx.Process(target=_writer, args=(args, guard, run, paused, proceed, event))
     process.start()
     try:
+        assert paused.wait(timeout=90), "pre-publication barrier not reached"
+        prior = snapshot()
+        proceed.set()
         assert event.wait(timeout=90), "publication not reached"
         # A second host holding a different volume must still use the external fence.
         with pytest.raises(BlockingIOError), _exclusive(guard, run):
@@ -58,21 +64,12 @@ def _lose_writer(args, guard, run):
         process.kill()
         process.join(timeout=20)
         assert process.exitcode == -signal.SIGKILL
-        return _ms(start)
+        return _ms(start), prior
     finally:
         if process.is_alive():
             process.kill()
             process.join(timeout=20)
         process.close()
-
-
-def _relocate(specs, destination):
-    if not specs:
-        return None  # SQLite files, including WALs, travel with the quiescent volume.
-    for source in specs:
-        pg._run_pg_dump_and_restore(source_dsn=source.target, target_dsn=destination,
-                                    schema=source.schema, preserve_ownership=False)
-    return [replace(s, target=destination) for s in specs]
 
 
 def _reject_missing_schemas(target, restored, packet, url):
@@ -105,7 +102,7 @@ def _reject_incomplete(archive, root, packet, url):
         assert host.runner().resume().status != "complete"
 
 
-def run_drill(tmp_path, role_keys, postgres):
+def run_drill(tmp_path, role_keys, postgres, custody=None):
     root = tmp_path.resolve()
     source, guard, archive, target = (root / k for k in ("source", "guard", "archive", "target"))
     for path in (source, guard, source / "journal"):
@@ -117,11 +114,13 @@ def run_drill(tmp_path, role_keys, postgres):
     initial = _enroll(source / "journal", evidence)
     run = initial.run_digest
     _enroll(guard, evidence)
-    shutil.copytree(initial.journal, root / "prior")
     first = inspect_checkpoint(initial, evidence, pins, deps)
     assert first["status"] == "PASS"
+    if custody is not None:
+        lease = custody.enroll(first, first["checkpoint_digest"])
     with ExitStack() as stack:
-        specs = [stack.enter_context(postgres_provider_schema(apply_migrations=i < 2))
+        sources = stack.enter_context(ExitStack())
+        specs = [sources.enter_context(postgres_provider_schema(apply_migrations=i < 2))
                  for i in range(3)] if postgres else None
         destination = None
         if specs:
@@ -134,23 +133,53 @@ def run_drill(tmp_path, role_keys, postgres):
         server = stack.enter_context(crash.fixture.dual._MockProviderServer())
         server.state.meta_body = crash.fixture.dual._graph_body()
         server.state.required_token = "synthetic-loopback-only"
-        detection = _lose_writer((source, specs, packet, server.base_url), guard, run)
+        def snapshot():
+            digest = checkpoint_digest(initial.journal, run)
+            return backup(source, root / "earlier", specs, digest)
+
+        detection, prior = _lose_writer((source, specs, packet, server.base_url), guard, run, snapshot)
         stack.enter_context(_exclusive(guard, run))
         trusted = checkpoint_digest(initial.journal, run)
-        shutil.copytree(source, archive)
+        anchor = backup(source, archive, specs, trusted)
+        restored = [replace(s, target=destination) for s in specs] if specs else None
+        sources.close()  # Drop the three source schemas before any restore.
         source.rename(root / "offline")
+        assert not source.exists()
+        # The lost ACK leaves identical journal bytes on both sides of the CAS.
+        assert prior.checkpoint == anchor.checkpoint and prior.members != anchor.members
+        with pytest.raises(ValueError, match="stale backup"):
+            restore(root / "earlier", root / "stale", restored, prior, anchor)
+        mixed = root / "mixed"
+        shutil.copytree(archive, mixed)
+        member = "database.dump" if postgres else "volume/head.db"
+        shutil.copyfile(root / "earlier" / member, mixed / member)
+        if not postgres:
+            # SQLite can commit solely to WAL. Substitute the entire earlier file set.
+            for sidecar in (mixed / "volume").glob("head.db-*"):
+                sidecar.unlink()
+            for sidecar in (root / "earlier/volume").glob("head.db-*"):
+                shutil.copyfile(sidecar, mixed / "volume" / sidecar.name)
+        with pytest.raises(ValueError, match="inconsistent copy"):
+            restore(mixed, root / "mismatch", restored, anchor, anchor)
+        assert not (root / "stale").exists() and not (root / "mismatch").exists()
         start = monotonic_ns()
-        shutil.copytree(archive, target)
-        restored = _relocate(specs, destination)
+        restore(archive, target, restored, anchor, anchor)
+        restore_ms = _ms(start)
+        start = monotonic_ns()
         contract = replace(initial, journal=target / "journal", checkpoint_digest=trusted)
         trust = dict(previous=first["checkpoint"], trusted_previous_digest=first["checkpoint_digest"],
                      trusted_checkpoint_digest=trusted)
-        assert inspect_checkpoint(contract, evidence, pins, deps, **trust)["status"] == "PASS"
-        stale = replace(contract, journal=root / "prior")
-        assert inspect_checkpoint(stale, evidence, pins, deps, **trust)["status"] == "BLOCKED"
+        successor = inspect_checkpoint(contract, evidence, pins, deps, **trust)
+        assert successor["status"] == "PASS"
+        if custody is not None:
+            replacement = custody.replace(lease, first["checkpoint_digest"])
+            custody.advance(replacement, successor, successor["checkpoint_digest"])
+            with pytest.raises(ValueError):
+                custody.write(lease, successor["checkpoint_digest"], "old")
+            custody.write(replacement, successor["checkpoint_digest"], "resume")
         host = replace(crash._open(target, restored, packet, server.base_url, reopen=True),
                        journal=contract.journal)
-        restore = _ms(start)
+        validation_ms = _ms(start)
         with (
             patch.object(OfflinePair, "collect") as collect,
             patch.object(Publication, "publish") as publish,
@@ -159,11 +188,12 @@ def run_drill(tmp_path, role_keys, postgres):
             if restored:
                 _reject_missing_schemas(target, restored, packet, server.base_url)
             else:
-                _reject_incomplete(archive, root, packet, server.base_url)
-            start = monotonic_ns()
+                _reject_incomplete(archive / "volume", root, packet, server.base_url)
             runner = host.runner()
             assert runner.status().status == "publication_in_doubt"
+            start = monotonic_ns()
             result = runner.resume()
+            resume_ms = _ms(start)
             assert result.status == "complete" and result.effect_authorized is False
             assert runner.verify() == runner.run() == result
             collect.assert_not_called()
@@ -171,11 +201,15 @@ def run_drill(tmp_path, role_keys, postgres):
             cas.assert_not_called()
         assert len(server.state.seen_requests) == 1
         return dict(status="PASS", synthetic=True, operational_targets="NOT_EVALUATED",
-                    effect_authorized=False, detection_ms=detection, restore_ms=restore, resume_ms=_ms(start))
+                    effect_authorized=False, detection_ms=detection, restore_ms=restore_ms,
+                    validation_ms=validation_ms, resume_ms=resume_ms, earlier_copy="POTENTIAL_LOSS",
+                    mixed_copy="BLOCKED", source_required=False)
 
 
 @pytest.mark.parametrize("postgres", [False, True], ids=["sqlite", "postgresql"])
 def test_joint_recovery(tmp_path, role_keys, postgres):
     report = run_drill(tmp_path, role_keys, postgres)
     assert report["status"] == "PASS"
-    assert all(report[key] >= 0 for key in ("detection_ms", "restore_ms", "resume_ms"))
+    assert report["earlier_copy"] == "POTENTIAL_LOSS" and report["mixed_copy"] == "BLOCKED"
+    assert report["source_required"] is False
+    assert all(report[key] >= 0 for key in ("detection_ms", "restore_ms", "validation_ms", "resume_ms"))
