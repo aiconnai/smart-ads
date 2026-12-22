@@ -163,6 +163,7 @@ class _Gate:
     """Clock port of both sides. Every sample first proves custody and never goes below the time floor."""
 
     def __init__(self, admission: dict, evidence: dict, pins: dict, clock: ClockAttestationPort, custody: Custody):
+        self.release_expiry: int | None = None
         self.admission, self.evidence, self.pins = admission, evidence, pins
         self._clock, self._custody = clock, custody
         self.floor = dict(admission["time_floor"])
@@ -196,6 +197,13 @@ class _Gate:
         _require(report["status"] == "PASS" and report["effect_authorized"] is False)
         _require(all(report[key] == self.admission[key] for key in ("evidence_digest", "pins_digest")))
         ceremony._Inventory(self.evidence, self.pins, **clock).window(self.admission)
+        schedule = self.admission["publication"]
+        final, issued, published, expiry = (ceremony._us(schedule[key]) for key in
+                                            ("finalized_at", "issued_at", "published_at", "valid_until"))
+        _require(final <= issued <= published < expiry)
+        _require(ceremony._Inventory(self.evidence, self.pins, **clock).deadline < expiry)
+        if self.release_expiry is not None:
+            _require(ceremony._Inventory(self.evidence, self.pins, **clock).deadline < self.release_expiry)
         return state
 
 
@@ -256,14 +264,15 @@ class OperationalExecutor:
             return Outcome("blocked")
 
 
-def _check_release(config: OperationalExecutor, packet: dict, pins: dict, state: ResolvedClockState) -> None:
+def _check_release(config: OperationalExecutor, packet: dict, pins: dict, state: ResolvedClockState) -> int:
     """Release admission and the v2 PostgreSQL acceptance receipt, both at the current instant."""
     directory = config.release_dir
     current = dict(packet, at=state.attestation.now_utc, uncertainty_ms=state.attestation.uncertainty_ms)
     report = assess_admission(**current, pins=pins, archive=(directory / "artifact.zip").read_bytes(),
                               wheel=(directory / "candidate.whl").read_bytes())
     _require(report["status"] == "PASS" and report["effect_authorized"] is False)
-    ci_bundle._postgres(directory, current, pins, config.release_pin)
+    receipt = ci_bundle._postgres(directory, current, pins, config.release_pin)
+    return min(ceremony._us(item["expires_at"]) for item in (packet["ci"], receipt))
 
 
 def _observe(config: OperationalExecutor, gate: _Gate, state: ResolvedClockState) -> dict:
@@ -299,9 +308,14 @@ def _start(config: OperationalExecutor, command: str) -> _Session:
         _require(_digest(value) == admission[key])
     # The approver must not hold any key that signs evidence of this ceremony.
     _require(all(entry["key_id"] != admission["integrity"]["key_id"] for entry in evidence["registry"]["entries"]))
+    approver = admission["integrity"]["key_id"]
+    _require(approver != evidence["registry"]["trust_anchor_id"])
+    for name in ("cert7a_registry", "gov1_registry"):
+        if name in evidence:
+            _require(all(entry["key_id"] != approver for entry in evidence[name]["entries"]))
     gate = _Gate(admission, evidence, pins, config.clock, config.custody)
     state = gate.admit()
-    _check_release(config, packet, pins, state)
+    gate.release_expiry = _check_release(config, packet, pins, state)
     return _Session(config, gate, _observe(config, gate, state),
                     _side(config.candidate, gate), _side(config.reference, gate))
 

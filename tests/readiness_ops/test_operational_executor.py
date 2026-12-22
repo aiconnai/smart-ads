@@ -361,3 +361,21 @@ def test_lost_acknowledgement_is_recovered_by_reading(env):
         collect.assert_not_called()
         publish.assert_not_called()
     assert len(env.state.seen_requests) == 1
+
+
+def test_release_rechecked_before_next_credential(env, monkeypatch):
+    original = op.ci_bundle._postgres
+
+    def near_expiry(*args):
+        return original(*args) | {"expires_at": _iso("04:17:30")}
+
+    monkeypatch.setattr(op.ci_bundle, "_postgres", near_expiry)
+    assert env.executor().execute("run").status != "published"
+    assert env.clock.calls == 8 and not env.state.seen_requests
+
+
+@pytest.mark.parametrize("expiry", ["invalid", _iso("04:12:02")])
+def test_invalid_publication_schedule_blocks_before_collection(env, expiry):
+    schedule = env.admission()["publication"] | {"valid_until": expiry}
+    assert env.executor(admission=env.admission(publication=schedule)).execute("run") == op.Outcome("blocked")
+    assert not env.state.seen_requests
