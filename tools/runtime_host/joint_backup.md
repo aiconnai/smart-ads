@@ -56,3 +56,7 @@ PYTHONPATH=.:src python3 -B -m pytest -q -rs -W error tests/runtime_host/test_jo
 ```
 
 O primeiro usa um banco simulado. O segundo exige os dois clusters PostgreSQL 18 descartáveis do CI e é ignorado sem eles. O [ensaio anterior](../readiness_ops/JOINT_RECOVERY.md) e seu auxiliar de cópia continuam independentes.
+
+## Resultado incerto após renomeação
+
+Se a sincronização do diretório pai falhar após a renomeação, PublicationUncertain indica um destino visível sem durabilidade confirmada. Não sobrescreva nem libere o destino. Para a cópia, confira a referência por canal independente e use reconcile_set com o digest aprovado para verificar todos os membros e sincronizar novamente. Para a restauração, mantenha a quarentena do banco e do volume, confira a âncora e repita somente em outro destino vazio após a reconciliação. O digest da exceção identifica o incidente e não substitui a aprovação.

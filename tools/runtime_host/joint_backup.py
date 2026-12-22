@@ -31,7 +31,24 @@ _MAX_MANIFEST: Final[int] = 16 * 1024 * 1024
 
 
 class JointBackupError(ValueError):
-    """Redacted refusal. No set or restored volume was published by the refused call."""
+    """Redacted failure. A PublicationUncertain requires reconciliation before any retry."""
+
+
+class PublicationUncertain(JointBackupError):
+    """Target visible, but its durability is unconfirmed. Never overwrite the target."""
+
+    def __init__(self, manifest_digest: str):
+        super().__init__("joint_backup: parent sync uncertain")
+        self.manifest_digest = manifest_digest
+
+
+def _publish(staging: Path, target: Path, digest: str) -> None:
+    _require(not os.path.lexists(target))
+    os.rename(staging, target)
+    try:
+        _sync(target.parent)
+    except OSError:
+        raise PublicationUncertain(digest) from None
 
 
 class SnapshotDatabase(Protocol):
@@ -156,8 +173,8 @@ def _copy_tree(source: Path, target: Path, tree: dict[str, Any]) -> None:
     for name, expected in tree["files"].items():
         _copy_file(source / name, target / name, expected, expected["mode"])
     for name in reversed(order):
-        _sync(target / name)
         os.chmod(target / name, tree["directories"][name])
+        _sync(target / name)
 
 
 def _staging(target: Path) -> Path:
@@ -206,9 +223,7 @@ def _publish_set(staging: Path, destination: Path, manifest: dict[str, Any]) -> 
         stream.flush()
         os.fsync(fd)
     _sync(staging)
-    _require(not os.path.lexists(destination))
-    os.rename(staging, destination)
-    _sync(destination.parent)
+    _publish(staging, destination, _sha256(raw))
     return _sha256(raw)
 
 
@@ -288,10 +303,16 @@ def restore(backup_set: Path, volume: Path, database: SnapshotDatabase, *,
         with _stage(timings, "quarantine"):
             database.quarantine(ceremony["ceremony_digest"], ceremony["generation"])
         with _stage(timings, "publish"):
-            _require(not os.path.lexists(volume))
-            os.rename(staging / _VOLUME, volume)
-            _sync(volume.parent)
+            _publish(staging / _VOLUME, volume, trusted_manifest_digest)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return RestoreReport(trusted_manifest_digest, ceremony["ceremony_digest"], ceremony["head_digest"],
                          ceremony["generation"], timings)
+
+def reconcile_set(backup_set: Path, *, trusted_manifest_digest: str) -> JointReceipt:
+    """Confirm an independently anchored backup after an uncertain parent sync."""
+    timings: dict[str, int] = {}
+    with _stage(timings, "reconcile"):
+        _load(backup_set, trusted_manifest_digest)
+        _sync(backup_set.parent)
+    return JointReceipt(trusted_manifest_digest, timings)

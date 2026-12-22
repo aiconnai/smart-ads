@@ -273,3 +273,29 @@ def test_adapter_tool_failure_is_redacted(tmp_path: Path, failure: str) -> None:
         _adapter(run).dump(tmp_path / "dump")
     trace = "".join(traceback.format_exception(caught.value))
     assert SECRET not in trace and "db.example.test" not in trace
+
+
+@pytest.mark.parametrize("restoring", [False, True])
+def test_uncertain_parent_sync(world, monkeypatch, restoring):
+    from tools.runtime_host import joint_backup as joint
+    receipt = _backup(world) if restoring else None
+    original = joint._sync
+
+    def fail_parent(path):
+        if path == world.root:
+            raise OSError(SECRET)
+        original(path)
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(joint, "_sync", fail_parent)
+        with pytest.raises(joint.PublicationUncertain) as error:
+            _restore(world, receipt.manifest_digest) if restoring else _backup(world)
+    assert SECRET not in str(error.value)
+    if restoring:
+        assert (world.root / "restored").exists() and world.target.restores == 1
+        assert world.target.state["ceremony"]["lease_state"] == "revoked"
+    else:
+        with pytest.raises(JointBackupError):
+            joint.reconcile_set(world.root / "set", trusted_manifest_digest=HEAD)
+        confirmed = joint.reconcile_set(world.root / "set", trusted_manifest_digest=error.value.manifest_digest)
+        assert confirmed.manifest_digest == error.value.manifest_digest

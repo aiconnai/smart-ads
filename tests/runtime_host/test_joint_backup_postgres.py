@@ -18,7 +18,7 @@ from tools.readiness_ops.ceremony_identity import inspect_checkpoint
 from tools.readiness_ops.certification_runner import OfflinePair, Publication
 from tools.readiness_ops.live_certification_db import POSTGRESQL_HEAD_DIALECT, LiveCertHeadStore
 from tools.readiness_ops.operational_host import checkpoint_digest
-from tools.readiness_ops.postgres_fence import FencedWriter, FenceLostError, PostgresFence
+from tools.readiness_ops.postgres_fence import FencedWriter, FenceLostError, PostgresFence, fence_effect
 from tools.runtime_host.joint_backup import JointBackupError, backup, restore
 from tools.runtime_host.joint_backup_pg import Layout, Postgres18Database
 
@@ -26,22 +26,34 @@ role_keys = crash.role_keys
 PAYLOAD = "sha256:" + "c" * 64
 
 
-def _publish_and_lose_answer(args):
+def _publish_and_lose_answer(args, lease, first, schema):
     volume = args[0]
     host = replace(crash._open(*args), journal=volume / "journal")
     service = type(host.publication.service)
     publish = service.compare_and_set_head
 
+    prepare = LiveCertHeadStore._prepare_tx
+
+    def guarded(store, cur, *, write, lock_key):
+        prepare(store, cur, write=write, lock_key=lock_key)
+        if write:
+            cur.execute("SHOW search_path")
+            old_path = cur.fetchone()[0]
+            cur.execute("SELECT set_config('search_path', %s, true)", (schema,))
+            fence_effect(cur, lease, expected_head_digest=first, effect_id="publication:1", payload_digest=PAYLOAD)
+            cur.execute("SELECT set_config('search_path', %s, true)", (old_path,))
+
     def lost(self, **kwargs):
-        publish(self, **kwargs)
+        with patch.object(LiveCertHeadStore, "_prepare_tx", guarded):
+            publish(self, **kwargs)
         os.kill(os.getpid(), signal.SIGKILL)
 
     with patch.object(service, "compare_and_set_head", lost):
         raise AssertionError(host.runner().run())
 
 
-def _run_writer(args):
-    worker = multiprocessing.get_context("spawn").Process(target=_publish_and_lose_answer, args=(args,))
+def _run_writer(args, lease, first, schema):
+    worker = multiprocessing.get_context("spawn").Process(target=_publish_and_lose_answer, args=(args, lease, first, schema))
     worker.start()
     try:
         worker.join(timeout=120)
@@ -127,7 +139,7 @@ def test_joint_backup_restores_without_source(tmp_path, role_keys, monkeypatch):
             return backup(volume, root / name, _database(source, layout), ceremony_digest=ceremony, run_digest=run)
 
         older = capture("older")
-        _run_writer((volume, specs[:3], packet, server.base_url))
+        _run_writer((volume, specs[:3], packet, server.base_url), lease, first["checkpoint_digest"], specs[3].schema)
         current = replace(contract, checkpoint_digest=checkpoint_digest(contract.journal, run))
         successor = inspect_checkpoint(current, evidence, pins, deps, previous=first["checkpoint"],
                                        trusted_previous_digest=first["checkpoint_digest"],
@@ -136,7 +148,7 @@ def test_joint_backup_restores_without_source(tmp_path, role_keys, monkeypatch):
         head = successor["checkpoint_digest"]
         writer = FencedWriter(lambda: _pg_connect(specs[3]), lease)
         writer.advance(successor, head)
-        writer.write(head, "publication:1", PAYLOAD, lambda cur: None)
+        assert fence.reconcile_effect(ceremony, "publication:1").head_digest == first["checkpoint_digest"]
         latest = capture("latest")
 
         sources.close()  # Drop the source schemas and database before any restore.
