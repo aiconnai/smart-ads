@@ -84,3 +84,29 @@ def test_successor_decision(tmp_path, flags, enrolled, capsys, change):
         assert result["engineering"] == "BLOCKED"
     if change == "mixed":
         assert {"ci", "head"} <= set(result["blockers"])
+
+
+def test_null_predecessor_cannot_be_initial(tmp_path, flags, enrolled, capsys):
+    initial, _ = enrolled
+    args = prepare(tmp_path, flags, initial)
+    (tmp_path / "previous.json").write_text("null")
+    (tmp_path / "head.json").write_text(json.dumps(dict(mode="successor", previous_digest=None,
+        snapshot=initial["checkpoint"]["snapshot"], digest=initial["checkpoint_digest"])))
+    result = read(args, capsys)
+    assert result["engineering"] == result["checks"]["head"] == "BLOCKED"
+
+
+def test_missing_archive_keeps_oci(tmp_path, flags, enrolled, capsys):
+    args = prepare(tmp_path, flags, enrolled[0])
+    (tmp_path / "acceptance.zip").unlink()
+    result = read(args, capsys)
+    assert result["checks"]["ci"] == "MISSING"
+    assert result["remaining_ms"]["oci"] > 0
+
+
+def test_age_caps_reported_margin():
+    from tools.readiness_ops import decision, ceremony
+    start = "2026-11-11T04:10:00Z"
+    for key in ("head", "state"):
+        evidence = {key: dict(issued_at_utc=start, maximum_age_seconds=90)}
+        assert decision._margin(key, "2026-11-11T06:00:00Z", evidence, ceremony._us(start) + 60000000) == 30000

@@ -28,6 +28,8 @@ def _head(report, directory, packet, trust, pins, dependencies, path):
             succession = dict(previous=v2._json(directory / "previous.json"),
                               trusted_previous_digest=anchor["previous_digest"],
                               trusted_checkpoint_digest=anchor["snapshot"])
+            ceremony._require(type(succession["previous"]) is dict)
+            ceremony._require(all(type(anchor[k]) is str for k in ("previous_digest", "snapshot")))
         else:
             ceremony._require(anchor["mode"] == "initial" and set(anchor) == {"mode", "digest"})
         checkpoint = v2._checkpoint(report, directory, packet, trust, pins, dependencies, **succession)
@@ -39,16 +41,26 @@ def _head(report, directory, packet, trust, pins, dependencies, path):
 
 
 def _bundle(report, directory, packet, pins, path):
+    report["valid_until"]["oci"] = report["artifact_expires_at"]
     try:
         if path is None:
             raise FileNotFoundError
         report["ci"] = ci_bundle._postgres(directory, packet, pins, v2._json(path))
-        report["valid_until"].update(oci=report["artifact_expires_at"], postgres=report["ci"]["expires_at"])
+        report["valid_until"]["postgres"] = report["ci"]["expires_at"]
         report["checks"]["ci"] = "PASS"
     except ceremony._Expired:
         report["checks"]["ci"] = "EXPIRED"
     except Exception as error:
         report["checks"]["ci"] = v2._state(error)
+
+
+def _margin(key, end, evidence, deadline):
+    expiry = ceremony._us(end)
+    if key in ("head", "state"):
+        item = evidence[key]
+        age_limit = ceremony._us(item["issued_at_utc"]) + item["maximum_age_seconds"] * 1_000_000
+        expiry = min(expiry, age_limit)
+    return (expiry - deadline) // 1000
 
 
 def assess(directory, pins_path, pin_path, head_path, dependencies):
@@ -69,7 +81,7 @@ def assess(directory, pins_path, pin_path, head_path, dependencies):
         _head(result, directory, packet, trust, pins, dependencies, head_path)
         if "source_commit_sha" in result:
             _bundle(result, directory, packet, pins, pin_path)
-        result["remaining_ms"] = {key: (ceremony._us(end) - window.deadline) // 1000
+        result["remaining_ms"] = {key: _margin(key, end, packet["evidence"], window.deadline)
                                   for key, end in result["valid_until"].items()}
         if all(checks[key] == "PASS" for key in checks if key not in PRIVATE):
             result["engineering"] = "PASS"
