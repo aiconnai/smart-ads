@@ -104,7 +104,7 @@ O registro administrativo de [publicação](../../tools/readiness_ops/publicatio
 1. O supervisor isola o escritor e confere a geração, o checkpoint e o maior piso temporal conhecido. Em restauração, use uma referência recente fora da cópia. Se não puder confirmá-la, mantenha a quarentena.
 2. O revisor identifica a cerimônia e a execução. Confira o histórico completo do [livro administrativo](../../tools/readiness_ops/PUBLICATION_CLOSURE.md). Uma entrada posterior vazia não resolve evidências conflitantes.
 3. Vincule a admissão v2 à ponta independente do livro. A ausência do livro de registros precisa ser distinguida de uma consulta indisponível. Em dúvida, suspenda. Nunca reenvie uma coleta incerta.
-4. Respeite a disposição registrada. Preserve os recibos após o encerramento. Se for preciso começar novamente, crie outra cerimônia com autorização própria.
+4. Respeite a disposição registrada. Preserve os recibos após o encerramento. Na publicação confirmada, use apenas releitura para concluir o diário. Uma decisão inconclusiva só pode ser revista com prova conclusiva. A ausência comprovada permite iniciar outra cerimônia com nova autorização.
 
 Para repetir o ensaio sintético, use os testes de integração da Rodada 7. O caso PostgreSQL depende dos dois clusters descartáveis do CI.
 

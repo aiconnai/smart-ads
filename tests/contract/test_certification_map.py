@@ -54,7 +54,8 @@ def test_stop_at_first_failure_and_never_recollect(key):
     assert len(flows) == 14
     if key == "Incident":
         assert "encerramentos" in nodes["IncidentStep3"].get("name")
-        assert "impedir reabertura" in nodes["IncidentFinish"].get("name")
+        assert "Releitura permitida" in nodes["IncidentCheck3"].get("name")
+        assert "sem repetir coleta ou publicação" in nodes["IncidentFinish"].get("name")
     if key == "Sealed":
         assert "Sem intenção" in nodes["SealedCheck1"].get("name")
         assert "primeiro CAS" in nodes["SealedFinish"].get("name")

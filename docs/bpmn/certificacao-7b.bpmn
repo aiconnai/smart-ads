@@ -308,7 +308,7 @@
     <bpmn:sequenceFlow id="SealedHold3ToStop3" sourceRef="SealedHold3" targetRef="SealedStop3" />
   </bpmn:process>
   <bpmn:process id="Incident" name="Resolver uma execução incerta" isExecutable="false">
-    <bpmn:documentation>Suspenda novos efeitos. Examine o registro administrativo antes de qualquer tentativa de retomada. Encerramento inconclusivo nunca equivale a sucesso. Uma nova cerimônia exige identidade e autorização próprias.</bpmn:documentation>
+    <bpmn:documentation>Suspenda novos efeitos. Examine o registro administrativo antes de qualquer tentativa de retomada. Publicação confirmada permite concluir o diário por releitura. Reabra uma decisão inconclusiva só com prova conclusiva.</bpmn:documentation>
     <bpmn:startEvent id="IncidentStart" name="Incidente">
       <bpmn:outgoing>IncidentStartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
@@ -348,23 +348,23 @@
       <bpmn:incoming>IncidentCheck2ToStep3</bpmn:incoming>
       <bpmn:outgoing>IncidentStep3ToCheck3</bpmn:outgoing>
     </bpmn:task>
-    <bpmn:exclusiveGateway id="IncidentCheck3" name="Estado terminal?">
+    <bpmn:exclusiveGateway id="IncidentCheck3" name="Releitura permitida?">
       <bpmn:incoming>IncidentStep3ToCheck3</bpmn:incoming>
       <bpmn:outgoing>IncidentCheck3ToFinish</bpmn:outgoing>
       <bpmn:outgoing>IncidentCheck3ToHold3</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:task id="IncidentHold3" name="Manter em análise sem novo envio">
+    <bpmn:task id="IncidentHold3" name="Seguir a decisão sem novo envio">
       <bpmn:incoming>IncidentCheck3ToHold3</bpmn:incoming>
       <bpmn:outgoing>IncidentHold3ToStop3</bpmn:outgoing>
     </bpmn:task>
     <bpmn:endEvent id="IncidentStop3" name="Suspenso">
       <bpmn:incoming>IncidentHold3ToStop3</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="IncidentFinish" name="Preservar resultado e impedir reabertura">
+    <bpmn:task id="IncidentFinish" name="Reler provas sem repetir coleta ou publicação">
       <bpmn:incoming>IncidentCheck3ToFinish</bpmn:incoming>
       <bpmn:outgoing>IncidentFinishToEnd</bpmn:outgoing>
     </bpmn:task>
-    <bpmn:endEvent id="IncidentEnd" name="Execução fechada">
+    <bpmn:endEvent id="IncidentEnd" name="Releitura feita">
       <bpmn:incoming>IncidentFinishToEnd</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:sequenceFlow id="IncidentStartToStep1" sourceRef="IncidentStart" targetRef="IncidentStep1" />
