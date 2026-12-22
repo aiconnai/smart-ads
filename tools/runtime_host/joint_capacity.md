@@ -14,6 +14,8 @@ Para conferir regressões e a variante PostgreSQL, o CI executa o arquivo inteir
 
 O teste emite uma linha JSON `smart_ads/joint_capacity/v1` por cenário com `-s`. Compare somente o mesmo backend, versão, volume e máquina. Registre SHA, ambiente e pelo menos cinco repetições em processos novos para avaliar uma tendência. Conserve a saída com os tempos e o resultado final do pytest. Uma linha isolada não atesta a conclusão do teste.
 
+No CI, baixe `joint-capacity-<run_id>-<run_attempt>` da execução correspondente ao SHA. O pacote contém exclusivamente os quatro JSONs de medições, três de `memory-double` e um de `postgresql18`. A ausência de qualquer amostra interrompe o job. O pacote `acceptance-7b-<run_id>-<run_attempt>` continua contendo somente `acceptance.json`. Nenhum caminho, segredo, dump, objeto ou linha do banco é incluído nas medições. Para salvar os JSONs locais, aponte `SMART_ADS_CAPACITY_DIR` para um diretório novo, vazio e privado antes de iniciar o pytest. Escritas repetidas no mesmo nome são recusadas.
+
 ## O que é verificado
 
 1. Capture um primeiro ponto, acrescente objetos de 256 KiB com semente fixa e linhas sintéticas e capture o segundo ponto. No PostgreSQL também substitua o escritor, avançando da geração 1 para a 2.
@@ -27,6 +29,13 @@ O teste emite uma linha JSON `smart_ads/joint_capacity/v1` por cenário com `-s`
 - `set_bytes` soma os tamanhos lógicos de todos os arquivos do conjunto, incluindo dump e manifesto. `added_rows` e `added_object_bytes` contam apenas a carga acrescentada.
 - `capture` e `restore` medem tempo monotônico em milissegundos, arredondado para cima. A preparação das massas, a injeção de falhas e a retomada do serviço ficam de fora. Em `stages_ms`, a janela de quiescência contém as etapas da cópia e não deve ser somada novamente.
 - `python_peak_bytes` mede a alocação máxima rastreada pelo Python durante cada chamada. Se já houver rastreador ativo, o campo fica nulo. `process_high_water_bytes` indica o pico residente acumulado do processo de teste. Ambos excluem o servidor, os clientes externos e demais processos. O rastreamento interfere no tempo medido.
+
+Os intervalos abaixo usam o mesmo relógio monotônico e têm `simulated=true`. A falha simulada ocorre logo após a interrupção da terceira captura, sem aguardar o intervalo de uma agenda real.
+
+- `simulated_rpo_ms` vai do início conservador da última captura recuperável até a indisponibilidade simulada da origem. Inclui o tempo da tentativa interrompida.
+- `simulated_rto_ms` vai dessa indisponibilidade até a validação do destino, incluindo o isolamento da origem, a recusa do ponto antigo, a recuperação, a conferência da geração, a revogação e a contagem de linhas. No simulador inclui a tentativa de restauração interrompida. O ponto final ainda não inclui a retomada operacional.
+
+Em uma execução local com banco simulado, os intervalos RPO/RTO simulados foram 43/44 ms em 1 MiB, 188/171 ms em 8 MiB e 943/969 ms em 32 MiB. São medições de uma execução distinta da tabela a seguir.
 
 ### Amostra local com banco simulado
 

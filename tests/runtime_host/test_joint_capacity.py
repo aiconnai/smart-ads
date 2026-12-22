@@ -3,6 +3,7 @@ from contextlib import ExitStack
 from dataclasses import replace
 import hashlib
 import json
+import os
 from pathlib import Path
 import random
 import resource
@@ -71,6 +72,7 @@ def _capture(volume, db, ceremony, run, rows, blocks, load):
     older = capture("older")
     _objects(volume, blocks)
     load(rows)
+    point_ns = time.monotonic_ns()  # conservative start of the last recoverable snapshot
     latest, metrics = _measure(lambda: capture("latest"))
     assert older.manifest_digest != latest.manifest_digest
     assert metrics["stages_ms"]["quiescence_ms"] <= metrics["elapsed_ms"]
@@ -83,8 +85,9 @@ def _capture(volume, db, ceremony, run, rows, blocks, load):
         capture("interrupted")
     assert not (volume.parent / "interrupted").exists()
     assert not list(volume.parent.glob(".interrupted.*.partial"))
+    outage_ns = time.monotonic_ns()
     volume.rename(volume.parent / "offline")
-    return latest.manifest_digest, metrics
+    return latest.manifest_digest, metrics, point_ns, outage_ns
 
 
 def _recover(root, target, digest, capture_metrics, *, backend, rows, blocks, generation):
@@ -107,8 +110,24 @@ def _recover(root, target, digest, capture_metrics, *, backend, rows, blocks, ge
                    set_bytes=size, capture=capture_metrics, restore=recovery,
                    rpo_goal_seconds=RPO_GOAL_SECONDS, rto_goal_ms=RTO_GOAL_MS,
                    rpo_proven=False, rto_proven=False, generation=generation)
-    print("\n" + json.dumps(summary, sort_keys=True))
     return summary
+
+
+def _finish(summary, point_ns, outage_ns):
+    validated_ns = time.monotonic_ns()
+    assert point_ns <= outage_ns <= validated_ns
+    summary.update(simulated=True,
+                   simulated_rpo_ms=(outage_ns - point_ns + 999_999) // 1_000_000,
+                   simulated_rto_ms=(validated_ns - outage_ns + 999_999) // 1_000_000)
+    assert summary["simulated_rpo_ms"] >= summary["capture"]["elapsed_ms"]
+    assert summary["simulated_rto_ms"] >= summary["restore"]["elapsed_ms"]
+    encoded = json.dumps(summary, sort_keys=True)
+    print("\n" + encoded)
+    directory = os.getenv("SMART_ADS_CAPACITY_DIR")
+    if directory:
+        name = f"{summary['backend']}-{summary['added_rows']}.json"
+        with (Path(directory) / name).open("x", encoding="utf-8") as stream:
+            stream.write(encoded + "\n")
 
 
 @pytest.mark.parametrize(("rows", "blocks"), [(128, 4), (4096, 32), (16384, 128)])
@@ -116,7 +135,8 @@ def test_synthetic_capacity(world, rows, blocks):
     def load(count):
         world.source.state["rows"].extend(hashlib.sha256(str(i).encode()).hexdigest() for i in range(count))
 
-    digest, metrics = _capture(world.volume, world.source, local.CEREMONY, local.RUN, rows, blocks, load)
+    digest, metrics, point_ns, outage_ns = _capture(
+        world.volume, world.source, local.CEREMONY, local.RUN, rows, blocks, load)
     world.source.state = None
     damaged = local._Database("3")
     with patch.object(damaged, "quarantine", side_effect=InterruptedError), \
@@ -130,6 +150,7 @@ def test_synthetic_capacity(world, rows, blocks):
     for stage in ("capture", "restore"):
         assert summary[stage]["elapsed_ms"] > 0 and summary[stage]["process_high_water_bytes"] > 0
         assert summary[stage]["python_peak_bytes"] is None or summary[stage]["python_peak_bytes"] > 0
+    _finish(summary, point_ns, outage_ns)
 
 
 def test_postgres18_capacity(tmp_path, role_keys, monkeypatch):
@@ -163,13 +184,14 @@ def test_postgres18_capacity(tmp_path, role_keys, monkeypatch):
                 conn.execute("CREATE TABLE synthetic_load AS SELECT i, md5(i::text) AS value "
                              "FROM generate_series(1, %s) AS g(i)", (count,))
 
-        digest, metrics = _capture(volume, _database(source, layout), ceremony, contract.run_digest,
-                                   4096, 32, load)
+        digest, metrics, point_ns, outage_ns = _capture(
+            volume, _database(source, layout), ceremony, contract.run_digest, 4096, 32, load)
         source_stack.close()
-        _recover(root, _database(destination, layout), digest, metrics,
-                 backend="postgresql18", rows=4096, blocks=32, generation=2)
+        summary = _recover(root, _database(destination, layout), digest, metrics,
+                           backend="postgresql18", rows=4096, blocks=32, generation=2)
         with _pg_connect(replace(specs[0], target=destination)) as conn:
             assert conn.execute("SELECT count(*) FROM synthetic_load").fetchone()[0] == 4096
+        _finish(summary, point_ns, outage_ns)
 
 
 @pytest.mark.parametrize("delta", [0, -1, 1])
@@ -202,3 +224,33 @@ def test_oversized_manifest_is_refused_before_read(tmp_path):
         with patch.object(stream, "read", side_effect=AssertionError), \
              pytest.raises(JointBackupError, match="manifest size"):
             joint_backup._read_manifest(stream)
+
+
+def test_capacity_artifact_reports_simulated_intervals_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("SMART_ADS_CAPACITY_DIR", str(tmp_path))
+    summary = dict(backend="memory-double", added_rows=128, capture={"elapsed_ms": 1}, restore={"elapsed_ms": 2},
+                   synthetic=True, effect_authorized=False, rpo_proven=False, rto_proven=False)
+    with patch.object(time, "monotonic_ns", return_value=8_000_001), patch("builtins.print"):
+        _finish(summary, 1_000_000, 3_000_000)
+    artifact = tmp_path / "memory-double-128.json"
+    observed = json.loads(artifact.read_bytes())
+    assert observed["simulated"] is True
+    assert observed["simulated_rpo_ms"] == 2 and observed["simulated_rto_ms"] == 6
+    assert not any(observed[name] for name in ("rpo_proven", "rto_proven", "effect_authorized"))
+    assert str(tmp_path) not in artifact.read_text()
+    with pytest.raises(FileExistsError), patch("builtins.print"):
+        _finish(summary, 1_000_000, 3_000_000)
+
+
+def test_capacity_upload_is_separate_from_acceptance_receipt():
+    workflow = Path(".github/workflows/runtime-postgres.yml").read_text()
+    receipt, capacity = workflow.split("      - name: Upload synthetic capacity measurements separately")
+    assert "receipt: ${{ steps.upload.outputs.artifact-id }}" in receipt
+    assert "name: acceptance-7b-" in receipt and "path: ${{ runner.temp }}/acceptance.json" in receipt
+    upload = capacity.split("  postgres-governance:")[0]
+    assert "name: joint-capacity-${{ github.run_id }}-${{ github.run_attempt }}" in upload
+    paths = upload.split("path: |")[1].split("if-no-files-found: error")[0]
+    expected = {"memory-double-128", "memory-double-4096", "memory-double-16384", "postgresql18-4096"}
+    assert {line.strip() for line in paths.strip().splitlines()} == {
+        "${{ runner.temp }}/joint-capacity/" + name + ".json" for name in expected
+    }
