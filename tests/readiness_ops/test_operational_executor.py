@@ -121,6 +121,8 @@ class Env:
         release = admission_inputs(packet)
         self.evidence, self.pins = release["evidence"], release["pins"]
         (root / "journal").mkdir(mode=0o700)
+        self.closure_ledger = root / "closure"
+        self.closure_ledger.mkdir(mode=0o700)
         self.release_dir = root / "release"
         self.release_dir.mkdir(mode=0o700)
         self.contract, self.deps = _enroll(root / "journal", self.evidence), dependencies(self.evidence)
@@ -151,14 +153,14 @@ class Env:
                 "ceremony_digest": self.head["ceremony_digest"], "head_digest": self.head["checkpoint_digest"],
                 "writer_generation": self.lease.generation, "evidence_digest": _digest(self.evidence),
                 "pins_digest": _digest(self.pins), "release_pin_digest": _digest(self.release_pin),
-                "time_floor": self.floor, "issued_at_utc": _iso("04:12:00"), "valid_until_utc": _iso("04:30:00"),
+                "time_floor": self.floor, "closure_tip": None, "issued_at_utc": _iso("04:12:00"), "valid_until_utc": _iso("04:30:00"),
                 "publication": dict(finalized_at=_iso("04:17:32"), issued_at=_iso("04:17:33"), valid_until=heads.UNTIL,
                                     published_at=_iso("04:17:34")),
                 "integrity": {"key_id": p1.key_id_for(key.raw32)}, **changes}
         return p1.sign_envelope(body, op.ADMISSION_DOMAIN, key.pem)
 
     def executor(self, **changes):
-        args = dict(admission_key=_public(self.key), pins=self.pins, release_dir=self.release_dir,
+        args = dict(closure_ledger=self.closure_ledger, admission_key=_public(self.key), pins=self.pins, release_dir=self.release_dir,
                     release_pin=self.release_pin, contract=self.contract, composition=self.deps, clock=self.clock,
                     custody=op.Custody(self.connect, self.lease), **self.ports)
         if "admission" not in changes:

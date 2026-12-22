@@ -175,7 +175,7 @@ def _writer(job):
 
 def _kill_after_effect(env, backend, url):
     signed_run = env.executor()
-    names = ("admission", "admission_key", "pins", "release_dir", "release_pin", "contract")
+    names = ("admission", "admission_key", "pins", "release_dir", "release_pin", "contract", "closure_ledger")
     ev = SimpleNamespace(**{key: value for key, value in vars(env.ev).items() if key != "store"})
     job = SimpleNamespace(root=env.root, ev=ev, evidence=env.evidence, url=url, custody=backend.custody,
                           ledgers=backend.ledgers, lease=env.lease,
@@ -198,6 +198,8 @@ def _enrolled(backend, outside, role_keys, server):
     ledgers = backend.ledgers
     with patch.object(ex, "open_ledger", lambda path: open_ledger(ledgers[path.stem] if ledgers else path)):
         env = ex.Env(volume, role_keys, _connector(backend.custody, 1), server.base_url, server.state)
+    env.closure_ledger.rename(outside / "closure")
+    env.closure_ledger = outside / "closure"
     pem = outside / "approver.pem"  # The approver key is never part of the recovered set.
     env.key.pem.rename(pem)
     env.key.pem = pem
@@ -305,12 +307,12 @@ def _close(env, ledger, head):
     """Administrative closure from an independent readback of the restored head table."""
     run = env.contract.run_digest.removeprefix("sha256:")
     record = json.loads((env.contract.journal / f"{run}.publish.json").read_text())["record"]
-    evidence = dict(schema="smart_ads/publication_evidence/v1", run=run, record=record,
-                    source="publication_store_readback", observer="principal:observer",
-                    observed_at=ex._iso("04:18:20"), head=head, history_complete=False, writer_fenced=True)
+    evidence = dict(schema="smart_ads/publication_evidence/v2", run=run, record=record,
+                    journal_snapshot=env.contract.checkpoint_digest, source="publication_store_readback", observer="principal:observer",
+                    observed_at=ex._iso("04:18:01"), head=head, history_complete=False, writer_fenced=True)
     request = dict(disposition="confirmed", responsible="principal:closure", reason="synthetic readback",
-                   decided_at=ex._iso("04:18:30"))
-    ledger.mkdir(mode=0o700)
+                   decided_at=ex._iso("04:18:02"))
+    assert ledger == env.closure_ledger
     pins = dict(journal_snapshot=env.contract.checkpoint_digest, evidence=[_digest(evidence)], tip=None)
     before = _digests(env.contract.journal)
     result = publication_closure.reconcile(env.contract.journal, env.contract.run_digest, ledger, request,
@@ -356,14 +358,16 @@ def test_loss_restore_and_readback_only(restored):
         assert (closure["status"], closure["disposition"]) == ("PASS", "confirmed")
         assert closure["reentry"]["collect"] == closure["reentry"]["publish"] == "never"
         assert closure["effect_authorized"] is closure["dispatch_available"] is False
-        executor = env.executor(admission=env.admission(action="resume"))
+        _refused(env)  # Even a valid signature cannot ignore an existing decision.
+        tip = closure["entry_digest"]
+        executor = env.executor(admission=env.admission(action="resume", closure_tip=tip))
         result = executor.execute("resume")
         assert (result.status, result.head_digest) == ("complete", closure["head"])
         assert result.effect_authorized is False
         assert result.observation_digest == report["observation_digest"]
         assert executor.execute("resume") == op.Outcome("blocked")  # The journal moved.
         assert env.takeover(result.time_floor)
-        again = env.executor(admission=env.admission(action="resume")).execute("resume")
+        again = env.executor(admission=env.admission(action="resume", closure_tip=tip)).execute("resume")
         assert (again.status, again.head_digest) == ("complete", result.head_digest)
     assert len(state.seen_requests) == 1
     assert env.effect() == effect and _ledger_state(restored) == ledgers and _objects(env) == objects
