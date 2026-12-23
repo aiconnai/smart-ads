@@ -1,6 +1,8 @@
--- Ceremony writer fence (NON-PRODUCTION, effect_authorized: false). Schema version 1.
--- One permanent row per ceremony holds the checkpoint head, the writer generation and the hash of the only
--- valid lease token. A lease is also bound to the start instant of the PostgreSQL server that granted it, so a
+-- Ceremony writer fence (NON-PRODUCTION, effect_authorized: false). Schema version 2, adds the time floor.
+-- Version 1 is refused as a partial schema. There is no in-place upgrade.
+-- One permanent row per ceremony holds the checkpoint head, the writer generation, the hash of the only
+-- valid lease token and the time floor. The floor starts at the first head, never decreases, and records the
+-- generation, the lease and the signed clock attestation that last moved it. A lease is also bound to the start instant of the PostgreSQL server that granted it, so a
 -- server restart, a promoted standby or a restored copy invalidates it until an explicit replacement.
 -- Every effect is recorded once per ceremony, in the transaction that produces it. Destination tables carrying
 -- ceremony_fence_destination_fn accept a row only inside a transaction that recorded an effect of the same ceremony.
@@ -15,7 +17,12 @@ CREATE TABLE ceremony_writer_fence (
     generation BIGINT NOT NULL CHECK (generation >= 1),
     lease_hash TEXT NOT NULL UNIQUE CHECK (lease_hash ~ '^sha256:[0-9a-f]{64}$'),
     lease_state TEXT NOT NULL CHECK (lease_state IN ('active', 'revoked')),
-    authority TEXT NOT NULL
+    authority TEXT NOT NULL,
+    floor_instant_us BIGINT NOT NULL,
+    floor_lower_us BIGINT NOT NULL CHECK (floor_lower_us <= floor_instant_us),
+    floor_generation BIGINT NOT NULL CHECK (floor_generation BETWEEN 1 AND generation),
+    floor_attestation TEXT,
+    floor_proof TEXT NOT NULL CHECK (floor_proof ~ '^sha256:[0-9a-f]{64}$')
 );
 
 CREATE TABLE ceremony_writer_effect (
@@ -74,6 +81,47 @@ BEGIN
        OR NEW.authority IS DISTINCT FROM extract(epoch FROM pg_postmaster_start_time())::text THEN
         RAISE EXCEPTION 'ceremony_fence_invalid_replacement' USING ERRCODE = '23514';
     END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- The writer presents the lease token in floor_proof. Only its hash is stored, as for effects. A replacement,
+-- a revocation or a new head leaves every floor column untouched.
+CREATE FUNCTION ceremony_fence_floor_guard_fn()
+RETURNS TRIGGER
+SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    proof TEXT;
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.floor_generation <> 1 OR NEW.floor_attestation IS NOT NULL OR NEW.floor_proof <> NEW.lease_hash
+           OR NEW.floor_instant_us IS DISTINCT FROM (NEW.head_json::jsonb ->> 'instant_us')::bigint
+           OR NEW.floor_lower_us IS DISTINCT FROM (NEW.head_json::jsonb ->> 'lower_us')::bigint THEN
+            RAISE EXCEPTION 'ceremony_fence_floor_genesis_required' USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF (NEW.floor_instant_us, NEW.floor_lower_us, NEW.floor_generation, NEW.floor_attestation, NEW.floor_proof)
+       IS NOT DISTINCT FROM
+       (OLD.floor_instant_us, OLD.floor_lower_us, OLD.floor_generation, OLD.floor_attestation, OLD.floor_proof) THEN
+        RETURN NEW;
+    END IF;
+    proof := 'sha256:' || encode(sha256(convert_to(NEW.floor_proof, 'UTF8')), 'hex');
+    IF proof IS DISTINCT FROM OLD.lease_hash OR NEW.generation <> OLD.generation
+       OR OLD.lease_state <> 'active' OR NEW.lease_state <> 'active'
+       OR OLD.authority IS DISTINCT FROM extract(epoch FROM pg_postmaster_start_time())::text THEN
+        RAISE EXCEPTION 'ceremony_fence_lease_lost' USING ERRCODE = '23514';
+    END IF;
+    IF NEW.floor_generation IS DISTINCT FROM NEW.generation OR NEW.floor_attestation IS NULL
+       OR NEW.head_digest <> OLD.head_digest
+       OR NEW.floor_instant_us < OLD.floor_instant_us OR NEW.floor_lower_us < OLD.floor_lower_us
+       OR NEW.floor_instant_us < (OLD.head_json::jsonb ->> 'instant_us')::bigint
+       OR NEW.floor_lower_us < (OLD.head_json::jsonb ->> 'lower_us')::bigint THEN
+        RAISE EXCEPTION 'ceremony_fence_floor_regression' USING ERRCODE = '23514';
+    END IF;
+    NEW.floor_proof := proof;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -154,6 +202,12 @@ BEFORE UPDATE ON ceremony_writer_fence
 FOR EACH ROW EXECUTE FUNCTION ceremony_fence_update_guard_fn();
 
 ALTER TABLE ceremony_writer_fence ENABLE ALWAYS TRIGGER ceremony_fence_update_guard;
+
+CREATE TRIGGER ceremony_fence_floor_guard
+BEFORE INSERT OR UPDATE ON ceremony_writer_fence
+FOR EACH ROW EXECUTE FUNCTION ceremony_fence_floor_guard_fn();
+
+ALTER TABLE ceremony_writer_fence ENABLE ALWAYS TRIGGER ceremony_fence_floor_guard;
 
 CREATE TRIGGER ceremony_fence_no_delete
 BEFORE DELETE ON ceremony_writer_fence

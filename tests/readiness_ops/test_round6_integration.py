@@ -342,6 +342,8 @@ def test_loss_restore_and_readback_only(restored):
     env, state = restored.env, restored.state
     effect, ledgers, objects = env.effect(), _ledger_state(restored), _objects(env)
     assert (effect.generation, effect.head_digest) == (1, env.head["checkpoint_digest"])
+    floor = env.fence.status(env.head["ceremony_digest"]).time_floor  # The killed process returned no floor.
+    assert (floor.generation, floor.instant_us) == (1, op.ceremony._us(ex._iso(ex.TIMES[-1])))
     (published,), history = _heads(env, "live_certification_head"), _heads(env, "live_certification_head_history")
     assert history == [published]
     with _no_external_effects():
