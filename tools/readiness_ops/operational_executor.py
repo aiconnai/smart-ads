@@ -2,8 +2,9 @@
 
 Nothing runs without a signed ``operational_admission/v2`` whose key is pinned apart from the ceremony registry.
 No readiness report, v3 decision, dict or boolean replaces it. The gate revalidates admission, custody and time
-before each reservation, credential, dispatch and publication. This release has no credential source, no network
-candidate and accepts only a numeric loopback reference. See ``OPERATIONAL_EXECUTOR.md``.
+before each reservation, credential, dispatch and publication, and then commits a permanent start mark under custody.
+This release has no credential source, no network candidate and accepts only a numeric loopback reference.
+See ``OPERATIONAL_EXECUTOR.md`` and ``TRANSITION_CUSTODY.md``.
 """
 from __future__ import annotations
 
@@ -11,7 +12,9 @@ import argparse
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from typing import Any, Final
 
 from smart_ads.application.admission import AdmittedCollectionBundle
@@ -49,13 +52,15 @@ from tools.readiness_ops.pipeboard_transport import ZeroizableCredentialHandle
 from tools.readiness_ops.release_admission import assess_admission
 from tools.readiness_ops.publication_closure import resume_head
 from tools.readiness_ops.reobservation import _authenticate, reobserve
+from tools.readiness_ops.transition_custody import (
+    MAX_START_SECONDS, PUBLICATION_EFFECT, PUBLICATION_START, TransitionCustody, transition_id,
+)
 
 ADMISSION_SCHEMA: Final[str] = "smart_ads/operational_admission/v2"
 ADMISSION_DOMAIN: Final[str] = "SMART-ADS:OPERATIONAL-ADMISSION:V2\n"
 ENVIRONMENT: Final[str] = "synthetic_homologation"
 ACTIONS: Final[tuple[str, str]] = ("run", "resume")
 COMMANDS: Final[tuple[str, ...]] = ("preflight", "run", "resume", "verify", "status")
-PUBLICATION_EFFECT: Final[str] = "publication:initial"
 SYNTHETIC_CREDENTIAL: Final[bytes] = b"synthetic-loopback-only"
 _SCHEDULE: Final[frozenset[str]] = frozenset({"finalized_at", "issued_at", "valid_until", "published_at"})
 _FIELDS: Final[frozenset[str]] = frozenset({
@@ -171,8 +176,11 @@ class _Gate:
         self.release_expiry: int | None = None
         self.admission, self.evidence, self.pins = admission, evidence, pins
         self._clock, self._custody = clock, custody
+        self.transitions = TransitionCustody(custody.connect, custody.lease, admission["head_digest"],
+                                             admission["integrity"]["content_digest"])
         self.floor = dict(admission["time_floor"])
         self.head: dict[str, Any] = {}
+        self._sample: tuple[float, ClockAttestation] | None = None
         self._recorded: fence.TimeFloor | None = None
 
     def _join_floor(self, stored: fence.TimeFloor) -> None:
@@ -193,6 +201,7 @@ class _Gate:
         status = _held(self._custody, self.admission["head_digest"])
         self.head = status.checkpoint
         self._join_floor(status.time_floor)
+        started = monotonic()
         state = self._clock.get_authenticated_clock()
         _require(type(state) is ResolvedClockState)
         attestation = state.attestation
@@ -204,12 +213,33 @@ class _Gate:
         _require(ceremony._us(self.admission["issued_at_utc"]) <= lower)
         _require(upper < ceremony._us(self.admission["valid_until_utc"]))
         self._raise_floor(attestation, instant, lower)
+        self._sample = started, attestation
         return state
 
     def admit(self) -> ResolvedClockState:
         """Full inventory at a new instant, with the dispatch margin also applied to the admission."""
         state = self.get_authenticated_clock()
-        clock = dict(at=state.attestation.now_utc, uncertainty_ms=state.attestation.uncertainty_ms)
+        self._check_windows(state.attestation.now_utc, state.attestation.uncertainty_ms)
+        return state
+
+    def before_fetch(self) -> None:
+        """Budget the whole interval since the second check, including building the transport and locking."""
+        if self._sample is None:
+            raise ValueError("missing dispatch clock")
+        started, sample = self._sample
+        self._sample = None
+        # Project expiry checks only. Never persist the projection as an authenticated observation.
+        latest = datetime.fromisoformat(sample.now_utc.replace("Z", "+00:00")) + timedelta(seconds=MAX_START_SECONDS)
+        at = latest.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        upper = ceremony._us(at) + sample.uncertainty_ms * 1000
+        _require(upper <= ceremony._us(sample.valid_until_utc))
+        _require(upper - ceremony._us(sample.issued_at_utc) <= sample.maximum_age_seconds * 1_000_000)
+        self._check_windows(at, sample.uncertainty_ms)
+        status = _held(self._custody, self.admission["head_digest"])
+        _require(status.time_floor == self._recorded and 0 <= monotonic() - started <= MAX_START_SECONDS)
+
+    def _check_windows(self, at: str, uncertainty_ms: int) -> None:
+        clock = dict(at=at, uncertainty_ms=uncertainty_ms)
         report = ceremony.assess(self.evidence, self.pins, **clock)
         _require(report["status"] == "PASS" and report["effect_authorized"] is False)
         _require(all(report[key] == self.admission[key] for key in ("evidence_digest", "pins_digest")))
@@ -221,7 +251,6 @@ class _Gate:
         _require(ceremony._Inventory(self.evidence, self.pins, **clock).deadline < expiry)
         if self.release_expiry is not None:
             _require(ceremony._Inventory(self.evidence, self.pins, **clock).deadline < self.release_expiry)
-        return state
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,18 +258,21 @@ class _SyntheticCredentials:
     """No lookup exists here. The handle is a fixed public value, issued only through the gate."""
 
     gate: _Gate
+    side: str
 
     def materialize(self, *, tenant_ref: str, binding_ref: str, account_ref: str) -> ZeroizableCredentialHandle:
         self.gate.admit()
+        self.gate.transitions.record(transition_id("credential", self.side))
         return ZeroizableCredentialHandle(SYNTHETIC_CREDENTIAL)
 
 
 def _side(ports: SidePorts, gate: _Gate) -> Live7BSide:
     shared: dict[str, Any] = dict(
         ledger=ports.ledger, bundles=ports.bundles, clock_port=gate, selection_port=ports.selection,
-        authority_port=ports.authority, signer_port=ports.signer)
+        authority_port=ports.authority, signer_port=ports.signer,
+        fault_hook=gate.transitions.hook(ports.call_side, gate.before_fetch))
     executor = create_live_provider_executor(
-        credential_port=_SyntheticCredentials(gate), transport_factory=ports.transport, **shared)
+        credential_port=_SyntheticCredentials(gate, ports.call_side), transport_factory=ports.transport, **shared)
     _require(type(executor) is LiveProviderExecutor)
     reservations = LiveReservationService(authorizations=ports.authorizations, **shared)
     return Live7BSide(ports.call_side, ports.bundle, reservations, ports.authorizations, executor,
@@ -470,6 +502,8 @@ class _Session:
         schedule = self.gate.admission["publication"]
         now = ceremony._us(state.attestation.now_utc)
         _require(ceremony._us(schedule["published_at"]) <= now - 1000 * state.attestation.uncertainty_ms)
+        # Signing and object writes precede the fenced head transaction, so they need their own start mark.
+        self.gate.transitions.record(PUBLICATION_START)
         return self._publication(subject).publish(subject)
 
     def _read_head(self, subject: Full7BSubject) -> str | None:
