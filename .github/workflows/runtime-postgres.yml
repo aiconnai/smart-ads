@@ -63,6 +63,8 @@ jobs:
           export SMART_ADS_TEST_POSTGRES_DSN="host=$socket dbname=$SMART_ADS_TEST_PG_CONFIRM_DB user=postgres connect_timeout=5"
           export SMART_ADS_TEST_POSTGRES_TARGET_DSN="host=$socket2 dbname=$SMART_ADS_TEST_PG_CONFIRM_DB user=postgres connect_timeout=5"
           export SMART_ADS_TEST_PG_BIN_DIR="$PG18_BIN"
+          export SMART_ADS_CAPACITY_DIR="$RUNNER_TEMP/joint-capacity"
+          mkdir -m 700 "$SMART_ADS_CAPACITY_DIR"
           suites=(tests/d4_runtime)
           if [[ -d tests/catalog_runtime ]]; then suites+=(tests/catalog_runtime); fi
           if [[ -d tests/provider_runtime ]]; then suites+=(tests/provider_runtime); fi
@@ -71,6 +73,9 @@ jobs:
           if [[ -d tests/readiness_ops ]]; then suites+=(tests/readiness_ops); fi
           if [[ -d tests/runtime_host ]]; then suites+=(tests/runtime_host); fi
           python3 -m pytest -q --junitxml="$RUNNER_TEMP/acceptance.xml" -W error -p no:cacheprovider "${suites[@]}"
+          for sample in memory-double-128 memory-double-4096 memory-double-16384 postgresql18-4096; do
+            test -s "$SMART_ADS_CAPACITY_DIR/$sample.json"
+          done
       - name: Verify mandatory synthetic cases and emit a minimal receipt
         run: python3 -I tools/ci/acceptance_evidence.py "$RUNNER_TEMP/acceptance.xml" "$RUNNER_TEMP/acceptance.json"
       - uses: actions/upload-artifact@v4
@@ -78,6 +83,17 @@ jobs:
         with:
           name: acceptance-7b-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/acceptance.json
+          if-no-files-found: error
+
+      - name: Upload synthetic capacity measurements separately
+        uses: actions/upload-artifact@v4
+        with:
+          name: joint-capacity-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/joint-capacity/memory-double-128.json
+            ${{ runner.temp }}/joint-capacity/memory-double-4096.json
+            ${{ runner.temp }}/joint-capacity/memory-double-16384.json
+            ${{ runner.temp }}/joint-capacity/postgresql18-4096.json
           if-no-files-found: error
 
   postgres-governance:
