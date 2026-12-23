@@ -1,6 +1,6 @@
 """NON-PRODUCTION operational composition of the 7B runner, for a future homologation. Disabled by default.
 
-Nothing runs without a signed ``operational_admission/v1`` whose key is pinned apart from the ceremony registry.
+Nothing runs without a signed ``operational_admission/v2`` whose key is pinned apart from the ceremony registry.
 No readiness report, v3 decision, dict or boolean replaces it. The gate revalidates admission, custody and time
 before each reservation, credential, dispatch and publication. This release has no credential source, no network
 candidate and accepts only a numeric loopback reference. See ``OPERATIONAL_EXECUTOR.md``.
@@ -8,6 +8,7 @@ candidate and accepts only a numeric loopback reference. See ``OPERATIONAL_EXECU
 from __future__ import annotations
 
 import argparse
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -46,10 +47,11 @@ from tools.readiness_ops.meta_transport_adapter import Live7BSide, MetaReference
 from tools.readiness_ops.operational_host import HostContract
 from tools.readiness_ops.pipeboard_transport import ZeroizableCredentialHandle
 from tools.readiness_ops.release_admission import assess_admission
+from tools.readiness_ops.publication_closure import resume_head
 from tools.readiness_ops.reobservation import _authenticate, reobserve
 
-ADMISSION_SCHEMA: Final[str] = "smart_ads/operational_admission/v1"
-ADMISSION_DOMAIN: Final[str] = "SMART-ADS:OPERATIONAL-ADMISSION:V1\n"
+ADMISSION_SCHEMA: Final[str] = "smart_ads/operational_admission/v2"
+ADMISSION_DOMAIN: Final[str] = "SMART-ADS:OPERATIONAL-ADMISSION:V2\n"
 ENVIRONMENT: Final[str] = "synthetic_homologation"
 ACTIONS: Final[tuple[str, str]] = ("run", "resume")
 COMMANDS: Final[tuple[str, ...]] = ("preflight", "run", "resume", "verify", "status")
@@ -58,7 +60,7 @@ SYNTHETIC_CREDENTIAL: Final[bytes] = b"synthetic-loopback-only"
 _SCHEDULE: Final[frozenset[str]] = frozenset({"finalized_at", "issued_at", "valid_until", "published_at"})
 _FIELDS: Final[frozenset[str]] = frozenset({
     "$schema", "environment", "action", "ceremony_digest", "head_digest", "writer_generation", "evidence_digest",
-    "pins_digest", "release_pin_digest", "time_floor", "publication", "issued_at_utc", "valid_until_utc", "integrity",
+    "pins_digest", "release_pin_digest", "closure_tip", "time_floor", "publication", "issued_at_utc", "valid_until_utc", "integrity",
 })
 
 _require = ceremony._require
@@ -133,6 +135,8 @@ def verify_admission(document: dict, public_key: dict) -> dict:
     _require(set(saved) == _FIELDS and saved["$schema"] == ADMISSION_SCHEMA)
     _require(set(saved["integrity"]) == {"key_id", "content_digest", "signature_base64"})
     p1.verify_envelope(saved, ADMISSION_DOMAIN, p1.decode_public_key_entry(public_key, "admission"))
+    tip = saved["closure_tip"]
+    _require(tip is None or (type(tip) is str and re.fullmatch("sha256:[a-f0-9]{64}", tip) is not None))
     _require(saved["environment"] == ENVIRONMENT and saved["action"] in ACTIONS)
     _require(set(saved["publication"]) == _SCHEDULE and set(saved["time_floor"]) == {"instant_us", "lower_us"})
     _require(all(type(value) is int for value in (*saved["time_floor"].values(), saved["writer_generation"])))
@@ -268,6 +272,7 @@ class OperationalExecutor:
     candidate: SidePorts
     reference: SidePorts
     certification: CertificationPorts
+    closure_ledger: Path
 
     def execute(self, command: str) -> Outcome:
         """Admit, reobserve, then hand one command to ``CertificationRunner``. Any refusal is ``blocked``."""
@@ -356,12 +361,21 @@ class _Session:
         with _exclusive(contract.journal, contract.run_digest) as directory:
             # Nothing may have changed between the observation and this lock.
             _require(_snapshot(directory, contract.run_digest) == self.observed["observation"]["snapshot"])
-            report = getattr(self._runner(), command)()
+            expected = resume_head(self.config.closure_ledger, directory, contract,
+                                   self.observed["observation"]["snapshot"], self.gate.admission["closure_tip"],
+                                   self.gate.floor["lower_us"])
+            report = getattr(self._runner(expected), command)()
         return Outcome(report.status, head_digest=report.head_digest,
                        observation_digest=self.observed["observation_digest"], time_floor=dict(self.gate.floor))
 
-    def _runner(self) -> CertificationRunner:
-        steps = OfflineSteps(self._ready, self._collect, self._recover, self._verify, self._publish, self._read_head,
+    def _runner(self, expected: str | None) -> CertificationRunner:
+        def checked_head(subject):
+            observed = self._read_head(subject)
+            if expected is not None:
+                _require(observed is not None and observed.removeprefix("sha256:") == expected)
+            return observed
+
+        steps = OfflineSteps(self._ready, self._collect, self._recover, self._verify, self._publish, checked_head,
                              prepare_publication=lambda subject: self._recover() == subject,
                              check_journal=self._check_journal)
         return CertificationRunner(self.config.contract.journal, self.config.contract.run_digest, steps)
