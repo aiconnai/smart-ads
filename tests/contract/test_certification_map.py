@@ -12,7 +12,7 @@ ROOT = ElementTree.parse(BPMN / "certificacao-7b.bpmn").getroot()
 
 def test_complete_diagram_and_non_executable_processes():
     processes = ROOT.findall("{*}process")
-    assert {p.get("id") for p in processes} == {"Admission", "Pair", "Recovery", "Sealed"}
+    assert {p.get("id") for p in processes} == {"Admission", "Pair", "Recovery", "Sealed", "Incident"}
     assert all(p.get("isExecutable") == "false" for p in processes)
     participants = ROOT.findall("{*}collaboration/{*}participant")
     assert {p.get("processRef") for p in participants} == {p.get("id") for p in processes}
@@ -24,7 +24,7 @@ def test_complete_diagram_and_non_executable_processes():
     assert {e.get("bpmnElement"): e.tag.split("}")[-1] for e in plane} == expected
 
 
-@pytest.mark.parametrize("key", ["Admission", "Pair", "Recovery", "Sealed"])
+@pytest.mark.parametrize("key", ["Admission", "Pair", "Recovery", "Sealed", "Incident"])
 def test_stop_at_first_failure_and_never_recollect(key):
     process = ROOT.find(f"{{*}}process[@id='{key}']")
     nodes = {e.get("id"): e for e in process if e.get("id")}
@@ -52,6 +52,10 @@ def test_stop_at_first_failure_and_never_recollect(key):
     assert next_steps("Finish") == [(None, "End")]
     assert next_steps("End") == []
     assert len(flows) == 14
+    if key == "Incident":
+        assert "encerramentos" in nodes["IncidentStep3"].get("name")
+        assert "Releitura permitida" in nodes["IncidentCheck3"].get("name")
+        assert "sem repetir coleta ou publicação" in nodes["IncidentFinish"].get("name")
     if key == "Sealed":
         assert "Sem intenção" in nodes["SealedCheck1"].get("name")
         assert "primeiro CAS" in nodes["SealedFinish"].get("name")
@@ -84,9 +88,12 @@ def test_map_has_editable_source_and_pdf(name):
     # The checked-in renderers emit plain page dictionaries, one per process.
     processes = ElementTree.parse(BPMN / f"{name}.bpmn").getroot().findall("{*}process")
     assert len(re.findall(rb"/Type\s*/Page\b", pdf)) == len(processes)
+    if name in ("preparacao-7b", "continuidade"):
+        expected = {"preparacao-7b": "Homologation", "continuidade": "Capacity"}
+        assert expected[name] in {process.get("id") for process in processes}
     if name == "certificacao-7b":
-        assert len(processes) == 4
-        assert "PDF em quatro páginas" in (DOCS.parent / "README.md").read_text(encoding="utf-8")
+        assert len(processes) == 5
+        assert "PDF em cinco páginas" in (DOCS.parent / "README.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("name", ["smart-ads", "campanhas", "preparacao-7b", "certificacao-7b", "outcomes", "continuidade"])

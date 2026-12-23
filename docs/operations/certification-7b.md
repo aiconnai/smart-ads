@@ -4,7 +4,7 @@ Consulte a [matriz da Rodada 5](acceptance-7b.md) para o ensaio offline, as pend
 
 [BPMN](../bpmn/certificacao-7b.bpmn) · [PDF](../bpmn/certificacao-7b.pdf) · [Contratos de execução](../../tools/readiness_ops/README.md)
 
-O diagrama descreve quatro entradas. Use apenas dados sintéticos e provedores simulados no ensaio. Uma execução real exige decisão e evidências próprias. O registro da pré-checagem nunca substitui uma assinatura ou concede permissão.
+O diagrama descreve cinco entradas. Use apenas dados sintéticos e provedores simulados no ensaio. Uma execução real exige decisão e evidências próprias. O registro da pré-checagem nunca substitui uma assinatura ou concede permissão.
 
 ## 1. Preparar a cerimônia
 
@@ -98,3 +98,16 @@ A quarta página cobre o par selado sem intenção. Antes de considerar o primei
 | Cópia antiga ou destino incerto | Custodiante antes de restaurar | Reconciliar o destino visível, comparar com a referência externa e rejeitar qualquer retrocesso. |
 
 O registro administrativo de [publicação](../../tools/readiness_ops/publication_closure.py) fica separado do journal. Confirmação requer prova da mesma execução. Ausência comprovada e encerramento inconclusivo não conferem sucesso nem autorização para nova tentativa. Preserve o digest da última entrada fora do registro.
+
+## Fluxo 05 · Incidente durante a coleta ou publicação
+
+1. O supervisor isola o escritor e confere a geração, o checkpoint e o maior piso temporal conhecido. Em restauração, use uma referência recente fora da cópia. Se não puder confirmá-la, mantenha a quarentena.
+2. O revisor identifica a cerimônia e a execução. Confira o histórico completo do [livro administrativo](../../tools/readiness_ops/PUBLICATION_CLOSURE.md). Uma entrada posterior vazia não resolve evidências conflitantes.
+3. Vincule a admissão v2 à ponta independente do livro. A ausência do livro de registros precisa ser distinguida de uma consulta indisponível. Em dúvida, suspenda. Nunca reenvie uma coleta incerta.
+4. Respeite a disposição registrada. Preserve os recibos após o encerramento. Na publicação confirmada, use apenas releitura para concluir o diário. Uma decisão inconclusiva só pode ser revista com prova conclusiva. A ausência comprovada permite iniciar outra cerimônia com nova autorização.
+
+Para repetir o ensaio sintético, use os testes de integração da Rodada 7. O caso PostgreSQL depende dos dois clusters descartáveis do CI.
+
+```sh
+PYTHONPATH=.:src python -B -m pytest -q -rs -W error tests/readiness_ops/test_round7*.py
+```

@@ -5,7 +5,7 @@ Implementação do Read Gateway e da migração de governança definida no [ADR-
 O [ADR-0002](docs/adr/ADR-0002-runtime-infrastructure.md) ratificou Fly.io, Neon PostgreSQL 18 e Tigris. Os ensaios em nuvem usaram recursos descartáveis. Consulte a [arquitetura](docs/ARCHITECTURE.md) e o [quadro de prontidão](docs/READINESS.md) antes de interpretar resultados do CI.
 
 O [mapa de processos em PDF](docs/bpmn/smart-ads.pdf) e o [BPMN editável](docs/bpmn/smart-ads.bpmn) mostram os fluxos do projeto. O fluxo 03 detalha a [publicação e a retomada do snapshot](tools/catalog_runtime/SETUP-AND-RECOVERY.md#publish-and-resume-a-snapshot).
-O [roteiro da certificação 7B](docs/operations/certification-7b.md) separa a pré-checagem, o ensaio com duas fontes e a recuperação. Veja o [BPMN 7B](docs/bpmn/certificacao-7b.bpmn) e o [PDF em quatro páginas](docs/bpmn/certificacao-7b.pdf).
+O [roteiro da certificação 7B](docs/operations/certification-7b.md) separa a pré-checagem, o ensaio com duas fontes e a recuperação. Veja o [BPMN 7B](docs/bpmn/certificacao-7b.bpmn) e o [PDF em cinco páginas](docs/bpmn/certificacao-7b.pdf).
 
 
 O ensaio de campanhas acompanha a coleta simulada até a consulta MCP, incluindo a retomada após perda de confirmação. Veja o [PDF do ensaio](docs/bpmn/campanhas.pdf), o [BPMN editável](docs/bpmn/campanhas.bpmn) e as [instruções dos testes](tests/integration/README.md).

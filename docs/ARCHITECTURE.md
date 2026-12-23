@@ -37,3 +37,7 @@ Para um futuro piloto privado, o produtor deve vincular o gasto ao snapshot, à 
 ## Rodada 6
 
 O [executor isolado](../tools/readiness_ops/OPERATIONAL_EXECUTOR.md) reutiliza o runner de certificação. A admissão assinada vincula execução, cabeça e geração. O PostgreSQL verifica a posse na transação da publicação. Essa transação não inclui chamadas externas, arquivos do journal ou o ledger. A recuperação cruza os recibos e a cabeça antes de decidir.
+
+## Rodada 7 · Responsabilidades da cerimônia
+
+A decisão v3 consolida a engenharia. O [diagnóstico de homologação](../tools/readiness_ops/HOMOLOGATION.md) examina as declarações sintéticas. O executor exige admissão assinada separada, consulta o livro de encerramentos e persiste o piso temporal sob custódia. O supervisor reconcilia o estado durável antes de retomar. A transação do PostgreSQL não inclui o transporte externo. Consulte o [roteiro de aceite](operations/acceptance-7b.md) para as evidências de cada responsável.

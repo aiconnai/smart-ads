@@ -4,6 +4,7 @@
     <bpmn:participant id="LedgerPool" name="Ledger" processRef="Ledger" />
     <bpmn:participant id="BackupPool" name="Backup" processRef="Backup" />
     <bpmn:participant id="MonitorPool" name="Monitor" processRef="Monitor" />
+    <bpmn:participant id="CapacityPool" name="Capacity" processRef="Capacity" />
   </bpmn:collaboration>
   <bpmn:process id="Ledger" name="Exportar o registro de eventos" isExecutable="false">
     <bpmn:documentation>O supervisor inicia o processo ledger. A cada minuto, o exportador confere a última âncora independente. Sem alterações, preserve a âncora anterior. A idade da última execução e a idade do último evento medem coisas diferentes.</bpmn:documentation>
@@ -229,6 +230,81 @@
     <bpmn:sequenceFlow id="MonitorHold2ToStop2" sourceRef="MonitorHold2" targetRef="MonitorStop2" />
     <bpmn:sequenceFlow id="MonitorCheck3ToHold3" sourceRef="MonitorCheck3" targetRef="MonitorHold3" name="Não" />
     <bpmn:sequenceFlow id="MonitorHold3ToStop3" sourceRef="MonitorHold3" targetRef="MonitorStop3" />
+  </bpmn:process>
+  <bpmn:process id="Capacity" name="Medir a recuperação por geração" isExecutable="false">
+    <bpmn:documentation>Registre o volume, o ambiente e o tempo das etapas. Compare apenas execuções equivalentes. O ensaio mede o cenário informado. O cumprimento de RPO e RTO no alvo exige evidência independente.</bpmn:documentation>
+    <bpmn:startEvent id="CapacityStart" name="Carga sintética">
+      <bpmn:outgoing>CapacityStartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="CapacityStep1" name="Capturar gerações e guardar referência externa">
+      <bpmn:incoming>CapacityStartToStep1</bpmn:incoming>
+      <bpmn:outgoing>CapacityStep1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="CapacityCheck1" name="Cópia íntegra?">
+      <bpmn:incoming>CapacityStep1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>CapacityCheck1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>CapacityCheck1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="CapacityHold1" name="Isolar a cópia interrompida">
+      <bpmn:incoming>CapacityCheck1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>CapacityHold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="CapacityStop1" name="Suspenso">
+      <bpmn:incoming>CapacityHold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="CapacityStep2" name="Recusar geração antiga e restaurar sem origem">
+      <bpmn:incoming>CapacityCheck1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>CapacityStep2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="CapacityCheck2" name="Estado confere?">
+      <bpmn:incoming>CapacityStep2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>CapacityCheck2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>CapacityCheck2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="CapacityHold2" name="Manter destino em quarentena">
+      <bpmn:incoming>CapacityCheck2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>CapacityHold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="CapacityStop2" name="Suspenso">
+      <bpmn:incoming>CapacityHold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="CapacityStep3" name="Avaliar tempo, memória e tamanho do conjunto">
+      <bpmn:incoming>CapacityCheck2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>CapacityStep3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="CapacityCheck3" name="Metas atendidas?">
+      <bpmn:incoming>CapacityStep3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>CapacityCheck3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>CapacityCheck3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="CapacityHold3" name="Registrar desvio e revisar capacidade">
+      <bpmn:incoming>CapacityCheck3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>CapacityHold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="CapacityStop3" name="Suspenso">
+      <bpmn:incoming>CapacityHold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="CapacityFinish" name="Identificar limites e registrar medições">
+      <bpmn:incoming>CapacityCheck3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>CapacityFinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="CapacityEnd" name="Relatório local">
+      <bpmn:incoming>CapacityFinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="CapacityStartToStep1" sourceRef="CapacityStart" targetRef="CapacityStep1" />
+    <bpmn:sequenceFlow id="CapacityStep1ToCheck1" sourceRef="CapacityStep1" targetRef="CapacityCheck1" />
+    <bpmn:sequenceFlow id="CapacityCheck1ToStep2" sourceRef="CapacityCheck1" targetRef="CapacityStep2" name="Sim" />
+    <bpmn:sequenceFlow id="CapacityStep2ToCheck2" sourceRef="CapacityStep2" targetRef="CapacityCheck2" />
+    <bpmn:sequenceFlow id="CapacityCheck2ToStep3" sourceRef="CapacityCheck2" targetRef="CapacityStep3" name="Sim" />
+    <bpmn:sequenceFlow id="CapacityStep3ToCheck3" sourceRef="CapacityStep3" targetRef="CapacityCheck3" />
+    <bpmn:sequenceFlow id="CapacityCheck3ToFinish" sourceRef="CapacityCheck3" targetRef="CapacityFinish" name="Sim" />
+    <bpmn:sequenceFlow id="CapacityFinishToEnd" sourceRef="CapacityFinish" targetRef="CapacityEnd" />
+    <bpmn:sequenceFlow id="CapacityCheck1ToHold1" sourceRef="CapacityCheck1" targetRef="CapacityHold1" name="Não" />
+    <bpmn:sequenceFlow id="CapacityHold1ToStop1" sourceRef="CapacityHold1" targetRef="CapacityStop1" />
+    <bpmn:sequenceFlow id="CapacityCheck2ToHold2" sourceRef="CapacityCheck2" targetRef="CapacityHold2" name="Não" />
+    <bpmn:sequenceFlow id="CapacityHold2ToStop2" sourceRef="CapacityHold2" targetRef="CapacityStop2" />
+    <bpmn:sequenceFlow id="CapacityCheck3ToHold3" sourceRef="CapacityCheck3" targetRef="CapacityHold3" name="Não" />
+    <bpmn:sequenceFlow id="CapacityHold3ToStop3" sourceRef="CapacityHold3" targetRef="CapacityStop3" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram">
     <bpmndi:BPMNPlane id="Plane" bpmnElement="Map">
@@ -669,6 +745,152 @@
       <bpmndi:BPMNEdge id="MonitorHold3ToStop3_di" bpmnElement="MonitorHold3ToStop3">
         <di:waypoint x="842" y="1204.0" />
         <di:waypoint x="842" y="1244.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="CapacityPool_di" bpmnElement="CapacityPool" isHorizontal="true">
+        <dc:Bounds x="0" y="1350" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CapacityStart_di" bpmnElement="CapacityStart">
+        <dc:Bounds x="72.0" y="1466.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="1501" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CapacityStep1_di" bpmnElement="CapacityStep1">
+        <dc:Bounds x="129.0" y="1441.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CapacityCheck1_di" bpmnElement="CapacityCheck1">
+        <dc:Bounds x="321.0" y="1459.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="1410" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CapacityHold1_di" bpmnElement="CapacityHold1">
+        <dc:Bounds x="269.0" y="1576.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CapacityStop1_di" bpmnElement="CapacityStop1">
+        <dc:Bounds x="328.0" y="1694.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="1729" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CapacityStep2_di" bpmnElement="CapacityStep2">
+        <dc:Bounds x="394.0" y="1441.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CapacityCheck2_di" bpmnElement="CapacityCheck2">
+        <dc:Bounds x="571.0" y="1459.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="1410" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CapacityHold2_di" bpmnElement="CapacityHold2">
+        <dc:Bounds x="519.0" y="1576.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CapacityStop2_di" bpmnElement="CapacityStop2">
+        <dc:Bounds x="578.0" y="1694.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="1729" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CapacityStep3_di" bpmnElement="CapacityStep3">
+        <dc:Bounds x="644.0" y="1441.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CapacityCheck3_di" bpmnElement="CapacityCheck3">
+        <dc:Bounds x="821.0" y="1459.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="1410" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CapacityHold3_di" bpmnElement="CapacityHold3">
+        <dc:Bounds x="769.0" y="1576.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CapacityStop3_di" bpmnElement="CapacityStop3">
+        <dc:Bounds x="828.0" y="1694.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="1729" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CapacityFinish_di" bpmnElement="CapacityFinish">
+        <dc:Bounds x="926.0" y="1441.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CapacityEnd_di" bpmnElement="CapacityEnd">
+        <dc:Bounds x="1124.0" y="1466.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="1501" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="CapacityStartToStep1_di" bpmnElement="CapacityStartToStep1">
+        <di:waypoint x="100.0" y="1480" />
+        <di:waypoint x="129.0" y="1480" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CapacityStep1ToCheck1_di" bpmnElement="CapacityStep1ToCheck1">
+        <di:waypoint x="275.0" y="1480" />
+        <di:waypoint x="321.0" y="1480" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CapacityCheck1ToStep2_di" bpmnElement="CapacityCheck1ToStep2">
+        <di:waypoint x="363.0" y="1480" />
+        <di:waypoint x="394.0" y="1480" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="1456" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CapacityStep2ToCheck2_di" bpmnElement="CapacityStep2ToCheck2">
+        <di:waypoint x="540.0" y="1480" />
+        <di:waypoint x="571.0" y="1480" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CapacityCheck2ToStep3_di" bpmnElement="CapacityCheck2ToStep3">
+        <di:waypoint x="613.0" y="1480" />
+        <di:waypoint x="644.0" y="1480" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="1456" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CapacityStep3ToCheck3_di" bpmnElement="CapacityStep3ToCheck3">
+        <di:waypoint x="790.0" y="1480" />
+        <di:waypoint x="821.0" y="1480" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CapacityCheck3ToFinish_di" bpmnElement="CapacityCheck3ToFinish">
+        <di:waypoint x="863.0" y="1480" />
+        <di:waypoint x="926.0" y="1480" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="1456" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CapacityFinishToEnd_di" bpmnElement="CapacityFinishToEnd">
+        <di:waypoint x="1072.0" y="1480" />
+        <di:waypoint x="1124.0" y="1480" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CapacityCheck1ToHold1_di" bpmnElement="CapacityCheck1ToHold1">
+        <di:waypoint x="342" y="1501.0" />
+        <di:waypoint x="342" y="1576.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="1524" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CapacityHold1ToStop1_di" bpmnElement="CapacityHold1ToStop1">
+        <di:waypoint x="342" y="1654.0" />
+        <di:waypoint x="342" y="1694.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CapacityCheck2ToHold2_di" bpmnElement="CapacityCheck2ToHold2">
+        <di:waypoint x="592" y="1501.0" />
+        <di:waypoint x="592" y="1576.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="1524" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CapacityHold2ToStop2_di" bpmnElement="CapacityHold2ToStop2">
+        <di:waypoint x="592" y="1654.0" />
+        <di:waypoint x="592" y="1694.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CapacityCheck3ToHold3_di" bpmnElement="CapacityCheck3ToHold3">
+        <di:waypoint x="842" y="1501.0" />
+        <di:waypoint x="842" y="1576.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="1524" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CapacityHold3ToStop3_di" bpmnElement="CapacityHold3ToStop3">
+        <di:waypoint x="842" y="1654.0" />
+        <di:waypoint x="842" y="1694.0" />
       </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>

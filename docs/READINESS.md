@@ -42,3 +42,7 @@ Para cada nova versão, registre SHA, run, escopo, responsável, data, validade 
 ## Rodada 6
 
 O [roteiro de aceitação](operations/acceptance-7b.md) separa a matriz v2 do CI, a decisão v3 e a admissão assinada. Permanecem pendentes a homologação privada, a comprovação de custódia e o aceite independente. O executor desta versão só admite ensaio sintético.
+
+## Rodada 7 · Limite do ensaio
+
+O [ensaio integrado](operations/certification-7b.md) simula perda de resposta e restauração. Os tempos medidos pertencem à carga e ao ambiente do teste. A [avaliação de homologação](operations/acceptance-7b.md) mantém a autorização bloqueada mesmo quando todas as declarações sintéticas conferem.

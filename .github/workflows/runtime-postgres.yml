@@ -11,7 +11,7 @@ permissions:
 jobs:
   postgres:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     outputs:
       receipt: ${{ steps.upload.outputs.artifact-id }}
     steps:
@@ -72,7 +72,7 @@ jobs:
           if [[ -d tests/mcp_runtime ]]; then suites+=(tests/mcp_runtime); fi
           if [[ -d tests/readiness_ops ]]; then suites+=(tests/readiness_ops); fi
           if [[ -d tests/runtime_host ]]; then suites+=(tests/runtime_host); fi
-          python3 -m pytest -q --junitxml="$RUNNER_TEMP/acceptance.xml" -W error -p no:cacheprovider "${suites[@]}"
+          python3 -m pytest -q -r fE -x --durations=10 --junitxml="$RUNNER_TEMP/acceptance.xml" -W error -p no:cacheprovider "${suites[@]}"
           for sample in memory-double-128 memory-double-4096 memory-double-16384 postgresql18-4096; do
             test -s "$SMART_ADS_CAPACITY_DIR/$sample.json"
           done

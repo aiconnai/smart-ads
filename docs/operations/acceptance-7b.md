@@ -66,3 +66,23 @@ Consulte [preparação](../bpmn/preparacao-7b.pdf), [certificação](../bpmn/cer
 - [ ] Revisores independentes homologam provedores, escopos, limites de tempo e a autorização específica em uma release própria.
 
 O parecer favorável permite submeter as evidências à revisão humana. O [executor](../../tools/readiness_ops/OPERATIONAL_EXECUTOR.md) permanece bloqueado por padrão. Nenhuma tarefa desta lista habilita uma 7B real.
+
+## Rodada 7 · Entrega para revisão humana
+
+| Responsável | Evidência sintética | Quando interromper |
+| --- | --- | --- |
+| Engenharia | Recibo v2 do push, tentativa e SHA exatos, digest do manifesto, nenhum salto obrigatório | Recibo de PR, divergência de origem ou caso ausente |
+| Supervisor | [Piso temporal](../../tools/readiness_ops/TIME_FLOOR.md) e [custódia das transições](../../tools/readiness_ops/TRANSITION_CUSTODY.md) | Geração revogada, relógio regressivo ou referência externa desatualizada |
+| Operações | [Conjunto recuperável](../../tools/runtime_host/joint_backup.md) e [medições por geração](../../tools/runtime_host/joint_capacity.md) | Cópia antiga, restauração parcial ou evidência insuficiente |
+| Revisor | [Registro de incidentes](../../tools/readiness_ops/PUBLICATION_CLOSURE.md) e [pacote de homologação](../../tools/readiness_ops/HOMOLOGATION.md) | Divergência entre fontes, revogação ou escopo incompatível |
+
+Para conferir a proteção em modo de leitura, consulte o repositório autorizado e compare com a declaração independente do pacote.
+
+```sh
+gh api repos/aiconnai/smart-ads/branches/main/protection/required_status_checks --jq '{strict,contexts}'
+gh api repos/aiconnai/smart-ads/rules/branches/main
+```
+
+A política proposta exige atualização estrita, `pytest`, `oci-governance` e `postgres-governance`. Registre todos os controles adicionais. Se houver divergência, encaminhe ao responsável. A mudança da política exige decisão separada.
+
+O resultado `rehearsal=PASS` valida a coerência de declarações sintéticas. Mantenha `operational=BLOCKED` e `authorization=NOT_GRANTED`. Registre separadamente as pendências de custódia entre máquinas, restauração no alvo, equivalência dos provedores e aprovação humana. A homologação privada requer autorização própria.
