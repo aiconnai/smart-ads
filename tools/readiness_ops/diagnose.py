@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from tools.readiness_ops import acceptance_report, decision
+from tools.readiness_ops import acceptance_report, decision, homologation
 from pathlib import Path
 
 from smart_ads.contracts.jcs import canonicalize_jcs, loads_strict_json
@@ -105,14 +105,19 @@ def markdown(result):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("inspect", "verify-release", "rehearse", "report", "acceptance", "decision"))
+    parser.add_argument("command", choices=("inspect", "verify-release", "rehearse", "report", "acceptance", "decision", "homologation"))
     parser.add_argument("--inputs", required=True, type=Path)
     parser.add_argument("--pins", required=True, type=Path)
     parser.add_argument("--format", choices=("json", "markdown"), default="json")
     parser.add_argument("--acceptance-pin", type=Path)
     parser.add_argument("--head-pin", type=Path)
+    parser.add_argument("--private-pin", type=Path)
     args = parser.parse_args(argv)
-    if args.command == "decision":
+    if args.command == "homologation":
+        result = homologation.assess(args.inputs, args.pins, args.acceptance_pin, args.head_pin,
+                                     _dependencies, args.private_pin)
+        render = decision.markdown
+    elif args.command == "decision":
         result = decision.assess(args.inputs, args.pins, args.acceptance_pin, args.head_pin, _dependencies)
         render = decision.markdown
     elif args.command == "acceptance":
