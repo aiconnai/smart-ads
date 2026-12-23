@@ -18,7 +18,8 @@ from smart_ads.application.admission import AdmittedCollectionBundle
 from smart_ads.contracts.gate3 import Gate3SelectionReceipt, MAXIMUM_CLOCK_UNCERTAINTY_MS
 from smart_ads.contracts.jcs import ArtifactLocator, canonicalize_jcs, loads_strict_json
 from smart_ads.ports.cell_runtime import (
-    ClockAttestationPort, EnvelopeSignerPort, ExpectedInventoryPort, ResolvedClockState, ResolvedGate3SelectionState,
+    ClockAttestation, ClockAttestationPort, EnvelopeSignerPort, ExpectedInventoryPort, ResolvedClockState,
+    ResolvedGate3SelectionState,
 )
 from smart_ads.ports.provider import ProviderObservationBatch
 from smart_ads.ports.storage import EnumerableCellObjectStorePort
@@ -164,7 +165,7 @@ def _held(custody: Custody, head_digest: str) -> fence.FenceStatus:
 
 
 class _Gate:
-    """Clock port of both sides. Every sample first proves custody and never goes below the time floor."""
+    """Clock port of both sides. Every sample proves custody and raises the durable time floor before any use."""
 
     def __init__(self, admission: dict, evidence: dict, pins: dict, clock: ClockAttestationPort, custody: Custody):
         self.release_expiry: int | None = None
@@ -172,14 +173,26 @@ class _Gate:
         self._clock, self._custody = clock, custody
         self.floor = dict(admission["time_floor"])
         self.head: dict[str, Any] = {}
+        self._recorded: fence.TimeFloor | None = None
 
-    def _raise_floor(self, instant_us: int, lower_us: int) -> None:
+    def _join_floor(self, stored: fence.TimeFloor) -> None:
+        """Keep the highest of the admitted and stored floors. A sample from another process proves its signature."""
+        if stored.attestation is not None and stored != self._recorded:
+            _authenticate(self.evidence, self.pins, stored.attestation)
+        self.floor = {key: max(value, getattr(stored, key)) for key, value in self.floor.items()}
+
+    def _raise_floor(self, attestation: ClockAttestation, instant_us: int, lower_us: int) -> None:
+        """Commit the authenticated sample under custody. Without that commit the sample is never returned."""
         _require(instant_us >= self.floor["instant_us"] and lower_us >= self.floor["lower_us"])
+        writer = fence.FencedWriter(self._custody.connect, self._custody.lease)
+        self._recorded = writer.record_time_floor(self.admission["head_digest"], attestation)
         self.floor = dict(instant_us=instant_us, lower_us=lower_us)
 
     def get_authenticated_clock(self) -> ResolvedClockState:
-        # Custody first, so the returned sample stays the latest observation before dispatch.
-        self.head = _held(self._custody, self.admission["head_digest"]).checkpoint
+        # Custody first, so a lost lease never reaches the clock. Recording the sample proves custody again.
+        status = _held(self._custody, self.admission["head_digest"])
+        self.head = status.checkpoint
+        self._join_floor(status.time_floor)
         state = self._clock.get_authenticated_clock()
         _require(type(state) is ResolvedClockState)
         attestation = state.attestation
@@ -188,9 +201,9 @@ class _Gate:
         _authenticate(self.evidence, self.pins, attestation)
         instant = ceremony._us(attestation.now_utc)
         _require(instant >= self.head["instant_us"] and lower >= self.head["lower_us"])
-        self._raise_floor(instant, lower)
         _require(ceremony._us(self.admission["issued_at_utc"]) <= lower)
         _require(upper < ceremony._us(self.admission["valid_until_utc"]))
+        self._raise_floor(attestation, instant, lower)
         return state
 
     def admit(self) -> ResolvedClockState:
