@@ -1,7 +1,7 @@
 """Temporary SQLite stand-in for the writer side of the PostgreSQL fence.
 
-It translates the exact statements issued by ``postgres_fence`` and ``LiveCertHeadStore`` and repeats the lease check
-of ``ceremony_fence_effect_guard_fn``. It exercises the real Python code without a server. It is NOT evidence about
+It translates the exact statements issued by ``postgres_fence`` and ``LiveCertHeadStore`` and repeats the lease checks
+of ``ceremony_fence_effect_guard_fn`` and ``ceremony_fence_floor_guard_fn``. It exercises the real Python code without a server. It is NOT evidence about
 PostgreSQL locking, triggers or restarts, which only the opt-in PostgreSQL cases cover.
 """
 from __future__ import annotations
@@ -17,12 +17,16 @@ from tools.readiness_ops.postgres_fence import _AUTHORITY, FENCE_TRIGGERS
 
 _TABLES = (
     "CREATE TABLE ceremony_writer_fence (ceremony_digest TEXT PRIMARY KEY, release_digest TEXT, head_digest TEXT, "
-    "head_json TEXT, head_sequence INTEGER, generation INTEGER, lease_hash TEXT UNIQUE, lease_state TEXT, authority TEXT)",
+    "head_json TEXT, head_sequence INTEGER, generation INTEGER, lease_hash TEXT UNIQUE, lease_state TEXT, authority TEXT, "
+    "floor_instant_us INTEGER, floor_lower_us INTEGER, floor_generation INTEGER, floor_attestation TEXT, "
+    "floor_proof TEXT)",
     "CREATE TABLE ceremony_writer_effect (ceremony_digest TEXT, effect_id TEXT, generation INTEGER, head_digest TEXT, "
     "payload_digest TEXT, lease_proof TEXT, tx_id TEXT, PRIMARY KEY (ceremony_digest, effect_id))",
 )
 _HELD = ("SELECT 1 FROM ceremony_writer_fence WHERE ceremony_digest = ? AND generation = ? AND head_digest = ? "
          "AND lease_hash = ? AND lease_state = 'active'")
+_FLOOR = ("SELECT floor_instant_us, floor_lower_us FROM ceremony_writer_fence WHERE ceremony_digest = ? "
+          "AND generation = ? AND lease_hash = ? AND lease_state = 'active'")
 
 
 class _Cursor:
@@ -42,6 +46,8 @@ class _Cursor:
         if sql.startswith("INSERT INTO ceremony_writer_effect"):
             self._effect(*params)
             return
+        if sql.startswith("UPDATE ceremony_writer_fence SET floor_instant_us"):
+            params = self._guarded_floor(*params)
         current = f"'{self._tx if self._conn.in_transaction else next(self._ids)}'"
         for old, new in (("pg_catalog.pg_current_xact_id()::text", current), ("pg_catalog.pg_current_xact_id()", current),
                          (_AUTHORITY, "'synthetic'"), (" FOR UPDATE", ""), ("%s", "?")):
@@ -65,6 +71,16 @@ class _Cursor:
             raise RuntimeError("ceremony_fence_lease_lost")
         self._cur.execute("INSERT INTO ceremony_writer_effect VALUES (?, ?, ?, ?, ?, ?, ?)",
                           (ceremony, effect, generation, head, payload, proof, self._tx))
+
+    def _guarded_floor(self, instant: int, lower: int, recorded: int, attestation: str, token: str, ceremony: str,
+                       generation: int) -> tuple[Any, ...]:
+        proof = "sha256:" + hashlib.sha256(token.encode()).hexdigest()
+        floor = self._cur.execute(_FLOOR, (ceremony, generation, proof)).fetchone()
+        if floor is None:
+            raise RuntimeError("ceremony_fence_lease_lost")
+        if recorded != generation or instant < floor[0] or lower < floor[1]:
+            raise RuntimeError("ceremony_fence_floor_regression")
+        return instant, lower, recorded, attestation, proof, ceremony, generation
 
     def fetchone(self) -> Any:
         if self._rows is not None:

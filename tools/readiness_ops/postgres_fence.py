@@ -2,7 +2,8 @@
 
 ``PostgresFence`` is the supervisor side (enroll, replace, revoke, inspect). ``FencedWriter`` is the writer side.
 ``fence_effect`` is the primitive for code that owns its transaction, and ``fenced_connection_factory`` adapts
-stores that open their own, such as ``LiveCertHeadStore``. See ``POSTGRES_FENCE.md`` and
+stores that open their own, such as ``LiveCertHeadStore``. ``FencedWriter.record_time_floor`` keeps the highest
+accepted clock sample next to the lease. See ``POSTGRES_FENCE.md``, ``TIME_FLOOR.md`` and
 ``sql/002_ceremony_writer_fence.sql``. Connections are injected, in autocommit mode with tuple rows and a pinned
 ``search_path``. Driver errors are redacted. No result here authorizes an operational effect.
 """
@@ -16,7 +17,8 @@ import re
 from typing import Any, Final
 
 from smart_ads.contracts.jcs import canonicalize_jcs, loads_strict_json
-from smart_ads.contracts.scalars import ClosedValidationError, validate_sha256_prefixed
+from smart_ads.contracts.scalars import ClosedValidationError, parse_timestamp_utc_micros, validate_sha256_prefixed
+from smart_ads.ports.cell_runtime import ClockAttestation
 from tools.provider_runtime.backends import sqlstate_of
 from tools.readiness_ops.ceremony_identity import _digest, _successor
 from tools.readiness_ops.custody import _inspection, _validated
@@ -24,9 +26,9 @@ from tools.readiness_ops.custody import _inspection, _validated
 ConnectionFactory = Callable[[], Any]
 SQL_PATH: Final[Path] = Path(__file__).resolve().parent / "sql" / "002_ceremony_writer_fence.sql"
 FENCE_TRIGGERS: Final[frozenset[str]] = frozenset({
-    "ceremony_fence_insert_guard", "ceremony_fence_update_guard", "ceremony_fence_no_delete",
-    "ceremony_fence_no_truncate", "ceremony_fence_effect_guard", "ceremony_fence_effect_no_rewrite",
-    "ceremony_fence_effect_no_truncate",
+    "ceremony_fence_insert_guard", "ceremony_fence_update_guard", "ceremony_fence_floor_guard",
+    "ceremony_fence_no_delete", "ceremony_fence_no_truncate", "ceremony_fence_effect_guard",
+    "ceremony_fence_effect_no_rewrite", "ceremony_fence_effect_no_truncate",
 })
 _TABLES: Final[tuple[str, str]] = ("ceremony_writer_fence", "ceremony_writer_effect")
 _ROW_GUARD, _TRUNCATE_GUARD = "ceremony_fence_row_guard", "ceremony_fence_truncate_guard"
@@ -54,6 +56,10 @@ class FenceLostError(FenceError):
 
 class FenceDuplicateEffectError(FenceError):
     """This ceremony already recorded the effect identifier."""
+
+
+class FenceTimeFloorError(FenceError):
+    """The clock sample is below the time already recorded for this ceremony."""
 
 
 class FenceUnavailableError(FenceError):
@@ -93,6 +99,21 @@ class EffectReceipt:
 
 
 @dataclass(frozen=True, slots=True)
+class TimeFloor:
+    """Highest clock sample of one ceremony and the generation that recorded it.
+
+    ``attestation`` is ``None`` only while the floor is still the instant of the enrolled head. The fence checks
+    its shape and its instants, never its signature. A reader that relies on it must verify the signature.
+    """
+
+    ceremony_digest: str
+    generation: int
+    instant_us: int
+    lower_us: int
+    attestation: ClockAttestation | None = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class FenceStatus:
     """State read from the database. ``authority_current`` is computed by the server on each read."""
 
@@ -103,6 +124,7 @@ class FenceStatus:
     head_digest: str
     checkpoint: dict[str, Any]
     lease_hash: str = field(repr=False)
+    time_floor: TimeFloor
 
 
 def _quiet(action: Callable[[], Any]) -> None:
@@ -127,6 +149,8 @@ def _classified(exc: Exception) -> ClosedValidationError:
     text = str(exc)
     if "ceremony_fence_lease_lost" in text:
         return FenceLostError("fence: lease is not current")
+    if "ceremony_fence_floor_regression" in text:
+        return FenceTimeFloorError("fence: time floor cannot regress")
     if "ceremony_fence_" in text:
         return FenceError("fence: database guard refused the write")
     return FenceError(f"fence: operation failed ({kind})")
@@ -199,16 +223,42 @@ def _checked(inspection: Any, trusted_digest: str) -> dict[str, Any]:
         raise FenceError("fence: inconsistent checkpoint inspection") from None
 
 
+def _signed_sample(document: dict[str, Any]) -> tuple[ClockAttestation, int, int]:
+    """Closed signed attestation with its instant and lower bound, in microseconds. No key is available here."""
+    sample = ClockAttestation.from_dict(document, require_signed=True)
+    instant = parse_timestamp_utc_micros(sample.now_utc, field_name="time_floor.now_utc")
+    return sample, instant, instant - 1000 * sample.uncertainty_ms
+
+
+def _stored_floor(ceremony_digest: str, generation: int, lease_hash: str, stored: list[Any]) -> TimeFloor:
+    """Rebuild the floor and require it to match its own attestation, generation and lease."""
+    instant, lower, recorded, text, proof = stored
+    sample: ClockAttestation | None = None
+    try:
+        matches = 1 <= recorded <= generation and (recorded != generation or proof == lease_hash)
+        if text is None:
+            matches = matches and recorded == 1
+        else:
+            sample, *bounds = _signed_sample(loads_strict_json(text.encode("utf-8")))
+            matches = matches and bounds == [instant, lower]
+    except Exception:  # noqa: BLE001 - any unreadable floor is tampering
+        matches = False
+    if not matches:
+        raise FenceTamperError("fence: stored time floor failed verification")
+    return TimeFloor(ceremony_digest, recorded, instant, lower, sample)
+
+
 def _read(cur: Any, ceremony_digest: str, *, lock: bool) -> FenceStatus:
-    """Read one ceremony and verify the stored head. The lock lasts until the transaction ends."""
+    """Read one ceremony and verify the stored head and floor. The lock lasts until the transaction ends."""
     cur.execute(
         "SELECT release_digest, head_digest, head_json, head_sequence, generation, lease_hash, lease_state, "
+        "floor_instant_us, floor_lower_us, floor_generation, floor_attestation, floor_proof, "
         f"authority = {_AUTHORITY} FROM ceremony_writer_fence WHERE ceremony_digest = %s"  # noqa: S608
         + (" FOR UPDATE" if lock else ""), (ceremony_digest,))
     row = cur.fetchone()
     if row is None:
         raise FenceConflictError("fence: ceremony is not enrolled")
-    release, digest, text, sequence, generation, lease_hash, state, current = row
+    release, digest, text, sequence, generation, lease_hash, state, *stored, current = row
     try:
         head = _validated(loads_strict_json(text.encode("utf-8")), digest)
         matches = (head["ceremony_digest"], head["release_digest"], head["sequence"]) == (ceremony_digest, release, sequence)
@@ -216,7 +266,8 @@ def _read(cur: Any, ceremony_digest: str, *, lock: bool) -> FenceStatus:
         matches = False
     if not matches:
         raise FenceTamperError("fence: stored head failed verification")
-    return FenceStatus(ceremony_digest, generation, state, current is True, digest, head, lease_hash)
+    floor = _stored_floor(ceremony_digest, generation, lease_hash, stored)
+    return FenceStatus(ceremony_digest, generation, state, current is True, digest, head, lease_hash, floor)
 
 
 def _hold(cur: Any, lease: WriterLease, expected_head_digest: str) -> FenceStatus:
@@ -376,6 +427,37 @@ class FencedWriter:
 
         _run_tx(self._connect, work)
 
+    def record_time_floor(self, expected_head_digest: str, attestation: ClockAttestation) -> TimeFloor:
+        """Persist a clock sample the caller already authenticated. Use the sample only after this returns.
+
+        One transaction locks the ceremony, checks lease and head, and refuses a sample below the stored floor or
+        the head. An equal sample is accepted. After ``FenceOutcomeUnknownError`` take a new sample.
+        """
+        _sha(expected_head_digest, "expected_head_digest")
+        if type(attestation) is not ClockAttestation:
+            raise FenceError("fence: expected ClockAttestation")
+        text = canonicalize_jcs(attestation.to_dict()).decode("utf-8")
+        sample, instant, lower = _signed_sample(loads_strict_json(text.encode("utf-8")))
+        lease = self._lease
+        expected = TimeFloor(lease.ceremony_digest, lease.generation, instant, lower, sample)
+
+        def work(cur: Any) -> TimeFloor:
+            status = _hold(cur, lease, expected_head_digest)
+            floor, head = status.time_floor, status.checkpoint
+            if instant < max(floor.instant_us, head["instant_us"]) or lower < max(floor.lower_us, head["lower_us"]):
+                raise FenceTimeFloorError("fence: time floor cannot regress")
+            cur.execute(
+                "UPDATE ceremony_writer_fence SET floor_instant_us = %s, floor_lower_us = %s, floor_generation = %s, "
+                "floor_attestation = %s, floor_proof = %s WHERE ceremony_digest = %s AND generation = %s",
+                (instant, lower, lease.generation, text, lease.token, lease.ceremony_digest, lease.generation))
+            if cur.rowcount != 1:
+                raise FenceConflictError("fence: concurrent modification")
+            if _read(cur, lease.ceremony_digest, lock=True).time_floor != expected:
+                raise FenceTamperError("fence: recorded time floor differs")
+            return expected
+
+        return _run_tx(self._connect, work)
+
 
 class _SessionCursor:
     """Cursor whose write transactions record the effect immediately after BEGIN."""
@@ -528,7 +610,10 @@ class PostgresFence:
         return _run_tx(self._connect, lambda cur: _protect(cur, table))
 
     def enroll(self, inspection: dict[str, Any], trusted_digest: str) -> WriterLease:
-        """Enroll a ceremony once, forever. A lost answer is recovered with ``status`` and ``replace``."""
+        """Enroll a ceremony once, forever, with the head instant as its first time floor.
+
+        A lost answer is recovered with ``status`` and ``replace``.
+        """
         first = _checked(inspection, trusted_digest)
         if first["sequence"] != 1:
             raise FenceConflictError("fence: only an initial checkpoint can be enrolled")
@@ -537,10 +622,13 @@ class PostgresFence:
             token = _new_token(cur)
             cur.execute(
                 "INSERT INTO ceremony_writer_fence (ceremony_digest, release_digest, head_digest, head_json, "
-                "head_sequence, generation, lease_hash, lease_state, authority) "
-                f"VALUES (%s, %s, %s, %s, 1, 1, %s, 'active', {_AUTHORITY}) ON CONFLICT DO NOTHING",  # noqa: S608
+                "head_sequence, generation, lease_hash, lease_state, authority, floor_instant_us, floor_lower_us, "
+                "floor_generation, floor_proof) "
+                f"VALUES (%s, %s, %s, %s, 1, 1, %s, 'active', {_AUTHORITY}, %s, %s, 1, %s) "  # noqa: S608
+                "ON CONFLICT DO NOTHING",
                 (first["ceremony_digest"], first["release_digest"], trusted_digest,
-                 canonicalize_jcs(first).decode("utf-8"), _token_hash(token)))
+                 canonicalize_jcs(first).decode("utf-8"), _token_hash(token), first["instant_us"], first["lower_us"],
+                 _token_hash(token)))
             if cur.rowcount != 1:
                 raise FenceConflictError("fence: ceremony already enrolled")
             return WriterLease(first["ceremony_digest"], 1, token)
@@ -548,7 +636,10 @@ class PostgresFence:
         return _run_tx(self._connect, work)
 
     def replace(self, ceremony_digest: str, *, expected_generation: int, expected_head_digest: str) -> WriterLease:
-        """Grant the next generation iff generation and head match. Waits for a writer already in its transaction."""
+        """Grant the next generation iff generation and head match. Waits for a writer already in its transaction.
+
+        The time floor is inherited unchanged.
+        """
         _sha(ceremony_digest, "ceremony_digest")
         _sha(expected_head_digest, "expected_head_digest")
         following = _generation(expected_generation) + 1
