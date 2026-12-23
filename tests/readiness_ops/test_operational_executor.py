@@ -121,6 +121,8 @@ class Env:
         release = admission_inputs(packet)
         self.evidence, self.pins = release["evidence"], release["pins"]
         (root / "journal").mkdir(mode=0o700)
+        self.closure_ledger = root / "closure"
+        self.closure_ledger.mkdir(mode=0o700)
         self.release_dir = root / "release"
         self.release_dir.mkdir(mode=0o700)
         self.contract, self.deps = _enroll(root / "journal", self.evidence), dependencies(self.evidence)
@@ -151,14 +153,14 @@ class Env:
                 "ceremony_digest": self.head["ceremony_digest"], "head_digest": self.head["checkpoint_digest"],
                 "writer_generation": self.lease.generation, "evidence_digest": _digest(self.evidence),
                 "pins_digest": _digest(self.pins), "release_pin_digest": _digest(self.release_pin),
-                "time_floor": self.floor, "issued_at_utc": _iso("04:12:00"), "valid_until_utc": _iso("04:30:00"),
+                "time_floor": self.floor, "closure_tip": None, "issued_at_utc": _iso("04:12:00"), "valid_until_utc": _iso("04:30:00"),
                 "publication": dict(finalized_at=_iso("04:17:32"), issued_at=_iso("04:17:33"), valid_until=heads.UNTIL,
                                     published_at=_iso("04:17:34")),
                 "integrity": {"key_id": p1.key_id_for(key.raw32)}, **changes}
         return p1.sign_envelope(body, op.ADMISSION_DOMAIN, key.pem)
 
     def executor(self, **changes):
-        args = dict(admission_key=_public(self.key), pins=self.pins, release_dir=self.release_dir,
+        args = dict(closure_ledger=self.closure_ledger, admission_key=_public(self.key), pins=self.pins, release_dir=self.release_dir,
                     release_pin=self.release_pin, contract=self.contract, composition=self.deps, clock=self.clock,
                     custody=op.Custody(self.connect, self.lease), **self.ports)
         if "admission" not in changes:
@@ -210,6 +212,7 @@ def test_disabled_by_default(capsys):
 
 @pytest.mark.parametrize("database", ["shim", "postgresql"], indirect=True)
 def test_run_once_through_the_existing_runner(env, capsys):
+    env.clock = env.new_clock(TIMES[0])  # The durable floor would refuse a run that starts before the preflight.
     assert env.executor().execute("preflight").status == "ready"
     env.clock = env.new_clock()
     executor = env.executor()
@@ -308,10 +311,17 @@ def test_refused_before_any_intent(env, defect):
 ])
 @pytest.mark.parametrize("database", ["shim", "postgresql"], indirect=True)
 def test_custody_revoked_mid_run(env, monkeypatch, sample, credentials, status):
-    """After sample 12 the gate has nothing left to ask, so only the destination transaction can refuse."""
+    """Revoke once the floor of ``sample`` committed. After sample 12 only the destination transaction can refuse."""
     issued = Mock(side_effect=op.ZeroizableCredentialHandle)
     monkeypatch.setattr(op, "ZeroizableCredentialHandle", issued)
-    env.clock.after[sample] = lambda: env.fence.revoke(env.head["ceremony_digest"], expected_generation=1)
+    raise_floor = op._Gate._raise_floor
+
+    def then_revoke(gate, *args):
+        raise_floor(gate, *args)
+        if env.clock.calls == sample:
+            env.fence.revoke(env.head["ceremony_digest"], expected_generation=1)
+
+    monkeypatch.setattr(op._Gate, "_raise_floor", then_revoke)
     result = env.executor().execute("run")
     assert result.status == status and result.head_digest is None
     assert env.clock.calls == sample

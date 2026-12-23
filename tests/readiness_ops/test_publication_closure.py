@@ -27,7 +27,8 @@ def case(tmp_path, rig):
     record = subject.record_locator.content_digest.removeprefix("sha256:")
 
     def evidence(head=None, *, second=0, fenced=False, **changes):
-        return dict(dict(schema="smart_ads/publication_evidence/v1", run=rig.run_digest, record=record,
+        return dict(dict(schema="smart_ads/publication_evidence/v2", run=rig.run_digest, record=record,
+                         journal_snapshot=checkpoint_digest(journal, run),
                          source="publication_store_readback", observer="principal:auditor",
                          observed_at=f"2026-11-11T05:00:{second:02d}Z", head=head,
                          history_complete=fenced, writer_fenced=fenced), **changes)
