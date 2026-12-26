@@ -41,3 +41,7 @@ O [executor isolado](../tools/readiness_ops/OPERATIONAL_EXECUTOR.md) reutiliza o
 ## Rodada 7 · Responsabilidades da cerimônia
 
 A decisão v3 consolida a engenharia. O [diagnóstico de homologação](../tools/readiness_ops/HOMOLOGATION.md) examina as declarações sintéticas. O executor exige admissão assinada separada, consulta o livro de encerramentos e persiste o piso temporal sob custódia. O supervisor reconcilia o estado durável antes de retomar. A transação do PostgreSQL não inclui o transporte externo. Consulte o [roteiro de aceite](operations/acceptance-7b.md) para as evidências de cada responsável.
+
+## H1.C · Papéis e restauração
+
+O [ensaio de permissões](../tools/readiness_ops/PRIVATE_ROLES.md) usa PostgreSQL descartável. A quinta página de [continuidade](bpmn/continuidade.pdf) separa negação de escrita, quarentena e reversão. A validação no alvo e a autorização de publicação continuam pendentes.
