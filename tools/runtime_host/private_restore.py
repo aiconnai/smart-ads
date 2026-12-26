@@ -19,6 +19,11 @@ def rehearse(backup, destination, database, *, plan, trusted_digest, observe, ex
     """Trusted local observers only. Never lift quarantine, including after validation."""
     hold = dict(state="QUARANTINED", release=False, operational="BLOCKED", retry=False)
     try:
+        if (not backup.is_absolute() or not destination.is_absolute() or backup.resolve() != backup
+                or destination.resolve() != destination or backup in destination.parents or destination in backup.parents
+                or any(type(plan[k]) is not str or not plan[k].strip() for k in ("source", "target"))):
+            return hold
+        intervals(plan["recovered_at"], plan["incident"], [plan["incident"][1]] * 2)
         if _digest(plan) != trusted_digest:
             return hold
         boundary = dict(source=plan["source"], target=plan["target"], source_fenced=True,
@@ -28,9 +33,10 @@ def rehearse(backup, destination, database, *, plan, trusted_digest, observe, ex
             return hold
         manifest = joint_backup._load(backup, plan["manifest"])
         ceremony = manifest["ceremony"]
-        if (manifest["source"]["system_id"] != plan["source"] or ceremony["ceremony_digest"] != plan["ceremony"]
+        if (manifest["effect_authorized"] is not False or manifest["source"]["system_id"] != plan["source"] or ceremony["ceremony_digest"] != plan["ceremony"]
                 or ceremony["generation"] != plan["generation"] or ceremony["head_digest"] != plan["checkpoint"]):
             return hold
+        hold["inspect_target"] = True
         result = joint_backup.restore(backup, destination, database, trusted_manifest_digest=plan["manifest"])
         restored = database.ceremony(plan["ceremony"])
         if (result.ceremony_digest != plan["ceremony"] or result.head_digest != plan["checkpoint"]
@@ -44,5 +50,7 @@ def rehearse(backup, destination, database, *, plan, trusted_digest, observe, ex
         loss, elapsed = intervals(plan["recovered_at"], plan["incident"], completion())
         state = "VERIFIED_OFFLINE" if loss <= 300000 and elapsed <= 1800000 else "OUTSIDE_TARGET"
         return dict(hold, state=state, rpo_ms=loss, rto_ms=elapsed)
+    except joint_backup.PublicationUncertain:
+        return dict(hold, state="PUBLICATION_UNCERTAIN")
     except Exception:
         return hold

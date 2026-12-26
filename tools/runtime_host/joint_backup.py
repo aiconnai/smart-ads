@@ -300,7 +300,8 @@ def restore(backup_set: Path, volume: Path, database: SnapshotDatabase, *,
         ceremony = manifest["ceremony"]
     with _stage(timings, "destination"):
         _require(volume.is_absolute() and not os.path.lexists(volume))
-        _require(database.identity()["system_id"] != manifest["source"]["system_id"])
+        target_identity = dict(database.identity())
+        _require(target_identity["system_id"] != manifest["source"]["system_id"])
         database.require_empty()
         staging = _staging(volume)
     try:
@@ -313,6 +314,8 @@ def restore(backup_set: Path, volume: Path, database: SnapshotDatabase, *,
             _require(database.ceremony(ceremony["ceremony_digest"]) == ceremony)
         with _stage(timings, "quarantine"):
             database.quarantine(ceremony["ceremony_digest"], ceremony["generation"])
+            _require(database.identity() == target_identity)
+            _require(database.ceremony(ceremony["ceremony_digest"]) == dict(ceremony, lease_state="revoked"))
         with _stage(timings, "publish"):
             _publish(staging / _VOLUME, volume, trusted_manifest_digest)
     finally:
