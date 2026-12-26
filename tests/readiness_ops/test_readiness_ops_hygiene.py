@@ -20,6 +20,7 @@ ALLOWED_TOP_LEVEL = frozenset(
         "datetime",
         "decimal",
         "hashlib",
+        "hmac",
         "http",
         "math",
         "pathlib",
