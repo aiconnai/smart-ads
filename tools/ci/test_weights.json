@@ -121,6 +121,7 @@
     "readiness_ops/test_cert7b_cli.py": 48,
     "readiness_ops/test_cert7b_external_verify.py": 44873,
     "readiness_ops/test_cert7b_run_lineage.py": 34967,
+    "readiness_ops/test_ci_receipt.py": 20,
     "readiness_ops/test_clock_issuer_and_strict_clock.py": 4632,
     "readiness_ops/test_dual_7b_end_to_end.py": 4946,
     "readiness_ops/test_live_certification_service.py": 30078,
