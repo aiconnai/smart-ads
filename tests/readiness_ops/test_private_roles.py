@@ -63,6 +63,9 @@ class _Catalog:
     def fetchone(self):
         return self.rows.pop(0)
 
+    def fetchall(self):
+        return self.rows.pop(0)
+
     def close(self):
         pass
 
@@ -76,6 +79,20 @@ def test_wrong_target_is_refused_before_any_change(operation, rows):
         operation(lambda: catalog)
     assert catalog.log[-1] == "ROLLBACK"
     assert not [sql for sql in catalog.log if sql.startswith(("CREATE", "GRANT", "REVOKE", "UPDATE", "DROP"))]
+
+
+def test_snapshot_binds_reference_and_every_mark():
+    row = ("ceremony", "head", 1, "revoked", "lease", "proof", 10, 9, 1, None)
+    mark = ("ceremony", "reserve", 1, "head", "payload", "proof", "13")
+
+    def digest(marks, reference="ref"):
+        return pr._snapshot(_Catalog([row], marks), "ceremony", reference)
+
+    assert digest([mark]) != digest([])
+    assert digest([mark]) != digest([mark], "other")
+    assert digest([mark]) != digest([(*mark[:-1], "14")])
+    with pytest.raises(pr.PrivateRolesError, match="revoked"):
+        pr._snapshot(_Catalog([("ceremony", "head", 1, "active")]), "ceremony", "ref")
 
 
 def test_deviations_report_excess_and_missing_rights():
@@ -132,9 +149,10 @@ def private(db):  # noqa: F811
     names = pr.role_names(schema)
     head = LiveCertHeadStore(db.connect, POSTGRESQL_HEAD_DIALECT)
     head.install_schema()
-    pr.install(db.connect)
+    installation = pr.install(db.connect)
     try:
-        yield SimpleNamespace(**vars(_sessions(db.connect, names)), names=names, schema=schema, head=head,
+        yield SimpleNamespace(**vars(_sessions(db.connect, names)), names=names, schema=schema,
+                              installation=installation, head=head,
                               lease=db.fence.enroll(db.initial, db.first), ceremony=db.ceremony, first=db.first)
     finally:
         for name in _existing(db.connect, names):
@@ -209,6 +227,9 @@ def test_custody_marks_stop_with_revocation_and_replacement(private):
 
 
 @pytest.mark.parametrize("change", [
+    "GRANT USAGE ON SCHEMA {schema} TO {executor} WITH GRANT OPTION",
+    "GRANT INSERT ON ceremony_writer_effect TO {executor} WITH GRANT OPTION",
+    "GRANT UPDATE (floor_proof) ON ceremony_writer_fence TO {executor} WITH GRANT OPTION",
     "GRANT UPDATE (row_digest) ON live_certification_head TO {executor}",
     "GRANT INSERT ON live_certification_head_history TO PUBLIC",
     "GRANT DELETE ON fence_sink TO {supervisor}",
@@ -219,7 +240,7 @@ def test_custody_marks_stop_with_revocation_and_replacement(private):
     "ALTER TABLE live_certification_head_history OWNER TO {executor}",
     "ALTER FUNCTION live_cert_head_cas_guard_fn() SECURITY DEFINER",
     "REVOKE INSERT ON ceremony_writer_effect FROM {executor}",
-], ids=["runbook_lock", "public", "other_table", "create", "member", "login", "superuser", "owner", "definer",
+], ids=["schema_delegate", "table_delegate", "column_delegate", "runbook_lock", "public", "other_table", "create", "member", "login", "superuser", "owner", "definer",
         "missing"])
 def test_audit_refuses_unrestricted_roles(private, change):
     pr.audit(private.owner)
@@ -234,6 +255,28 @@ def test_audit_refuses_a_disabled_guard(private):
         pr.audit(private.owner)
 
 
+def test_quarantine_audit_rejects_active_writer_even_without_grants(private):
+    names = ", ".join(private.names.values())
+    _sql(private.owner, f"REVOKE ALL ON ALL TABLES IN SCHEMA {private.schema} FROM {names}")
+    _sql(private.owner, f"REVOKE ALL ON SCHEMA {private.schema} FROM {names}")
+    with pytest.raises(pr.PrivateRolesError, match="active lease"):
+        pr.audit(private.owner, quarantined=True)
+
+
+def test_collision_never_authorizes_removing_existing_roles(private):
+    with pytest.raises(fence.FenceError, match="DuplicateObject"):
+        pr.install(private.owner)
+    for receipt in (None, "sha256:" + "0" * 64):
+        with pytest.raises(pr.PrivateRolesError, match="installation receipt"):
+            pr.uninstall(private.owner, installation=receipt)
+    pr.audit(private.owner)
+    pr.uninstall(private.owner, installation=private.installation)
+    pr.install(private.owner)
+    with pytest.raises(pr.PrivateRolesError, match="installation receipt"):
+        pr.uninstall(private.owner, installation=private.installation)
+    pr.audit(private.owner)
+
+
 def test_migration_is_atomic_and_its_rollback_keeps_the_data(db, request):  # noqa: F811
     names = pr.role_names(_sql(db.connect, "SELECT pg_catalog.current_schema()")[0][0])
     with pytest.raises(LiveCertHeadTamperError):  # The publication schema is not installed yet.
@@ -244,7 +287,7 @@ def test_migration_is_atomic_and_its_rollback_keeps_the_data(db, request):  # no
     with pytest.raises(fence.FenceError, match="DuplicateObject"):
         pr.install(db.connect)
     pr.audit(db.connect)
-    pr.uninstall(db.connect)
+    pr.uninstall(db.connect, installation=private.installation)
     assert _existing(db.connect, names) == []
     assert db.fence.install_schema() is False and private.head.install_schema() is False
     assert db.fence.reconcile_effect(db.ceremony, RESERVE).generation == 1
@@ -277,10 +320,30 @@ def _readmission_refusals(private, copy, world):
     with pytest.raises(pr.PrivateRolesError, match="custodian reference"):
         _readmit(copy.owner, world, world.retained)
     with pytest.raises(pr.PrivateRolesError, match="older"):
-        _readmit(copy.owner, world, successor(world.retained, time_floor=ahead), **later)
+        updated = successor(world.retained, time_floor=ahead)
+        receipt = pr.snapshot_receipt(private.owner, world.subject, updated)
+        _readmit(copy.owner, world, updated, receipt=receipt, **later)
     with pytest.raises(fence.FenceError):  # The supervisor cannot lift the quarantine.
         _readmit(copy.supervisor, world, successor(world.retained))
     pr.audit(copy.owner, quarantined=True)
+
+
+@pytest.mark.parametrize("changed_side", ["source", "copy"])
+def test_same_checkpoint_with_different_marks_blocks_readmission(private, changed_side):
+    _mark(private, RESERVE)
+    world = _custodian(private)
+    with _restored(private) as copy:
+        if changed_side == "source":
+            _mark(private, CREDENTIAL)
+        fence.PostgresFence(private.supervisor).revoke(private.ceremony, expected_generation=1)
+        if changed_side == "copy":
+            _mark(private, CREDENTIAL, connect=copy.executor)  # Restored lease revived the revoked writer.
+        pr.quarantine(copy.owner)
+        updated = successor(world.retained)
+        receipt = pr.snapshot_receipt(private.owner, world.subject, updated)
+        with pytest.raises(pr.PrivateRolesError, match="snapshot receipt"):
+            _readmit(copy.owner, world, updated, receipt=receipt)
+        pr.audit(copy.owner, quarantined=True)
 
 
 def test_restored_copy_stays_isolated_until_the_reference_is_refreshed(private):
@@ -290,7 +353,6 @@ def test_restored_copy_stays_isolated_until_the_reference_is_refreshed(private):
         fence.PostgresFence(private.supervisor).revoke(private.ceremony, expected_generation=1)
         with pytest.raises(fence.FenceLostError):
             _mark(private, CREDENTIAL)
-        _mark(private, CREDENTIAL, connect=copy.executor)  # Restored grants and lease revive the revoked writer.
         with pytest.raises(fence.FenceError):
             pr.quarantine(copy.supervisor)
         with pytest.raises(pr.PrivateRolesError):
@@ -301,7 +363,12 @@ def test_restored_copy_stays_isolated_until_the_reference_is_refreshed(private):
             with pytest.raises(fence.FenceError):
                 attempt()
         _readmission_refusals(private, copy, world)
-        _readmit(copy.owner, world, successor(world.retained))
+        updated = successor(world.retained)
+        for receipt in (None, pr.snapshot_receipt(private.owner, world.subject, world.retained)):
+            with pytest.raises(pr.PrivateRolesError, match="snapshot receipt"):
+                _readmit(copy.owner, world, updated, receipt=receipt)
+        receipt = pr.snapshot_receipt(private.owner, world.subject, updated)
+        _readmit(copy.owner, world, updated, receipt=receipt)
         pr.audit(copy.owner)
         with pytest.raises(fence.FenceLostError):
             _mark(private, DISPATCH, connect=copy.executor)

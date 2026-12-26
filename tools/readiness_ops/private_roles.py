@@ -10,6 +10,7 @@ import re
 from typing import Any, Final
 
 from tools.readiness_ops import postgres_fence as fence, private_contract as pc
+from tools.readiness_ops.ceremony_identity import _digest
 from tools.readiness_ops.live_certification_db import POSTGRESQL_HEAD_DIALECT, LiveCertHeadStore
 
 _DISPOSABLE: Final[re.Pattern[str]] = re.compile(r"provider_test_([0-9a-f]{32})")
@@ -27,6 +28,7 @@ SELECT r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolr
     OR EXISTS (SELECT 1 FROM pg_catalog.pg_shdepend d WHERE d.refclassid = 'pg_catalog.pg_authid'::regclass
                AND d.refobjid = r.oid AND d.deptype = 'o')
     OR pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE')
+    OR pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE WITH GRANT OPTION')
     OR pg_catalog.has_database_privilege(r.oid, pg_catalog.current_database()::text, 'CREATE'),
     pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE')
 FROM pg_catalog.pg_roles r CROSS JOIN pg_catalog.pg_namespace n WHERE r.rolname = %s AND n.nspname = %s
@@ -37,7 +39,8 @@ SELECT c.relname::text, a.attname::text, p.verb, pg_catalog.has_column_privilege
 FROM pg_catalog.pg_roles r CROSS JOIN pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
-CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) AS p(verb)
+CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES', 'SELECT WITH GRANT OPTION',
+                        'INSERT WITH GRANT OPTION', 'UPDATE WITH GRANT OPTION', 'REFERENCES WITH GRANT OPTION']) AS p(verb)
 WHERE r.rolname = %s AND n.nspname = %s AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
 UNION ALL
 SELECT c.relname::text, '*', p.verb, pg_catalog.has_table_privilege(r.oid, c.oid, p.verb)
@@ -99,6 +102,10 @@ def _deviations(expected: dict[str, dict[str, Any]], rows: list[tuple[str, str, 
 
 
 def _audit(cur: Any, schema: str, *, granted: bool) -> None:
+    if not granted:
+        cur.execute("SELECT 1 FROM ceremony_writer_fence WHERE lease_state = 'active' LIMIT 1")
+        if cur.fetchone() is not None:
+            raise PrivateRolesError("private_roles: active lease in quarantine")
     cur.execute(_DEFINERS, (schema,))
     if cur.fetchone() != (0,):
         raise PrivateRolesError("private_roles: SECURITY DEFINER function found")
@@ -124,22 +131,38 @@ def _revoke(cur: Any, schema: str) -> None:
     cur.execute(f"REVOKE ALL ON SCHEMA {schema} FROM {names}")
 
 
-def install(connect: fence.ConnectionFactory) -> None:
+def _installation(cur: Any, schema: str) -> str:
+    cur.execute("SELECT d.oid, n.oid, r.rolname::text, r.oid FROM pg_catalog.pg_database d "
+                "CROSS JOIN pg_catalog.pg_namespace n CROSS JOIN pg_catalog.pg_roles r "
+                "WHERE d.datname = current_database() AND n.nspname = %s AND r.rolname IN (%s, %s) "
+                "ORDER BY r.rolname", (schema, *role_names(schema).values()))
+    rows = cur.fetchall()
+    if len(rows) != 2:
+        raise PrivateRolesError("private_roles: missing installed roles")
+    return _digest([list(row) for row in rows])
+
+
+def install(connect: fence.ConnectionFactory) -> str:
     """Create both roles with the contract grants, or change nothing. Existing roles are refused, never adopted."""
-    def work(cur: Any) -> None:
+    def work(cur: Any) -> str:
         schema = _target(cur)
         _verify(connect, cur, schema)
         for name in role_names(schema).values():
             cur.execute(f"CREATE ROLE {name} {_ATTRIBUTES}")
         _grant(cur, schema)
+        return _installation(cur, schema)
 
-    fence._run_tx(connect, work)
+    return fence._run_tx(connect, work)
 
 
-def uninstall(connect: fence.ConnectionFactory) -> None:
+def uninstall(connect: fence.ConnectionFactory, *, installation: str | None = None) -> None:
     """Remove grants and roles, keeping every table and row. A role that still owns anything is refused."""
     def work(cur: Any) -> None:
         schema = _target(cur)
+        if type(installation) is not str or installation != _installation(cur, schema):
+            raise PrivateRolesError("private_roles: installation receipt required")
+        _verify(connect, cur, schema)
+        _audit(cur, schema, granted=True)
         _revoke(cur, schema)
         for name in role_names(schema).values():
             cur.execute(f"DROP ROLE {name}")
@@ -171,8 +194,33 @@ def quarantine(connect: fence.ConnectionFactory) -> None:
     fence._run_tx(connect, work)
 
 
+def _snapshot(cur: Any, ceremony: str, reference_digest: str) -> str:
+    cur.execute("SELECT ceremony_digest, head_digest, generation, lease_state, lease_hash, floor_proof, "
+                "floor_instant_us, floor_lower_us, floor_generation, floor_attestation "
+                "FROM ceremony_writer_fence FOR UPDATE")
+    rows = cur.fetchall()
+    if len(rows) != 1 or rows[0][0] != ceremony or rows[0][3] != "revoked":
+        raise PrivateRolesError("private_roles: expected one revoked ceremony")
+    cur.execute('SELECT ceremony_digest, effect_id, generation, head_digest, payload_digest, lease_proof, tx_id::text '
+                'FROM ceremony_writer_effect ORDER BY effect_id COLLATE "C"')
+    return _digest(dict(schema="smart_ads/private_snapshot/v1", reference=reference_digest,
+                        fence=list(rows[0]), effects=[list(row) for row in cur.fetchall()]))
+
+
+def snapshot_receipt(connect: fence.ConnectionFactory, subject: dict, reference: dict) -> str:
+    """Custodian only. Capture on the isolated, revoked original, never on the restored copy."""
+    ceremony, digest = subject["ceremony_digest"], _digest(reference)
+
+    def work(cur: Any) -> str:
+        schema = _target(cur)
+        _verify(connect, cur, schema)
+        return _snapshot(cur, ceremony, digest)
+
+    return fence._run_tx(connect, work)
+
+
 def readmit(connect: fence.ConnectionFactory, contract: Any, reference: Any, retained: Any, subject: Any, *,
-            at: str, uncertainty_ms: int) -> None:
+            at: str, uncertainty_ms: int, receipt: str | None = None) -> None:
     """Give a quarantined copy its grants back, after the custodian issued a new reference.
 
     ``reference`` must be the direct successor of ``retained``. The copy must hold only the ceremony of ``subject``,
@@ -189,9 +237,8 @@ def readmit(connect: fence.ConnectionFactory, contract: Any, reference: Any, ret
         schema = _target(cur)
         _verify(connect, cur, schema)
         _audit(cur, schema, granted=False)
-        cur.execute("SELECT ceremony_digest FROM ceremony_writer_fence")
-        if cur.fetchall() != [(ceremony,)]:
-            raise PrivateRolesError("private_roles: the copy must hold exactly the contract ceremony")
+        if type(receipt) is not str or receipt != _snapshot(cur, ceremony, report["reference_digest"]):
+            raise PrivateRolesError("private_roles: independent snapshot receipt mismatch")
         status = fence._read(cur, ceremony, lock=True)
         if status.lease_state != "revoked" or status.head_digest != subject["checkpoint_digest"]:
             raise PrivateRolesError("private_roles: the copy has an active lease or another checkpoint")
