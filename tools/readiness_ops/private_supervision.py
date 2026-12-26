@@ -74,7 +74,7 @@ def run(store, *, admission, simulate, approve, publish):
     if admitted is None:
         return _outcome("BLOCKED", "admission")
     record, subject, profile, pins, (envelope, challenge, image, key) = admitted
-    stage = "simulation"
+    stage, run_id = "simulation", _digest(envelope)
     try:
         if not _pin_matches(store, record, *pins[:3]):
             raise ValueError("reference changed")
@@ -86,12 +86,13 @@ def run(store, *, admission, simulate, approve, publish):
             raise ValueError("wrong ceremony")
         stage = "approval"
         clock, next_challenge, sign = approve()
-        if not next_challenge or challenge == next_challenge or not _clock_ok(clock, key):
+        clock = _captured(clock)
+        if not isinstance(next_challenge, str) or not next_challenge or challenge == next_challenge or not _clock_ok(clock, key):
             raise ValueError("invalid publication clock")
         proof = store.verify_bound_receipt(envelope, clock, expected_role="reviewer", expected_kind="admission",
                                            expected_challenge=next_challenge, expected_contract_digest=pins[0],
                                            expected_subject_digest=pins[1], expected_custody_record_digest=pins[2],
-                                           require_current_head=True, check_revocation_items=[image, pins[3]])
+                                           require_current_head=True, check_revocation_items=[image, pins[3], profile["composition"]])
         if _digest(proof.payload) != pins[3] or not store.is_receipt_consumed(receipt_digest=proof.receipt_digest):
             raise ValueError("missing admission")
         payload = dict(private_publication.payload_for(**candidate), admission=proof.receipt_digest, manifest=pins[3])
@@ -111,4 +112,4 @@ def run(store, *, admission, simulate, approve, publish):
         return _outcome("PUBLISHED", stage, pins=pins, admitted=True, simulated=True, published=True,
                         run_id=proof.receipt_digest, result_digest=row.head_locator.content_digest)
     except Exception:
-        return _outcome("QUARANTINED", stage, pins=pins, admitted=True, reconciliation_required=True)
+        return _outcome("QUARANTINED", stage, pins=pins, admitted=True, simulated=stage != "simulation", run_id=run_id, reconciliation_required=True)
