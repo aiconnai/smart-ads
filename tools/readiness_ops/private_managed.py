@@ -68,16 +68,17 @@ def _audit_managed(cur, schema, names, *, granted):
 
 def _broker_target(cur):
     cur.execute("SELECT pg_catalog.current_setting('search_path')")
-    raw = ((cur.fetchone() or ("",))[0] or "").split(",", 1)[0].strip()
+    raw = ((cur.fetchone() or ("",))[0] or "").strip()
     schema = raw[1:-1] if len(raw) >= 2 and raw[0] == raw[-1] == '"' else raw
     names = role_names(schema)
+    cur.execute("SET LOCAL search_path TO pg_catalog, pg_temp")
     cur.execute(_BROKER_TARGET, (schema,))
     if cur.fetchone() != (pc.POLICY["environment"]["postgres_major"], names["broker"], names["broker"], True):
         raise PrivateManagedError("private_managed: separate non-owner broker on contract PostgreSQL required")
     return schema, names
 
 def _switch_role(cur, target, session_user, schema=None):
-    cur.execute(f"SET LOCAL ROLE {target}" if schema else "RESET ROLE")
+    cur.execute(f"SET LOCAL ROLE {target}" if schema else "SET LOCAL ROLE NONE")
     if schema:
         cur.execute(f"SET LOCAL search_path TO {schema}, pg_temp")
     cur.execute("SELECT current_user::text, session_user::text")
@@ -106,7 +107,9 @@ def quarantine(connect):
         cur.execute("SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended(%s, 0))", (schema,))
         if cur.fetchone() != (True,):
             raise PrivateManagedError("private_managed: schema busy during quarantine")
-        cur.execute("LOCK TABLE ceremony_writer_fence IN ACCESS EXCLUSIVE MODE NOWAIT")
+        cur.execute(f"SET LOCAL search_path TO {schema}, pg_temp")
+        tables = ", ".join(f"{schema}.{name}" for name in PUBLISHER_GRANTS)
+        cur.execute(f"LOCK TABLE {tables} IN ACCESS EXCLUSIVE MODE NOWAIT")
         roles = ", ".join((*private_roles.role_names(schema).values(), *names.values()))
         cur.execute(f"REVOKE ALL ON ALL TABLES IN SCHEMA {schema} FROM {roles}")
         cur.execute(f"REVOKE ALL ON SCHEMA {schema} FROM {roles}")
