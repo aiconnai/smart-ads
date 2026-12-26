@@ -30,7 +30,9 @@ def admit(store, approval, clock, *, challenge, record, case, image, clock_key, 
         current = store.read_head(profile["contract"])
         if not challenge or current != record or current is None or current.state != "open":
             return blocked
-        params = dict(expected_challenge=challenge, expected_kind="admission", expected_role="reviewer",
+        if current.subject_digest != _digest(case["contract"]["subject"]):
+            return blocked
+        params = dict(expected_subject_digest=current.subject_digest, expected_challenge=challenge, expected_kind="admission", expected_role="reviewer",
                       expected_contract_digest=profile["contract"], expected_custody_record_digest=current.record_digest,
                       require_current_head=True, check_revocation_items=[_digest(profile), profile["composition"], image])
         grant = store.verify_bound_receipt(approval, clock, reject_consumed=True, **params)
