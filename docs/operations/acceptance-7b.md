@@ -90,3 +90,13 @@ O resultado `rehearsal=PASS` valida a coerência de declarações sintéticas. M
 ## H1.D · Planejamento
 
 O [plano privado](h1-plan.md) detalha os controles propostos para a branch, estimativas, isolamento, restauração e desligamento. A aprovação deste documento não autoriza mudanças de configuração, criação de recursos nem gastos.
+
+## H2.E · Cobertura privada
+
+A matriz inclui os 164 casos da H1 sobre contrato, composição e papéis, além dos
+411 casos anteriores. O recibo exige cada identificador uma única vez e sem
+saltos no PostgreSQL descartável. A coleta local sem banco não substitui o
+recibo do CI. Para revisar uma atualização, compare os identificadores de
+`python -m pytest --collect-only -q tests/readiness_ops/test_private_*.py`
+com o manifesto. Revise também o digest fixado no produtor de evidência e a
+referência independente da release. Não derive a referência do recibo candidato.
