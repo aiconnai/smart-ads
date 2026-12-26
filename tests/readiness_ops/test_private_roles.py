@@ -85,9 +85,11 @@ def test_snapshot_binds_reference_and_every_mark():
     row = ("ceremony", "head", 1, "revoked", "lease", "proof", 10, 9, 1, None)
     mark = ("ceremony", "reserve", 1, "head", "payload", "proof", "13")
 
-    def digest(marks, reference="ref"):
-        return pr._snapshot(_Catalog([row], marks), "ceremony", reference)
+    def digest(marks, reference="ref", heads=(), history=()):
+        return pr._snapshot(_Catalog([row], marks, heads, history), "ceremony", reference)
 
+    assert digest([mark]) != digest([mark], heads=[("head",)])
+    assert digest([mark]) != digest([mark], history=[("history",)])
     assert digest([mark]) != digest([])
     assert digest([mark]) != digest([mark], "other")
     assert digest([mark]) != digest([(*mark[:-1], "14")])
@@ -255,6 +257,33 @@ def test_audit_refuses_a_disabled_guard(private):
         pr.audit(private.owner)
 
 
+def test_containment_survives_failed_audit(private):
+    _sql(private.owner, "GRANT INSERT ON live_certification_head_history TO PUBLIC")
+    with pytest.raises(pr.PrivateRolesError, match="deviates"):
+        pr.quarantine(private.owner)
+    assert fence.PostgresFence(private.owner).status(private.ceremony).lease_state == "revoked"
+    _denied(private.supervisor, "SELECT 1 FROM ceremony_writer_fence")
+    _sql(private.owner, "REVOKE INSERT ON live_certification_head_history FROM PUBLIC")
+    pr.audit(private.owner, quarantined=True)
+
+
+def test_quarantine_refuses_concurrent_supervisor_until_quiescent(private):
+    supervisor = private.supervisor()
+    try:
+        supervisor.execute("BEGIN")
+        supervisor.execute("SELECT 1 FROM ceremony_writer_fence FOR UPDATE")
+        with pytest.raises(fence.FenceUnavailableError):
+            pr.quarantine(private.owner)
+        supervisor.execute("ROLLBACK")
+        pr.quarantine(private.owner)
+        with pytest.raises(Exception) as caught:
+            supervisor.execute("SELECT 1 FROM ceremony_writer_fence FOR UPDATE")
+        assert sqlstate_of(caught.value) == "42501"
+        pr.audit(private.owner, quarantined=True)
+    finally:
+        supervisor.close()
+
+
 def test_quarantine_audit_rejects_active_writer_even_without_grants(private):
     names = ", ".join(private.names.values())
     _sql(private.owner, f"REVOKE ALL ON ALL TABLES IN SCHEMA {private.schema} FROM {names}")
@@ -338,6 +367,19 @@ def test_same_checkpoint_with_different_marks_blocks_readmission(private, change
         fence.PostgresFence(private.supervisor).revoke(private.ceremony, expected_generation=1)
         if changed_side == "copy":
             _mark(private, CREDENTIAL, connect=copy.executor)  # Restored lease revived the revoked writer.
+        pr.quarantine(copy.owner)
+        updated = successor(world.retained)
+        receipt = pr.snapshot_receipt(private.owner, world.subject, updated)
+        with pytest.raises(pr.PrivateRolesError, match="snapshot receipt"):
+            _readmit(copy.owner, world, updated, receipt=receipt)
+        pr.audit(copy.owner, quarantined=True)
+
+
+def test_publication_after_backup_blocks_readmission(private):
+    world = _custodian(private)
+    with _restored(private) as copy:
+        private.head.compare_and_set(heads._IDENT, expected_previous=None, build=lambda *_: heads._advance())
+        fence.PostgresFence(private.supervisor).revoke(private.ceremony, expected_generation=1)
         pr.quarantine(copy.owner)
         updated = successor(world.retained)
         receipt = pr.snapshot_receipt(private.owner, world.subject, updated)

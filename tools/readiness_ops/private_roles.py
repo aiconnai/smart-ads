@@ -52,7 +52,7 @@ WHERE r.rolname = %s AND n.nspname = %s AND c.relkind IN ('r', 'p', 'v', 'm', 'f
 
 
 class PrivateRolesError(fence.FenceError):
-    """The rehearsal refused the operation. Its transaction did not commit."""
+    """A check failed. Post-containment audit failures do not undo containment."""
 
 
 def role_names(schema: str) -> dict[str, str]:
@@ -171,7 +171,7 @@ def uninstall(connect: fence.ConnectionFactory, *, installation: str | None = No
 
 
 def audit(connect: fence.ConnectionFactory, *, quarantined: bool = False) -> None:
-    """Refuse any effective right beyond the contract, or any right at all while quarantined."""
+    """Check schema and relation grants. Quarantine also requires all leases revoked."""
     def work(cur: Any) -> None:
         schema = _target(cur)
         _verify(connect, cur, schema)
@@ -181,20 +181,25 @@ def audit(connect: fence.ConnectionFactory, *, quarantined: bool = False) -> Non
 
 
 def quarantine(connect: fence.ConnectionFactory) -> None:
-    """Isolate a restored copy: no role keeps any right and no restored lease stays active.
+    """Contain a quiescent restored copy first, then audit separately.
 
     A copy restored to the server that made it would otherwise bring back both grants and revoked leases.
     """
     def work(cur: Any) -> None:
         schema = _target(cur)
+        # Refuse busy copies before changing grants. No supervisor can queue a pre-authorized
+        # replacement behind our row update while this table lock is held.
+        cur.execute("LOCK TABLE ceremony_writer_fence IN ACCESS EXCLUSIVE MODE NOWAIT")
         _revoke(cur, schema)
         cur.execute("UPDATE ceremony_writer_fence SET lease_state = 'revoked' WHERE lease_state = 'active'")
-        _audit(cur, schema, granted=False)
 
     fence._run_tx(connect, work)
+    audit(connect, quarantined=True)
 
 
 def _snapshot(cur: Any, ceremony: str, reference_digest: str) -> str:
+    cur.execute("LOCK TABLE ceremony_writer_fence, ceremony_writer_effect, live_certification_head, "
+                "live_certification_head_history IN SHARE MODE NOWAIT")
     cur.execute("SELECT ceremony_digest, head_digest, generation, lease_state, lease_hash, floor_proof, "
                 "floor_instant_us, floor_lower_us, floor_generation, floor_attestation "
                 "FROM ceremony_writer_fence FOR UPDATE")
@@ -203,8 +208,13 @@ def _snapshot(cur: Any, ceremony: str, reference_digest: str) -> str:
         raise PrivateRolesError("private_roles: expected one revoked ceremony")
     cur.execute('SELECT ceremony_digest, effect_id, generation, head_digest, payload_digest, lease_proof, tx_id::text '
                 'FROM ceremony_writer_effect ORDER BY effect_id COLLATE "C"')
-    return _digest(dict(schema="smart_ads/private_snapshot/v1", reference=reference_digest,
-                        fence=list(rows[0]), effects=[list(row) for row in cur.fetchall()]))
+    effects = [list(row) for row in cur.fetchall()]
+    cur.execute('SELECT * FROM live_certification_head ORDER BY head_identity_digest COLLATE "C"')
+    heads = [list(row) for row in cur.fetchall()]
+    cur.execute('SELECT * FROM live_certification_head_history ORDER BY head_identity_digest COLLATE "C", head_epoch')
+    history = [list(row) for row in cur.fetchall()]
+    return _digest(dict(schema="smart_ads/private_snapshot/v2", reference=reference_digest,
+                        fence=list(rows[0]), effects=effects, heads=heads, history=history))
 
 
 def snapshot_receipt(connect: fence.ConnectionFactory, subject: dict, reference: dict) -> str:
