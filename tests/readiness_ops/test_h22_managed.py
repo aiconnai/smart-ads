@@ -65,3 +65,12 @@ def test_preinstalled_publisher(private, broker, tmp_path):
     assert broker.installation == managed.installation(private.owner)
     managed.quarantine(private.owner)
     assert fence.PostgresFence(private.owner).status(private.ceremony).lease_state == "revoked"
+
+
+def test_ambiguous_schema_path(private, broker):
+    def ambiguous(cur):
+        cur.execute(f"SET LOCAL search_path TO {private.schema}, public")
+        managed._broker_target(cur)
+
+    with pytest.raises(managed.private_roles.PrivateRolesError):
+        fence._run_tx(broker.connect, ambiguous)

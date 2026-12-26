@@ -50,6 +50,7 @@ def test_uncertain_run_is_never_retried(tmp_path, where):
     report = supervision.run(**args)
     assert report["state"] == "QUARANTINED" and report["reconciliation_required"]
     assert "private text" not in str(report)
+    assert report["simulated"] == (where != "simulate") and report["run_id"]
     assert supervision.run(**args)["state"] == "BLOCKED"
     assert called == [where]
 
