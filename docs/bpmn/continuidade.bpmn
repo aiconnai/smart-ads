@@ -5,6 +5,7 @@
     <bpmn:participant id="BackupPool" name="Backup" processRef="Backup" />
     <bpmn:participant id="MonitorPool" name="Monitor" processRef="Monitor" />
     <bpmn:participant id="CapacityPool" name="Capacity" processRef="Capacity" />
+    <bpmn:participant id="PrivateRolesPool" name="PrivateRoles" processRef="PrivateRoles" />
   </bpmn:collaboration>
   <bpmn:process id="Ledger" name="Exportar o registro de eventos" isExecutable="false">
     <bpmn:documentation>O supervisor inicia o processo ledger. A cada minuto, o exportador confere a última âncora independente. Sem alterações, preserve a âncora anterior. A idade da última execução e a idade do último evento medem coisas diferentes.</bpmn:documentation>
@@ -305,6 +306,81 @@
     <bpmn:sequenceFlow id="CapacityHold2ToStop2" sourceRef="CapacityHold2" targetRef="CapacityStop2" />
     <bpmn:sequenceFlow id="CapacityCheck3ToHold3" sourceRef="CapacityCheck3" targetRef="CapacityHold3" name="Não" />
     <bpmn:sequenceFlow id="CapacityHold3ToStop3" sourceRef="CapacityHold3" targetRef="CapacityStop3" />
+  </bpmn:process>
+  <bpmn:process id="PrivateRoles" name="Verificar a separação de permissões" isExecutable="false">
+    <bpmn:documentation>H1.C   /   Use o PostgreSQL descartável do CI. A validação no ambiente privado continua pendente. Uma cópia pode estar defasada. O supervisor exige referência independente atual antes de qualquer retomada.</bpmn:documentation>
+    <bpmn:startEvent id="PrivateRolesStart" name="Banco de teste">
+      <bpmn:outgoing>PrivateRolesStartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="PrivateRolesStep1" name="Separar executor, supervisor e restauração">
+      <bpmn:incoming>PrivateRolesStartToStep1</bpmn:incoming>
+      <bpmn:outgoing>PrivateRolesStep1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="PrivateRolesCheck1" name="Papéis isolados?">
+      <bpmn:incoming>PrivateRolesStep1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>PrivateRolesCheck1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>PrivateRolesCheck1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="PrivateRolesHold1" name="Rever concessões e herança de papéis">
+      <bpmn:incoming>PrivateRolesCheck1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>PrivateRolesHold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PrivateRolesStop1" name="Suspenso">
+      <bpmn:incoming>PrivateRolesHold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="PrivateRolesStep2" name="Tentar escrita direta e uso após revogação">
+      <bpmn:incoming>PrivateRolesCheck1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>PrivateRolesStep2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="PrivateRolesCheck2" name="Acesso negado?">
+      <bpmn:incoming>PrivateRolesStep2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>PrivateRolesCheck2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>PrivateRolesCheck2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="PrivateRolesHold2" name="Interromper por privilégio excessivo">
+      <bpmn:incoming>PrivateRolesCheck2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>PrivateRolesHold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PrivateRolesStop2" name="Suspenso">
+      <bpmn:incoming>PrivateRolesHold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="PrivateRolesStep3" name="Verificar quarentena e reversão do ensaio">
+      <bpmn:incoming>PrivateRolesCheck2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>PrivateRolesStep3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="PrivateRolesCheck3" name="Isolamento mantido?">
+      <bpmn:incoming>PrivateRolesStep3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>PrivateRolesCheck3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>PrivateRolesCheck3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="PrivateRolesHold3" name="Recusar liberação do destino">
+      <bpmn:incoming>PrivateRolesCheck3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>PrivateRolesHold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PrivateRolesStop3" name="Suspenso">
+      <bpmn:incoming>PrivateRolesHold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="PrivateRolesFinish" name="Registrar limites e descartar o ensaio">
+      <bpmn:incoming>PrivateRolesCheck3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>PrivateRolesFinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PrivateRolesEnd" name="Sem promoção">
+      <bpmn:incoming>PrivateRolesFinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="PrivateRolesStartToStep1" sourceRef="PrivateRolesStart" targetRef="PrivateRolesStep1" />
+    <bpmn:sequenceFlow id="PrivateRolesStep1ToCheck1" sourceRef="PrivateRolesStep1" targetRef="PrivateRolesCheck1" />
+    <bpmn:sequenceFlow id="PrivateRolesCheck1ToStep2" sourceRef="PrivateRolesCheck1" targetRef="PrivateRolesStep2" name="Sim" />
+    <bpmn:sequenceFlow id="PrivateRolesStep2ToCheck2" sourceRef="PrivateRolesStep2" targetRef="PrivateRolesCheck2" />
+    <bpmn:sequenceFlow id="PrivateRolesCheck2ToStep3" sourceRef="PrivateRolesCheck2" targetRef="PrivateRolesStep3" name="Sim" />
+    <bpmn:sequenceFlow id="PrivateRolesStep3ToCheck3" sourceRef="PrivateRolesStep3" targetRef="PrivateRolesCheck3" />
+    <bpmn:sequenceFlow id="PrivateRolesCheck3ToFinish" sourceRef="PrivateRolesCheck3" targetRef="PrivateRolesFinish" name="Sim" />
+    <bpmn:sequenceFlow id="PrivateRolesFinishToEnd" sourceRef="PrivateRolesFinish" targetRef="PrivateRolesEnd" />
+    <bpmn:sequenceFlow id="PrivateRolesCheck1ToHold1" sourceRef="PrivateRolesCheck1" targetRef="PrivateRolesHold1" name="Não" />
+    <bpmn:sequenceFlow id="PrivateRolesHold1ToStop1" sourceRef="PrivateRolesHold1" targetRef="PrivateRolesStop1" />
+    <bpmn:sequenceFlow id="PrivateRolesCheck2ToHold2" sourceRef="PrivateRolesCheck2" targetRef="PrivateRolesHold2" name="Não" />
+    <bpmn:sequenceFlow id="PrivateRolesHold2ToStop2" sourceRef="PrivateRolesHold2" targetRef="PrivateRolesStop2" />
+    <bpmn:sequenceFlow id="PrivateRolesCheck3ToHold3" sourceRef="PrivateRolesCheck3" targetRef="PrivateRolesHold3" name="Não" />
+    <bpmn:sequenceFlow id="PrivateRolesHold3ToStop3" sourceRef="PrivateRolesHold3" targetRef="PrivateRolesStop3" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram">
     <bpmndi:BPMNPlane id="Plane" bpmnElement="Map">
@@ -891,6 +967,152 @@
       <bpmndi:BPMNEdge id="CapacityHold3ToStop3_di" bpmnElement="CapacityHold3ToStop3">
         <di:waypoint x="842" y="1654.0" />
         <di:waypoint x="842" y="1694.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="PrivateRolesPool_di" bpmnElement="PrivateRolesPool" isHorizontal="true">
+        <dc:Bounds x="0" y="1800" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateRolesStart_di" bpmnElement="PrivateRolesStart">
+        <dc:Bounds x="72.0" y="1916.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="1951" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateRolesStep1_di" bpmnElement="PrivateRolesStep1">
+        <dc:Bounds x="129.0" y="1891.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateRolesCheck1_di" bpmnElement="PrivateRolesCheck1">
+        <dc:Bounds x="321.0" y="1909.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="1860" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateRolesHold1_di" bpmnElement="PrivateRolesHold1">
+        <dc:Bounds x="269.0" y="2026.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateRolesStop1_di" bpmnElement="PrivateRolesStop1">
+        <dc:Bounds x="328.0" y="2144.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="2179" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateRolesStep2_di" bpmnElement="PrivateRolesStep2">
+        <dc:Bounds x="394.0" y="1891.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateRolesCheck2_di" bpmnElement="PrivateRolesCheck2">
+        <dc:Bounds x="571.0" y="1909.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="1860" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateRolesHold2_di" bpmnElement="PrivateRolesHold2">
+        <dc:Bounds x="519.0" y="2026.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateRolesStop2_di" bpmnElement="PrivateRolesStop2">
+        <dc:Bounds x="578.0" y="2144.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="2179" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateRolesStep3_di" bpmnElement="PrivateRolesStep3">
+        <dc:Bounds x="644.0" y="1891.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateRolesCheck3_di" bpmnElement="PrivateRolesCheck3">
+        <dc:Bounds x="821.0" y="1909.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="1860" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateRolesHold3_di" bpmnElement="PrivateRolesHold3">
+        <dc:Bounds x="769.0" y="2026.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateRolesStop3_di" bpmnElement="PrivateRolesStop3">
+        <dc:Bounds x="828.0" y="2144.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="2179" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateRolesFinish_di" bpmnElement="PrivateRolesFinish">
+        <dc:Bounds x="926.0" y="1891.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateRolesEnd_di" bpmnElement="PrivateRolesEnd">
+        <dc:Bounds x="1124.0" y="1916.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="1951" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="PrivateRolesStartToStep1_di" bpmnElement="PrivateRolesStartToStep1">
+        <di:waypoint x="100.0" y="1930" />
+        <di:waypoint x="129.0" y="1930" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateRolesStep1ToCheck1_di" bpmnElement="PrivateRolesStep1ToCheck1">
+        <di:waypoint x="275.0" y="1930" />
+        <di:waypoint x="321.0" y="1930" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateRolesCheck1ToStep2_di" bpmnElement="PrivateRolesCheck1ToStep2">
+        <di:waypoint x="363.0" y="1930" />
+        <di:waypoint x="394.0" y="1930" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="1906" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateRolesStep2ToCheck2_di" bpmnElement="PrivateRolesStep2ToCheck2">
+        <di:waypoint x="540.0" y="1930" />
+        <di:waypoint x="571.0" y="1930" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateRolesCheck2ToStep3_di" bpmnElement="PrivateRolesCheck2ToStep3">
+        <di:waypoint x="613.0" y="1930" />
+        <di:waypoint x="644.0" y="1930" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="1906" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateRolesStep3ToCheck3_di" bpmnElement="PrivateRolesStep3ToCheck3">
+        <di:waypoint x="790.0" y="1930" />
+        <di:waypoint x="821.0" y="1930" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateRolesCheck3ToFinish_di" bpmnElement="PrivateRolesCheck3ToFinish">
+        <di:waypoint x="863.0" y="1930" />
+        <di:waypoint x="926.0" y="1930" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="1906" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateRolesFinishToEnd_di" bpmnElement="PrivateRolesFinishToEnd">
+        <di:waypoint x="1072.0" y="1930" />
+        <di:waypoint x="1124.0" y="1930" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateRolesCheck1ToHold1_di" bpmnElement="PrivateRolesCheck1ToHold1">
+        <di:waypoint x="342" y="1951.0" />
+        <di:waypoint x="342" y="2026.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="1974" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateRolesHold1ToStop1_di" bpmnElement="PrivateRolesHold1ToStop1">
+        <di:waypoint x="342" y="2104.0" />
+        <di:waypoint x="342" y="2144.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateRolesCheck2ToHold2_di" bpmnElement="PrivateRolesCheck2ToHold2">
+        <di:waypoint x="592" y="1951.0" />
+        <di:waypoint x="592" y="2026.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="1974" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateRolesHold2ToStop2_di" bpmnElement="PrivateRolesHold2ToStop2">
+        <di:waypoint x="592" y="2104.0" />
+        <di:waypoint x="592" y="2144.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateRolesCheck3ToHold3_di" bpmnElement="PrivateRolesCheck3ToHold3">
+        <di:waypoint x="842" y="1951.0" />
+        <di:waypoint x="842" y="2026.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="1974" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateRolesHold3ToStop3_di" bpmnElement="PrivateRolesHold3ToStop3">
+        <di:waypoint x="842" y="2104.0" />
+        <di:waypoint x="842" y="2144.0" />
       </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
