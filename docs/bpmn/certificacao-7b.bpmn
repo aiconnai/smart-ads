@@ -7,6 +7,7 @@
     <bpmn:participant id="SealedPool" name="Sealed" processRef="Sealed" />
     <bpmn:participant id="IncidentPool" name="Incident" processRef="Incident" />
     <bpmn:participant id="PrivateCompositionPool" name="PrivateComposition" processRef="PrivateComposition" />
+    <bpmn:participant id="AdmissionH2Pool" name="AdmissionH2" processRef="AdmissionH2" />
   </bpmn:collaboration>
   <bpmn:process id="Admission" name="Preparar a cerimônia" isExecutable="false">
     <bpmn:documentation>Confira a inscrição ou a sucessão da cabeça sob custódia. A decisão v3 não concede autoridade ao executor. Use dados sintéticos e referências independentes. Revalide o inventário antes da coleta e da publicação. Se houver divergência, interrompa o ensaio.</bpmn:documentation>
@@ -457,6 +458,81 @@
     <bpmn:sequenceFlow id="PrivateCompositionHold2ToStop2" sourceRef="PrivateCompositionHold2" targetRef="PrivateCompositionStop2" />
     <bpmn:sequenceFlow id="PrivateCompositionCheck3ToHold3" sourceRef="PrivateCompositionCheck3" targetRef="PrivateCompositionHold3" name="Não" />
     <bpmn:sequenceFlow id="PrivateCompositionHold3ToStop3" sourceRef="PrivateCompositionHold3" targetRef="PrivateCompositionStop3" />
+  </bpmn:process>
+  <bpmn:process id="AdmissionH2" name="Admissão ao ensaio local" isExecutable="false">
+    <bpmn:documentation>H2.B / Ensaio local com dados sintéticos. Nenhuma decisão permite acesso a provedores ou produção.</bpmn:documentation>
+    <bpmn:startEvent id="AdmissionH2Start" name="Manifesto">
+      <bpmn:outgoing>AdmissionH2StartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="AdmissionH2Step1" name="Vincular release e composição">
+      <bpmn:incoming>AdmissionH2StartToStep1</bpmn:incoming>
+      <bpmn:outgoing>AdmissionH2Step1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="AdmissionH2Check1" name="Íntegras?">
+      <bpmn:incoming>AdmissionH2Step1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>AdmissionH2Check1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>AdmissionH2Check1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="AdmissionH2Hold1" name="Descartar configuração divergente">
+      <bpmn:incoming>AdmissionH2Check1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>AdmissionH2Hold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="AdmissionH2Stop1" name="Suspenso">
+      <bpmn:incoming>AdmissionH2Hold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="AdmissionH2Step2" name="Conferir destinos e limites">
+      <bpmn:incoming>AdmissionH2Check1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>AdmissionH2Step2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="AdmissionH2Check2" name="Simulados?">
+      <bpmn:incoming>AdmissionH2Step2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>AdmissionH2Check2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>AdmissionH2Check2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="AdmissionH2Hold2" name="Bloquear qualquer saída externa">
+      <bpmn:incoming>AdmissionH2Check2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>AdmissionH2Hold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="AdmissionH2Stop2" name="Suspenso">
+      <bpmn:incoming>AdmissionH2Hold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="AdmissionH2Step3" name="Consultar custódia e relógio">
+      <bpmn:incoming>AdmissionH2Check2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>AdmissionH2Step3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="AdmissionH2Check3" name="Vigentes?">
+      <bpmn:incoming>AdmissionH2Step3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>AdmissionH2Check3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>AdmissionH2Check3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="AdmissionH2Hold3" name="Exigir referência atual">
+      <bpmn:incoming>AdmissionH2Check3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>AdmissionH2Hold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="AdmissionH2Stop3" name="Suspenso">
+      <bpmn:incoming>AdmissionH2Hold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="AdmissionH2Finish" name="Registrar decisão sintética">
+      <bpmn:incoming>AdmissionH2Check3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>AdmissionH2FinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="AdmissionH2End" name="Sem efeito real">
+      <bpmn:incoming>AdmissionH2FinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="AdmissionH2StartToStep1" sourceRef="AdmissionH2Start" targetRef="AdmissionH2Step1" />
+    <bpmn:sequenceFlow id="AdmissionH2Step1ToCheck1" sourceRef="AdmissionH2Step1" targetRef="AdmissionH2Check1" />
+    <bpmn:sequenceFlow id="AdmissionH2Check1ToStep2" sourceRef="AdmissionH2Check1" targetRef="AdmissionH2Step2" name="Sim" />
+    <bpmn:sequenceFlow id="AdmissionH2Step2ToCheck2" sourceRef="AdmissionH2Step2" targetRef="AdmissionH2Check2" />
+    <bpmn:sequenceFlow id="AdmissionH2Check2ToStep3" sourceRef="AdmissionH2Check2" targetRef="AdmissionH2Step3" name="Sim" />
+    <bpmn:sequenceFlow id="AdmissionH2Step3ToCheck3" sourceRef="AdmissionH2Step3" targetRef="AdmissionH2Check3" />
+    <bpmn:sequenceFlow id="AdmissionH2Check3ToFinish" sourceRef="AdmissionH2Check3" targetRef="AdmissionH2Finish" name="Sim" />
+    <bpmn:sequenceFlow id="AdmissionH2FinishToEnd" sourceRef="AdmissionH2Finish" targetRef="AdmissionH2End" />
+    <bpmn:sequenceFlow id="AdmissionH2Check1ToHold1" sourceRef="AdmissionH2Check1" targetRef="AdmissionH2Hold1" name="Não" />
+    <bpmn:sequenceFlow id="AdmissionH2Hold1ToStop1" sourceRef="AdmissionH2Hold1" targetRef="AdmissionH2Stop1" />
+    <bpmn:sequenceFlow id="AdmissionH2Check2ToHold2" sourceRef="AdmissionH2Check2" targetRef="AdmissionH2Hold2" name="Não" />
+    <bpmn:sequenceFlow id="AdmissionH2Hold2ToStop2" sourceRef="AdmissionH2Hold2" targetRef="AdmissionH2Stop2" />
+    <bpmn:sequenceFlow id="AdmissionH2Check3ToHold3" sourceRef="AdmissionH2Check3" targetRef="AdmissionH2Hold3" name="Não" />
+    <bpmn:sequenceFlow id="AdmissionH2Hold3ToStop3" sourceRef="AdmissionH2Hold3" targetRef="AdmissionH2Stop3" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram">
     <bpmndi:BPMNPlane id="Plane" bpmnElement="Map">
@@ -1336,6 +1412,152 @@
         <di:waypoint x="842" y="2554.0" />
         <di:waypoint x="842" y="2594.0" />
       </bpmndi:BPMNEdge>
-    </bpmndi:BPMNPlane>
+    <bpmndi:BPMNShape id="AdmissionH2Pool_di" bpmnElement="AdmissionH2Pool" isHorizontal="true">
+        <dc:Bounds x="0" y="2700" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionH2Start_di" bpmnElement="AdmissionH2Start">
+        <dc:Bounds x="72.0" y="2816" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="2851" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionH2Step1_di" bpmnElement="AdmissionH2Step1">
+        <dc:Bounds x="129.0" y="2791" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionH2Check1_di" bpmnElement="AdmissionH2Check1">
+        <dc:Bounds x="321.0" y="2809" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="2760" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionH2Hold1_di" bpmnElement="AdmissionH2Hold1">
+        <dc:Bounds x="269.0" y="2926" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionH2Stop1_di" bpmnElement="AdmissionH2Stop1">
+        <dc:Bounds x="328.0" y="3044" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="3079" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionH2Step2_di" bpmnElement="AdmissionH2Step2">
+        <dc:Bounds x="394.0" y="2791" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionH2Check2_di" bpmnElement="AdmissionH2Check2">
+        <dc:Bounds x="571.0" y="2809" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="2760" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionH2Hold2_di" bpmnElement="AdmissionH2Hold2">
+        <dc:Bounds x="519.0" y="2926" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionH2Stop2_di" bpmnElement="AdmissionH2Stop2">
+        <dc:Bounds x="578.0" y="3044" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="3079" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionH2Step3_di" bpmnElement="AdmissionH2Step3">
+        <dc:Bounds x="644.0" y="2791" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionH2Check3_di" bpmnElement="AdmissionH2Check3">
+        <dc:Bounds x="821.0" y="2809" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="2760" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionH2Hold3_di" bpmnElement="AdmissionH2Hold3">
+        <dc:Bounds x="769.0" y="2926" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionH2Stop3_di" bpmnElement="AdmissionH2Stop3">
+        <dc:Bounds x="828.0" y="3044" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="3079" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionH2Finish_di" bpmnElement="AdmissionH2Finish">
+        <dc:Bounds x="926.0" y="2791" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AdmissionH2End_di" bpmnElement="AdmissionH2End">
+        <dc:Bounds x="1124.0" y="2816" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="2851" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="AdmissionH2StartToStep1_di" bpmnElement="AdmissionH2StartToStep1">
+        <di:waypoint x="100.0" y="2830" />
+        <di:waypoint x="129.0" y="2830" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionH2Step1ToCheck1_di" bpmnElement="AdmissionH2Step1ToCheck1">
+        <di:waypoint x="275.0" y="2830" />
+        <di:waypoint x="321.0" y="2830" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionH2Check1ToStep2_di" bpmnElement="AdmissionH2Check1ToStep2">
+        <di:waypoint x="363.0" y="2830" />
+        <di:waypoint x="394.0" y="2830" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="2806" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionH2Step2ToCheck2_di" bpmnElement="AdmissionH2Step2ToCheck2">
+        <di:waypoint x="540.0" y="2830" />
+        <di:waypoint x="571.0" y="2830" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionH2Check2ToStep3_di" bpmnElement="AdmissionH2Check2ToStep3">
+        <di:waypoint x="613.0" y="2830" />
+        <di:waypoint x="644.0" y="2830" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="2806" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionH2Step3ToCheck3_di" bpmnElement="AdmissionH2Step3ToCheck3">
+        <di:waypoint x="790.0" y="2830" />
+        <di:waypoint x="821.0" y="2830" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionH2Check3ToFinish_di" bpmnElement="AdmissionH2Check3ToFinish">
+        <di:waypoint x="863.0" y="2830" />
+        <di:waypoint x="926.0" y="2830" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="2806" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionH2FinishToEnd_di" bpmnElement="AdmissionH2FinishToEnd">
+        <di:waypoint x="1072.0" y="2830" />
+        <di:waypoint x="1124.0" y="2830" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionH2Check1ToHold1_di" bpmnElement="AdmissionH2Check1ToHold1">
+        <di:waypoint x="342" y="2851" />
+        <di:waypoint x="342" y="2926" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="2874" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionH2Hold1ToStop1_di" bpmnElement="AdmissionH2Hold1ToStop1">
+        <di:waypoint x="342" y="3004" />
+        <di:waypoint x="342" y="3044" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionH2Check2ToHold2_di" bpmnElement="AdmissionH2Check2ToHold2">
+        <di:waypoint x="592" y="2851" />
+        <di:waypoint x="592" y="2926" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="2874" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionH2Hold2ToStop2_di" bpmnElement="AdmissionH2Hold2ToStop2">
+        <di:waypoint x="592" y="3004" />
+        <di:waypoint x="592" y="3044" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionH2Check3ToHold3_di" bpmnElement="AdmissionH2Check3ToHold3">
+        <di:waypoint x="842" y="2851" />
+        <di:waypoint x="842" y="2926" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="2874" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="AdmissionH2Hold3ToStop3_di" bpmnElement="AdmissionH2Hold3ToStop3">
+        <di:waypoint x="842" y="3004" />
+        <di:waypoint x="842" y="3044" />
+      </bpmndi:BPMNEdge>
+      </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
 </bpmn:definitions>
