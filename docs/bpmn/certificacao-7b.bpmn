@@ -6,6 +6,7 @@
     <bpmn:participant id="RecoveryPool" name="Recovery" processRef="Recovery" />
     <bpmn:participant id="SealedPool" name="Sealed" processRef="Sealed" />
     <bpmn:participant id="IncidentPool" name="Incident" processRef="Incident" />
+    <bpmn:participant id="PrivateCompositionPool" name="PrivateComposition" processRef="PrivateComposition" />
   </bpmn:collaboration>
   <bpmn:process id="Admission" name="Preparar a cerimônia" isExecutable="false">
     <bpmn:documentation>Confira a inscrição ou a sucessão da cabeça sob custódia. A decisão v3 não concede autoridade ao executor. Use dados sintéticos e referências independentes. Revalide o inventário antes da coleta e da publicação. Se houver divergência, interrompa o ensaio.</bpmn:documentation>
@@ -381,6 +382,81 @@
     <bpmn:sequenceFlow id="IncidentHold2ToStop2" sourceRef="IncidentHold2" targetRef="IncidentStop2" />
     <bpmn:sequenceFlow id="IncidentCheck3ToHold3" sourceRef="IncidentCheck3" targetRef="IncidentHold3" name="Não" />
     <bpmn:sequenceFlow id="IncidentHold3ToStop3" sourceRef="IncidentHold3" targetRef="IncidentStop3" />
+  </bpmn:process>
+  <bpmn:process id="PrivateComposition" name="Inspecionar a composição privada" isExecutable="false">
+    <bpmn:documentation>H1.B   /   Compare os descritores com a matrícula. Este fluxo termina antes da criação de transportes ou de qualquer leitura. A inspeção não cria clientes, resolve segredos ou consulta provedores. Uma execução privada exige outra release e autorização.</bpmn:documentation>
+    <bpmn:startEvent id="PrivateCompositionStart" name="Contrato H1.A">
+      <bpmn:outgoing>PrivateCompositionStartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="PrivateCompositionStep1" name="Conferir contrato e vínculo com a matrícula">
+      <bpmn:incoming>PrivateCompositionStartToStep1</bpmn:incoming>
+      <bpmn:outgoing>PrivateCompositionStep1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="PrivateCompositionCheck1" name="Vínculo válido?">
+      <bpmn:incoming>PrivateCompositionStep1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>PrivateCompositionCheck1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>PrivateCompositionCheck1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="PrivateCompositionHold1" name="Recusar escopo ou versão divergente">
+      <bpmn:incoming>PrivateCompositionCheck1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>PrivateCompositionHold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PrivateCompositionStop1" name="Suspenso">
+      <bpmn:incoming>PrivateCompositionHold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="PrivateCompositionStep2" name="Conferir Pipeboard candidato e Meta referência">
+      <bpmn:incoming>PrivateCompositionCheck1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>PrivateCompositionStep2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="PrivateCompositionCheck2" name="Destinos previstos?">
+      <bpmn:incoming>PrivateCompositionStep2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>PrivateCompositionCheck2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>PrivateCompositionCheck2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="PrivateCompositionHold2" name="Bloquear substituição de transporte">
+      <bpmn:incoming>PrivateCompositionCheck2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>PrivateCompositionHold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PrivateCompositionStop2" name="Suspenso">
+      <bpmn:incoming>PrivateCompositionHold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="PrivateCompositionStep3" name="Validar referências sintéticas por função">
+      <bpmn:incoming>PrivateCompositionCheck2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>PrivateCompositionStep3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="PrivateCompositionCheck3" name="Referências válidas?">
+      <bpmn:incoming>PrivateCompositionStep3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>PrivateCompositionCheck3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>PrivateCompositionCheck3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="PrivateCompositionHold3" name="Rejeitar material real sem exibir valores">
+      <bpmn:incoming>PrivateCompositionCheck3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>PrivateCompositionHold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PrivateCompositionStop3" name="Suspenso">
+      <bpmn:incoming>PrivateCompositionHold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="PrivateCompositionFinish" name="Emitir diagnóstico sem habilitar execução">
+      <bpmn:incoming>PrivateCompositionCheck3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>PrivateCompositionFinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PrivateCompositionEnd" name="Sem chamada">
+      <bpmn:incoming>PrivateCompositionFinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="PrivateCompositionStartToStep1" sourceRef="PrivateCompositionStart" targetRef="PrivateCompositionStep1" />
+    <bpmn:sequenceFlow id="PrivateCompositionStep1ToCheck1" sourceRef="PrivateCompositionStep1" targetRef="PrivateCompositionCheck1" />
+    <bpmn:sequenceFlow id="PrivateCompositionCheck1ToStep2" sourceRef="PrivateCompositionCheck1" targetRef="PrivateCompositionStep2" name="Sim" />
+    <bpmn:sequenceFlow id="PrivateCompositionStep2ToCheck2" sourceRef="PrivateCompositionStep2" targetRef="PrivateCompositionCheck2" />
+    <bpmn:sequenceFlow id="PrivateCompositionCheck2ToStep3" sourceRef="PrivateCompositionCheck2" targetRef="PrivateCompositionStep3" name="Sim" />
+    <bpmn:sequenceFlow id="PrivateCompositionStep3ToCheck3" sourceRef="PrivateCompositionStep3" targetRef="PrivateCompositionCheck3" />
+    <bpmn:sequenceFlow id="PrivateCompositionCheck3ToFinish" sourceRef="PrivateCompositionCheck3" targetRef="PrivateCompositionFinish" name="Sim" />
+    <bpmn:sequenceFlow id="PrivateCompositionFinishToEnd" sourceRef="PrivateCompositionFinish" targetRef="PrivateCompositionEnd" />
+    <bpmn:sequenceFlow id="PrivateCompositionCheck1ToHold1" sourceRef="PrivateCompositionCheck1" targetRef="PrivateCompositionHold1" name="Não" />
+    <bpmn:sequenceFlow id="PrivateCompositionHold1ToStop1" sourceRef="PrivateCompositionHold1" targetRef="PrivateCompositionStop1" />
+    <bpmn:sequenceFlow id="PrivateCompositionCheck2ToHold2" sourceRef="PrivateCompositionCheck2" targetRef="PrivateCompositionHold2" name="Não" />
+    <bpmn:sequenceFlow id="PrivateCompositionHold2ToStop2" sourceRef="PrivateCompositionHold2" targetRef="PrivateCompositionStop2" />
+    <bpmn:sequenceFlow id="PrivateCompositionCheck3ToHold3" sourceRef="PrivateCompositionCheck3" targetRef="PrivateCompositionHold3" name="Não" />
+    <bpmn:sequenceFlow id="PrivateCompositionHold3ToStop3" sourceRef="PrivateCompositionHold3" targetRef="PrivateCompositionStop3" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram">
     <bpmndi:BPMNPlane id="Plane" bpmnElement="Map">
@@ -1113,6 +1189,152 @@
       <bpmndi:BPMNEdge id="IncidentHold3ToStop3_di" bpmnElement="IncidentHold3ToStop3">
         <di:waypoint x="842" y="2104.0" />
         <di:waypoint x="842" y="2144.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="PrivateCompositionPool_di" bpmnElement="PrivateCompositionPool" isHorizontal="true">
+        <dc:Bounds x="0" y="2250" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateCompositionStart_di" bpmnElement="PrivateCompositionStart">
+        <dc:Bounds x="72.0" y="2366.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="2401" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateCompositionStep1_di" bpmnElement="PrivateCompositionStep1">
+        <dc:Bounds x="129.0" y="2341.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateCompositionCheck1_di" bpmnElement="PrivateCompositionCheck1">
+        <dc:Bounds x="321.0" y="2359.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="2310" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateCompositionHold1_di" bpmnElement="PrivateCompositionHold1">
+        <dc:Bounds x="269.0" y="2476.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateCompositionStop1_di" bpmnElement="PrivateCompositionStop1">
+        <dc:Bounds x="328.0" y="2594.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="2629" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateCompositionStep2_di" bpmnElement="PrivateCompositionStep2">
+        <dc:Bounds x="394.0" y="2341.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateCompositionCheck2_di" bpmnElement="PrivateCompositionCheck2">
+        <dc:Bounds x="571.0" y="2359.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="2310" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateCompositionHold2_di" bpmnElement="PrivateCompositionHold2">
+        <dc:Bounds x="519.0" y="2476.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateCompositionStop2_di" bpmnElement="PrivateCompositionStop2">
+        <dc:Bounds x="578.0" y="2594.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="2629" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateCompositionStep3_di" bpmnElement="PrivateCompositionStep3">
+        <dc:Bounds x="644.0" y="2341.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateCompositionCheck3_di" bpmnElement="PrivateCompositionCheck3">
+        <dc:Bounds x="821.0" y="2359.0" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="2310" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateCompositionHold3_di" bpmnElement="PrivateCompositionHold3">
+        <dc:Bounds x="769.0" y="2476.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateCompositionStop3_di" bpmnElement="PrivateCompositionStop3">
+        <dc:Bounds x="828.0" y="2594.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="2629" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateCompositionFinish_di" bpmnElement="PrivateCompositionFinish">
+        <dc:Bounds x="926.0" y="2341.0" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PrivateCompositionEnd_di" bpmnElement="PrivateCompositionEnd">
+        <dc:Bounds x="1124.0" y="2366.0" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="2401" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="PrivateCompositionStartToStep1_di" bpmnElement="PrivateCompositionStartToStep1">
+        <di:waypoint x="100.0" y="2380" />
+        <di:waypoint x="129.0" y="2380" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateCompositionStep1ToCheck1_di" bpmnElement="PrivateCompositionStep1ToCheck1">
+        <di:waypoint x="275.0" y="2380" />
+        <di:waypoint x="321.0" y="2380" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateCompositionCheck1ToStep2_di" bpmnElement="PrivateCompositionCheck1ToStep2">
+        <di:waypoint x="363.0" y="2380" />
+        <di:waypoint x="394.0" y="2380" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="2356" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateCompositionStep2ToCheck2_di" bpmnElement="PrivateCompositionStep2ToCheck2">
+        <di:waypoint x="540.0" y="2380" />
+        <di:waypoint x="571.0" y="2380" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateCompositionCheck2ToStep3_di" bpmnElement="PrivateCompositionCheck2ToStep3">
+        <di:waypoint x="613.0" y="2380" />
+        <di:waypoint x="644.0" y="2380" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="2356" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateCompositionStep3ToCheck3_di" bpmnElement="PrivateCompositionStep3ToCheck3">
+        <di:waypoint x="790.0" y="2380" />
+        <di:waypoint x="821.0" y="2380" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateCompositionCheck3ToFinish_di" bpmnElement="PrivateCompositionCheck3ToFinish">
+        <di:waypoint x="863.0" y="2380" />
+        <di:waypoint x="926.0" y="2380" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="2356" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateCompositionFinishToEnd_di" bpmnElement="PrivateCompositionFinishToEnd">
+        <di:waypoint x="1072.0" y="2380" />
+        <di:waypoint x="1124.0" y="2380" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateCompositionCheck1ToHold1_di" bpmnElement="PrivateCompositionCheck1ToHold1">
+        <di:waypoint x="342" y="2401.0" />
+        <di:waypoint x="342" y="2476.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="2424" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateCompositionHold1ToStop1_di" bpmnElement="PrivateCompositionHold1ToStop1">
+        <di:waypoint x="342" y="2554.0" />
+        <di:waypoint x="342" y="2594.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateCompositionCheck2ToHold2_di" bpmnElement="PrivateCompositionCheck2ToHold2">
+        <di:waypoint x="592" y="2401.0" />
+        <di:waypoint x="592" y="2476.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="2424" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateCompositionHold2ToStop2_di" bpmnElement="PrivateCompositionHold2ToStop2">
+        <di:waypoint x="592" y="2554.0" />
+        <di:waypoint x="592" y="2594.0" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateCompositionCheck3ToHold3_di" bpmnElement="PrivateCompositionCheck3ToHold3">
+        <di:waypoint x="842" y="2401.0" />
+        <di:waypoint x="842" y="2476.0" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="2424" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PrivateCompositionHold3ToStop3_di" bpmnElement="PrivateCompositionHold3ToStop3">
+        <di:waypoint x="842" y="2554.0" />
+        <di:waypoint x="842" y="2594.0" />
       </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
