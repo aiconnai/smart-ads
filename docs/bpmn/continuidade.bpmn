@@ -6,6 +6,7 @@
     <bpmn:participant id="MonitorPool" name="Monitor" processRef="Monitor" />
     <bpmn:participant id="CapacityPool" name="Capacity" processRef="Capacity" />
     <bpmn:participant id="PrivateRolesPool" name="PrivateRoles" processRef="PrivateRoles" />
+    <bpmn:participant id="RestoreH2Pool" name="RestoreH2" processRef="RestoreH2" />
   </bpmn:collaboration>
   <bpmn:process id="Ledger" name="Exportar o registro de eventos" isExecutable="false">
     <bpmn:documentation>O supervisor inicia o processo ledger. A cada minuto, o exportador confere a última âncora independente. Sem alterações, preserve a âncora anterior. A idade da última execução e a idade do último evento medem coisas diferentes.</bpmn:documentation>
@@ -381,6 +382,81 @@
     <bpmn:sequenceFlow id="PrivateRolesHold2ToStop2" sourceRef="PrivateRolesHold2" targetRef="PrivateRolesStop2" />
     <bpmn:sequenceFlow id="PrivateRolesCheck3ToHold3" sourceRef="PrivateRolesCheck3" targetRef="PrivateRolesHold3" name="Não" />
     <bpmn:sequenceFlow id="PrivateRolesHold3ToStop3" sourceRef="PrivateRolesHold3" targetRef="PrivateRolesStop3" />
+  </bpmn:process>
+  <bpmn:process id="RestoreH2" name="Reconciliação da cópia isolada" isExecutable="false">
+    <bpmn:documentation>H2.D / Ensaio local com dados sintéticos. Nenhuma decisão permite acesso a provedores ou produção.</bpmn:documentation>
+    <bpmn:startEvent id="RestoreH2Start" name="Quarentena">
+      <bpmn:outgoing>RestoreH2StartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="RestoreH2Step1" name="Verificar isolamento da origem">
+      <bpmn:incoming>RestoreH2StartToStep1</bpmn:incoming>
+      <bpmn:outgoing>RestoreH2Step1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="RestoreH2Check1" name="Isolada?">
+      <bpmn:incoming>RestoreH2Step1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>RestoreH2Check1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>RestoreH2Check1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="RestoreH2Hold1" name="Manter escritores suspensos">
+      <bpmn:incoming>RestoreH2Check1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>RestoreH2Hold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="RestoreH2Stop1" name="Suspenso">
+      <bpmn:incoming>RestoreH2Hold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="RestoreH2Step2" name="Reconciliar banco, volume e objetos">
+      <bpmn:incoming>RestoreH2Check1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>RestoreH2Step2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="RestoreH2Check2" name="Coincidem?">
+      <bpmn:incoming>RestoreH2Step2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>RestoreH2Check2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>RestoreH2Check2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="RestoreH2Hold2" name="Preservar a quarentena">
+      <bpmn:incoming>RestoreH2Check2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>RestoreH2Hold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="RestoreH2Stop2" name="Suspenso">
+      <bpmn:incoming>RestoreH2Hold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="RestoreH2Step3" name="Conferir referência e concessão">
+      <bpmn:incoming>RestoreH2Check2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>RestoreH2Step3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="RestoreH2Check3" name="Renovadas?">
+      <bpmn:incoming>RestoreH2Step3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>RestoreH2Check3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>RestoreH2Check3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="RestoreH2Hold3" name="Recusar reuso de autorização">
+      <bpmn:incoming>RestoreH2Check3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>RestoreH2Hold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="RestoreH2Stop3" name="Suspenso">
+      <bpmn:incoming>RestoreH2Hold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="RestoreH2Finish" name="Registrar parecer de recuperação">
+      <bpmn:incoming>RestoreH2Check3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>RestoreH2FinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="RestoreH2End" name="Sem efeito real">
+      <bpmn:incoming>RestoreH2FinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="RestoreH2StartToStep1" sourceRef="RestoreH2Start" targetRef="RestoreH2Step1" />
+    <bpmn:sequenceFlow id="RestoreH2Step1ToCheck1" sourceRef="RestoreH2Step1" targetRef="RestoreH2Check1" />
+    <bpmn:sequenceFlow id="RestoreH2Check1ToStep2" sourceRef="RestoreH2Check1" targetRef="RestoreH2Step2" name="Sim" />
+    <bpmn:sequenceFlow id="RestoreH2Step2ToCheck2" sourceRef="RestoreH2Step2" targetRef="RestoreH2Check2" />
+    <bpmn:sequenceFlow id="RestoreH2Check2ToStep3" sourceRef="RestoreH2Check2" targetRef="RestoreH2Step3" name="Sim" />
+    <bpmn:sequenceFlow id="RestoreH2Step3ToCheck3" sourceRef="RestoreH2Step3" targetRef="RestoreH2Check3" />
+    <bpmn:sequenceFlow id="RestoreH2Check3ToFinish" sourceRef="RestoreH2Check3" targetRef="RestoreH2Finish" name="Sim" />
+    <bpmn:sequenceFlow id="RestoreH2FinishToEnd" sourceRef="RestoreH2Finish" targetRef="RestoreH2End" />
+    <bpmn:sequenceFlow id="RestoreH2Check1ToHold1" sourceRef="RestoreH2Check1" targetRef="RestoreH2Hold1" name="Não" />
+    <bpmn:sequenceFlow id="RestoreH2Hold1ToStop1" sourceRef="RestoreH2Hold1" targetRef="RestoreH2Stop1" />
+    <bpmn:sequenceFlow id="RestoreH2Check2ToHold2" sourceRef="RestoreH2Check2" targetRef="RestoreH2Hold2" name="Não" />
+    <bpmn:sequenceFlow id="RestoreH2Hold2ToStop2" sourceRef="RestoreH2Hold2" targetRef="RestoreH2Stop2" />
+    <bpmn:sequenceFlow id="RestoreH2Check3ToHold3" sourceRef="RestoreH2Check3" targetRef="RestoreH2Hold3" name="Não" />
+    <bpmn:sequenceFlow id="RestoreH2Hold3ToStop3" sourceRef="RestoreH2Hold3" targetRef="RestoreH2Stop3" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram">
     <bpmndi:BPMNPlane id="Plane" bpmnElement="Map">
@@ -1114,6 +1190,152 @@
         <di:waypoint x="842" y="2104.0" />
         <di:waypoint x="842" y="2144.0" />
       </bpmndi:BPMNEdge>
-    </bpmndi:BPMNPlane>
+    <bpmndi:BPMNShape id="RestoreH2Pool_di" bpmnElement="RestoreH2Pool" isHorizontal="true">
+        <dc:Bounds x="0" y="2250" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RestoreH2Start_di" bpmnElement="RestoreH2Start">
+        <dc:Bounds x="72.0" y="2366" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="2401" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RestoreH2Step1_di" bpmnElement="RestoreH2Step1">
+        <dc:Bounds x="129.0" y="2341" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RestoreH2Check1_di" bpmnElement="RestoreH2Check1">
+        <dc:Bounds x="321.0" y="2359" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="2310" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RestoreH2Hold1_di" bpmnElement="RestoreH2Hold1">
+        <dc:Bounds x="269.0" y="2476" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RestoreH2Stop1_di" bpmnElement="RestoreH2Stop1">
+        <dc:Bounds x="328.0" y="2594" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="2629" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RestoreH2Step2_di" bpmnElement="RestoreH2Step2">
+        <dc:Bounds x="394.0" y="2341" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RestoreH2Check2_di" bpmnElement="RestoreH2Check2">
+        <dc:Bounds x="571.0" y="2359" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="2310" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RestoreH2Hold2_di" bpmnElement="RestoreH2Hold2">
+        <dc:Bounds x="519.0" y="2476" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RestoreH2Stop2_di" bpmnElement="RestoreH2Stop2">
+        <dc:Bounds x="578.0" y="2594" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="2629" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RestoreH2Step3_di" bpmnElement="RestoreH2Step3">
+        <dc:Bounds x="644.0" y="2341" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RestoreH2Check3_di" bpmnElement="RestoreH2Check3">
+        <dc:Bounds x="821.0" y="2359" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="2310" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RestoreH2Hold3_di" bpmnElement="RestoreH2Hold3">
+        <dc:Bounds x="769.0" y="2476" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RestoreH2Stop3_di" bpmnElement="RestoreH2Stop3">
+        <dc:Bounds x="828.0" y="2594" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="2629" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RestoreH2Finish_di" bpmnElement="RestoreH2Finish">
+        <dc:Bounds x="926.0" y="2341" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RestoreH2End_di" bpmnElement="RestoreH2End">
+        <dc:Bounds x="1124.0" y="2366" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="2401" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="RestoreH2StartToStep1_di" bpmnElement="RestoreH2StartToStep1">
+        <di:waypoint x="100.0" y="2380" />
+        <di:waypoint x="129.0" y="2380" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RestoreH2Step1ToCheck1_di" bpmnElement="RestoreH2Step1ToCheck1">
+        <di:waypoint x="275.0" y="2380" />
+        <di:waypoint x="321.0" y="2380" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RestoreH2Check1ToStep2_di" bpmnElement="RestoreH2Check1ToStep2">
+        <di:waypoint x="363.0" y="2380" />
+        <di:waypoint x="394.0" y="2380" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="2356" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RestoreH2Step2ToCheck2_di" bpmnElement="RestoreH2Step2ToCheck2">
+        <di:waypoint x="540.0" y="2380" />
+        <di:waypoint x="571.0" y="2380" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RestoreH2Check2ToStep3_di" bpmnElement="RestoreH2Check2ToStep3">
+        <di:waypoint x="613.0" y="2380" />
+        <di:waypoint x="644.0" y="2380" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="2356" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RestoreH2Step3ToCheck3_di" bpmnElement="RestoreH2Step3ToCheck3">
+        <di:waypoint x="790.0" y="2380" />
+        <di:waypoint x="821.0" y="2380" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RestoreH2Check3ToFinish_di" bpmnElement="RestoreH2Check3ToFinish">
+        <di:waypoint x="863.0" y="2380" />
+        <di:waypoint x="926.0" y="2380" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="2356" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RestoreH2FinishToEnd_di" bpmnElement="RestoreH2FinishToEnd">
+        <di:waypoint x="1072.0" y="2380" />
+        <di:waypoint x="1124.0" y="2380" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RestoreH2Check1ToHold1_di" bpmnElement="RestoreH2Check1ToHold1">
+        <di:waypoint x="342" y="2401" />
+        <di:waypoint x="342" y="2476" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="2424" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RestoreH2Hold1ToStop1_di" bpmnElement="RestoreH2Hold1ToStop1">
+        <di:waypoint x="342" y="2554" />
+        <di:waypoint x="342" y="2594" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RestoreH2Check2ToHold2_di" bpmnElement="RestoreH2Check2ToHold2">
+        <di:waypoint x="592" y="2401" />
+        <di:waypoint x="592" y="2476" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="2424" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RestoreH2Hold2ToStop2_di" bpmnElement="RestoreH2Hold2ToStop2">
+        <di:waypoint x="592" y="2554" />
+        <di:waypoint x="592" y="2594" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RestoreH2Check3ToHold3_di" bpmnElement="RestoreH2Check3ToHold3">
+        <di:waypoint x="842" y="2401" />
+        <di:waypoint x="842" y="2476" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="2424" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RestoreH2Hold3ToStop3_di" bpmnElement="RestoreH2Hold3ToStop3">
+        <di:waypoint x="842" y="2554" />
+        <di:waypoint x="842" y="2594" />
+      </bpmndi:BPMNEdge>
+      </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
 </bpmn:definitions>
