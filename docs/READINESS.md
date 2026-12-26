@@ -46,3 +46,7 @@ O [roteiro de aceitação](operations/acceptance-7b.md) separa a matriz v2 do CI
 ## Rodada 7 · Limite do ensaio
 
 O [ensaio integrado](operations/certification-7b.md) simula perda de resposta e restauração. Os tempos medidos pertencem à carga e ao ambiente do teste. A [avaliação de homologação](operations/acceptance-7b.md) mantém a autorização bloqueada mesmo quando todas as declarações sintéticas conferem.
+
+## H1.A · Preparação privada
+
+O [contrato de preparação](../tools/readiness_ops/PRIVATE_CONTRACT.md) exige separação de papéis, escopo e referência independente. A terceira página do [roteiro de preparação](bpmn/preparacao-7b.pdf) termina sem despacho. Uma parada ou revogação válida deve ser retida mesmo se a preparação for bloqueada.
