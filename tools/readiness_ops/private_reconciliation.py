@@ -46,7 +46,7 @@ def _inspect(connect, store, record, subject, clock, challenge, admission, appro
     status = fence.status(ceremony)
     if (status.lease_state != "revoked" or status.generation != lease.generation or status.head_digest != subject["checkpoint_digest"]
             or _digest(subject) != record.subject_digest or ceremony != subject["ceremony_digest"]
-            or candidate["installation"] != private_managed.installation(connect)):
+            or candidate["installation"] != private_managed.installation(connect, quarantined=True)):
         return "QUARANTINED"
     pins = dict(expected_challenge=challenge, expected_contract_digest=record.contract_digest,
                 expected_subject_digest=record.subject_digest, expected_custody_record_digest=record.record_digest,
