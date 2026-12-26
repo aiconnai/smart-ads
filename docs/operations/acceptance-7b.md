@@ -86,3 +86,7 @@ gh api repos/aiconnai/smart-ads/rules/branches/main
 A política proposta exige atualização estrita, `pytest`, `oci-governance` e `postgres-governance`. Registre todos os controles adicionais. Se houver divergência, encaminhe ao responsável. A mudança da política exige decisão separada.
 
 O resultado `rehearsal=PASS` valida a coerência de declarações sintéticas. Mantenha `operational=BLOCKED` e `authorization=NOT_GRANTED`. Registre separadamente as pendências de custódia entre máquinas, restauração no alvo, equivalência dos provedores e aprovação humana. A homologação privada requer autorização própria.
+
+## H1.D · Planejamento
+
+O [plano privado](h1-plan.md) detalha os controles propostos para a branch, estimativas, isolamento, restauração e desligamento. A aprovação deste documento não autoriza mudanças de configuração, criação de recursos nem gastos.
