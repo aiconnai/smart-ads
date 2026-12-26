@@ -11,7 +11,7 @@ A implantação privada e a cerimônia real exigem decisões separadas.
    entrada local é `tools.runtime_host.private_rehearsal.run`. O [supervisor](../../tools/readiness_ops/PRIVATE_SUPERVISION.md)
    recalcula a decisão, simula e solicita uma aprovação vinculada ao resultado.
    Não há transporte de campanha. Preserve os recibos mesmo após exceção.
-4. Pare o executor, revogue a geração e [reconcilie](../../tools/readiness_ops/PRIVATE_RECONCILIATION.md).
+4. Pare o executor, revogue a geração, coloque os papéis em quarentena e [reconcilie](../../tools/readiness_ops/PRIVATE_RECONCILIATION.md).
    Confirme o isolamento dos papéis e a parada das duas máquinas antes do TTL.
    Em divergência ou ausência de confirmação impeça retomada e preserve a cópia.
 5. Execute separadamente o [ensaio de restauração](h22-restore.md).

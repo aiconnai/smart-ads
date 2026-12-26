@@ -89,8 +89,8 @@ def test_one_ceremony(tmp_path, flags, enrolled, private, broker):
     assert report["state"] == "PUBLISHED", report
     assert private_rehearsal.run(**args)["state"] == "BLOCKED"
     postgres_fence.PostgresFence(private.owner).revoke(private.ceremony, expected_generation=private.lease.generation)
+    private_managed.quarantine(private.owner)
     result = private_reconciliation.reconcile(private.owner, store, latest=args["latest"], record=adm["record"],
                                              clock=sample(7), challenge="challenge_0000000000000007", subject=subject,
                                              admission=adm["approval"], approval=grants[0], candidate=candidate)
     assert result == dict(state="CONFIRMED", operational="BLOCKED", retry=False, release=False)
-    private_managed.quarantine(private.owner)
