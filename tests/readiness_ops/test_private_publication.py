@@ -7,6 +7,7 @@ from tests.readiness_ops.test_private_roles import (
     _custodian, _publication_denied, cycle, db, heads, packet, private, role_keys, setup,
 )
 from tools.readiness_ops import postgres_fence as fence, private_publication as pub
+from tools.readiness_ops.live_certification_db import LiveCertHeadConflictError
 from tools.readiness_ops.private_custody import PrivateCustodyError
 
 
@@ -46,7 +47,7 @@ def test_cas_loss_rolls_back_effect(private, tmp_path):
     run = prepare(tmp_path, private, previous=heads._advance("e").head_locator)
     store, grant = run.args[1:3]
     parsed = store.verify_bound_receipt(grant, sample(5))
-    with pytest.raises(fence.FenceError):
+    with pytest.raises(LiveCertHeadConflictError):
         run()
     assert not store.is_receipt_consumed(receipt_digest=parsed.receipt_digest)
     assert private.head.read_head(heads._IDENT) is None
