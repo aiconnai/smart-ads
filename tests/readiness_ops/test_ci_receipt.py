@@ -81,3 +81,10 @@ def test_current_decision_refuses_other_coverage(change):
         assert _check_proof(raw, pin, SHA, clock)["artifact_id"] == 88
     with pytest.raises((ValueError, KeyError)):
         _check_proof(raw, pin, SHA, clock, current=True)
+
+
+def test_new_private_case_requires_reviewed_manifest():
+    root = suite()
+    ET.SubElement(root, "testcase", classname="tests.readiness_ops.test_private_roles", name="test_new")
+    with pytest.raises(ValueError, match="unlisted private"):
+        receipt(root, ENV, SHA)

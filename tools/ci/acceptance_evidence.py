@@ -22,7 +22,7 @@ GROUPS = {
 def matrix():
     raw = Path(__file__).with_name("acceptance_cases.txt").read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
-    if digest != "2defc34d36e0aa6f79107c8a477bab2ed9d2f6f67b6c901ba2d405e41efab20f":
+    if digest != "aae7510b1fff9612c3e06f195dc66207d59939fc3bc8b40561f262903f0722ff":
         raise ValueError("mandatory acceptance baseline changed")
     lines = raw.decode("utf-8").splitlines()
     cases = set()
@@ -47,9 +47,12 @@ def coverage(count, digest):
 
 def receipt(root, env, sha):
     expected, digest = matrix()
+    private = {module for module, _ in expected if module.startswith("tests.readiness_ops.test_private_")}
     seen = set()
     for case in root.iter("testcase"):
         key = case.get("classname"), case.get("name")
+        if key[0] in private and key not in expected:
+            raise ValueError("unlisted private acceptance case")
         if key in expected:
             if key in seen or any(child.tag in {"error", "failure", "skipped"} for child in case):
                 raise ValueError("duplicate or unsuccessful acceptance case")
