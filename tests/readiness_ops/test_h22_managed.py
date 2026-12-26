@@ -42,6 +42,7 @@ def test_broker_has_no_direct_grants(private, broker):
         managed.audit(private.owner)
     managed.quarantine(private.owner)
     managed.audit(private.owner, quarantined=True)
+    assert managed.installation(private.owner, quarantined=True) == broker.installation
 
 
 def test_preinstalled_publisher(private, broker, tmp_path):
