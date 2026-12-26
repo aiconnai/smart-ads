@@ -65,6 +65,7 @@ def _checks(contract: Any, evidence: Any, subject: Any, descriptors: Any, regist
         checks["profile"] = "PASS"
         _require(_digest(contract["transports"]) == _digest(entries))
         checks["binding"] = "PASS"
+        _require(type(registered_digest) is str and re.fullmatch(pc._SHA, registered_digest) is not None)
         _require(composition_digest(subject, descriptors, slots) == registered_digest)
         checks["registration"] = "PASS"
     except Exception:  # Never expose the refused value.
@@ -82,6 +83,8 @@ def inspect(contract: Any, reference: Any, retained: Any, *, decision_report: An
     contract, evidence, decision_report, descriptors = map(
         pc._captured, (contract, evidence, decision_report, descriptors))
     try:
+        _require(decision_report["at"] == at and type(decision_report["uncertainty_ms"]) is int)
+        _require(decision_report["uncertainty_ms"] == uncertainty_ms)
         subject = pc.bind(decision_report, evidence, environment_ref)
     except Exception:
         subject = None
@@ -94,6 +97,9 @@ def inspect(contract: Any, reference: Any, retained: Any, *, decision_report: An
                   next_actions={name: ACTIONS[name] for name in blockers}, private=private, status="BLOCKED",
                   operational="BLOCKED", activation="DENIED", authorization="NOT_GRANTED",
                   dispatch_available=False, effect_authorized=False)
+    if "at" in private:
+        result.update(at=private["at"], uncertainty_ms=private["uncertainty_ms"])
     if not blockers:
-        result["composition_digest"] = registered_digest
+        slots = {side: contract["transports"][side]["credential_ref"] for side in pc.PROVIDERS}
+        result["composition_digest"] = composition_digest(subject, descriptors, slots)
     return result

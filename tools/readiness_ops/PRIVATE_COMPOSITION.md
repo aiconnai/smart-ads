@@ -44,7 +44,7 @@ Os slots vêm do contrato e só aceitam `slot:synthetic-candidate` e `slot:synth
 
 - Somente destinos reservados `.invalid`. Inspecionar um destino real exige nova release revisada.
 - O digest registrado não é assinado. A confiança depende do canal do custodiante.
-- `decision_report` e `at` devem vir de fonte confiável. A função não os recalcula nem autentica.
+- `decision_report` e `at` devem vir de fonte confiável. Use a mesma amostra de tempo e incerteza na decisão e na inspeção. A função não os recalcula nem autentica.
 - Revogação e parada seguem o contrato privado (contrato, cerimônia, descritor, principal ou slot). O digest da composição não é item revogável.
 - A composição não cobre relógio, alvos da execução, caminho, timeouts ou limite de resposta dos transportes.
 - Um relatório não é admissão operacional e não habilita ativação.

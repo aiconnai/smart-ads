@@ -21,7 +21,7 @@ EVIDENCE = dict(gate3=dict(
     candidate_driver_contract_digest=DESCRIPTORS["candidate"]["driver_contract_digest"],
     selected_meta_api_version=DESCRIPTORS["reference"]["selected_meta_api_version"]))
 DECISION = dict({key: SUBJECT[key] for key in ("source_commit_sha", "ceremony_digest", "checkpoint_digest")},
-                engineering="PASS", effect_authorized=False, evidence_digest=_digest(EVIDENCE))
+                at=AT, uncertainty_ms=100, engineering="PASS", effect_authorized=False, evidence_digest=_digest(EVIDENCE))
 
 
 def _changed(side, **changes):
@@ -209,3 +209,21 @@ def test_missing_or_non_json_input_is_blocked(name):
 def test_enrollment_refuses_what_inspection_would(descriptors, slots):
     with pytest.raises(ValueError):
         pm.composition_digest(pc.bind(DECISION, EVIDENCE, ENVIRONMENT_REF), descriptors, slots)
+
+
+def test_registration_rejects_object_with_permissive_equality():
+    from unittest.mock import ANY
+
+    case = _case()
+    case["registered_digest"] = ANY
+    report = _inspect(case, ("registration",))
+    assert "composition_digest" not in report
+
+
+@pytest.mark.parametrize("change", [{"at": "2026-11-11T04:10:01Z"}, {"uncertainty_ms": 101}])
+def test_inspection_requires_the_same_clock_as_the_decision(change):
+    case = _case()
+    case["decision_report"] = case["decision_report"] | change
+    result = pm.inspect(**case)
+    assert result["composition"] == "BLOCKED" and result["activation"] == "DENIED"
+    assert result["at"] == AT and result["uncertainty_ms"] == 100
