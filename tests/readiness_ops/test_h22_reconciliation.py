@@ -19,4 +19,15 @@ def test_external_witness(tmp_path):
     (True, None, None, "REVIEW"), (False, None, None, "NO_COMMIT"), (False, 1, 1, "CRITICAL"),
     (True, 1, None, "CRITICAL"), (True, None, 1, "CRITICAL"), (True, 2, 1, "CRITICAL")])
 def test_split_state(consumed, effect, row, state):
-    assert rec.classify(consumed, effect, row, (), 1, {}) == state
+    assert rec.classify(consumed, effect, row, (), 1, {"expected_previous": None}) == state
+
+
+def test_unchanged_predecessor_is_not_a_lost_head():
+    from types import SimpleNamespace
+    previous = SimpleNamespace(content_digest="prior")
+    candidate = dict(expected_previous=previous, identity="key")
+    row = SimpleNamespace(identity="key", head_locator=previous, row_digest="row")
+    history = [SimpleNamespace(head_digest="prior", row_digest="row")]
+    assert rec.classify(False, None, row, history, 1, candidate) == "NO_COMMIT"
+    assert rec.classify(True, None, row, history, 1, candidate) == "REVIEW"
+    assert rec.classify(True, None, None, (), 1, candidate) == "CRITICAL"

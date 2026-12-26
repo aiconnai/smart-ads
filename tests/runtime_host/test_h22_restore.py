@@ -36,3 +36,12 @@ def test_isolated_restore(world, fault):
 def test_clock_overlap():
     with pytest.raises(ValueError):
         intervals([0, 2], [1, 3], [4, 5])
+
+
+def test_no_volume_if_revocation_is_ineffective(world):
+    from tests.runtime_host.test_joint_backup import _restore
+    receipt = _backup(world)
+    world.target.quarantine = lambda *_: None
+    with pytest.raises(ValueError):
+        _restore(world, receipt.manifest_digest)
+    assert not (world.root / "restored").exists()

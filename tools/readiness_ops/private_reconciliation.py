@@ -20,7 +20,13 @@ def anchor(store, record, latest, clock, challenge):
 
 
 def classify(consumed, effect, row, history, expected, candidate):
-    if effect is None and row is None and not history:
+    if effect is None:
+        previous = candidate["expected_previous"]
+        unchanged = (row is None and not history) if previous is None else (
+            row is not None and row.identity == candidate["identity"] and row.head_locator == previous and history
+            and history[-1].head_digest == previous.content_digest and history[-1].row_digest == row.row_digest)
+        if not unchanged:
+            return "CRITICAL"
         return "REVIEW" if consumed else "NO_COMMIT"
     if not consumed or effect != expected or row is None or not history:
         return "CRITICAL"
