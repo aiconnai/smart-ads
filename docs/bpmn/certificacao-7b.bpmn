@@ -8,6 +8,7 @@
     <bpmn:participant id="IncidentPool" name="Incident" processRef="Incident" />
     <bpmn:participant id="PrivateCompositionPool" name="PrivateComposition" processRef="PrivateComposition" />
     <bpmn:participant id="AdmissionH2Pool" name="AdmissionH2" processRef="AdmissionH2" />
+    <bpmn:participant id="SupervisedH22Pool" name="SupervisedH22" processRef="SupervisedH22" />
   </bpmn:collaboration>
   <bpmn:process id="Admission" name="Preparar a cerimônia" isExecutable="false">
     <bpmn:documentation>Confira a inscrição ou a sucessão da cabeça sob custódia. A decisão v3 não concede autoridade ao executor. Use dados sintéticos e referências independentes. Revalide o inventário antes da coleta e da publicação. Se houver divergência, interrompa o ensaio.</bpmn:documentation>
@@ -533,6 +534,81 @@
     <bpmn:sequenceFlow id="AdmissionH2Hold2ToStop2" sourceRef="AdmissionH2Hold2" targetRef="AdmissionH2Stop2" />
     <bpmn:sequenceFlow id="AdmissionH2Check3ToHold3" sourceRef="AdmissionH2Check3" targetRef="AdmissionH2Hold3" name="Não" />
     <bpmn:sequenceFlow id="AdmissionH2Hold3ToStop3" sourceRef="AdmissionH2Hold3" targetRef="AdmissionH2Stop3" />
+  </bpmn:process>
+  <bpmn:process id="SupervisedH22" name="Execução supervisionada sem rede" isExecutable="false">
+    <bpmn:documentation>H2.2.A / Ensaio local com dados sintéticos. Nenhuma decisão permite acesso a provedores ou produção.</bpmn:documentation>
+    <bpmn:startEvent id="SupervisedH22Start" name="Ensaio">
+      <bpmn:outgoing>SupervisedH22StartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="SupervisedH22Step1" name="Recalcular a decisão e consumir a admissão">
+      <bpmn:incoming>SupervisedH22StartToStep1</bpmn:incoming>
+      <bpmn:outgoing>SupervisedH22Step1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="SupervisedH22Check1" name="Admitido?">
+      <bpmn:incoming>SupervisedH22Step1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>SupervisedH22Check1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>SupervisedH22Check1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="SupervisedH22Hold1" name="Bloquear o processamento">
+      <bpmn:incoming>SupervisedH22Check1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>SupervisedH22Hold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="SupervisedH22Stop1" name="Suspenso">
+      <bpmn:incoming>SupervisedH22Hold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="SupervisedH22Step2" name="Simular o resultado para o escopo fixado">
+      <bpmn:incoming>SupervisedH22Check1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>SupervisedH22Step2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="SupervisedH22Check2" name="Válido?">
+      <bpmn:incoming>SupervisedH22Step2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>SupervisedH22Check2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>SupervisedH22Check2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="SupervisedH22Hold2" name="Interromper e preservar evidências">
+      <bpmn:incoming>SupervisedH22Check2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>SupervisedH22Hold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="SupervisedH22Stop2" name="Suspenso">
+      <bpmn:incoming>SupervisedH22Hold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="SupervisedH22Step3" name="Conferir aprovação e publicar em isolamento">
+      <bpmn:incoming>SupervisedH22Check2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>SupervisedH22Step3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="SupervisedH22Check3" name="Confirmado?">
+      <bpmn:incoming>SupervisedH22Step3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>SupervisedH22Check3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>SupervisedH22Check3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="SupervisedH22Hold3" name="Isolar a execução incerta">
+      <bpmn:incoming>SupervisedH22Check3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>SupervisedH22Hold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="SupervisedH22Stop3" name="Suspenso">
+      <bpmn:incoming>SupervisedH22Hold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="SupervisedH22Finish" name="Registrar o resultado do ensaio">
+      <bpmn:incoming>SupervisedH22Check3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>SupervisedH22FinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="SupervisedH22End" name="Sem efeito real">
+      <bpmn:incoming>SupervisedH22FinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="SupervisedH22StartToStep1" sourceRef="SupervisedH22Start" targetRef="SupervisedH22Step1" />
+    <bpmn:sequenceFlow id="SupervisedH22Step1ToCheck1" sourceRef="SupervisedH22Step1" targetRef="SupervisedH22Check1" />
+    <bpmn:sequenceFlow id="SupervisedH22Check1ToStep2" sourceRef="SupervisedH22Check1" targetRef="SupervisedH22Step2" name="Sim" />
+    <bpmn:sequenceFlow id="SupervisedH22Step2ToCheck2" sourceRef="SupervisedH22Step2" targetRef="SupervisedH22Check2" />
+    <bpmn:sequenceFlow id="SupervisedH22Check2ToStep3" sourceRef="SupervisedH22Check2" targetRef="SupervisedH22Step3" name="Sim" />
+    <bpmn:sequenceFlow id="SupervisedH22Step3ToCheck3" sourceRef="SupervisedH22Step3" targetRef="SupervisedH22Check3" />
+    <bpmn:sequenceFlow id="SupervisedH22Check3ToFinish" sourceRef="SupervisedH22Check3" targetRef="SupervisedH22Finish" name="Sim" />
+    <bpmn:sequenceFlow id="SupervisedH22FinishToEnd" sourceRef="SupervisedH22Finish" targetRef="SupervisedH22End" />
+    <bpmn:sequenceFlow id="SupervisedH22Check1ToHold1" sourceRef="SupervisedH22Check1" targetRef="SupervisedH22Hold1" name="Não" />
+    <bpmn:sequenceFlow id="SupervisedH22Hold1ToStop1" sourceRef="SupervisedH22Hold1" targetRef="SupervisedH22Stop1" />
+    <bpmn:sequenceFlow id="SupervisedH22Check2ToHold2" sourceRef="SupervisedH22Check2" targetRef="SupervisedH22Hold2" name="Não" />
+    <bpmn:sequenceFlow id="SupervisedH22Hold2ToStop2" sourceRef="SupervisedH22Hold2" targetRef="SupervisedH22Stop2" />
+    <bpmn:sequenceFlow id="SupervisedH22Check3ToHold3" sourceRef="SupervisedH22Check3" targetRef="SupervisedH22Hold3" name="Não" />
+    <bpmn:sequenceFlow id="SupervisedH22Hold3ToStop3" sourceRef="SupervisedH22Hold3" targetRef="SupervisedH22Stop3" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram">
     <bpmndi:BPMNPlane id="Plane" bpmnElement="Map">
@@ -1557,6 +1633,152 @@
       <bpmndi:BPMNEdge id="AdmissionH2Hold3ToStop3_di" bpmnElement="AdmissionH2Hold3ToStop3">
         <di:waypoint x="842" y="3004" />
         <di:waypoint x="842" y="3044" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="SupervisedH22Pool_di" bpmnElement="SupervisedH22Pool" isHorizontal="true">
+        <dc:Bounds x="0" y="3150" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SupervisedH22Start_di" bpmnElement="SupervisedH22Start">
+        <dc:Bounds x="72.0" y="3266" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="3301" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SupervisedH22Step1_di" bpmnElement="SupervisedH22Step1">
+        <dc:Bounds x="129.0" y="3241" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SupervisedH22Check1_di" bpmnElement="SupervisedH22Check1">
+        <dc:Bounds x="321.0" y="3259" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="3210" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SupervisedH22Hold1_di" bpmnElement="SupervisedH22Hold1">
+        <dc:Bounds x="269.0" y="3376" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SupervisedH22Stop1_di" bpmnElement="SupervisedH22Stop1">
+        <dc:Bounds x="328.0" y="3494" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="3529" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SupervisedH22Step2_di" bpmnElement="SupervisedH22Step2">
+        <dc:Bounds x="394.0" y="3241" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SupervisedH22Check2_di" bpmnElement="SupervisedH22Check2">
+        <dc:Bounds x="571.0" y="3259" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="3210" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SupervisedH22Hold2_di" bpmnElement="SupervisedH22Hold2">
+        <dc:Bounds x="519.0" y="3376" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SupervisedH22Stop2_di" bpmnElement="SupervisedH22Stop2">
+        <dc:Bounds x="578.0" y="3494" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="3529" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SupervisedH22Step3_di" bpmnElement="SupervisedH22Step3">
+        <dc:Bounds x="644.0" y="3241" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SupervisedH22Check3_di" bpmnElement="SupervisedH22Check3">
+        <dc:Bounds x="821.0" y="3259" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="3210" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SupervisedH22Hold3_di" bpmnElement="SupervisedH22Hold3">
+        <dc:Bounds x="769.0" y="3376" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SupervisedH22Stop3_di" bpmnElement="SupervisedH22Stop3">
+        <dc:Bounds x="828.0" y="3494" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="3529" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SupervisedH22Finish_di" bpmnElement="SupervisedH22Finish">
+        <dc:Bounds x="926.0" y="3241" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SupervisedH22End_di" bpmnElement="SupervisedH22End">
+        <dc:Bounds x="1124.0" y="3266" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="3301" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="SupervisedH22StartToStep1_di" bpmnElement="SupervisedH22StartToStep1">
+        <di:waypoint x="100.0" y="3280" />
+        <di:waypoint x="129.0" y="3280" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SupervisedH22Step1ToCheck1_di" bpmnElement="SupervisedH22Step1ToCheck1">
+        <di:waypoint x="275.0" y="3280" />
+        <di:waypoint x="321.0" y="3280" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SupervisedH22Check1ToStep2_di" bpmnElement="SupervisedH22Check1ToStep2">
+        <di:waypoint x="363.0" y="3280" />
+        <di:waypoint x="394.0" y="3280" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="3256" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SupervisedH22Step2ToCheck2_di" bpmnElement="SupervisedH22Step2ToCheck2">
+        <di:waypoint x="540.0" y="3280" />
+        <di:waypoint x="571.0" y="3280" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SupervisedH22Check2ToStep3_di" bpmnElement="SupervisedH22Check2ToStep3">
+        <di:waypoint x="613.0" y="3280" />
+        <di:waypoint x="644.0" y="3280" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="3256" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SupervisedH22Step3ToCheck3_di" bpmnElement="SupervisedH22Step3ToCheck3">
+        <di:waypoint x="790.0" y="3280" />
+        <di:waypoint x="821.0" y="3280" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SupervisedH22Check3ToFinish_di" bpmnElement="SupervisedH22Check3ToFinish">
+        <di:waypoint x="863.0" y="3280" />
+        <di:waypoint x="926.0" y="3280" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="3256" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SupervisedH22FinishToEnd_di" bpmnElement="SupervisedH22FinishToEnd">
+        <di:waypoint x="1072.0" y="3280" />
+        <di:waypoint x="1124.0" y="3280" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SupervisedH22Check1ToHold1_di" bpmnElement="SupervisedH22Check1ToHold1">
+        <di:waypoint x="342" y="3301" />
+        <di:waypoint x="342" y="3376" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="3324" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SupervisedH22Hold1ToStop1_di" bpmnElement="SupervisedH22Hold1ToStop1">
+        <di:waypoint x="342" y="3454" />
+        <di:waypoint x="342" y="3494" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SupervisedH22Check2ToHold2_di" bpmnElement="SupervisedH22Check2ToHold2">
+        <di:waypoint x="592" y="3301" />
+        <di:waypoint x="592" y="3376" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="3324" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SupervisedH22Hold2ToStop2_di" bpmnElement="SupervisedH22Hold2ToStop2">
+        <di:waypoint x="592" y="3454" />
+        <di:waypoint x="592" y="3494" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SupervisedH22Check3ToHold3_di" bpmnElement="SupervisedH22Check3ToHold3">
+        <di:waypoint x="842" y="3301" />
+        <di:waypoint x="842" y="3376" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="3324" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SupervisedH22Hold3ToStop3_di" bpmnElement="SupervisedH22Hold3ToStop3">
+        <di:waypoint x="842" y="3454" />
+        <di:waypoint x="842" y="3494" />
       </bpmndi:BPMNEdge>
       </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
