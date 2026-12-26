@@ -262,7 +262,7 @@ def test_containment_survives_failed_audit(private):
     with pytest.raises(pr.PrivateRolesError, match="deviates"):
         pr.quarantine(private.owner)
     assert fence.PostgresFence(private.owner).status(private.ceremony).lease_state == "revoked"
-    _denied(private.supervisor, "SELECT 1 FROM ceremony_writer_fence")
+    _denied(private.supervisor, f"SELECT 1 FROM {private.schema}.ceremony_writer_fence")
     _sql(private.owner, "REVOKE INSERT ON live_certification_head_history FROM PUBLIC")
     pr.audit(private.owner, quarantined=True)
 
@@ -271,13 +271,13 @@ def test_quarantine_refuses_concurrent_supervisor_until_quiescent(private):
     supervisor = private.supervisor()
     try:
         supervisor.execute("BEGIN")
-        supervisor.execute("SELECT 1 FROM ceremony_writer_fence FOR UPDATE")
+        supervisor.execute(f"SELECT 1 FROM {private.schema}.ceremony_writer_fence FOR UPDATE")
         with pytest.raises(fence.FenceUnavailableError):
             pr.quarantine(private.owner)
         supervisor.execute("ROLLBACK")
         pr.quarantine(private.owner)
         with pytest.raises(Exception) as caught:
-            supervisor.execute("SELECT 1 FROM ceremony_writer_fence FOR UPDATE")
+            supervisor.execute(f"SELECT 1 FROM {private.schema}.ceremony_writer_fence FOR UPDATE")
         assert sqlstate_of(caught.value) == "42501"
         pr.audit(private.owner, quarantined=True)
     finally:
