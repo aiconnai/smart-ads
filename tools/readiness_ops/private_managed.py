@@ -96,9 +96,9 @@ def audit(connect, *, quarantined=False):
     """Audit H1 roles and preinstalled publisher and broker permissions."""
     fence._run_tx(connect, lambda cur: _audit_owner(connect, cur, granted=not quarantined))
 
-def installation(connect):
+def installation(connect, *, quarantined=False):
     """Audit preinstalled H1 and managed roles and return their bound installation digest."""
-    return fence._run_tx(connect, lambda cur: _audit_owner(connect, cur, granted=True))
+    return fence._run_tx(connect, lambda cur: _audit_owner(connect, cur, granted=not quarantined))
 
 def quarantine(connect):
     """Contain a quiescent restored copy without dropping roles, then audit H1 and managed roles."""
@@ -145,10 +145,10 @@ def publish(connect, store, approval, clock, *, record, subject, challenge, leas
         _switch_role(cur, names["publisher"], names["broker"], schema)
         private_roles._verify(connect, cur, schema)
         database._prepare_tx(cur, write=True, lock_key=identity.digest())
+        store.consume_receipt(grant.envelope, clock, **pin)
         fence.fence_effect(cur, lease, expected_head_digest=subject["checkpoint_digest"], effect_id="publication:" + proof.receipt_digest, payload_digest=_digest(payload))
         row = database._cas_in_cursor(cur, identity, expected_previous, lambda *_: head)
         cur.execute("SET CONSTRAINTS ALL IMMEDIATE")
         _switch_role(cur, names["broker"], names["broker"])
-        store.consume_receipt(grant.envelope, clock, **pin)
         return row
     return fence._run_tx(connect, write)
