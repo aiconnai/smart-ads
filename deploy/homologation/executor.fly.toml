@@ -1,0 +1,20 @@
+# Modelo deliberadamente não implantável. Preencher somente após aprovação.
+app = "REPLACE_PRIVATE_EXECUTOR"
+primary_region = "gru"
+
+[build]
+image = "REPLACE_EXECUTOR_IMAGE_BY_DIGEST"
+
+[env]
+SMART_ADS_RUNTIME_MODE = "h22_synthetic"
+SMART_ADS_EFFECT_AUTHORIZED = "false"
+SMART_ADS_PROFILE = "synthetic"
+SMART_ADS_EGRESS = "deny"
+SMART_ADS_EXPIRES_UTC = "REPLACE_EXPIRY"
+
+[[mounts]]
+source = "h22_executor"
+destination = "/data"
+
+[[restart]]
+policy = "never"

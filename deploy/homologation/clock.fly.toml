@@ -1,0 +1,25 @@
+# Modelo deliberadamente não implantável. Preencher somente após aprovação.
+app = "REPLACE_PRIVATE_CLOCK"
+primary_region = "gru"
+
+[build]
+image = "REPLACE_CLOCK_IMAGE_BY_DIGEST"
+
+[env]
+SMART_ADS_RUNTIME_MODE = "mcp_runtime_non_production"
+SMART_ADS_CLOCK_HOST = "127.0.0.1"
+SMART_ADS_CLOCK_FLOOR_PATH = "/data/clock_floor.sqlite"
+PORT = "8080"
+SMART_ADS_EFFECT_AUTHORIZED = "false"
+SMART_ADS_PROFILE = "synthetic"
+SMART_ADS_EGRESS = "deny"
+SMART_ADS_EXPIRES_UTC = "REPLACE_EXPIRY"
+
+[[mounts]]
+source = "h22_clock"
+destination = "/data"
+
+[[restart]]
+policy = "never"
+
+# A montagem do piso é independente do journal.
