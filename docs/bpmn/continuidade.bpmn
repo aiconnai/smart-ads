@@ -7,6 +7,7 @@
     <bpmn:participant id="CapacityPool" name="Capacity" processRef="Capacity" />
     <bpmn:participant id="PrivateRolesPool" name="PrivateRoles" processRef="PrivateRoles" />
     <bpmn:participant id="RestoreH2Pool" name="RestoreH2" processRef="RestoreH2" />
+    <bpmn:participant id="PhysicalH22Pool" name="PhysicalH22" processRef="PhysicalH22" />
   </bpmn:collaboration>
   <bpmn:process id="Ledger" name="Exportar o registro de eventos" isExecutable="false">
     <bpmn:documentation>O supervisor inicia o processo ledger. A cada minuto, o exportador confere a última âncora independente. Sem alterações, preserve a âncora anterior. A idade da última execução e a idade do último evento medem coisas diferentes.</bpmn:documentation>
@@ -457,6 +458,81 @@
     <bpmn:sequenceFlow id="RestoreH2Hold2ToStop2" sourceRef="RestoreH2Hold2" targetRef="RestoreH2Stop2" />
     <bpmn:sequenceFlow id="RestoreH2Check3ToHold3" sourceRef="RestoreH2Check3" targetRef="RestoreH2Hold3" name="Não" />
     <bpmn:sequenceFlow id="RestoreH2Hold3ToStop3" sourceRef="RestoreH2Hold3" targetRef="RestoreH2Stop3" />
+  </bpmn:process>
+  <bpmn:process id="PhysicalH22" name="Preparar a restauração isolada" isExecutable="false">
+    <bpmn:documentation>H2.2.E / Ensaio local com dados sintéticos. Nenhuma decisão permite acesso a provedores ou produção.</bpmn:documentation>
+    <bpmn:startEvent id="PhysicalH22Start" name="Quarentena">
+      <bpmn:outgoing>PhysicalH22StartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="PhysicalH22Step1" name="Conferir origem, destino e isolamento">
+      <bpmn:incoming>PhysicalH22StartToStep1</bpmn:incoming>
+      <bpmn:outgoing>PhysicalH22Step1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="PhysicalH22Check1" name="Isolados?">
+      <bpmn:incoming>PhysicalH22Step1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>PhysicalH22Check1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>PhysicalH22Check1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="PhysicalH22Hold1" name="Impedir a retomada">
+      <bpmn:incoming>PhysicalH22Check1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>PhysicalH22Hold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PhysicalH22Stop1" name="Suspenso">
+      <bpmn:incoming>PhysicalH22Hold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="PhysicalH22Step2" name="Comparar versões e conteúdo restaurado">
+      <bpmn:incoming>PhysicalH22Check1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>PhysicalH22Step2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="PhysicalH22Check2" name="Íntegros?">
+      <bpmn:incoming>PhysicalH22Step2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>PhysicalH22Check2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>PhysicalH22Check2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="PhysicalH22Hold2" name="Preservar cópia e inventário">
+      <bpmn:incoming>PhysicalH22Check2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>PhysicalH22Hold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PhysicalH22Stop2" name="Suspenso">
+      <bpmn:incoming>PhysicalH22Hold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="PhysicalH22Step3" name="Medir perda e tempo de recuperação">
+      <bpmn:incoming>PhysicalH22Check2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>PhysicalH22Step3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="PhysicalH22Check3" name="Nas metas?">
+      <bpmn:incoming>PhysicalH22Step3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>PhysicalH22Check3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>PhysicalH22Check3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="PhysicalH22Hold3" name="Investigar o pior intervalo">
+      <bpmn:incoming>PhysicalH22Check3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>PhysicalH22Hold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PhysicalH22Stop3" name="Suspenso">
+      <bpmn:incoming>PhysicalH22Hold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="PhysicalH22Finish" name="Registrar sem liberar a cópia">
+      <bpmn:incoming>PhysicalH22Check3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>PhysicalH22FinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="PhysicalH22End" name="Sem efeito real">
+      <bpmn:incoming>PhysicalH22FinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="PhysicalH22StartToStep1" sourceRef="PhysicalH22Start" targetRef="PhysicalH22Step1" />
+    <bpmn:sequenceFlow id="PhysicalH22Step1ToCheck1" sourceRef="PhysicalH22Step1" targetRef="PhysicalH22Check1" />
+    <bpmn:sequenceFlow id="PhysicalH22Check1ToStep2" sourceRef="PhysicalH22Check1" targetRef="PhysicalH22Step2" name="Sim" />
+    <bpmn:sequenceFlow id="PhysicalH22Step2ToCheck2" sourceRef="PhysicalH22Step2" targetRef="PhysicalH22Check2" />
+    <bpmn:sequenceFlow id="PhysicalH22Check2ToStep3" sourceRef="PhysicalH22Check2" targetRef="PhysicalH22Step3" name="Sim" />
+    <bpmn:sequenceFlow id="PhysicalH22Step3ToCheck3" sourceRef="PhysicalH22Step3" targetRef="PhysicalH22Check3" />
+    <bpmn:sequenceFlow id="PhysicalH22Check3ToFinish" sourceRef="PhysicalH22Check3" targetRef="PhysicalH22Finish" name="Sim" />
+    <bpmn:sequenceFlow id="PhysicalH22FinishToEnd" sourceRef="PhysicalH22Finish" targetRef="PhysicalH22End" />
+    <bpmn:sequenceFlow id="PhysicalH22Check1ToHold1" sourceRef="PhysicalH22Check1" targetRef="PhysicalH22Hold1" name="Não" />
+    <bpmn:sequenceFlow id="PhysicalH22Hold1ToStop1" sourceRef="PhysicalH22Hold1" targetRef="PhysicalH22Stop1" />
+    <bpmn:sequenceFlow id="PhysicalH22Check2ToHold2" sourceRef="PhysicalH22Check2" targetRef="PhysicalH22Hold2" name="Não" />
+    <bpmn:sequenceFlow id="PhysicalH22Hold2ToStop2" sourceRef="PhysicalH22Hold2" targetRef="PhysicalH22Stop2" />
+    <bpmn:sequenceFlow id="PhysicalH22Check3ToHold3" sourceRef="PhysicalH22Check3" targetRef="PhysicalH22Hold3" name="Não" />
+    <bpmn:sequenceFlow id="PhysicalH22Hold3ToStop3" sourceRef="PhysicalH22Hold3" targetRef="PhysicalH22Stop3" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram">
     <bpmndi:BPMNPlane id="Plane" bpmnElement="Map">
@@ -1335,6 +1411,152 @@
       <bpmndi:BPMNEdge id="RestoreH2Hold3ToStop3_di" bpmnElement="RestoreH2Hold3ToStop3">
         <di:waypoint x="842" y="2554" />
         <di:waypoint x="842" y="2594" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="PhysicalH22Pool_di" bpmnElement="PhysicalH22Pool" isHorizontal="true">
+        <dc:Bounds x="0" y="2700" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PhysicalH22Start_di" bpmnElement="PhysicalH22Start">
+        <dc:Bounds x="72.0" y="2816" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="2851" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PhysicalH22Step1_di" bpmnElement="PhysicalH22Step1">
+        <dc:Bounds x="129.0" y="2791" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PhysicalH22Check1_di" bpmnElement="PhysicalH22Check1">
+        <dc:Bounds x="321.0" y="2809" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="2760" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PhysicalH22Hold1_di" bpmnElement="PhysicalH22Hold1">
+        <dc:Bounds x="269.0" y="2926" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PhysicalH22Stop1_di" bpmnElement="PhysicalH22Stop1">
+        <dc:Bounds x="328.0" y="3044" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="3079" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PhysicalH22Step2_di" bpmnElement="PhysicalH22Step2">
+        <dc:Bounds x="394.0" y="2791" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PhysicalH22Check2_di" bpmnElement="PhysicalH22Check2">
+        <dc:Bounds x="571.0" y="2809" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="2760" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PhysicalH22Hold2_di" bpmnElement="PhysicalH22Hold2">
+        <dc:Bounds x="519.0" y="2926" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PhysicalH22Stop2_di" bpmnElement="PhysicalH22Stop2">
+        <dc:Bounds x="578.0" y="3044" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="3079" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PhysicalH22Step3_di" bpmnElement="PhysicalH22Step3">
+        <dc:Bounds x="644.0" y="2791" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PhysicalH22Check3_di" bpmnElement="PhysicalH22Check3">
+        <dc:Bounds x="821.0" y="2809" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="2760" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PhysicalH22Hold3_di" bpmnElement="PhysicalH22Hold3">
+        <dc:Bounds x="769.0" y="2926" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PhysicalH22Stop3_di" bpmnElement="PhysicalH22Stop3">
+        <dc:Bounds x="828.0" y="3044" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="3079" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PhysicalH22Finish_di" bpmnElement="PhysicalH22Finish">
+        <dc:Bounds x="926.0" y="2791" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="PhysicalH22End_di" bpmnElement="PhysicalH22End">
+        <dc:Bounds x="1124.0" y="2816" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="2851" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="PhysicalH22StartToStep1_di" bpmnElement="PhysicalH22StartToStep1">
+        <di:waypoint x="100.0" y="2830" />
+        <di:waypoint x="129.0" y="2830" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PhysicalH22Step1ToCheck1_di" bpmnElement="PhysicalH22Step1ToCheck1">
+        <di:waypoint x="275.0" y="2830" />
+        <di:waypoint x="321.0" y="2830" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PhysicalH22Check1ToStep2_di" bpmnElement="PhysicalH22Check1ToStep2">
+        <di:waypoint x="363.0" y="2830" />
+        <di:waypoint x="394.0" y="2830" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="2806" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PhysicalH22Step2ToCheck2_di" bpmnElement="PhysicalH22Step2ToCheck2">
+        <di:waypoint x="540.0" y="2830" />
+        <di:waypoint x="571.0" y="2830" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PhysicalH22Check2ToStep3_di" bpmnElement="PhysicalH22Check2ToStep3">
+        <di:waypoint x="613.0" y="2830" />
+        <di:waypoint x="644.0" y="2830" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="2806" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PhysicalH22Step3ToCheck3_di" bpmnElement="PhysicalH22Step3ToCheck3">
+        <di:waypoint x="790.0" y="2830" />
+        <di:waypoint x="821.0" y="2830" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PhysicalH22Check3ToFinish_di" bpmnElement="PhysicalH22Check3ToFinish">
+        <di:waypoint x="863.0" y="2830" />
+        <di:waypoint x="926.0" y="2830" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="2806" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PhysicalH22FinishToEnd_di" bpmnElement="PhysicalH22FinishToEnd">
+        <di:waypoint x="1072.0" y="2830" />
+        <di:waypoint x="1124.0" y="2830" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PhysicalH22Check1ToHold1_di" bpmnElement="PhysicalH22Check1ToHold1">
+        <di:waypoint x="342" y="2851" />
+        <di:waypoint x="342" y="2926" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="2874" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PhysicalH22Hold1ToStop1_di" bpmnElement="PhysicalH22Hold1ToStop1">
+        <di:waypoint x="342" y="3004" />
+        <di:waypoint x="342" y="3044" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PhysicalH22Check2ToHold2_di" bpmnElement="PhysicalH22Check2ToHold2">
+        <di:waypoint x="592" y="2851" />
+        <di:waypoint x="592" y="2926" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="2874" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PhysicalH22Hold2ToStop2_di" bpmnElement="PhysicalH22Hold2ToStop2">
+        <di:waypoint x="592" y="3004" />
+        <di:waypoint x="592" y="3044" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PhysicalH22Check3ToHold3_di" bpmnElement="PhysicalH22Check3ToHold3">
+        <di:waypoint x="842" y="2851" />
+        <di:waypoint x="842" y="2926" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="2874" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PhysicalH22Hold3ToStop3_di" bpmnElement="PhysicalH22Hold3ToStop3">
+        <di:waypoint x="842" y="3004" />
+        <di:waypoint x="842" y="3044" />
       </bpmndi:BPMNEdge>
       </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
