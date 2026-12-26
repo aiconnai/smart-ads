@@ -193,6 +193,7 @@ def _reference(ctx: _Inputs) -> None:
 def _revocation(ctx: _Inputs) -> None:
     contract = ctx.contract
     used = {_digest(contract), contract["subject"]["ceremony_digest"], *contract["principals"].values()}
+    used.update(contract["subject"][key] for key in ("checkpoint_digest", "scope_digest"))
     for entry in contract["transports"].values():
         used.update((entry["descriptor_digest"], entry["credential_ref"]))
     if any(used & set(doc["revoked"]) for doc in _references(ctx)):
@@ -252,7 +253,9 @@ def assess(contract: Any, reference: Any, retained: Any, subject: Any, *, at: st
                   preparation="BLOCKED" if blockers else "PASS", blockers=blockers,
                   next_actions={name: ACTIONS[name] for name in blockers}, status="BLOCKED", operational="BLOCKED",
                   authorization="NOT_GRANTED", dispatch_available=False, effect_authorized=False)
-    if set(blockers) <= {"stop", "revocation"}:
+    if window is not None:
+        result.update(at=at, uncertainty_ms=uncertainty_ms)
+    if checks["reference"] == "PASS":
         result["retain_digest"] = _digest(ctx.reference)
     if not blockers:
         result.update(contract_digest=_digest(ctx.contract), reference_digest=_digest(ctx.reference))
