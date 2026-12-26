@@ -8,9 +8,9 @@ IDS = {role: "key:hmac-sha256:synthetic-" + role for role in ROLES}
 KEYS = pc.SyntheticKeyring([pc.PinnedKey(IDS[r], r, bytes([i + 1]) * 32) for i, r in enumerate(ROLES)])
 
 
-def sample(n, at=AT):
+def sample(n, at=AT, uncertainty_ms=100):
     return pc.issue_clock_sample(KEYS, key_id=IDS["clock"], sample_id=f"clock:synthetic-{n}",
-                                 at=at, uncertainty_ms=100, challenge=f"challenge_{n:016d}")
+                                 at=at, uncertainty_ms=uncertainty_ms, challenge=f"challenge_{n:016d}")
 
 
 def reopen(path):

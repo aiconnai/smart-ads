@@ -45,3 +45,12 @@ A decisão v3 consolida a engenharia. O [diagnóstico de homologação](../tools
 ## H1.C · Papéis e restauração
 
 O [ensaio de permissões](../tools/readiness_ops/PRIVATE_ROLES.md) usa PostgreSQL descartável. A quinta página de [continuidade](bpmn/continuidade.pdf) separa negação de escrita, quarentena e reversão. A validação no alvo e a autorização de publicação continuam pendentes.
+
+## H2 · Homologação offline
+
+O [roteiro integrado](operations/h2-rehearsal.md) reúne custódia, admissão,
+publicação descartável e reconciliação sob quarentena. A última página de
+cada mapa detalha a respectiva decisão de [preparação](bpmn/preparacao-7b.pdf),
+[admissão](bpmn/certificacao-7b.pdf) ou [continuidade](bpmn/continuidade.pdf).
+O publicador efêmero existe apenas na transação do ensaio H2.C. As restrições
+de publicação dos papéis permanentes de H1.C continuam vigentes.

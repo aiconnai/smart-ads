@@ -88,3 +88,16 @@ def test_new_private_case_requires_reviewed_manifest():
     ET.SubElement(root, "testcase", classname="tests.readiness_ops.test_private_roles", name="test_new")
     with pytest.raises(ValueError, match="unlisted private"):
         receipt(root, ENV, SHA)
+
+
+@pytest.mark.parametrize("mode", ["suite", "case", "unlisted"])
+def test_integration_rejects_inconsistent_junit(mode):
+    root = suite()
+    if mode == "suite":
+        root.set("errors", "1")
+    elif mode == "case":
+        ET.SubElement(ET.SubElement(root, "testcase", classname="other", name="other"), "failure")
+    else:
+        ET.SubElement(root, "testcase", classname="tests.readiness_ops.test_private_new", name="new")
+    with pytest.raises(ValueError):
+        receipt(root, ENV, SHA)
