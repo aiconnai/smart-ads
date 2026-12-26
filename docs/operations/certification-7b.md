@@ -4,7 +4,7 @@ Consulte a [matriz da Rodada 5](acceptance-7b.md) para o ensaio offline, as pend
 
 [BPMN](../bpmn/certificacao-7b.bpmn) · [PDF](../bpmn/certificacao-7b.pdf) · [Contratos de execução](../../tools/readiness_ops/README.md)
 
-O diagrama descreve cinco entradas. Use apenas dados sintéticos e provedores simulados no ensaio. Uma execução real exige decisão e evidências próprias. O registro da pré-checagem nunca substitui uma assinatura ou concede permissão.
+O diagrama descreve seis entradas. Use apenas dados sintéticos e provedores simulados no ensaio. Uma execução real exige decisão e evidências próprias. O registro da pré-checagem nunca substitui uma assinatura ou concede permissão.
 
 ## 1. Preparar a cerimônia
 
@@ -111,3 +111,7 @@ Para repetir o ensaio sintético, use os testes de integração da Rodada 7. O c
 ```sh
 PYTHONPATH=.:src python -B -m pytest -q -rs -W error tests/readiness_ops/test_round7*.py
 ```
+
+## Fluxo 06 · Inspeção da composição privada
+
+A [inspeção offline](../../tools/readiness_ops/PRIVATE_COMPOSITION.md) exige o contrato H1.A e uma referência de matrícula independente. Compare os dois descritores e os slots sintéticos. Em caso de divergência, encerre a inspeção sem resolver credenciais. Mesmo com resultado favorável, a execução privada permanece indisponível.
