@@ -14,7 +14,7 @@ relatorio = assess(contrato, referencia, retida, subject, at=instante, uncertain
 2. Monte o contrato com a política `POLICY` sem alterações.
 3. O custodiante confere o contrato, calcula seu digest e emite a referência de sequência 1 por canal independente.
 4. Chame `assess` com a referência atual e a última retida. Na primeira conferência, as duas são a de sequência 1.
-5. O custodiante retém a referência válida indicada por `retain_digest` mesmo quando uma parada ou revogação bloqueia a preparação. Serialize a atualização e confira o predecessor antes de aceitar outra consulta. Sem esse campo ou se a gravação falhar, mantenha a suspensão, sem voltar à referência anterior.
+5. O custodiante retém a referência válida indicada por `retain_digest` mesmo quando uma parada, revogação ou divergência de escopo bloqueia a preparação. Serialize a atualização e confira o predecessor antes de aceitar outra consulta. Sem esse campo ou se a gravação falhar, mantenha a suspensão, sem voltar à referência anterior.
 
 ## Contrato `smart_ads/private_preparation/v1`
 
@@ -54,7 +54,7 @@ Contém `contract_digest`, `sequence`, `predecessor`, `state`, `time_floor`, `re
 | Estado | Ação |
 | --- | --- |
 | `MISSING` | Solicitar ao custodiante a referência atual ou a retida |
-| `EXPIRED` | Em `reference`, obter a sucessora. Em `clock`, encerrar e preparar outro contrato |
+| `EXPIRED` | Em `reference`, obter a sucessora direta se vigente. Se a intermediária expirou sem retenção, suspender e preparar outro contrato com o custodiante. Em `clock`, encerrar e preparar outro contrato |
 | `ROLLBACK` | Parar. Foi apresentada uma referência anterior à retida |
 | `REVOKED` | Suspender o item e preparar outro contrato |
 | `STOPPED`, `TERMINATED` | Revogar o escritor, congelar o diário, preservar as evidências e reconciliar sem repetir |

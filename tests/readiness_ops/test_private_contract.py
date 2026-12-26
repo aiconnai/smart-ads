@@ -211,3 +211,18 @@ def test_custodian_retains_denial_before_rechecking_old_reference(stop):
     assert denied["preparation"] == "BLOCKED" and denied["retain_digest"] == _digest(w.reference)
     w.retained, w.reference = w.reference, previous
     assert w.assess()["checks"]["reference"] == "ROLLBACK"
+
+
+@pytest.mark.parametrize("key", ["checkpoint_digest", "scope_digest"])
+def test_revoked_scope_or_checkpoint_blocks_preparation(key):
+    w = private_world()
+    w.reference = successor(w.retained, revoked=[w.contract["subject"][key]])
+    _blocked(w, {"revocation": "REVOKED"})
+
+
+def test_stop_survives_subject_mismatch():
+    w = private_world()
+    w.reference = successor(w.retained, state="stopped")
+    report = pc.assess(w.contract, w.reference, w.retained, None, at=AT, uncertainty_ms=100)
+    assert report["checks"]["subject"] == "BLOCKED" and report["checks"]["stop"] == "STOPPED"
+    assert report["retain_digest"] == _digest(w.reference)
