@@ -170,8 +170,8 @@ def test_joint_backup_restores_without_source(tmp_path, role_keys, monkeypatch):
         boundary = dict(source=origin.identity()["system_id"], target=target.identity()["system_id"],
                         generation=1, checkpoint=head)
         cut = now()
-        pinned = recovery_inventory.pin(volume, origin, layout)
         latest = capture("latest")
+        pinned = recovery_inventory.sealed(root / "latest", latest.manifest_digest, layout)
         incident = now()
         plan = dict(boundary, **pinned, recovered_at=cut, incident=incident, manifest=latest.manifest_digest,
                     ceremony=ceremony)

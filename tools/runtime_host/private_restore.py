@@ -19,7 +19,8 @@ def rehearse(backup, destination, database, *, plan, trusted_digest, observe, ex
     """Trusted local observers only. Never lift quarantine, including after validation."""
     hold = dict(state="QUARANTINED", release=False, operational="BLOCKED", retry=False)
     try:
-        if (not backup.is_absolute() or not destination.is_absolute() or backup.resolve() != backup
+        if (type(plan["generation"]) is not int or plan["generation"] < 1 or backup == destination
+                or not backup.is_absolute() or not destination.is_absolute() or backup.resolve() != backup
                 or destination.resolve() != destination or backup in destination.parents or destination in backup.parents
                 or any(type(plan[k]) is not str or not plan[k].strip() for k in ("source", "target"))):
             return hold
@@ -39,7 +40,8 @@ def rehearse(backup, destination, database, *, plan, trusted_digest, observe, ex
         hold["inspect_target"] = True
         result = joint_backup.restore(backup, destination, database, trusted_manifest_digest=plan["manifest"])
         restored = database.ceremony(plan["ceremony"])
-        if (result.ceremony_digest != plan["ceremony"] or result.head_digest != plan["checkpoint"]
+        if (result.effect_authorized is not False or result.manifest_digest != plan["manifest"]
+                or result.ceremony_digest != plan["ceremony"] or result.head_digest != plan["checkpoint"]
                 or result.generation != plan["generation"] or restored["lease_state"] != "revoked"
                 or restored["generation"] != result.generation or restored["head_digest"] != result.head_digest):
             return hold
