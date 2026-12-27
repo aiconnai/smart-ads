@@ -649,3 +649,17 @@ tests/runtime_host/test_h22_restore.py::test_isolated_restore[pin]
 tests/runtime_host/test_h22_restore.py::test_clock_overlap
 tests/readiness_ops/test_h22_reconciliation.py::test_unchanged_predecessor_is_not_a_lost_head
 tests/runtime_host/test_h22_restore.py::test_no_volume_if_revocation_is_ineffective
+tests/readiness_ops/test_h23_direct.py::test_direct_session[none]
+tests/readiness_ops/test_h23_direct.py::test_direct_session[before]
+tests/readiness_ops/test_h23_direct.py::test_direct_session[after]
+tests/readiness_ops/test_h23_executor.py::test_process_once
+tests/readiness_ops/test_h23_executor.py::test_lost_grant_quarantines
+tests/readiness_ops/test_h23_final.py::test_clock_failure_still_isolates
+tests/readiness_ops/test_h23_final.py::test_closed_ceremony
+tests/runtime_host/test_h23_clock.py::test_clock_restart_and_loss
+tests/runtime_host/test_h23_clock.py::test_separate_image_targets
+tests/runtime_host/test_h23_inventory.py::test_local_object_version_and_ledger
+tests/runtime_host/test_h23_witness.py::test_rollback_and_replay
+tests/provider_runtime/test_postgres_provider_runtime.py::test_f01_pg_terminate_backend_at_response_marked_blocks_finalize_and_recovers
+tests/provider_runtime/test_postgres_provider_runtime.py::test_f01_pg_terminate_backend_during_pre_dispatch_leaves_orphan_until_recover
+tests/runtime_host/test_h23_witness.py::test_claim_survives_executor_rollback

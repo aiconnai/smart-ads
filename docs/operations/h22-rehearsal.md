@@ -26,3 +26,5 @@ testado com o merge temporário, a tentativa e o digest da matriz em
 `tools/ci/acceptance_cases.txt`. Exija todos os casos aprovados sem omissões,
 além da validação do perfil no pytest geral. Para a main exija novo recibo.
 Não publique os arquivos de custódia. Não execute a 7B real.
+
+A etapa seguinte é o [ensaio integrado H2.3](h23-rehearsal.md).
