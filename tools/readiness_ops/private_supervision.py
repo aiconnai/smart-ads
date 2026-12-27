@@ -102,9 +102,10 @@ def run(store, *, admission, simulate, approve, publish):
         checked = store.verify_bound_receipt(grant, clock, expected_kind="publication", expected_role="approver",
                                               expected_challenge=next_challenge, expected_contract_digest=pins[0],
                                               expected_subject_digest=pins[1], expected_custody_record_digest=pins[2],
-                                              require_current_head=True, reject_consumed=True)
+                                              require_current_head=True, reject_consumed=True,
+                                              check_revocation_items=[_digest(payload), image, pins[3], profile["composition"]])
         stage = "publication"
-        row = publish(store, grant, clock, record=record, subject=subject, challenge=next_challenge,
+        row = publish(store, checked.envelope, clock, record=record, subject=subject, challenge=next_challenge,
                       admission=proof.envelope, **candidate)
         if (not store.is_receipt_consumed(receipt_digest=checked.receipt_digest)
                 or row.identity != candidate["identity"] or private_publication.payload_for(**dict(candidate, head=row)) != private_publication.payload_for(**candidate)):

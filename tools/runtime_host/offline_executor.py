@@ -1,5 +1,6 @@
 """NON-PRODUCTION. Single synthetic invocation against a dedicated offline packet directory."""
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -27,7 +28,7 @@ def simulate(profile, subject, at):
     return candidate(profile, lease, _digest({"local": profile["contract"]}), at)
 
 
-def local_publish(path, store, grant, clock, *, record, challenge, identity, head, **_):
+def local_publish(path, store, grant, clock, *, record, challenge, identity, head, admission, expected_previous, **_):
     def connect():
         conn = sqlite3.connect(path, isolation_level=None)
         conn.execute("PRAGMA foreign_keys=ON")
@@ -35,11 +36,16 @@ def local_publish(path, store, grant, clock, *, record, challenge, identity, hea
         return conn
 
     database = LiveCertHeadStore(connect, SQLITE_HEAD_DIALECT)
-    database.install_schema()
+    if expected_previous is not None or path.is_symlink() or path.exists():
+        raise ValueError("expected unused output")
+    profile = admission["payload"]
     store.consume_receipt(grant, clock, expected_kind="publication", expected_role="approver",
                           expected_contract_digest=record.contract_digest, expected_subject_digest=record.subject_digest,
                           expected_custody_record_digest=record.record_digest, expected_challenge=challenge,
-                          require_current_head=True, check_revocation_items=[_digest(grant["payload"])])
+                          require_current_head=True, check_revocation_items=[_digest(grant["payload"]), _digest(profile),
+                                                  profile["composition"], profile["image"], _digest(admission)])
+    os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    database.install_schema()
     return database.compare_and_set(identity, expected_previous=None, build=lambda *_: head)
 
 
@@ -62,7 +68,11 @@ def execute(root, request):
 
 def main():
     try:
+        if len(sys.argv) != 2 or Path(sys.argv[1]).is_symlink():
+            raise ValueError("invalid directory")
         root = Path(sys.argv[1]).resolve(strict=True)
+        if any(item.is_symlink() for item in root.rglob("*")):
+            raise ValueError("unexpected link")
         raw = sys.stdin.buffer.read(4_194_305)
         if len(raw) > 4_194_304 or not (root / "custody.sqlite").is_file():
             raise ValueError("invalid packet")
