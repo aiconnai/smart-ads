@@ -44,3 +44,10 @@ essa autoridade apenas no CI. A prova não permite credenciais de proprietário
 no executor gerenciado. A contenção bloqueia LOGIN e acesso ao esquema, aguarda
 sessões por até três segundos e revoga geração e privilégios em transações
 separadas. Qualquer etapa incompleta mantém bloqueio e exige investigação.
+
+Após as revogações, confira de novo a geração sob trava que exclui outros
+escritores. Troca ainda em curso exige nova contenção e impede atestar
+isolamento. A auditoria compara papéis, comandos e expressões das políticas
+com a referência que o proprietário fixou na instalação descartável. Na
+desmontagem, confirme a quarentena e remova as políticas que citam o
+publicador antes de excluir o papel. Mantenha a segurança por linha ligada.

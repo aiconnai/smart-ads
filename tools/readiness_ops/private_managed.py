@@ -32,6 +32,15 @@ def role_names(schema):
     return {key: f"private_{key}_{suffix}" for key in ("broker", "publisher")}
 
 
+def _policy_snapshot(schema):
+    role_names(schema)
+    return ("SELECT jsonb_agg(jsonb_build_array(c.relname, p.polname, p.polcmd, p.polpermissive, "
+            "p.polroles::text, p.polqual::text, p.polwithcheck::text) ORDER BY c.relname, p.polname)::text "
+            "FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON p.polrelid=c.oid "
+            "JOIN pg_catalog.pg_namespace n ON c.relnamespace=n.oid "
+            f"WHERE n.nspname='{schema}' AND c.relname IN ('live_certification_head','live_certification_head_history')")
+
+
 def _policies(schema, publisher):
     """A publisher cannot mint its own permit, even after SET ROLE."""
     statements = [f"CREATE TABLE {schema}.publication_permit (tx xid8 PRIMARY KEY, receipt text UNIQUE NOT NULL, "
@@ -49,6 +58,10 @@ def _policies(schema, publisher):
                            f"CREATE POLICY add_head ON {target} FOR INSERT TO {publisher} WITH CHECK ({check})"])
         if table == "live_certification_head":
             statements.append(f"CREATE POLICY advance_head ON {target} FOR UPDATE TO {publisher} USING (true) WITH CHECK ({check})")
+    # Pin the owner-installed catalog in this disposable cluster, including both expression trees.
+    statements.append(f"""DO $pin$ BEGIN
+        EXECUTE 'COMMENT ON TABLE {schema}.publication_permit IS ' || quote_literal(({_policy_snapshot(schema)}));
+        END $pin$""")
     return statements
 
 
@@ -98,6 +111,11 @@ def _audit_managed(cur, schema, names, *, granted):
                 "WHERE n.nspname=%s AND c.relname IN ('live_certification_head','live_certification_head_history') AND c.relrowsecurity", (schema,))
     if cur.fetchone() != (2,):
         raise PrivateManagedError("publication policies disabled")
+    cur.execute(f"SELECT pg_catalog.obj_description(c.oid,'pg_class') = ({_policy_snapshot(schema)}) "
+                "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+                "WHERE n.nspname=%s AND c.relname='publication_permit'", (schema,))
+    if cur.fetchone() != (True,):
+        raise PrivateManagedError("publication policies changed")
     cur.execute(_MEMBERSHIP, (names["broker"], names["publisher"]))
     if cur.fetchone() not in (((1, True),) if granted else ((0, True), (1, True))):
         raise PrivateManagedError("private_managed: publisher membership must be SET-only for broker")
@@ -181,6 +199,11 @@ def quarantine(connect):
         errors.append("sessions")
     restrict(lambda cur: cur.execute(f"UPDATE {schema}.ceremony_writer_fence SET lease_state='revoked' WHERE lease_state='active'"))
     restrict(lambda cur: cur.execute(f"REVOKE ALL ON ALL TABLES IN SCHEMA {schema} FROM {roles}"))
+    def settle(cur):
+        cur.execute(f"LOCK TABLE {schema}.ceremony_writer_fence IN SHARE ROW EXCLUSIVE MODE NOWAIT")
+        cur.execute(f"UPDATE {schema}.ceremony_writer_fence SET lease_state='revoked' WHERE lease_state='active'")
+
+    restrict(settle)
     audit(connect, quarantined=True)
     if errors:
         raise PrivateManagedError("containment incomplete")

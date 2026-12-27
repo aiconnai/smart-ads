@@ -102,6 +102,13 @@ def test_set_role_alone_cannot_publish(private, broker):
             with conn.transaction():
                 private.head._cas_in_cursor(conn.cursor(), heads._IDENT, None, lambda *_: heads._advance())
     assert private.head.read_head(heads._IDENT) is None
+    row = private.head.compare_and_set(heads._IDENT, expected_previous=None, build=lambda *_: heads._advance())
+    with direct(private, broker) as conn:
+        conn.execute(f"SET ROLE {broker.names['publisher']}")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="row-level security"):
+            with conn.transaction():
+                private.head._cas_in_cursor(conn.cursor(), heads._IDENT, row.head_locator, lambda *_: heads._advance("a"))
+    assert private.head.read_head(heads._IDENT) == row
 
 
 def test_quarantine_disables_actual_login(private, broker):
@@ -129,3 +136,22 @@ def test_open_broker_cannot_produce_successful_containment(private, broker):
         assert _sql(private.owner, "SELECT lease_state FROM ceremony_writer_fence") == [("revoked",)]
         session.execute("ROLLBACK")
     private_managed.quarantine(private.owner)
+
+
+def test_uncommitted_replacement_blocks_containment(private, broker):
+    private_managed.quarantine(private.owner)
+    with private.owner() as conn:
+        conn.execute("BEGIN")
+        conn.execute("UPDATE ceremony_writer_fence SET generation=generation+1, lease_state='active', lease_hash=%s",
+                     ("sha256:" + "a" * 64,))
+        with pytest.raises(private_managed.PrivateManagedError):
+            private_managed.quarantine(private.owner)
+        conn.execute("COMMIT")
+    private_managed.quarantine(private.owner)
+    assert _sql(private.owner, "SELECT generation, lease_state FROM ceremony_writer_fence") == [(2, "revoked")]
+
+
+def test_permissive_policy_fails_audit(private, broker):
+    _sql(private.owner, "CREATE POLICY drift ON live_certification_head FOR UPDATE USING (true) WITH CHECK (true)")
+    with pytest.raises(private_managed.PrivateManagedError):
+        private_managed.audit(private.owner)
