@@ -13,7 +13,7 @@ FROM base AS executor
 COPY tools/runtime_host/offline_executor.py tools/runtime_host/private_profile.py tools/runtime_host/private_rehearsal.py tools/runtime_host/synthetic_candidate.py /app/tools/runtime_host/
 COPY tools/provider_runtime /app/tools/provider_runtime/
 COPY tools/governance /app/tools/governance/
-COPY tools/runtime_readback /app/tools/runtime_readback/
+COPY tools/runtime_readback.py /app/tools/
 COPY tools/d4_runtime /app/tools/d4_runtime/
 COPY tools/readiness_ops /app/tools/readiness_ops/
 COPY tools/ci /app/tools/ci/
