@@ -1,5 +1,6 @@
 import base64
 import os
+import multiprocessing
 import signal
 from tests.readiness_ops._h2 import reopen
 from tools.readiness_ops.postgres_fence import WriterLease
@@ -56,11 +57,39 @@ def _publish(root, schema, loss, grant, clock, **kwargs):
     return row
 
 
+def _clock_proof(port, verify, reference, nonce):
+    status, doc = request(port, "GET", "/clock/attestation?nonce=" + nonce)
+    att = parse_challenged_attestation(doc, nonce=nonce)
+    signature = base64.b64decode(att.integrity.signature_base64)
+    verified = status == 200 and verify(p1_signing_message(att.to_dict(), _DOMAIN), signature)
+    return dict(reference=reference, verified=verified, nonce=nonce, at=att.now_utc,
+                uncertainty_ms=att.uncertainty_ms, digest=_digest(doc))
+
+def _crash_supervisor(root, args, chain, port, lease, installation, schema):
+    store = reopen(root)
+    adm = args["admission"]
+    rec = adm["record"] = store.verify_pin(adm["record"])
+
+    def sign(payload):
+        return receipt(store, rec, "publication", "approver", payload, 4)
+
+    def stop():
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    verify = ed25519.__wrapped__(root)[1]
+    args.update(store=store, latest=lambda key: call(root / "witness.sqlite", key, chain),
+                simulate=lambda profile: candidate(profile, lease, installation, adm["clock"]["at"]),
+                approve=lambda: (sample(5), "challenge_0000000000000005", sign),
+                publish=partial(_publish, root, schema, "none"))
+    supervise(args, directory=root / "claims", chain_pin=chain, clock_proof=partial(_clock_proof, port, verify),
+              isolate=stop, reconcile=lambda _: pytest.fail("unexpected reconciliation"))
+
+
 def test_closed_ceremony(tmp_path, flags, enrolled, private, broker, ed25519):
     _ceremony(tmp_path, flags, enrolled, private, broker, ed25519, "none")
 
 
-@pytest.mark.parametrize("loss", ["before", "after", "commit"])
+@pytest.mark.parametrize("loss", ["before", "after", "commit", "supervisor"])
 def test_process_loss(tmp_path, flags, enrolled, private, broker, ed25519, loss):
     _ceremony(tmp_path, flags, enrolled, private, broker, ed25519, loss)
 
@@ -87,14 +116,6 @@ def _ceremony(tmp_path, flags, enrolled, private, broker, ed25519, loss):
         grants.append(receipt(store, rec, "publication", "approver", payload, 4))
         return grants[0]
 
-    def clock_proof(reference, nonce):
-        status, doc = request(port, "GET", "/clock/attestation?nonce=" + nonce)
-        att = parse_challenged_attestation(doc, nonce=nonce)
-        signature = base64.b64decode(att.integrity.signature_base64)
-        verified = status == 200 and ed25519[1](p1_signing_message(att.to_dict(), _DOMAIN), signature)
-        return dict(reference=reference, verified=verified, nonce=nonce, at=att.now_utc,
-                    uncertainty_ms=att.uncertainty_ms, digest=_digest(doc))
-
     def isolate():
         private_managed.quarantine(private.owner)
         return private_managed.installation(private.owner, quarantined=True) == broker.installation
@@ -115,7 +136,24 @@ def _ceremony(tmp_path, flags, enrolled, private, broker, ed25519, loss):
     clock_dir = tmp_path / "clock-process"
     clock_dir.mkdir(mode=0o700)
     with clock(clock_dir, initialize=True, base=datetime.fromisoformat(adm["clock"]["at"])) as port:
-        result = supervise(args, directory=claims, chain_pin=chain, clock_proof=clock_proof, isolate=isolate, reconcile=reconcile)
+        if loss == "supervisor":
+            packet = {k: args[k] for k in ("files", "observations", "pins")}
+            packet["admission"] = dict(adm, record=rec.envelope)
+            child = multiprocessing.get_context("spawn").Process(
+                target=_crash_supervisor, args=(tmp_path, packet, chain, port, private.lease, broker.installation, private.schema))
+            child.start()
+            try:
+                child.join(90)
+                assert child.exitcode == -signal.SIGKILL
+            finally:
+                if child.is_alive():
+                    child.kill()
+                    child.join(5)
+            claim, = claims.glob("*.intent")
+            result = recover(claim.with_suffix(""), isolate=isolate, reconcile=reconcile)
+        else:
+            result = supervise(args, directory=claims, chain_pin=chain,
+                               clock_proof=partial(_clock_proof, port, ed25519[1]), isolate=isolate, reconcile=reconcile)
     assert result["state"] == ("CLOSED_SYNTHETIC" if loss == "none" else "QUARANTINED"), result
     expected = {"before": "NO_COMMIT", "after": "REVIEW"}.get(loss, "CONFIRMED")
     assert result["reconciliation_state"] == expected, result
@@ -129,7 +167,7 @@ def _ceremony(tmp_path, flags, enrolled, private, broker, ed25519, loss):
         assert later["reconciliation_digest"] == result["reconciliation_digest"]
         assert not later["release"] and not later["retry"]
     assert result["isolated"] and not result["retry"] and not result["release"]
-    if loss != "commit":
+    if loss not in ("commit", "supervisor"):
         assert len(grants) == len(proposals) == 1
 
 
@@ -183,3 +221,18 @@ def test_clock_reference_phase_and_uncertainty(monkeypatch):
     assert len(set(observed)) == 3
     with pytest.raises(ValueError):
         closure._proof(proof, "a", "2026-11-11T04:12:00.751Z")
+
+def test_recovery_digest_binds_intent(tmp_path):
+    from tools.runtime_host.offline_witness import intent
+    claim = tmp_path / "reservation"
+
+    def read():
+        return recover(claim, isolate=lambda: True, reconcile=lambda _: dict(
+            state="CONFIRMED", operational="BLOCKED", release=False, retry=False))
+
+    intent(claim, dict(record="first"))
+    first = read()
+    assert first == read() and first["reservation"] == claim.name
+    assert first["intent_digest"] == _digest(dict(record="first"))
+    claim.with_suffix(".intent").write_text('{"record":"second"}')
+    assert first["reconciliation_digest"] != read()["reconciliation_digest"]

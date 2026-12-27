@@ -676,3 +676,8 @@ tests/readiness_ops/test_h23_final.py::test_divergence_cannot_close[failed]
 tests/readiness_ops/test_h23_final.py::test_divergence_cannot_close[unavailable]
 tests/readiness_ops/test_h23_final.py::test_clock_reference_phase_and_uncertainty
 tests/runtime_host/test_h23_witness.py::test_lost_append_reply_is_read_only
+tests/readiness_ops/test_h23_direct.py::test_uncommitted_replacement_blocks_containment
+tests/readiness_ops/test_h23_direct.py::test_permissive_policy_fails_audit
+tests/readiness_ops/test_h23_executor.py::test_anchor_advances_during_simulation
+tests/readiness_ops/test_h23_final.py::test_process_loss[supervisor]
+tests/readiness_ops/test_h23_final.py::test_recovery_digest_binds_intent

@@ -701,14 +701,14 @@
       <bpmn:outgoing>ClosureH23Check1ToStep2</bpmn:outgoing>
       <bpmn:outgoing>ClosureH23Check1ToHold1</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:task id="ClosureH23Hold1" name="Bloquear e manter a reserva">
+    <bpmn:task id="ClosureH23Hold1" name="Isolar, bloquear e manter a reserva">
       <bpmn:incoming>ClosureH23Check1ToHold1</bpmn:incoming>
       <bpmn:outgoing>ClosureH23Hold1ToStop1</bpmn:outgoing>
     </bpmn:task>
     <bpmn:endEvent id="ClosureH23Stop1" name="Suspenso">
       <bpmn:incoming>ClosureH23Hold1ToStop1</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="ClosureH23Step2" name="Isolar o escritor e revogar privilégios">
+    <bpmn:task id="ClosureH23Step2" name="Publicar uma vez, isolar e revogar">
       <bpmn:incoming>ClosureH23Check1ToStep2</bpmn:incoming>
       <bpmn:outgoing>ClosureH23Step2ToCheck2</bpmn:outgoing>
     </bpmn:task>

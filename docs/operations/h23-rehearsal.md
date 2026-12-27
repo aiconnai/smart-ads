@@ -60,3 +60,9 @@ e de consumo, REVIEW exige investigação do consumo, CRITICAL indica
 divergência e CONFIRMED comprova o efeito. QUARANTINED ou UNAVAILABLE exigem
 investigação. Mesmo com efeito confirmado, uma resposta perdida mantém
 a quarentena. Nenhuma classificação permite repetição ou liberação.
+
+Confira também reservation e intent_digest. O digest da reconciliação
+vincula a reserva e a intenção à classificação. Sem intenção legível, não
+atribua um efeito à execução. A regressão test_process_loss[supervisor]
+encerra o supervisor antes da primeira contenção. O processo sobrevivente
+reabre os registros, isola o escritor e reconcilia sem repetir o efeito.

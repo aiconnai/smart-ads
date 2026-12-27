@@ -136,3 +136,8 @@ def test_h23_titles_and_page_totals(name):
         assert data.count(label.replace(b" / ", b"   /   ")) + data.count(label.hex().encode()) == 1
         if process.get("id").endswith("H23"):
             assert process.get("name").encode("latin-1").hex().encode() in data
+        if process.get("id") == "ClosureH23":
+            for key, text in (("Hold1", "Isolar, bloquear e manter a reserva"),
+                              ("Step2", "Publicar uma vez, isolar e revogar")):
+                assert process.find(f"{{*}}task[@id='ClosureH23{key}']").get("name") == text
+                assert text.encode().hex().encode() in data

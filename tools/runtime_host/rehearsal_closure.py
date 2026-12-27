@@ -49,10 +49,12 @@ def recover(claim, *, isolate, reconcile):
     """Recovery entry point. No writer token, admission, publication or release path."""
     result = dict(state="UNAVAILABLE", operational="BLOCKED", retry=False, release=False)
     isolated = False
+    binding = dict(reservation=claim.name if claim else None, intent_digest=None)
     try:
         isolated = isolate() is True
-        if isolated:
+        if isolated and claim is not None:
             intent = json.loads(claim.with_suffix(".intent").read_bytes())
+            binding["intent_digest"] = _digest(intent)
             observed = reconcile(intent)
             if (observed["state"] in ("CONFIRMED", "CRITICAL", "REVIEW", "NO_COMMIT", "QUARANTINED")
                     and _digest(observed) == _digest(dict(result, state=observed["state"]))):
@@ -61,7 +63,8 @@ def recover(claim, *, isolate, reconcile):
         pass
     return dict(schema="smart_ads/h23_closure/v1", state="QUARANTINED", operational="BLOCKED",
                 retry=False, release=False, effect_authorized=False, isolated=isolated,
-                reconciliation_state=result["state"], reconciliation_digest=_digest(result))
+                reconciliation_state=result["state"], reconciliation_digest=_digest(dict(binding, result=result)),
+                **binding)
 
 
 def supervise(inputs, *, directory, chain_pin, clock_proof, isolate, reconcile):

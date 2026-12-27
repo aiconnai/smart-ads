@@ -22,7 +22,7 @@ GROUPS = {
 def matrix():
     raw = Path(__file__).with_name("acceptance_cases.txt").read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
-    if digest != "2d288cec527d1c99570a5e082e236511352775f4d0bdb87ec65a01bddc6bcf9d":
+    if digest != "702a62e3d423a84c7875d1c0d14c796945066f8c0c48c0944453be53db61ee2c":
         raise ValueError("mandatory acceptance baseline changed")
     lines = raw.decode("utf-8").splitlines()
     cases = set()
