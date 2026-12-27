@@ -664,3 +664,15 @@ tests/provider_runtime/test_postgres_provider_runtime.py::test_f01_pg_terminate_
 tests/provider_runtime/test_postgres_provider_runtime.py::test_f01_pg_terminate_backend_during_pre_dispatch_leaves_orphan_until_recover
 tests/runtime_host/test_h23_witness.py::test_claim_survives_executor_rollback
 tests/readiness_ops/test_h23_final.py::test_stale_clock_cannot_authorize
+tests/readiness_ops/test_h23_direct.py::test_set_role_alone_cannot_publish
+tests/readiness_ops/test_h23_direct.py::test_quarantine_disables_actual_login
+tests/readiness_ops/test_h23_direct.py::test_failed_role_admin_keeps_lease_revoked
+tests/readiness_ops/test_h23_direct.py::test_open_broker_cannot_produce_successful_containment
+tests/readiness_ops/test_h23_final.py::test_process_loss[before]
+tests/readiness_ops/test_h23_final.py::test_process_loss[after]
+tests/readiness_ops/test_h23_final.py::test_process_loss[commit]
+tests/readiness_ops/test_h23_final.py::test_divergence_cannot_close[CRITICAL]
+tests/readiness_ops/test_h23_final.py::test_divergence_cannot_close[failed]
+tests/readiness_ops/test_h23_final.py::test_divergence_cannot_close[unavailable]
+tests/readiness_ops/test_h23_final.py::test_clock_reference_phase_and_uncertainty
+tests/runtime_host/test_h23_witness.py::test_lost_append_reply_is_read_only

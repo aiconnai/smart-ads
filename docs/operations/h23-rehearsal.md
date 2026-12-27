@@ -39,3 +39,24 @@ pendentes as identidades reais, transporte privado autenticado, isolamento
 de rede efetivo, proteção externa da custódia, permissões gerenciadas,
 PITR e tempos com intervenção humana. Sem essas provas o estado operacional
 continua BLOCKED. A certificação real exige decisão posterior distinta.
+
+## Perda do processo e encerramento
+
+O supervisor usa um desafio por registro e fase. A distância entre os
+instantes somada à incerteza não pode exceder um segundo. Antes de iniciar
+o publicador separado, grava a intenção no diretório privado de reservas
+com sincronização em disco. Ela contém as aprovações, os dados para
+reconstruir o candidato sintético e a referência externa, sem token de
+escrita. Não envie esse diretório como artefato.
+
+Se o supervisor morrer, o responsável externo deve chamar
+`rehearsal_closure.recover(claim, isolate=..., reconcile=...)` com a reserva
+original, sem refazer admissão ou criar escritor. Confira a cadeia com o pin
+externo e reabra a custódia. O teste `test_process_loss[commit]` mostra os
+adaptadores sintéticos. Se o isolamento falhar, contenha externamente e
+mantenha o acesso bloqueado. Registre reconciliation_state e
+reconciliation_digest no relatório. NO_COMMIT indica ausência de marca
+e de consumo, REVIEW exige investigação do consumo, CRITICAL indica
+divergência e CONFIRMED comprova o efeito. QUARANTINED ou UNAVAILABLE exigem
+investigação. Mesmo com efeito confirmado, uma resposta perdida mantém
+a quarentena. Nenhuma classificação permite repetição ou liberação.

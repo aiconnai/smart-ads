@@ -12,7 +12,7 @@ ROOT = ElementTree.parse(BPMN / "certificacao-7b.bpmn").getroot()
 
 def test_complete_diagram_and_non_executable_processes():
     processes = ROOT.findall("{*}process")
-    assert {p.get("id") for p in processes} == {"Admission", "Pair", "Recovery", "Sealed", "Incident", "PrivateComposition", "AdmissionH2", "SupervisedH22", "ExecutorH23"}
+    assert {p.get("id") for p in processes} == {"Admission", "Pair", "Recovery", "Sealed", "Incident", "PrivateComposition", "AdmissionH2", "SupervisedH22", "ExecutorH23", "ClosureH23"}
     assert all(p.get("isExecutable") == "false" for p in processes)
     participants = ROOT.findall("{*}collaboration/{*}participant")
     assert {p.get("processRef") for p in participants} == {p.get("id") for p in processes}
@@ -24,7 +24,7 @@ def test_complete_diagram_and_non_executable_processes():
     assert {e.get("bpmnElement"): e.tag.split("}")[-1] for e in plane} == expected
 
 
-@pytest.mark.parametrize("key", ["Admission", "Pair", "Recovery", "Sealed", "Incident", "PrivateComposition", "AdmissionH2", "SupervisedH22", "ExecutorH23"])
+@pytest.mark.parametrize("key", ["Admission", "Pair", "Recovery", "Sealed", "Incident", "PrivateComposition", "AdmissionH2", "SupervisedH22", "ExecutorH23", "ClosureH23"])
 def test_stop_at_first_failure_and_never_recollect(key):
     process = ROOT.find(f"{{*}}process[@id='{key}']")
     nodes = {e.get("id"): e for e in process if e.get("id")}
@@ -95,8 +95,8 @@ def test_map_has_editable_source_and_pdf(name):
         expected = {"preparacao-7b": "Homologation", "continuidade": "Capacity"}
         assert expected[name] in {process.get("id") for process in processes}
     if name == "certificacao-7b":
-        assert len(processes) == 9
-        assert "PDF em nove páginas" in (DOCS.parent / "README.md").read_text(encoding="utf-8")
+        assert len(processes) == 10
+        assert "PDF em dez páginas" in (DOCS.parent / "README.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("name", ["smart-ads", "campanhas", "preparacao-7b", "certificacao-7b", "outcomes", "continuidade"])
@@ -118,3 +118,21 @@ def test_every_process_has_consistent_flow_and_diagram_references(name):
         expected.update(flows)
     plane = root.find(".//{*}BPMNPlane")
     assert sorted(e.get("bpmnElement") for e in plane) == sorted(expected)
+
+@pytest.mark.parametrize("name", ["preparacao-7b", "certificacao-7b", "continuidade"])
+def test_h23_titles_and_page_totals(name):
+    import zlib
+    pdf = (BPMN / f"{name}.pdf").read_bytes()
+    processes = ElementTree.parse(BPMN / f"{name}.bpmn").getroot().findall("{*}process")
+    streams = []
+    for raw in re.findall(rb"\bstream\r?\n(.*?)\nendstream", pdf, re.S):
+        try:
+            streams.append(zlib.decompress(raw))
+        except zlib.error:
+            streams.append(raw)
+    data = b" ".join(streams)
+    for index, process in enumerate(processes, 1):
+        label = f"{index:02} / {len(processes):02}".encode()
+        assert data.count(label.replace(b" / ", b"   /   ")) + data.count(label.hex().encode()) == 1
+        if process.get("id").endswith("H23"):
+            assert process.get("name").encode("latin-1").hex().encode() in data
