@@ -43,7 +43,11 @@ do supervisor do ensaio. Nenhuma delas é uma interface de produção.
 
 Registre SHA, tentativa, digest da matriz, resultados e pendências. A próxima
 decisão é a autorização separada do [plano de ambiente](h1-plan.md). Ainda
-faltam a proteção obrigatória do PostgreSQL, uma âncora externa efetiva,
+faltam uma âncora externa efetiva,
 identidades independentes, privilégios no banco gerenciado, ensaio de perda da
 sessão do ledger, restauração entre clusters, versões de objetos e medições
 de RPO/RTO. Não abra rede, instale credenciais ou execute a certificação.
+
+A [H2.2](h22-rehearsal.md) acrescenta o caso integrado com decisão v3
+recalculada e PostgreSQL na mesma cerimônia. A proteção da main consultada
+na revisão já exige pytest, oci-governance e postgres-governance.
