@@ -1,0 +1,12 @@
+FROM docker.io/library/python:3.12-slim-bookworm@sha256:0f086103b026048cc50cb5da25ec435c023c5241a83fc44daea593377abc61c4 AS base
+WORKDIR /app
+ENV PYTHONPATH=/app/src:/app PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 SMART_ADS_EFFECT_AUTHORIZED=false
+COPY src/smart_ads /app/src/smart_ads
+COPY tools /app/tools
+USER 65532:65532
+FROM base AS clock
+RUN python -c "import tools.runtime_host.clock_entrypoint"
+ENTRYPOINT ["python", "-m", "tools.runtime_host.clock_entrypoint"]
+FROM base AS executor
+RUN python -c "import tools.runtime_host.offline_executor"
+ENTRYPOINT ["python", "-m", "tools.runtime_host.offline_executor", "/data"]

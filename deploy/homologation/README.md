@@ -32,3 +32,18 @@ canal privado autenticado entre máquinas e revise o perfil. Não abra o relógi
 na Internet. O supervisor deve observar a configuração efetiva sem segredos
 em `config` e o total de máquinas, inclusive paradas, em `total`. A política
 de reinício segue a [referência Fly](https://fly.io/docs/reference/configuration/).
+
+## H2.3.B · Imagens locais
+
+Na raiz, use `sh deploy/homologation/build-local.sh clock` e, após integrar A,
+`sh deploy/homologation/build-local.sh executor`. O contexto é o commit local
+sem arquivos ignorados. A base linux/amd64 é fixada por digest. Não envie as
+imagens ao registro. O executor aceita um pacote sintético por stdin e exige
+um diretório descartável exclusivo em /data. Sem configuração o relógio deve
+recusar a partida. Nenhuma chave está incluída nas imagens.
+
+Use `python -m pytest tests/runtime_host/test_h23_clock.py` para verificar
+comunicação entre processos via loopback, assinatura, parada e reinício com
+piso persistente. A prova local não demonstra conectividade entre máquinas.
+Não publique portas. Mantenha a implantação bloqueada até comprovar rede
+privada, autenticação, desligamento e negação de saída externamente.
