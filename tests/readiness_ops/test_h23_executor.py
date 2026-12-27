@@ -70,3 +70,27 @@ def test_lost_grant_quarantines(tmp_path, flags, enrolled):
     assert invoke(tmp_path, dict(data, grant=None))["state"] == "QUARANTINED"
     assert invoke(tmp_path, data)["state"] == "BLOCKED"
     assert not (tmp_path / "result.sqlite").exists()
+
+
+def test_anchor_advances_during_simulation(tmp_path, flags, enrolled, monkeypatch):
+    from tools.runtime_host import offline_executor
+    data = package(scenario(tmp_path, flags, enrolled))
+    signed = data["witness"][0]
+    key = signed["contract_digest"]
+    authority = tmp_path.with_name(tmp_path.name + "-supervisor")
+    authority.mkdir(mode=0o700)
+    path = authority / "anchor.sqlite"
+    _, data["chain"] = offline_witness.access(path, key, None, append=signed)
+    offline_witness.reserve(authority, signed, data["chain"])
+    advanced = []
+
+    def advance(*args):
+        # Independent witness changes. Keep the worker's own custody and grant unchanged.
+        value = dict(signed, custody_sequence=2, payload=dict(sequence=2, record=signed["custody_record_digest"]))
+        advanced.append(offline_witness.access(path, key, data["chain"], append=value))
+        return simulate(*args)
+
+    monkeypatch.setattr(offline_executor, "simulate", advance)
+    report = offline_executor._run(tmp_path, data, authority)
+    assert len(advanced) == 1 and report["state"] == "QUARANTINED"
+    assert not (tmp_path / "result.sqlite").exists()
