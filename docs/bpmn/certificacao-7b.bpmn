@@ -9,6 +9,7 @@
     <bpmn:participant id="PrivateCompositionPool" name="PrivateComposition" processRef="PrivateComposition" />
     <bpmn:participant id="AdmissionH2Pool" name="AdmissionH2" processRef="AdmissionH2" />
     <bpmn:participant id="SupervisedH22Pool" name="SupervisedH22" processRef="SupervisedH22" />
+    <bpmn:participant id="ExecutorH23Pool" name="ExecutorH23" processRef="ExecutorH23" />
   </bpmn:collaboration>
   <bpmn:process id="Admission" name="Preparar a cerimônia" isExecutable="false">
     <bpmn:documentation>Confira a inscrição ou a sucessão da cabeça sob custódia. A decisão v3 não concede autoridade ao executor. Use dados sintéticos e referências independentes. Revalide o inventário antes da coleta e da publicação. Se houver divergência, interrompa o ensaio.</bpmn:documentation>
@@ -609,6 +610,81 @@
     <bpmn:sequenceFlow id="SupervisedH22Hold2ToStop2" sourceRef="SupervisedH22Hold2" targetRef="SupervisedH22Stop2" />
     <bpmn:sequenceFlow id="SupervisedH22Check3ToHold3" sourceRef="SupervisedH22Check3" targetRef="SupervisedH22Hold3" name="Não" />
     <bpmn:sequenceFlow id="SupervisedH22Hold3ToStop3" sourceRef="SupervisedH22Hold3" targetRef="SupervisedH22Stop3" />
+  </bpmn:process>
+  <bpmn:process id="ExecutorH23" name="Executor sintético autônomo" isExecutable="false">
+    <bpmn:documentation>H2.3.A / Ensaio local com dados sintéticos. Nenhuma decisão permite acesso a provedores ou produção.</bpmn:documentation>
+    <bpmn:startEvent id="ExecutorH23Start" name="Pacote">
+      <bpmn:outgoing>ExecutorH23StartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="ExecutorH23Step1" name="Reservar e recalcular a decisão">
+      <bpmn:incoming>ExecutorH23StartToStep1</bpmn:incoming>
+      <bpmn:outgoing>ExecutorH23Step1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="ExecutorH23Check1" name="Admitido?">
+      <bpmn:incoming>ExecutorH23Step1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>ExecutorH23Check1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>ExecutorH23Check1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="ExecutorH23Hold1" name="Recusar o pacote">
+      <bpmn:incoming>ExecutorH23Check1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>ExecutorH23Hold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="ExecutorH23Stop1" name="Suspenso">
+      <bpmn:incoming>ExecutorH23Hold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="ExecutorH23Step2" name="Gerar o candidato e conferir a aprovação">
+      <bpmn:incoming>ExecutorH23Check1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>ExecutorH23Step2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="ExecutorH23Check2" name="Aprovado?">
+      <bpmn:incoming>ExecutorH23Step2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>ExecutorH23Check2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>ExecutorH23Check2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="ExecutorH23Hold2" name="Preservar a admissão consumida">
+      <bpmn:incoming>ExecutorH23Check2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>ExecutorH23Hold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="ExecutorH23Stop2" name="Suspenso">
+      <bpmn:incoming>ExecutorH23Hold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="ExecutorH23Step3" name="Publicar uma vez e conferir a ponta">
+      <bpmn:incoming>ExecutorH23Check2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>ExecutorH23Step3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="ExecutorH23Check3" name="Confirmado?">
+      <bpmn:incoming>ExecutorH23Step3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>ExecutorH23Check3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>ExecutorH23Check3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="ExecutorH23Hold3" name="Isolar o estado incerto">
+      <bpmn:incoming>ExecutorH23Check3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>ExecutorH23Hold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="ExecutorH23Stop3" name="Suspenso">
+      <bpmn:incoming>ExecutorH23Hold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="ExecutorH23Finish" name="Emitir o recibo sintético">
+      <bpmn:incoming>ExecutorH23Check3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>ExecutorH23FinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="ExecutorH23End" name="Sem efeito real">
+      <bpmn:incoming>ExecutorH23FinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="ExecutorH23StartToStep1" sourceRef="ExecutorH23Start" targetRef="ExecutorH23Step1" />
+    <bpmn:sequenceFlow id="ExecutorH23Step1ToCheck1" sourceRef="ExecutorH23Step1" targetRef="ExecutorH23Check1" />
+    <bpmn:sequenceFlow id="ExecutorH23Check1ToStep2" sourceRef="ExecutorH23Check1" targetRef="ExecutorH23Step2" name="Sim" />
+    <bpmn:sequenceFlow id="ExecutorH23Step2ToCheck2" sourceRef="ExecutorH23Step2" targetRef="ExecutorH23Check2" />
+    <bpmn:sequenceFlow id="ExecutorH23Check2ToStep3" sourceRef="ExecutorH23Check2" targetRef="ExecutorH23Step3" name="Sim" />
+    <bpmn:sequenceFlow id="ExecutorH23Step3ToCheck3" sourceRef="ExecutorH23Step3" targetRef="ExecutorH23Check3" />
+    <bpmn:sequenceFlow id="ExecutorH23Check3ToFinish" sourceRef="ExecutorH23Check3" targetRef="ExecutorH23Finish" name="Sim" />
+    <bpmn:sequenceFlow id="ExecutorH23FinishToEnd" sourceRef="ExecutorH23Finish" targetRef="ExecutorH23End" />
+    <bpmn:sequenceFlow id="ExecutorH23Check1ToHold1" sourceRef="ExecutorH23Check1" targetRef="ExecutorH23Hold1" name="Não" />
+    <bpmn:sequenceFlow id="ExecutorH23Hold1ToStop1" sourceRef="ExecutorH23Hold1" targetRef="ExecutorH23Stop1" />
+    <bpmn:sequenceFlow id="ExecutorH23Check2ToHold2" sourceRef="ExecutorH23Check2" targetRef="ExecutorH23Hold2" name="Não" />
+    <bpmn:sequenceFlow id="ExecutorH23Hold2ToStop2" sourceRef="ExecutorH23Hold2" targetRef="ExecutorH23Stop2" />
+    <bpmn:sequenceFlow id="ExecutorH23Check3ToHold3" sourceRef="ExecutorH23Check3" targetRef="ExecutorH23Hold3" name="Não" />
+    <bpmn:sequenceFlow id="ExecutorH23Hold3ToStop3" sourceRef="ExecutorH23Hold3" targetRef="ExecutorH23Stop3" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram">
     <bpmndi:BPMNPlane id="Plane" bpmnElement="Map">
@@ -1779,6 +1855,152 @@
       <bpmndi:BPMNEdge id="SupervisedH22Hold3ToStop3_di" bpmnElement="SupervisedH22Hold3ToStop3">
         <di:waypoint x="842" y="3454" />
         <di:waypoint x="842" y="3494" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="ExecutorH23Pool_di" bpmnElement="ExecutorH23Pool" isHorizontal="true">
+        <dc:Bounds x="0" y="3600" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ExecutorH23Start_di" bpmnElement="ExecutorH23Start">
+        <dc:Bounds x="72.0" y="3716" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="3751" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ExecutorH23Step1_di" bpmnElement="ExecutorH23Step1">
+        <dc:Bounds x="129.0" y="3691" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ExecutorH23Check1_di" bpmnElement="ExecutorH23Check1">
+        <dc:Bounds x="321.0" y="3709" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="3660" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ExecutorH23Hold1_di" bpmnElement="ExecutorH23Hold1">
+        <dc:Bounds x="269.0" y="3826" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ExecutorH23Stop1_di" bpmnElement="ExecutorH23Stop1">
+        <dc:Bounds x="328.0" y="3944" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="3979" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ExecutorH23Step2_di" bpmnElement="ExecutorH23Step2">
+        <dc:Bounds x="394.0" y="3691" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ExecutorH23Check2_di" bpmnElement="ExecutorH23Check2">
+        <dc:Bounds x="571.0" y="3709" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="3660" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ExecutorH23Hold2_di" bpmnElement="ExecutorH23Hold2">
+        <dc:Bounds x="519.0" y="3826" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ExecutorH23Stop2_di" bpmnElement="ExecutorH23Stop2">
+        <dc:Bounds x="578.0" y="3944" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="3979" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ExecutorH23Step3_di" bpmnElement="ExecutorH23Step3">
+        <dc:Bounds x="644.0" y="3691" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ExecutorH23Check3_di" bpmnElement="ExecutorH23Check3">
+        <dc:Bounds x="821.0" y="3709" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="3660" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ExecutorH23Hold3_di" bpmnElement="ExecutorH23Hold3">
+        <dc:Bounds x="769.0" y="3826" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ExecutorH23Stop3_di" bpmnElement="ExecutorH23Stop3">
+        <dc:Bounds x="828.0" y="3944" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="3979" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ExecutorH23Finish_di" bpmnElement="ExecutorH23Finish">
+        <dc:Bounds x="926.0" y="3691" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ExecutorH23End_di" bpmnElement="ExecutorH23End">
+        <dc:Bounds x="1124.0" y="3716" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="3751" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="ExecutorH23StartToStep1_di" bpmnElement="ExecutorH23StartToStep1">
+        <di:waypoint x="100.0" y="3730" />
+        <di:waypoint x="129.0" y="3730" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ExecutorH23Step1ToCheck1_di" bpmnElement="ExecutorH23Step1ToCheck1">
+        <di:waypoint x="275.0" y="3730" />
+        <di:waypoint x="321.0" y="3730" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ExecutorH23Check1ToStep2_di" bpmnElement="ExecutorH23Check1ToStep2">
+        <di:waypoint x="363.0" y="3730" />
+        <di:waypoint x="394.0" y="3730" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="3706" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ExecutorH23Step2ToCheck2_di" bpmnElement="ExecutorH23Step2ToCheck2">
+        <di:waypoint x="540.0" y="3730" />
+        <di:waypoint x="571.0" y="3730" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ExecutorH23Check2ToStep3_di" bpmnElement="ExecutorH23Check2ToStep3">
+        <di:waypoint x="613.0" y="3730" />
+        <di:waypoint x="644.0" y="3730" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="3706" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ExecutorH23Step3ToCheck3_di" bpmnElement="ExecutorH23Step3ToCheck3">
+        <di:waypoint x="790.0" y="3730" />
+        <di:waypoint x="821.0" y="3730" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ExecutorH23Check3ToFinish_di" bpmnElement="ExecutorH23Check3ToFinish">
+        <di:waypoint x="863.0" y="3730" />
+        <di:waypoint x="926.0" y="3730" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="3706" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ExecutorH23FinishToEnd_di" bpmnElement="ExecutorH23FinishToEnd">
+        <di:waypoint x="1072.0" y="3730" />
+        <di:waypoint x="1124.0" y="3730" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ExecutorH23Check1ToHold1_di" bpmnElement="ExecutorH23Check1ToHold1">
+        <di:waypoint x="342" y="3751" />
+        <di:waypoint x="342" y="3826" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="3774" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ExecutorH23Hold1ToStop1_di" bpmnElement="ExecutorH23Hold1ToStop1">
+        <di:waypoint x="342" y="3904" />
+        <di:waypoint x="342" y="3944" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ExecutorH23Check2ToHold2_di" bpmnElement="ExecutorH23Check2ToHold2">
+        <di:waypoint x="592" y="3751" />
+        <di:waypoint x="592" y="3826" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="3774" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ExecutorH23Hold2ToStop2_di" bpmnElement="ExecutorH23Hold2ToStop2">
+        <di:waypoint x="592" y="3904" />
+        <di:waypoint x="592" y="3944" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ExecutorH23Check3ToHold3_di" bpmnElement="ExecutorH23Check3ToHold3">
+        <di:waypoint x="842" y="3751" />
+        <di:waypoint x="842" y="3826" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="3774" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ExecutorH23Hold3ToStop3_di" bpmnElement="ExecutorH23Hold3ToStop3">
+        <di:waypoint x="842" y="3904" />
+        <di:waypoint x="842" y="3944" />
       </bpmndi:BPMNEdge>
       </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
