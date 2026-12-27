@@ -69,3 +69,5 @@ def test_separate_image_targets():
     assert "clock_entrypoint" in source and "offline_executor" in source
     assert "mcp_entrypoint" not in source
     assert "docs/adr/ADR-0001-smart-ads-read-gateway.md" in source
+    assert '"/data", "/authority"' in source and "offline_witness.py" in source
+    assert "bash deploy/homologation/smoke.sh" in Path(".github/workflows/pytest.yml").read_text()

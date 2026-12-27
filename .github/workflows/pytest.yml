@@ -46,6 +46,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Build and check both offline entrypoints without publishing
+        run: bash deploy/homologation/smoke.sh
       - uses: actions/setup-python@v5
         with: *pytest_python
       - name: Generate hash-pinned Linux requirements from uv.lock
