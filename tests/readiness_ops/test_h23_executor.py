@@ -33,6 +33,10 @@ def invoke(root, data):
 
 def test_process_once(tmp_path, flags, enrolled):
     data = package(scenario(tmp_path, flags, enrolled))
+    link = tmp_path / "result.sqlite"
+    link.symlink_to(tmp_path / "missing")
+    assert invoke(tmp_path, data)["state"] == "BLOCKED"
+    link.unlink()
     assert invoke(tmp_path, dict(data, pin_file="../bad.json"))["state"] == "BLOCKED"
     report = invoke(tmp_path, data)
     assert report["state"] == "PUBLISHED", report
@@ -42,6 +46,10 @@ def test_process_once(tmp_path, flags, enrolled):
 
 def test_lost_grant_quarantines(tmp_path, flags, enrolled):
     data = package(scenario(tmp_path, flags, enrolled))
+    link = tmp_path / "result.sqlite"
+    link.symlink_to(tmp_path / "missing")
+    assert invoke(tmp_path, data)["state"] == "BLOCKED"
+    link.unlink()
     assert invoke(tmp_path, dict(data, grant=None))["state"] == "QUARANTINED"
     assert invoke(tmp_path, data)["state"] == "BLOCKED"
     assert not (tmp_path / "result.sqlite").exists()
