@@ -1,5 +1,6 @@
 """Direct login only on the CI disposable trust socket. No external database."""
 import os
+import time
 from functools import partial
 
 import pytest
@@ -29,10 +30,14 @@ def direct(private, broker):
                                autocommit=True, options=f"-c search_path={private.schema}")
     finally:
         _sql(private.owner, f"ALTER ROLE {role} NOLOGIN")
-    conn.execute("RESET SESSION AUTHORIZATION")
-    assert conn.execute("SELECT current_user::text, session_user::text").fetchone() == (role, role)
-    assert conn.execute("SELECT rolsuper, rolcreaterole FROM pg_catalog.pg_roles WHERE rolname=current_user").fetchone() == (False, False)
-    return conn
+    try:
+        conn.execute("RESET SESSION AUTHORIZATION")
+        assert conn.execute("SELECT current_user::text, session_user::text").fetchone() == (role, role)
+        assert conn.execute("SELECT rolsuper, rolcreaterole FROM pg_catalog.pg_roles WHERE rolname=current_user").fetchone() == (False, False)
+        return conn
+    except BaseException:
+        conn.close()
+        raise
 
 
 @pytest.mark.parametrize("loss", ["none", "before", "after"])
@@ -62,11 +67,16 @@ def test_direct_session(tmp_path, flags, enrolled, private, broker, loss, monkey
 
     monkeypatch.setattr(store, "consume_receipt", consume)
     with connect() as connection:
+        pid = connection.info.backend_pid
         args.update(simulate=lambda _: proposal, approve=lambda: (sample(5), "challenge_0000000000000005", sign),
                     publish=partial(private_managed.publish, lambda: connection))
         report = private_rehearsal.run(**args)
     assert report["state"] == ("PUBLISHED" if loss == "none" else "QUARANTINED")
     assert private_rehearsal.run(**args)["state"] == "BLOCKED"
+    deadline = time.monotonic() + 5
+    while _sql(private.owner, "SELECT 1 FROM pg_stat_activity WHERE pid=%s", (pid,)):
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
     private_managed.quarantine(private.owner)
     result = private_reconciliation.reconcile(private.owner, store, latest=args["latest"], record=adm["record"],
                                              clock=sample(7), challenge="challenge_0000000000000007", subject=subject,
