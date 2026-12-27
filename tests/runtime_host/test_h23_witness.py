@@ -67,3 +67,17 @@ def test_claim_survives_executor_rollback(tmp_path):
     reserve(root, signed, "pin")
     with pytest.raises(FileExistsError):
         reserve(root, dict(signed, nonce="replacement"), "new")
+
+
+def test_lost_append_reply_is_read_only(tmp_path):
+    from tools.runtime_host.offline_witness import confirm
+    path = tmp_path / "independent.sqlite"
+    store, _, rec = enrolled(tmp_path)
+    signed = receipt(store, rec, "anchor", "supervisor", dict(sequence=1, record=rec.record_digest))
+    call(path, rec.contract_digest, None, signed)
+    original = path.read_bytes()
+    latest, pin = confirm(path, rec.contract_digest, 1)
+    assert latest == signed and call(path, rec.contract_digest, pin)[1] == _digest(signed)
+    assert path.read_bytes() == original
+    with pytest.raises(FileNotFoundError):
+        confirm(path, rec.contract_digest, 2)
