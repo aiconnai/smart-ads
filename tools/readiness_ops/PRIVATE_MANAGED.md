@@ -21,3 +21,18 @@ dependências e remova apenas associações e papéis da instalação verificada
 
 Teste com `python -m pytest tests/readiness_ops/test_h22_managed.py`.
 O CI descartável não comprova privilégios disponíveis no Neon.
+
+## H2.3.D · Sessão direta no CI
+
+Execute `tests/readiness_ops/test_h23_direct.py` apenas no serviço descartável
+PostgreSQL 18 do CI. A autoridade da fixture abre LOGIN só para estabelecer
+a sessão pelo socket Unix local com trust e imediatamente restaura NOLOGIN.
+A publicação usa a sessão restrita. Verifique a identidade após RESET, recusa
+de DML direto e impossibilidade de assumir o proprietário. Simule a perda da
+conexão antes e após o consumo da aprovação. Exija NO_COMMIT ou REVIEW,
+respectivamente, e bloqueio de nova admissão. Revogue os privilégios antes da
+reconciliação. A prova não valida autenticação do banco gerenciado.
+
+Além do publicador, exija os testes de encerramento da sessão do ledger
+em test_postgres_provider_runtime.py. A geração do escritor não substitui
+a exclusão do ledger. Nunca retome coleta após recuperar uma reserva incerta.
