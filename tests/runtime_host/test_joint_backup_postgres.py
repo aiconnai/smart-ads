@@ -121,7 +121,16 @@ def _references(spec):
             yield from (head.head_locator, head.transition_locator, head.certificate_locator)
 
 
-def _isolated(dsn, layout):
+def _isolated(dsn, layout, *, wait=5):
+    deadline = time.monotonic() + wait
+    while not _clear(dsn, layout):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _clear(dsn, layout):
     with pg._require_pg_module().connect(dsn) as conn:
         return conn.execute("""
             SELECT NOT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
@@ -129,7 +138,8 @@ def _isolated(dsn, layout):
             AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
                             JOIN pg_roles r ON r.rolcanlogin AND NOT r.rolsuper
                             WHERE n.nspname=ANY(%s) AND c.relkind='r'
-                            AND has_table_privilege(r.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE'))
+                            AND (has_table_privilege(r.oid,c.oid,'DELETE,TRUNCATE')
+                                 OR has_any_column_privilege(r.oid,c.oid,'INSERT,UPDATE')))
         """, ([layout.head_schema, layout.fence_schema, *layout.ledger_schemas],)).fetchone()[0]
 
 
@@ -217,7 +227,7 @@ def test_joint_backup_restores_without_source(tmp_path, role_keys, monkeypatch):
                         target_isolated=_isolated(destination, layout))
 
         with pg._require_pg_module().connect(destination):
-            assert not observe()["target_isolated"]
+            assert not _isolated(destination, layout, wait=0)
 
         def completed():
             restored_fence = PostgresFence(lambda: _pg_connect(replace(specs[3], target=destination)))
@@ -232,6 +242,21 @@ def test_joint_backup_restores_without_source(tmp_path, role_keys, monkeypatch):
         if directory := os.getenv("SMART_ADS_CAPACITY_DIR"):
             with (Path(directory) / "h23-recovery.json").open("x") as file:
                 json.dump(dict(synthetic=True, release=False, rpo_ms=report["rpo_ms"], rto_ms=report["rto_ms"]), file)
+        import uuid
+        role = "restore_probe_" + uuid.uuid4().hex
+        driver = pg._require_pg_module()
+        table = layout.fence_schema + ".ceremony_writer_fence"
+        with driver.connect(destination, autocommit=True) as admin:
+            admin.execute(f"CREATE ROLE {role} LOGIN")
+        try:
+            with driver.connect(destination, autocommit=True) as admin:
+                admin.execute(f"GRANT UPDATE (floor_instant_us) ON {table} TO {role}")
+            assert not _isolated(destination, layout, wait=0.25)
+        finally:
+            with driver.connect(destination, autocommit=True) as admin:
+                admin.execute(f"DROP OWNED BY {role}")
+                admin.execute(f"DROP ROLE {role}")
+        assert _isolated(destination, layout)
         moved = [replace(spec, target=destination) for spec in specs]
         _verify_fence(moved[3], lease, ceremony, head)
         _resume_without_repeating(restored, moved[:3], packet, server)
