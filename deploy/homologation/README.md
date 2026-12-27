@@ -51,3 +51,9 @@ privada, autenticação, desligamento e negação de saída externamente.
 Prepare o pacote para o caminho absoluto do journal dentro do contêiner.
 O alvo padrão usa /data. Mover a cópia para outro caminho sem preparar nova
 evidência bloqueia o checkpoint. O executor inclui o ADR-0001 exigido por D4.
+
+O supervisor exige também /authority, persistente e separado de /data.
+O CI roda `bash deploy/homologation/smoke.sh` em Linux, constrói os dois
+alvos e testa a recusa com rede desativada e diretórios vazios efêmeros.
+Isso verifica as entradas e seus códigos de saída, sem publicar imagens.
+Para um ensaio com admissão, preserve a autoridade fora do rollback do executor.
