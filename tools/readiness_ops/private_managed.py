@@ -110,6 +110,7 @@ def quarantine(connect):
         cur.execute(f"SET LOCAL search_path TO {schema}, pg_temp")
         tables = ", ".join(f"{schema}.{name}" for name in PUBLISHER_GRANTS)
         cur.execute(f"LOCK TABLE {tables} IN ACCESS EXCLUSIVE MODE NOWAIT")
+        cur.execute(f"ALTER ROLE {names['broker']} NOLOGIN")
         roles = ", ".join((*private_roles.role_names(schema).values(), *names.values()))
         cur.execute(f"REVOKE ALL ON ALL TABLES IN SCHEMA {schema} FROM {roles}")
         cur.execute(f"REVOKE ALL ON SCHEMA {schema} FROM {roles}")
