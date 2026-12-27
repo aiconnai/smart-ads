@@ -5,6 +5,7 @@ import sys
 from tests.readiness_ops.test_h22_integration import scenario, flags, enrolled, setup, packet, role_keys
 from tests.readiness_ops._h2 import sample, receipt
 from tools.runtime_host.offline_executor import simulate
+from tools.runtime_host import offline_witness
 from tools.readiness_ops.ceremony_identity import _digest
 from tools.readiness_ops.private_publication import payload_for
 
@@ -23,7 +24,16 @@ def package(args):
 
 
 def invoke(root, data):
-    process = subprocess.run([sys.executable, "-m", "tools.runtime_host.offline_executor", str(root)],
+    authority = root.with_name(root.name + "-authority")
+    authority.mkdir(mode=0o700, exist_ok=True)
+    if "chain" not in data:
+        signed = data["witness"][0]
+        key = signed["contract_digest"]
+        path = authority / "anchor.sqlite"
+        if not path.exists():
+            offline_witness.access(path, key, None, append=signed)
+        data["chain"] = offline_witness.confirm(path, key, 1)[1]
+    process = subprocess.run([sys.executable, "-m", "tools.runtime_host.offline_executor", str(root), str(authority)],
                              env=dict(os.environ, PYTHONPATH="src:."), input=json.dumps(data), capture_output=True, text=True, timeout=40)
     report = json.loads(process.stdout)
     assert report["operational"] == "BLOCKED" and not report["effect_authorized"]
@@ -38,10 +48,17 @@ def test_process_once(tmp_path, flags, enrolled):
     assert invoke(tmp_path, data)["state"] == "BLOCKED"
     link.unlink()
     assert invoke(tmp_path, dict(data, pin_file="../bad.json"))["state"] == "BLOCKED"
+    import shutil
+    snapshot = tmp_path.with_name("snapshot")
+    shutil.copytree(tmp_path, snapshot)
     report = invoke(tmp_path, data)
     assert report["state"] == "PUBLISHED", report
     assert report["result_digest"] == data["grant"]["payload"]["result"]["content_digest"]
     assert invoke(tmp_path, data)["state"] == "BLOCKED"
+    tmp_path.rename(tmp_path.with_name("spent"))
+    snapshot.rename(tmp_path)
+    assert invoke(tmp_path, data)["state"] == "BLOCKED"
+    assert not (tmp_path / "result.sqlite").exists()
 
 
 def test_lost_grant_quarantines(tmp_path, flags, enrolled):

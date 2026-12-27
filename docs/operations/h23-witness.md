@@ -22,3 +22,10 @@ e retorna o digest do recibo para o verificador de assinatura. Antes de iniciar
 o executor, o supervisor usa reserve em diretório privado persistente fora do
 volume restaurável. Mesmo em falha não remova essa reserva. O executor nunca
 recebe o caminho de escrita. Perda da autoridade inteira exige bloqueio externo.
+
+Antes de confirmar append, o supervisor persiste a previsão da cadeia em
+arquivo privado por sequência. Após perda de resposta, use confirm ARQUIVO
+com contract e sequence para conferir a previsão sem escrever nem repetir.
+Se faltar o registro, isole e investigue. Não apague arquivos pendentes.
+A operação reserve DIRETORIO recebe signed e chain_pin e cria a reserva
+exclusiva. O supervisor integrado já a cria automaticamente. Não a antecipe.

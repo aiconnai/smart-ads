@@ -36,3 +36,11 @@ reconciliação. A prova não valida autenticação do banco gerenciado.
 Além do publicador, exija os testes de encerramento da sessão do ledger
 em test_postgres_provider_runtime.py. A geração do escritor não substitui
 a exclusão do ledger. Nunca retome coleta após recuperar uma reserva incerta.
+
+A migração habilita políticas por linha na ponta e no histórico. O publicador
+só pode gravar com uma permissão emitida por sessão independente após consumo,
+vinculada à transação e à marca de efeito. O proprietário da fixture representa
+essa autoridade apenas no CI. A prova não permite credenciais de proprietário
+no executor gerenciado. A contenção bloqueia LOGIN e acesso ao esquema, aguarda
+sessões por até três segundos e revoga geração e privilégios em transações
+separadas. Qualquer etapa incompleta mantém bloqueio e exige investigação.
