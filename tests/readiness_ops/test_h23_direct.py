@@ -17,7 +17,10 @@ def direct(private, broker):
     dsn = os.environ["SMART_ADS_TEST_POSTGRES_DSN"]
     params = conninfo_to_dict(dsn)
     socket = os.environ["PG18_SOCK_A"]
-    assert socket.startswith("/") and params["host"] == socket and "hostaddr" not in params
+    assert socket.startswith("/") and "," not in socket and params["host"] == socket
+    assert not set(params).intersection({"password", "passfile", "hostaddr", "service"})
+    assert not any(os.getenv(k) for k in ("PGPASSWORD", "PGPASSFILE", "PGHOSTADDR", "PGSERVICE"))
+    assert private.schema.startswith("provider_test_") and broker.names == private_managed.role_names(private.schema)
     assert params["dbname"] == os.environ["SMART_ADS_TEST_PG_CONFIRM_DB"]
     role = broker.names["broker"]
     _sql(private.owner, f"ALTER ROLE {role} LOGIN")
@@ -28,6 +31,7 @@ def direct(private, broker):
         _sql(private.owner, f"ALTER ROLE {role} NOLOGIN")
     conn.execute("RESET SESSION AUTHORIZATION")
     assert conn.execute("SELECT current_user::text, session_user::text").fetchone() == (role, role)
+    assert conn.execute("SELECT rolsuper, rolcreaterole FROM pg_catalog.pg_roles WHERE rolname=current_user").fetchone() == (False, False)
     return conn
 
 
