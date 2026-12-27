@@ -1,0 +1,22 @@
+FROM docker.io/library/python:3.12-slim-bookworm@sha256:0f086103b026048cc50cb5da25ec435c023c5241a83fc44daea593377abc61c4 AS base
+WORKDIR /app
+ENV PYTHONPATH=/app/src:/app PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 SMART_ADS_EFFECT_AUTHORIZED=false
+COPY src/smart_ads /app/src/smart_ads
+COPY tools/runtime_host/__init__.py /app/tools/runtime_host/
+USER 65532:65532
+FROM base AS clock
+COPY tools/runtime_host/_host_config.py tools/runtime_host/clock_entrypoint.py tools/runtime_host/clock_server.py /app/tools/runtime_host/
+STOPSIGNAL SIGINT
+RUN python -c "import tools.runtime_host.clock_entrypoint"
+ENTRYPOINT ["python", "-m", "tools.runtime_host.clock_entrypoint"]
+FROM base AS executor
+COPY tools/runtime_host/offline_executor.py tools/runtime_host/private_profile.py tools/runtime_host/private_rehearsal.py tools/runtime_host/synthetic_candidate.py /app/tools/runtime_host/
+COPY tools/provider_runtime /app/tools/provider_runtime/
+COPY tools/governance /app/tools/governance/
+COPY tools/runtime_readback /app/tools/runtime_readback/
+COPY tools/d4_runtime /app/tools/d4_runtime/
+COPY tools/readiness_ops /app/tools/readiness_ops/
+COPY tools/ci /app/tools/ci/
+
+RUN python -c "import tools.runtime_host.offline_executor"
+ENTRYPOINT ["python", "-m", "tools.runtime_host.offline_executor", "/data"]
