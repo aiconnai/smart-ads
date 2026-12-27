@@ -11,22 +11,24 @@ from tests.runtime_host.test_clock_server import (
 )
 
 
-def serve(pipe, root, initialize, offset):
+def serve(pipe, root, initialize, offset, base):
     # Only the synthetic signing fixture is available in this child.
     sign, _ = ed25519.__wrapped__(root)
     floor = SqliteClockFloor(str(root / "floor.sqlite"), initialize=initialize)
+    from itertools import count
+    ticks = count()
     service = ClockAttestationService(_CONFIG, signer=sign, floor=floor,
-                                      sample_provider=lambda: _sample(_BASE + timedelta(seconds=offset)))
+                                      sample_provider=lambda: _sample(base + timedelta(seconds=offset, microseconds=next(ticks))))
     with ClockHttpServer(service) as server:
         pipe.send(server.server_port)
         server.serve_forever()
 
 
 @contextmanager
-def clock(root, initialize=False, offset=0):
+def clock(root, initialize=False, offset=0, base=_BASE):
     ctx = multiprocessing.get_context("spawn")
     read, write = ctx.Pipe(duplex=False)
-    process = ctx.Process(target=serve, args=(write, root, initialize, offset))
+    process = ctx.Process(target=serve, args=(write, root, initialize, offset, base))
     process.start()
     write.close()
     try:
@@ -36,6 +38,9 @@ def clock(root, initialize=False, offset=0):
         read.close()
         process.terminate()
         process.join(5)
+        if process.is_alive():
+            process.kill()
+            process.join(5)
         assert not process.is_alive()
 
 
@@ -58,6 +63,8 @@ def test_clock_restart_and_loss(tmp_path, ed25519):
 def test_separate_image_targets():
     source = Path("deploy/homologation/Containerfile").read_text()
     assert source.count("ENTRYPOINT") == 2
+    assert [line for line in source.splitlines() if line.startswith("USER ")] == ["USER 65532:65532"]
+    assert source.count("FROM base AS ") == 2
     assert "USER 65532:65532" in source and "EXPOSE" not in source
     assert "clock_entrypoint" in source and "offline_executor" in source
     assert "mcp_entrypoint" not in source
