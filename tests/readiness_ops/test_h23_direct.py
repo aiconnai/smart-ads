@@ -64,6 +64,9 @@ def test_direct_session(tmp_path, flags, enrolled, private, broker, loss, monkey
     original = store.consume_receipt
 
     def consume(envelope, *a, **kw):
+        if envelope["receipt_kind"] == "publication":
+            items = kw["check_revocation_items"]
+            assert adm["image"] in items and adm["approval"]["payload"]["composition"] in items
         if envelope["receipt_kind"] != "publication" or loss == "none":
             return original(envelope, *a, **kw)
         if loss == "after":
@@ -75,7 +78,7 @@ def test_direct_session(tmp_path, flags, enrolled, private, broker, loss, monkey
     with connect() as connection:
         pid = connection.info.backend_pid
         args.update(simulate=lambda _: proposal, approve=lambda: (sample(5), "challenge_0000000000000005", sign),
-                    publish=partial(private_managed.publish, lambda: connection))
+                    publish=partial(private_managed.publish, lambda: connection, authority=private.owner))
         report = private_rehearsal.run(**args)
     assert report["state"] == ("PUBLISHED" if loss == "none" else "QUARANTINED")
     assert private_rehearsal.run(**args)["state"] == "BLOCKED"
@@ -89,3 +92,40 @@ def test_direct_session(tmp_path, flags, enrolled, private, broker, loss, monkey
                                              admission=adm["approval"], approval=grants[0], candidate=proposal)
     assert result["state"] == {"none": "CONFIRMED", "before": "NO_COMMIT", "after": "REVIEW"}[loss]
     assert not result["retry"] and not result["release"]
+
+
+def test_set_role_alone_cannot_publish(private, broker):
+    import psycopg
+    with direct(private, broker) as conn:
+        conn.execute(f"SET ROLE {broker.names['publisher']}")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="row-level security"):
+            with conn.transaction():
+                private.head._cas_in_cursor(conn.cursor(), heads._IDENT, None, lambda *_: heads._advance())
+    assert private.head.read_head(heads._IDENT) is None
+
+
+def test_quarantine_disables_actual_login(private, broker):
+    _sql(private.owner, f"ALTER ROLE {broker.names['broker']} LOGIN")
+    private_managed.quarantine(private.owner)
+    assert _sql(private.owner, "SELECT rolcanlogin FROM pg_roles WHERE rolname=%s", (broker.names["broker"],)) == [(False,)]
+
+
+def test_failed_role_admin_keeps_lease_revoked(private, broker, monkeypatch):
+    def denied(*_):
+        raise PermissionError
+
+    monkeypatch.setattr(private_managed, "_disable_login", denied)
+    with pytest.raises(private_managed.PrivateManagedError):
+        private_managed.quarantine(private.owner)
+    assert _sql(private.owner, "SELECT lease_state FROM ceremony_writer_fence") == [("revoked",)]
+    private_managed.audit(private.owner, quarantined=True)
+
+
+def test_open_broker_cannot_produce_successful_containment(private, broker):
+    with direct(private, broker) as session:
+        session.execute("BEGIN")
+        with pytest.raises(private_managed.PrivateManagedError):
+            private_managed.quarantine(private.owner)
+        assert _sql(private.owner, "SELECT lease_state FROM ceremony_writer_fence") == [("revoked",)]
+        session.execute("ROLLBACK")
+    private_managed.quarantine(private.owner)

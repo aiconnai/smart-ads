@@ -388,7 +388,7 @@
     <bpmn:startEvent id="WitnessH23Start" name="Referência">
       <bpmn:outgoing>WitnessH23StartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="WitnessH23Step1" name="Conferir versão e assinatura da âncora">
+    <bpmn:task id="WitnessH23Step1" name="Validar assinatura e sequência da âncora">
       <bpmn:incoming>WitnessH23StartToStep1</bpmn:incoming>
       <bpmn:outgoing>WitnessH23Step1ToCheck1</bpmn:outgoing>
     </bpmn:task>
@@ -404,11 +404,11 @@
     <bpmn:endEvent id="WitnessH23Stop1" name="Suspenso">
       <bpmn:incoming>WitnessH23Hold1ToStop1</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:task id="WitnessH23Step2" name="Comparar sequência e registro anterior">
+    <bpmn:task id="WitnessH23Step2" name="Reservar uma vez fora do executor">
       <bpmn:incoming>WitnessH23Check1ToStep2</bpmn:incoming>
       <bpmn:outgoing>WitnessH23Step2ToCheck2</bpmn:outgoing>
     </bpmn:task>
-    <bpmn:exclusiveGateway id="WitnessH23Check2" name="Contínua?">
+    <bpmn:exclusiveGateway id="WitnessH23Check2" name="Exclusiva?">
       <bpmn:incoming>WitnessH23Step2ToCheck2</bpmn:incoming>
       <bpmn:outgoing>WitnessH23Check2ToStep3</bpmn:outgoing>
       <bpmn:outgoing>WitnessH23Check2ToHold2</bpmn:outgoing>

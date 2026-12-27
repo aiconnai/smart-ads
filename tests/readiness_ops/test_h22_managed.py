@@ -47,7 +47,7 @@ def test_broker_has_no_direct_grants(private, broker):
 
 def test_preinstalled_publisher(private, broker, tmp_path):
     store, world, rec = enrolled(tmp_path, _custodian(private))
-    profile = dict(contract=rec.contract_digest, clock_key=sample(1)["integrity"]["key_id"],
+    profile = dict(contract=rec.contract_digest, composition="sha256:" + "e"*64, clock_key=sample(1)["integrity"]["key_id"],
                    schema="smart_ads/offline_admission/v1", image="sha256:" + "d"*64)
     admission = receipt(store, rec, "admission", "reviewer", profile)
     proof = store.verify_bound_receipt(admission, sample(3))
@@ -57,7 +57,7 @@ def test_preinstalled_publisher(private, broker, tmp_path):
                     dict(payload, manifest=_digest(profile), admission=proof.receipt_digest), 4)
     args = dict(record=rec, subject=world.subject, challenge="challenge_0000000000000005", lease=private.lease,
                 identity=heads._IDENT, head=head, expected_previous=None, installation=broker.installation,
-                admission=admission)
+                admission=admission, authority=private.owner)
     with pytest.raises(ValueError, match="not consumed"):
         managed.publish(broker.connect, store, grant, sample(5), **args)
     store.consume_receipt(admission, sample(3))
