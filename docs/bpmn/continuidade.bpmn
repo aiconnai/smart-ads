@@ -8,6 +8,7 @@
     <bpmn:participant id="PrivateRolesPool" name="PrivateRoles" processRef="PrivateRoles" />
     <bpmn:participant id="RestoreH2Pool" name="RestoreH2" processRef="RestoreH2" />
     <bpmn:participant id="PhysicalH22Pool" name="PhysicalH22" processRef="PhysicalH22" />
+    <bpmn:participant id="RecoveryH23Pool" name="RecoveryH23" processRef="RecoveryH23" />
   </bpmn:collaboration>
   <bpmn:process id="Ledger" name="Exportar o registro de eventos" isExecutable="false">
     <bpmn:documentation>O supervisor inicia o processo ledger. A cada minuto, o exportador confere a última âncora independente. Sem alterações, preserve a âncora anterior. A idade da última execução e a idade do último evento medem coisas diferentes.</bpmn:documentation>
@@ -533,6 +534,81 @@
     <bpmn:sequenceFlow id="PhysicalH22Hold2ToStop2" sourceRef="PhysicalH22Hold2" targetRef="PhysicalH22Stop2" />
     <bpmn:sequenceFlow id="PhysicalH22Check3ToHold3" sourceRef="PhysicalH22Check3" targetRef="PhysicalH22Hold3" name="Não" />
     <bpmn:sequenceFlow id="PhysicalH22Hold3ToStop3" sourceRef="PhysicalH22Hold3" targetRef="PhysicalH22Stop3" />
+  </bpmn:process>
+  <bpmn:process id="RecoveryH23" name="Recuperação entre bancos descartáveis" isExecutable="false">
+    <bpmn:documentation>H2.3.E / Ensaio local com dados sintéticos. Nenhuma decisão permite acesso a provedores ou produção.</bpmn:documentation>
+    <bpmn:startEvent id="RecoveryH23Start" name="Incidente">
+      <bpmn:outgoing>RecoveryH23StartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="RecoveryH23Step1" name="Fixar versões e isolar a origem">
+      <bpmn:incoming>RecoveryH23StartToStep1</bpmn:incoming>
+      <bpmn:outgoing>RecoveryH23Step1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="RecoveryH23Check1" name="Íntegro?">
+      <bpmn:incoming>RecoveryH23Step1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>RecoveryH23Check1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>RecoveryH23Check1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="RecoveryH23Hold1" name="Recusar a restauração">
+      <bpmn:incoming>RecoveryH23Check1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>RecoveryH23Hold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="RecoveryH23Stop1" name="Suspenso">
+      <bpmn:incoming>RecoveryH23Hold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="RecoveryH23Step2" name="Restaurar e conferir a geração revogada">
+      <bpmn:incoming>RecoveryH23Check1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>RecoveryH23Step2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="RecoveryH23Check2" name="Revogada?">
+      <bpmn:incoming>RecoveryH23Step2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>RecoveryH23Check2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>RecoveryH23Check2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="RecoveryH23Hold2" name="Manter o destino isolado">
+      <bpmn:incoming>RecoveryH23Check2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>RecoveryH23Hold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="RecoveryH23Stop2" name="Suspenso">
+      <bpmn:incoming>RecoveryH23Hold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="RecoveryH23Step3" name="Reconciliar histórico e medir tempos">
+      <bpmn:incoming>RecoveryH23Check2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>RecoveryH23Step3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="RecoveryH23Check3" name="Coerentes?">
+      <bpmn:incoming>RecoveryH23Step3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>RecoveryH23Check3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>RecoveryH23Check3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="RecoveryH23Hold3" name="Registrar a divergência">
+      <bpmn:incoming>RecoveryH23Check3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>RecoveryH23Hold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="RecoveryH23Stop3" name="Suspenso">
+      <bpmn:incoming>RecoveryH23Hold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="RecoveryH23Finish" name="Arquivar sem autorizar retomada">
+      <bpmn:incoming>RecoveryH23Check3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>RecoveryH23FinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="RecoveryH23End" name="Sem efeito real">
+      <bpmn:incoming>RecoveryH23FinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="RecoveryH23StartToStep1" sourceRef="RecoveryH23Start" targetRef="RecoveryH23Step1" />
+    <bpmn:sequenceFlow id="RecoveryH23Step1ToCheck1" sourceRef="RecoveryH23Step1" targetRef="RecoveryH23Check1" />
+    <bpmn:sequenceFlow id="RecoveryH23Check1ToStep2" sourceRef="RecoveryH23Check1" targetRef="RecoveryH23Step2" name="Sim" />
+    <bpmn:sequenceFlow id="RecoveryH23Step2ToCheck2" sourceRef="RecoveryH23Step2" targetRef="RecoveryH23Check2" />
+    <bpmn:sequenceFlow id="RecoveryH23Check2ToStep3" sourceRef="RecoveryH23Check2" targetRef="RecoveryH23Step3" name="Sim" />
+    <bpmn:sequenceFlow id="RecoveryH23Step3ToCheck3" sourceRef="RecoveryH23Step3" targetRef="RecoveryH23Check3" />
+    <bpmn:sequenceFlow id="RecoveryH23Check3ToFinish" sourceRef="RecoveryH23Check3" targetRef="RecoveryH23Finish" name="Sim" />
+    <bpmn:sequenceFlow id="RecoveryH23FinishToEnd" sourceRef="RecoveryH23Finish" targetRef="RecoveryH23End" />
+    <bpmn:sequenceFlow id="RecoveryH23Check1ToHold1" sourceRef="RecoveryH23Check1" targetRef="RecoveryH23Hold1" name="Não" />
+    <bpmn:sequenceFlow id="RecoveryH23Hold1ToStop1" sourceRef="RecoveryH23Hold1" targetRef="RecoveryH23Stop1" />
+    <bpmn:sequenceFlow id="RecoveryH23Check2ToHold2" sourceRef="RecoveryH23Check2" targetRef="RecoveryH23Hold2" name="Não" />
+    <bpmn:sequenceFlow id="RecoveryH23Hold2ToStop2" sourceRef="RecoveryH23Hold2" targetRef="RecoveryH23Stop2" />
+    <bpmn:sequenceFlow id="RecoveryH23Check3ToHold3" sourceRef="RecoveryH23Check3" targetRef="RecoveryH23Hold3" name="Não" />
+    <bpmn:sequenceFlow id="RecoveryH23Hold3ToStop3" sourceRef="RecoveryH23Hold3" targetRef="RecoveryH23Stop3" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram">
     <bpmndi:BPMNPlane id="Plane" bpmnElement="Map">
@@ -1557,6 +1633,152 @@
       <bpmndi:BPMNEdge id="PhysicalH22Hold3ToStop3_di" bpmnElement="PhysicalH22Hold3ToStop3">
         <di:waypoint x="842" y="3004" />
         <di:waypoint x="842" y="3044" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="RecoveryH23Pool_di" bpmnElement="RecoveryH23Pool" isHorizontal="true">
+        <dc:Bounds x="0" y="3150" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryH23Start_di" bpmnElement="RecoveryH23Start">
+        <dc:Bounds x="72.0" y="3266" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="3301" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryH23Step1_di" bpmnElement="RecoveryH23Step1">
+        <dc:Bounds x="129.0" y="3241" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryH23Check1_di" bpmnElement="RecoveryH23Check1">
+        <dc:Bounds x="321.0" y="3259" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="3210" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryH23Hold1_di" bpmnElement="RecoveryH23Hold1">
+        <dc:Bounds x="269.0" y="3376" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryH23Stop1_di" bpmnElement="RecoveryH23Stop1">
+        <dc:Bounds x="328.0" y="3494" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="3529" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryH23Step2_di" bpmnElement="RecoveryH23Step2">
+        <dc:Bounds x="394.0" y="3241" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryH23Check2_di" bpmnElement="RecoveryH23Check2">
+        <dc:Bounds x="571.0" y="3259" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="3210" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryH23Hold2_di" bpmnElement="RecoveryH23Hold2">
+        <dc:Bounds x="519.0" y="3376" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryH23Stop2_di" bpmnElement="RecoveryH23Stop2">
+        <dc:Bounds x="578.0" y="3494" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="3529" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryH23Step3_di" bpmnElement="RecoveryH23Step3">
+        <dc:Bounds x="644.0" y="3241" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryH23Check3_di" bpmnElement="RecoveryH23Check3">
+        <dc:Bounds x="821.0" y="3259" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="3210" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryH23Hold3_di" bpmnElement="RecoveryH23Hold3">
+        <dc:Bounds x="769.0" y="3376" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryH23Stop3_di" bpmnElement="RecoveryH23Stop3">
+        <dc:Bounds x="828.0" y="3494" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="3529" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryH23Finish_di" bpmnElement="RecoveryH23Finish">
+        <dc:Bounds x="926.0" y="3241" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RecoveryH23End_di" bpmnElement="RecoveryH23End">
+        <dc:Bounds x="1124.0" y="3266" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="3301" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="RecoveryH23StartToStep1_di" bpmnElement="RecoveryH23StartToStep1">
+        <di:waypoint x="100.0" y="3280" />
+        <di:waypoint x="129.0" y="3280" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryH23Step1ToCheck1_di" bpmnElement="RecoveryH23Step1ToCheck1">
+        <di:waypoint x="275.0" y="3280" />
+        <di:waypoint x="321.0" y="3280" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryH23Check1ToStep2_di" bpmnElement="RecoveryH23Check1ToStep2">
+        <di:waypoint x="363.0" y="3280" />
+        <di:waypoint x="394.0" y="3280" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="3256" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryH23Step2ToCheck2_di" bpmnElement="RecoveryH23Step2ToCheck2">
+        <di:waypoint x="540.0" y="3280" />
+        <di:waypoint x="571.0" y="3280" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryH23Check2ToStep3_di" bpmnElement="RecoveryH23Check2ToStep3">
+        <di:waypoint x="613.0" y="3280" />
+        <di:waypoint x="644.0" y="3280" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="3256" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryH23Step3ToCheck3_di" bpmnElement="RecoveryH23Step3ToCheck3">
+        <di:waypoint x="790.0" y="3280" />
+        <di:waypoint x="821.0" y="3280" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryH23Check3ToFinish_di" bpmnElement="RecoveryH23Check3ToFinish">
+        <di:waypoint x="863.0" y="3280" />
+        <di:waypoint x="926.0" y="3280" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="3256" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryH23FinishToEnd_di" bpmnElement="RecoveryH23FinishToEnd">
+        <di:waypoint x="1072.0" y="3280" />
+        <di:waypoint x="1124.0" y="3280" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryH23Check1ToHold1_di" bpmnElement="RecoveryH23Check1ToHold1">
+        <di:waypoint x="342" y="3301" />
+        <di:waypoint x="342" y="3376" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="3324" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryH23Hold1ToStop1_di" bpmnElement="RecoveryH23Hold1ToStop1">
+        <di:waypoint x="342" y="3454" />
+        <di:waypoint x="342" y="3494" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryH23Check2ToHold2_di" bpmnElement="RecoveryH23Check2ToHold2">
+        <di:waypoint x="592" y="3301" />
+        <di:waypoint x="592" y="3376" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="3324" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryH23Hold2ToStop2_di" bpmnElement="RecoveryH23Hold2ToStop2">
+        <di:waypoint x="592" y="3454" />
+        <di:waypoint x="592" y="3494" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryH23Check3ToHold3_di" bpmnElement="RecoveryH23Check3ToHold3">
+        <di:waypoint x="842" y="3301" />
+        <di:waypoint x="842" y="3376" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="3324" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RecoveryH23Hold3ToStop3_di" bpmnElement="RecoveryH23Hold3ToStop3">
+        <di:waypoint x="842" y="3454" />
+        <di:waypoint x="842" y="3494" />
       </bpmndi:BPMNEdge>
       </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>

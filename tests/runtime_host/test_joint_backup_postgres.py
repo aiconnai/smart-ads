@@ -1,6 +1,16 @@
 """Operational joint backup on two disposable PostgreSQL 18 clusters, synthetic ceremony only."""
 from contextlib import ExitStack
 from dataclasses import replace
+import time
+import json
+from pathlib import Path
+from tools.readiness_ops import live_certification_db as heads
+from types import SimpleNamespace
+from tests.readiness_ops.test_private_roles import _custodian
+from tests.readiness_ops._h2 import enrolled, sample, receipt
+from tools.readiness_ops.private_reconciliation import anchor
+from tools.runtime_host import recovery_inventory, offline_witness, private_restore
+from tools.readiness_ops.ceremony_identity import _digest
 import multiprocessing
 import os
 import signal
@@ -103,6 +113,36 @@ def _verify_fence(spec, old_lease, ceremony, head):
     assert FencedWriter(connect, current).write(head, "resume", PAYLOAD, lambda cur: None).generation == 2
 
 
+def _references(spec):
+    with _pg_connect(spec) as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT {heads._COLS} FROM live_certification_head ORDER BY head_identity_digest")
+        for row in cur.fetchall():
+            head = heads.decode_head_row(row)
+            yield from (head.head_locator, head.transition_locator, head.certificate_locator)
+
+
+def _isolated(dsn, layout, *, wait=5):
+    deadline = time.monotonic() + wait
+    while not _clear(dsn, layout):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _clear(dsn, layout):
+    with pg._require_pg_module().connect(dsn) as conn:
+        return conn.execute("""
+            SELECT NOT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
+                               AND pid<>pg_backend_pid() AND backend_type='client backend')
+            AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                            JOIN pg_roles r ON r.rolcanlogin AND NOT r.rolsuper
+                            WHERE n.nspname=ANY(%s) AND c.relkind='r'
+                            AND (has_table_privilege(r.oid,c.oid,'DELETE,TRUNCATE')
+                                 OR has_any_column_privilege(r.oid,c.oid,'INSERT,UPDATE')))
+        """, ([layout.head_schema, layout.fence_schema, *layout.ledger_schemas],)).fetchone()[0]
+
+
 def test_joint_backup_restores_without_source(tmp_path, role_keys, monkeypatch):
     base = pg._require_dsn(pg.DSN_ENV)
     target_base = pg._require_dsn(pg.TARGET_DSN_ENV)
@@ -149,7 +189,28 @@ def test_joint_backup_restores_without_source(tmp_path, role_keys, monkeypatch):
         writer = FencedWriter(lambda: _pg_connect(specs[3]), lease)
         writer.advance(successor, head)
         assert fence.reconcile_effect(ceremony, "publication:1").head_digest == first["checkpoint_digest"]
+        store, _, rec = enrolled(root, _custodian(SimpleNamespace(ceremony=ceremony, first=head)))
+        signed = receipt(store, rec, "anchor", "supervisor", dict(sequence=1, record=rec.record_digest))
+        witness = root / "independent.sqlite"
+        _, trusted = offline_witness.access(witness, rec.contract_digest, None, append=signed)
+
+        def now():
+            tick = time.monotonic_ns() // 1_000_000
+            return [tick, tick]
+
+        origin = _database(source, layout)
+        target = _database(destination, layout)
+        boundary = dict(source=origin.identity()["system_id"], target=target.identity()["system_id"],
+                        generation=1, checkpoint=head)
+        source_name = origin.identity()["database"]
+        pinned = recovery_inventory.pin(volume, origin, layout, references=lambda: _references(specs[2]))
+        cut = now()
         latest = capture("latest")
+        assert pinned == recovery_inventory.sealed(root / "latest", latest.manifest_digest, layout)
+        incident = now()
+        plan = dict(boundary, **pinned, recovered_at=cut, incident=incident, manifest=latest.manifest_digest,
+                    ceremony=ceremony)
+        plan_digest = _digest(plan)
 
         sources.close()  # Drop the source schemas and database before any restore.
         volume.rename(root / "offline")
@@ -157,8 +218,45 @@ def test_joint_backup_restores_without_source(tmp_path, role_keys, monkeypatch):
         with pytest.raises(JointBackupError, match="not the trusted set"):
             restore(root / "older", restored, target, trusted_manifest_digest=latest.manifest_digest)
         assert older.manifest_digest != latest.manifest_digest and not restored.exists()
-        report = restore(root / "latest", restored, target, trusted_manifest_digest=latest.manifest_digest)
-        assert (report.head_digest, report.generation) == (head, 1)
+        def observe():
+            assert anchor(store, rec, lambda key: offline_witness.access(witness, key, trusted),
+                          sample(3), "challenge_0000000000000003") == _digest(signed)
+            with pg._require_pg_module().connect(base) as conn:
+                removed = not conn.execute("SELECT FROM pg_database WHERE datname=%s", (source_name,)).fetchall()
+            return dict(boundary, source_fenced=removed and not volume.exists(),
+                        target_isolated=_isolated(destination, layout))
+
+        with pg._require_pg_module().connect(destination):
+            assert not _isolated(destination, layout, wait=0)
+
+        def completed():
+            restored_fence = PostgresFence(lambda: _pg_connect(replace(specs[3], target=destination)))
+            mark = restored_fence.reconcile_effect(ceremony, "publication:1")
+            assert mark.payload_digest == PAYLOAD and mark.head_digest == first["checkpoint_digest"]
+            return now()
+
+        report = private_restore.rehearse(root / "latest", restored, target, plan=plan, trusted_digest=plan_digest,
+                                          observe=observe, exports=lambda path, db: recovery_inventory.export(path, db, layout),
+                                          completion=completed)
+        assert report["state"] == "VERIFIED_OFFLINE" and not report["release"], report
+        if directory := os.getenv("SMART_ADS_CAPACITY_DIR"):
+            with (Path(directory) / "h23-recovery.json").open("x") as file:
+                json.dump(dict(synthetic=True, release=False, rpo_ms=report["rpo_ms"], rto_ms=report["rto_ms"]), file)
+        import uuid
+        role = "restore_probe_" + uuid.uuid4().hex
+        driver = pg._require_pg_module()
+        table = layout.fence_schema + ".ceremony_writer_fence"
+        with driver.connect(destination, autocommit=True) as admin:
+            admin.execute(f"CREATE ROLE {role} LOGIN")
+        try:
+            with driver.connect(destination, autocommit=True) as admin:
+                admin.execute(f"GRANT UPDATE (floor_instant_us) ON {table} TO {role}")
+            assert not _isolated(destination, layout, wait=0.25)
+        finally:
+            with driver.connect(destination, autocommit=True) as admin:
+                admin.execute(f"DROP OWNED BY {role}")
+                admin.execute(f"DROP ROLE {role}")
+        assert _isolated(destination, layout)
         moved = [replace(spec, target=destination) for spec in specs]
         _verify_fence(moved[3], lease, ceremony, head)
         _resume_without_repeating(restored, moved[:3], packet, server)
