@@ -540,7 +540,7 @@
     <bpmn:startEvent id="RecoveryH23Start" name="Incidente">
       <bpmn:outgoing>RecoveryH23StartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="RecoveryH23Step1" name="Isolar a origem e conferir o manifesto">
+    <bpmn:task id="RecoveryH23Step1" name="Fixar versões e isolar a origem">
       <bpmn:incoming>RecoveryH23StartToStep1</bpmn:incoming>
       <bpmn:outgoing>RecoveryH23Step1ToCheck1</bpmn:outgoing>
     </bpmn:task>
