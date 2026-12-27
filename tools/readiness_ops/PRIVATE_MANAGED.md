@@ -1,0 +1,23 @@
+# H2.2.C · Publicador pré-instalado
+
+Ensaio exclusivo do PostgreSQL 18 descartável. Não executar em banco real.
+O dono instala H1 e aplica uma vez o plano de `private_managed.migration`
+em transação. Guarde o digest de `installation` fora da cópia. O intermediário
+e o publicador usam NOLOGIN no laboratório. O teste simula a sessão separada
+com SET SESSION AUTHORIZATION. A autenticação de uma identidade gerenciada
+continua pendente. Não atribua essa identidade ao executor.
+
+O intermediário não herda permissões. Pode assumir o publicador somente
+durante a transação. A credencial do intermediário é privilegiada porque
+permite SET ROLE. Mantenha-a fora do alcance do processamento. Exija a
+aprovação independente vinculada à admissão e ao resultado. A marca de
+publicação usa o digest da admissão. Aplique reconciliação em confirmação
+incerta. Não reutilize a autorização.
+
+Use a quarentena deste módulo para revogar também o publicador. Confirme
+a auditoria e o isolamento das sessões. A restauração dos direitos de H1
+não readmite o publicador. Em reversão, mantenha dados e histórico, confira
+dependências e remova apenas associações e papéis da instalação verificada.
+
+Teste com `python -m pytest tests/readiness_ops/test_h22_managed.py`.
+O CI descartável não comprova privilégios disponíveis no Neon.
