@@ -16,3 +16,9 @@ entre identidades reais. Nunca derive o pin da cópia restaurada.
 
 Regressão em tests/runtime_host/test_h23_witness.py. Divergência de qualquer
 cópia, indisponibilidade ou recuo exigem quarentena sem nova tentativa.
+
+O retorno de append fixa a cadeia acumulada. A leitura verifica essa cadeia
+e retorna o digest do recibo para o verificador de assinatura. Antes de iniciar
+o executor, o supervisor usa reserve em diretório privado persistente fora do
+volume restaurável. Mesmo em falha não remova essa reserva. O executor nunca
+recebe o caminho de escrita. Perda da autoridade inteira exige bloqueio externo.
