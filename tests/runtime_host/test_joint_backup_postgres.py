@@ -185,7 +185,7 @@ def test_joint_backup_restores_without_source(tmp_path, role_keys, monkeypatch):
         assert older.manifest_digest != latest.manifest_digest and not restored.exists()
         def observe():
             assert anchor(store, rec, lambda key: offline_witness.access(witness, key, trusted),
-                          sample(3), "challenge_0000000000000003") == trusted
+                          sample(3), "challenge_0000000000000003") == _digest(signed)
             return dict(boundary, source_fenced=not volume.exists(),
                         target_isolated=target.identity()["system_id"] != boundary["source"])
 
