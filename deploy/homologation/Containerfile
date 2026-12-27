@@ -10,6 +10,7 @@ STOPSIGNAL SIGINT
 RUN python -c "import tools.runtime_host.clock_entrypoint"
 ENTRYPOINT ["python", "-m", "tools.runtime_host.clock_entrypoint"]
 FROM base AS executor
+COPY docs/adr/ADR-0001-smart-ads-read-gateway.md /app/docs/adr/
 COPY tools/runtime_host/offline_executor.py tools/runtime_host/private_profile.py tools/runtime_host/private_rehearsal.py tools/runtime_host/synthetic_candidate.py /app/tools/runtime_host/
 COPY tools/provider_runtime /app/tools/provider_runtime/
 COPY tools/governance /app/tools/governance/
