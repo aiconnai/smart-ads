@@ -84,7 +84,7 @@ def test_one_ceremony(tmp_path, flags, enrolled, private, broker):
         return grants[0]
 
     args.update(simulate=lambda _: candidate, approve=lambda: (sample(5), "challenge_0000000000000005", sign),
-                publish=partial(private_managed.publish, broker.connect))
+                publish=partial(private_managed.publish, broker.connect, authority=private.owner))
     report = private_rehearsal.run(**args)
     assert report["state"] == "PUBLISHED", report
     assert private_rehearsal.run(**args)["state"] == "BLOCKED"
