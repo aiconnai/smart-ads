@@ -5,5 +5,5 @@ case "${1:-}" in
   clock|executor) target=$1 ;;
   *) exit 2 ;;
 esac
-git archive HEAD deploy/homologation/Containerfile src/smart_ads tools | docker build --platform linux/amd64 --network none --target "$target" \
+git archive HEAD deploy/homologation/Containerfile docs/adr/ADR-0001-smart-ads-read-gateway.md src/smart_ads tools | docker build --platform linux/amd64 --network none --target "$target" \
   --file deploy/homologation/Containerfile --tag "smart-ads-h23-$target:local" -
