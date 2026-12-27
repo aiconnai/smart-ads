@@ -616,7 +616,7 @@
     <bpmn:startEvent id="ExecutorH23Start" name="Pacote">
       <bpmn:outgoing>ExecutorH23StartToStep1</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:task id="ExecutorH23Step1" name="Abrir o pacote e recalcular a decisão">
+    <bpmn:task id="ExecutorH23Step1" name="Reservar e recalcular a decisão">
       <bpmn:incoming>ExecutorH23StartToStep1</bpmn:incoming>
       <bpmn:outgoing>ExecutorH23Step1ToCheck1</bpmn:outgoing>
     </bpmn:task>
