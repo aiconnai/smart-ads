@@ -14,3 +14,5 @@ def test_local_object_version_and_ledger(tmp_path):
     assert pin(tmp_path, db, layout)["inventory"] != initial["inventory"]
     path.write_bytes(b"v2")
     assert pin(tmp_path, db, layout)["versions"] != initial["versions"]
+    path.write_bytes(b"")
+    assert len(pin(tmp_path, db, layout)["versions"]) == 1

@@ -47,3 +47,7 @@ comunicação entre processos via loopback, assinatura, parada e reinício com
 piso persistente. A prova local não demonstra conectividade entre máquinas.
 Não publique portas. Mantenha a implantação bloqueada até comprovar rede
 privada, autenticação, desligamento e negação de saída externamente.
+
+Prepare o pacote para o caminho absoluto do journal dentro do contêiner.
+O alvo padrão usa /data. Mover a cópia para outro caminho sem preparar nova
+evidência bloqueia o checkpoint. O executor inclui o ADR-0001 exigido por D4.
