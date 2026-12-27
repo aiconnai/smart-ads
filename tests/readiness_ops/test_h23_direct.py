@@ -24,12 +24,18 @@ def direct(private, broker):
     assert private.schema.startswith("provider_test_") and broker.names == private_managed.role_names(private.schema)
     assert params["dbname"] == os.environ["SMART_ADS_TEST_PG_CONFIRM_DB"]
     role = broker.names["broker"]
+    conn = None
     _sql(private.owner, f"ALTER ROLE {role} LOGIN")
     try:
         conn = psycopg.connect(host=socket, user=role, dbname=params["dbname"], connect_timeout=5,
                                autocommit=True, options=f"-c search_path={private.schema}")
     finally:
-        _sql(private.owner, f"ALTER ROLE {role} NOLOGIN")
+        try:
+            _sql(private.owner, f"ALTER ROLE {role} NOLOGIN")
+        except BaseException:
+            if conn is not None:
+                conn.close()
+            raise
     try:
         conn.execute("RESET SESSION AUTHORIZATION")
         assert conn.execute("SELECT current_user::text, session_user::text").fetchone() == (role, role)
