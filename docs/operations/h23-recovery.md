@@ -13,3 +13,12 @@ do incidente à verificação da marca. Os limites são 300000 e 1800000.
 São tempos de laboratório, sem resposta humana, PITR gerenciado ou versões
 de armazenamento externo. Em erro preserve o destino em quarentena.
 Não retome operações. O teste não concede permissão para restaurar dados reais.
+
+Antes do corte, leia as pontas da origem e exija os três objetos de cada
+ponta (cabeça, transição e certificado). Fixe o inventário fora do backup,
+compare com a cópia selada e repita após restaurar. Confirme a remoção da
+base de origem no catálogo, a ausência de outras sessões de cliente no
+destino e a ausência de acesso de escrita por logins sem superusuário
+nas tabelas da cerimônia. Verifique a geração revogada no destino.
+Guarde `h23-recovery.json` no artefato joint-capacity do CI. Exija os dois
+tempos e `release=false`. Um arquivo ausente invalida a evidência.
