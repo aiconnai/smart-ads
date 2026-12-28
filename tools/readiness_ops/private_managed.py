@@ -209,8 +209,10 @@ def quarantine(connect):
         raise PrivateManagedError("containment incomplete")
 
 
-def publish(connect, store, approval, clock, *, record, subject, challenge, lease, identity, head, expected_previous, installation, admission, authority):
+def publish(connect, store, approval, clock, *, record, subject, challenge, lease, identity, head, expected_previous, installation, admission, authority=None, issue=None):
     """Burn first. Publish only via separate broker and controlled SET LOCAL ROLE to preinstalled publisher."""
+    if (authority is None) == (issue is None) or not callable(issue if authority is None else authority):
+        raise PrivateManagedError("exactly one permit channel required")
     clock, subject = pc._captured(clock), pc._captured(subject)
     if not challenge or record.subject_digest != _digest(subject) or subject["ceremony_digest"] != lease.ceremony_digest:
         raise ValueError("publication scope mismatch")
@@ -239,7 +241,11 @@ def publish(connect, store, approval, clock, *, record, subject, challenge, leas
         private_roles._verify(connect, cur, schema)
         database._prepare_tx(cur, write=True, lock_key=identity.digest())
         store.consume_receipt(grant.envelope, clock, **pin)
-        _permit(authority, cur, schema, grant, payload)
+        if issue is None:
+            _permit(authority, cur, schema, grant, payload)
+        else:
+            cur.execute("SELECT pg_catalog.pg_current_xact_id()::text")
+            issue(cur.fetchone()[0], schema, grant.receipt_digest, pc._captured(payload))
         fence.fence_effect(cur, lease, expected_head_digest=subject["checkpoint_digest"], effect_id="publication:" + proof.receipt_digest, payload_digest=_digest(payload))
         row = database._cas_in_cursor(cur, identity, expected_previous, lambda *_: head)
         cur.execute("SET CONSTRAINTS ALL IMMEDIATE")
