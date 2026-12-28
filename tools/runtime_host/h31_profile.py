@@ -15,7 +15,7 @@ PIN_KEYS = frozenset({
 })
 OBS_KEYS = frozenset({"executor", "clock", "authority", "provenance"})
 ROLE_OBS_KEYS = frozenset({
-    "config", "total", "running", "state", "app", "image", "at",
+    "config", "region", "total", "running", "state", "app", "image", "at",
     "public_ingress", "public_ports", "provider_egress",
     "auto_start", "auto_restart", "identity", "clock_channel", "attestation",
 })
@@ -291,6 +291,7 @@ def inspect_profile(files, pins, observations, *, at, stopped=False):
                     or type(observed["total"]) is not int or observed["total"] != 1
                     or type(observed["running"]) is not int or observed["running"] != expected_running
                     or observed["state"] != expected_state
+                    or observed["region"] != REGION
                     or observed["app"] != app
                     or observed["image"] != image
                     or observed["at"] != at

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 from http.client import HTTPConnection
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -29,7 +30,7 @@ def probe():
     Path("/data/vector.pem").write_bytes(b"-----BEGIN PRIVATE KEY-----\n" + base64.b64encode(seed)
                                          + b"\n-----END PRIVATE KEY-----\n")
     registry = ArtifactLocator.from_digest("smart_ads/key_authorization_registry/v1", "sha256:" + "a" * 64)
-    env = dict(PYTHONPATH="/app:/app/src:/data", PYTHONDONTWRITEBYTECODE="1",
+    env = dict(os.environ, PYTHONPATH=os.environ["PYTHONPATH"] + ":/data",
                SMART_ADS_CLOCK_KEY_REGISTRY=json.dumps(registry.to_dict()),
                SMART_ADS_CLOCK_KEY_ID="key:ed25519:" + hashlib.sha256(public).hexdigest(),
                SMART_ADS_CLOCK_SIGNER_FACTORY="probe:signer", SMART_ADS_CLOCK_SYNC_SAMPLE_FACTORY="probe:sample",
@@ -44,6 +45,8 @@ def probe():
                 response = conn.getresponse()
                 assert response.status == 200 and response.getheader("X-Effect-Authorized") == "false"
                 att = parse_challenged_attestation(json.loads(response.read()), nonce=nonce)
+                assert att.integrity.key_id == env["SMART_ADS_CLOCK_KEY_ID"]
+                assert att.integrity.key_registry_snapshot_locator == registry
                 msg = p1_signing_message(att.to_dict(), ADR_P1_DOMAIN_PREFIXES[ClockAttestation.SCHEMA])
                 assert try_verify_ed25519(public, msg, base64.b64decode(att.integrity.signature_base64)) is True
                 return

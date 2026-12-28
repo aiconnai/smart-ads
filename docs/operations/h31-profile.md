@@ -55,3 +55,8 @@ manifests públicos de MCP nem habilite efeitos operacionais, retentativas ou re
 retornam `effect_authorized = False`, `dispatch_available = False` e
 `release_authorized = False`. Nunca autorizam provisionamento, retentativas,
 efeitos operacionais ou release. Na ausência de evidência, mantenha `BLOCKED`.
+
+O CI inspeciona o usuário configurado e o efetivo das duas imagens locais.
+O executor usa h31_executor (10001) e o relógio h31_clock (10002), cada qual
+com seu grupo. A região observada de ambas as máquinas deve ser gru.
+O teste em loopback confere a chave, o registro, o desafio e a assinatura.
