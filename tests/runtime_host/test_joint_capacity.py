@@ -250,7 +250,7 @@ def test_capacity_upload_is_separate_from_acceptance_receipt():
     upload = capacity.split("  postgres-governance:")[0]
     assert "name: joint-capacity-${{ github.run_id }}-${{ github.run_attempt }}" in upload
     paths = upload.split("path: |")[1].split("if-no-files-found: error")[0]
-    expected = {"memory-double-128", "memory-double-4096", "memory-double-16384", "postgresql18-4096", "h23-recovery"}
+    expected = {"memory-double-128", "memory-double-4096", "memory-double-16384", "postgresql18-4096", "h23-recovery", "h31-continuity"}
     assert {line.strip() for line in paths.strip().splitlines()} == {
         "${{ runner.temp }}/joint-capacity/" + name + ".json" for name in expected
     }
