@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from tests.readiness_ops.test_private_roles import _custodian
 from tests.readiness_ops._h2 import enrolled, sample, receipt
 from tools.readiness_ops.private_reconciliation import anchor
-from tools.runtime_host import recovery_inventory, offline_witness, private_restore
+from tools.runtime_host import recovery_inventory, offline_witness, h31_continuity
 from tools.readiness_ops.ceremony_identity import _digest
 import multiprocessing
 import os
@@ -178,6 +178,11 @@ def test_joint_backup_restores_without_source(tmp_path, role_keys, monkeypatch):
         def capture(name):
             return backup(volume, root / name, _database(source, layout), ceremony_digest=ceremony, run_digest=run)
 
+        def now():
+            tick = time.monotonic_ns() // 1_000_000
+            return [tick, tick]
+
+        previous_cut = now()
         older = capture("older")
         _run_writer((volume, specs[:3], packet, server.base_url), lease, first["checkpoint_digest"], specs[3].schema)
         current = replace(contract, checkpoint_digest=checkpoint_digest(contract.journal, run))
@@ -194,22 +199,20 @@ def test_joint_backup_restores_without_source(tmp_path, role_keys, monkeypatch):
         witness = root / "independent.sqlite"
         _, trusted = offline_witness.access(witness, rec.contract_digest, None, append=signed)
 
-        def now():
-            tick = time.monotonic_ns() // 1_000_000
-            return [tick, tick]
-
         origin = _database(source, layout)
         target = _database(destination, layout)
         boundary = dict(source=origin.identity()["system_id"], target=target.identity()["system_id"],
                         generation=1, checkpoint=head)
         source_name = origin.identity()["database"]
+        ledger_export = now()
         pinned = recovery_inventory.pin(volume, origin, layout, references=lambda: _references(specs[2]))
         cut = now()
         latest = capture("latest")
         assert pinned == recovery_inventory.sealed(root / "latest", latest.manifest_digest, layout)
         incident = now()
         plan = dict(boundary, **pinned, recovered_at=cut, incident=incident, manifest=latest.manifest_digest,
-                    ceremony=ceremony)
+                    ceremony=ceremony, previous_cut=previous_cut, ledger_export=ledger_export,
+                    response=now(), witness=_digest(signed))
         plan_digest = _digest(plan)
 
         sources.close()  # Drop the source schemas and database before any restore.
@@ -218,9 +221,11 @@ def test_joint_backup_restores_without_source(tmp_path, role_keys, monkeypatch):
         with pytest.raises(JointBackupError, match="not the trusted set"):
             restore(root / "older", restored, target, trusted_manifest_digest=latest.manifest_digest)
         assert older.manifest_digest != latest.manifest_digest and not restored.exists()
+        def witness_digest():
+            return anchor(store, rec, lambda key: offline_witness.access(witness, key, trusted),
+                          sample(3), "challenge_0000000000000003")
+
         def observe():
-            assert anchor(store, rec, lambda key: offline_witness.access(witness, key, trusted),
-                          sample(3), "challenge_0000000000000003") == _digest(signed)
             with pg._require_pg_module().connect(base) as conn:
                 removed = not conn.execute("SELECT FROM pg_database WHERE datname=%s", (source_name,)).fetchall()
             return dict(boundary, source_fenced=removed and not volume.exists(),
@@ -235,11 +240,13 @@ def test_joint_backup_restores_without_source(tmp_path, role_keys, monkeypatch):
             assert mark.payload_digest == PAYLOAD and mark.head_digest == first["checkpoint_digest"]
             return now()
 
-        report = private_restore.rehearse(root / "latest", restored, target, plan=plan, trusted_digest=plan_digest,
-                                          observe=observe, exports=lambda path, db: recovery_inventory.export(path, db, layout),
+        report = h31_continuity.rehearse(root / "latest", restored, target, plan=plan, trusted_digest=plan_digest,
+                                          observe=observe, witness=witness_digest, layout=layout,
                                           completion=completed)
         assert report["state"] == "VERIFIED_OFFLINE" and not report["release"], report
         if directory := os.getenv("SMART_ADS_CAPACITY_DIR"):
+            with (Path(directory) / "h31-continuity.json").open("x") as file:
+                json.dump(report, file)
             with (Path(directory) / "h23-recovery.json").open("x") as file:
                 json.dump(dict(synthetic=True, release=False, rpo_ms=report["rpo_ms"], rto_ms=report["rto_ms"]), file)
         import uuid
