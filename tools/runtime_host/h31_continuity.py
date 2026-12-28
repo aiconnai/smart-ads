@@ -29,11 +29,11 @@ def rehearse(backup, destination, database, *, layout, plan, trusted_digest, wit
             return hold
         check()
         gap = _elapsed(plan["previous_cut"], plan["recovered_at"])
+        _elapsed(plan["previous_cut"], plan["ledger_export"])
         lag = _elapsed(plan["ledger_export"], plan["recovered_at"])
         response = _elapsed(plan["incident"], plan["response"])
         _elapsed(plan["recovered_at"], plan["incident"])
-        if gap > 240_000 or lag > 60_000:
-            return dict(hold, state="OUTSIDE_TARGET")
+        loss = _elapsed(plan["ledger_export"], plan["incident"])
         sealed = recovery_inventory.sealed(backup, plan["manifest"], layout)
         if sealed != {k: plan[k] for k in ("inventory", "versions")}:
             return hold
@@ -49,18 +49,30 @@ def rehearse(backup, destination, database, *, layout, plan, trusted_digest, wit
             check()
             return stamp
 
-        hold["inspect_target"] = True
+        metrics = dict(plan_digest=trusted_digest, witness_digest=plan["witness"],
+                       manifest_digest=plan["manifest"], inventory_digest=plan["inventory"],
+                       snapshot_interval_ms=gap, ledger_lag_ms=lag, response_ms=response, rpo_ms=loss)
+        refused = False
+
+        def admit():
+            nonlocal refused
+            check()
+            refused = gap > 240_000 or lag > 60_000
+            return not refused
+
         result = private_restore.rehearse(
             backup, destination, database, plan=plan, trusted_digest=trusted_digest,
             observe=boundary, exports=lambda path, db: recovery_inventory.export(path, db, layout),
-            completion=finish,
+            completion=finish, before_restore=admit,
         )
+        if result.get("inspect_target") is True:
+            hold["inspect_target"] = True
+        if refused:
+            return dict(hold, state="OUTSIDE_TARGET", **metrics)
         if result["state"] not in {"VERIFIED_OFFLINE", "OUTSIDE_TARGET"}:
             return dict(hold, state=result["state"])
         check()
-        return dict(hold, state=result["state"], plan_digest=trusted_digest, witness_digest=plan["witness"],
-                    manifest_digest=plan["manifest"], inventory_digest=plan["inventory"],
-                    snapshot_interval_ms=gap, ledger_lag_ms=lag, response_ms=response,
-                    rpo_ms=result["rpo_ms"], rto_ms=result["rto_ms"])
+        state = "OUTSIDE_TARGET" if loss > 300_000 else result["state"]
+        return dict(hold, state=state, rto_ms=result["rto_ms"], **metrics)
     except Exception:
         return hold

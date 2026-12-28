@@ -25,3 +25,9 @@ descrevem a decisão. Qualquer falha mantém a quarentena. Em caso de
 `PUBLICATION_UNCERTAIN`, preserve os volumes e a referência, inspecione o
 destino e reconcilie antes de qualquer nova decisão. Nem `VERIFIED_OFFLINE`
 autoriza retentativa, liberação ou efeito real.
+
+Calcule o RPO conjunto do início do export do ledger até o fim do intervalo
+do incidente, incluindo a defasagem em relação ao corte. Um atraso de
+cadência só recebe `OUTSIDE_TARGET` após validar identidade, integridade e
+isolamento. Nesse caso não há restauração nem RTO medido. Um erro anterior
+mantém `QUARANTINED`. A marca `inspect_target` indica tentativa de restauração.
