@@ -18,5 +18,8 @@ docker run --rm --pull never -i --platform linux/amd64 --network none --user 100
     test "$code" = 1
   ' < "$dir/request.json" | jq -se '
     length == 2 and .[0].state == "VERIFIED_OFFLINE" and .[1].state == "BLOCKED" and
+    .[0].reason_code == "OK" and .[1].reason_code == "RUN_ALREADY_RESERVED" and
+    (.[0].digests.synthetic_run_digest | test("^sha256:[0-9a-f]{64}$")) and
+    .[0].digests.synthetic_run_digest == .[1].digests.synthetic_run_digest and
     all(.[]; .synthetic == true and .operational == "BLOCKED" and .dispatch_available == false
       and .retry == false and .release == false and .effect_authorized == false)'

@@ -94,6 +94,7 @@ def _setup_authority(tmp_path: Path, trust: dict[str, Any], name: str = "authori
     auth_dir.mkdir(mode=0o700)
     auth_dir.chmod(0o700)
     (auth_dir / "trusted.json").write_bytes(json.dumps(trust, sort_keys=True).encode("utf-8"))
+    (auth_dir / "trusted.json").chmod(0o600)
     return auth_dir
 
 
@@ -221,6 +222,8 @@ def test_cli_blocks_insecure_dir_symlinks_and_non_canonical_hex(
     assert code == 1
     _assert_safe_invariants(res, "BLOCKED")
 
+    assert res["reason_code"] == "TRUST_UNAVAILABLE"
+
     # Uppercase hex public key in trusted.json must fail closed.
     bad_trust = json.loads(json.dumps(trust))
     bad_trust["keys"]["reviewer"] = bad_trust["keys"]["reviewer"].upper()
@@ -281,6 +284,11 @@ def test_cli_fresh_process_mutations_blocked_without_reservation(
     code, res, _, _ = _run_cli_process(auth_dir, json.dumps(envelope).encode("utf-8"))
     assert code == 1
     _assert_safe_invariants(res, "BLOCKED")
+    assert res["reason_code"] == {
+        "pair_after_sign": "PAIR_DIGEST_MISMATCH", "bad_run_binding": "RUN_DIGEST_MISMATCH",
+        "bad_intent_binding": "INTENT_DIGEST_MISMATCH", "bad_image_pins": "IMAGE_PINS_MISMATCH",
+        "bad_expiry": "EXPIRY_MISMATCH", "profile_egress": "PROFILE_BLOCKED", "revoked_key": "ATTESTATION_REVOKED",
+    }[mutation]
     run_hex = trust["run"].removeprefix("sha256:")
     assert not (auth_dir / run_hex).exists()
     assert not (auth_dir / f"{run_hex}.result").exists()
@@ -368,6 +376,7 @@ def test_trust_mutation_during_execution_blocks_closure(
             raw = trust_path.read_bytes()
             tmp_file = auth_dir / "trusted.swap"
             tmp_file.write_bytes(raw)
+            tmp_file.chmod(0o600)
             os.replace(tmp_file, trust_path)
         return real_compare(*args, **kwargs)
 
@@ -455,5 +464,11 @@ def test_no_closure_on_untrusted_input_or_staging_failure(tmp_path, openssl_sign
 
     code, result, _ = _run_cli_inproc(root, json.dumps(envelope).encode())
     assert code == 1 and result["state"] == "BLOCKED"
+    assert result["reason_code"] == {
+        "substitution": "PAIR_BLOCKED", "permissions": "PERSIST_FAILED",
+        "fifo": "INSECURE_TRUST_FILE", "writable": "INSECURE_TRUST_FILE",
+    }[failure]
+    if failure == "substitution":
+        assert result["digests"]["pair_result_digest"] is None
     assert not list(root.glob("*.result"))
     assert (root / trust["run"][7:]).exists() == (failure in ("permissions", "substitution"))

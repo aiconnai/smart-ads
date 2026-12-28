@@ -557,10 +557,7 @@ def _run_rehearsal(authority_dir: str, raw_stdin: bytes, digests: _Digests) -> d
     ):
         raise _Blocked("PAIR_BLOCKED")
     res_digests = pair_res.get("digests")
-    if type(res_digests) is dict:
-        res_sha = res_digests.get("result_sha256")
-        if type(res_sha) is str and _HEX64_RE.fullmatch(res_sha) is not None:
-            digests.pair_result_digest = "sha256:" + res_sha
+    res_sha = res_digests.get("result_sha256") if type(res_digests) is dict else None
     if pair_res.get("status") != "VERIFIED" or pair_res.get("reason_code") != "OK":
         raise _Blocked("PAIR_BLOCKED")
     cand_sha = res_digests.get("candidate_canonical_sha256") if type(res_digests) is dict else None
@@ -569,7 +566,7 @@ def _run_rehearsal(authority_dir: str, raw_stdin: bytes, digests: _Digests) -> d
         type(cand_sha) is not str
         or _HEX64_RE.fullmatch(cand_sha) is None
         or cand_sha != ref_sha
-        or digests.pair_result_digest is None
+        or type(res_sha) is not str or _HEX64_RE.fullmatch(res_sha) is None
     ):
         raise _Blocked("PAIR_BLOCKED")
     unsigned = dict(res_digests)
@@ -578,6 +575,7 @@ def _run_rehearsal(authority_dir: str, raw_stdin: bytes, digests: _Digests) -> d
             or unsigned.get("envelope_sha256") != h31_pair._sha256_json("smart_ads.h31.pair_envelope.v1", pair)
             or _jcs_digest(pair) != pair_digest):
         raise _Blocked("PAIR_BLOCKED")
+    digests.pair_result_digest = "sha256:" + reported
     digests.pair_canonical_digest = "sha256:" + cand_sha
 
     t1 = _read_monotonic()
@@ -646,8 +644,6 @@ def main(
         if len(args) != 1:
             raise _Blocked("INVALID_CLI_ARGS")
         stream = stdin_stream if stdin_stream is not None else sys.stdin
-        if getattr(stream, "isatty", lambda: False)():
-            raise _Blocked("INVALID_CLI_ARGS")
         raw_stdin = _read_bounded_stream(stream, MAX_STDIN_BYTES)
         result = _run_rehearsal(args[0], raw_stdin, digests)
     except _Blocked as exc:
