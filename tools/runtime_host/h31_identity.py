@@ -178,7 +178,7 @@ def _canonicalize(clean_manifest: dict[str, Any]) -> bytes:
     return raw
 
 
-def _validate_role_mapping(mapping: Any, *, reason: str) -> None:
+def _validate_role_mapping(mapping: Any, *, reason: str) -> dict[str, Any]:
     if not isinstance(mapping, Mapping):
         raise H31IdentityError(reason)
     try:
@@ -191,10 +191,14 @@ def _validate_role_mapping(mapping: Any, *, reason: str) -> None:
         or set(keys) != _ROLE_SET
     ):
         raise H31IdentityError(reason)
+    try:
+        return {role: mapping[role] for role in REQUIRED_ROLES}
+    except Exception:
+        raise H31IdentityError(reason) from None
 
 
 def _validate_trusted(trusted: Any) -> dict[str, bytes]:
-    _validate_role_mapping(trusted, reason="invalid_trusted_keys")
+    trusted = _validate_role_mapping(trusted, reason="invalid_trusted_keys")
     pinned: dict[str, bytes] = {}
     for role in REQUIRED_ROLES:
         raw_pub = trusted[role]
@@ -207,7 +211,7 @@ def _validate_trusted(trusted: Any) -> dict[str, bytes]:
 
 
 def _validate_signatures(signatures: Any) -> dict[str, bytes]:
-    _validate_role_mapping(signatures, reason="invalid_signatures")
+    signatures = _validate_role_mapping(signatures, reason="invalid_signatures")
     parsed: dict[str, bytes] = {}
     for role in REQUIRED_ROLES:
         sig = signatures[role]

@@ -62,3 +62,5 @@ as flags imutáveis `synthetic=true`, `effect_authorized=false`,
 `operational=BLOCKED`. Payloads brutos, segredos e erros brutos nunca são
 emitidos. Em caso de `BLOCKED`, retenha os digests para investigação externa sem
 repetir efeitos nem liberar operação.
+
+O prazo é compartilhado. O supervisor confere cada digest de origem e interrompe na primeira falha. A CLI recusa entrada interativa.

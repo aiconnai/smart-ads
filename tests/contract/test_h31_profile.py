@@ -54,6 +54,7 @@ def profile():
             channel["bind_host"] = "fly-local-6pn"
         observations[kind] = {
             "config": tomllib.loads(files[kind]),
+            "region": "gru",
             "total": 1,
             "running": 1,
             "state": "started",
@@ -387,3 +388,11 @@ def test_malformed_inputs_fail_closed():
     files["clock"] = "app = [unterminated"
     assert inspect_profile(files, pins, observed, at=AT)["status"] == "BLOCKED"
     assert inspect_profile(None, pins, observed, at=AT)["status"] == "BLOCKED"
+
+
+
+@pytest.mark.parametrize("role", ["executor", "clock"])
+def test_effective_region_must_match(role):
+    files, pins, observations = profile()
+    observations[role]["region"] = "iad"
+    assert inspect_profile(files, pins, observations, at=AT)["status"] == "BLOCKED"
