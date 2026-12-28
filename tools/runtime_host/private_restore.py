@@ -15,7 +15,7 @@ def intervals(recovered_at, incident, validated):
     return incident[1] - recovered_at[0], validated[1] - incident[0]
 
 
-def rehearse(backup, destination, database, *, plan, trusted_digest, observe, exports, completion):
+def rehearse(backup, destination, database, *, plan, trusted_digest, observe, exports, completion, before_restore=None):
     """Trusted local observers only. Never lift quarantine, including after validation."""
     hold = dict(state="QUARANTINED", release=False, operational="BLOCKED", retry=False)
     try:
@@ -36,6 +36,9 @@ def rehearse(backup, destination, database, *, plan, trusted_digest, observe, ex
         ceremony = manifest["ceremony"]
         if (manifest["effect_authorized"] is not False or manifest["source"]["system_id"] != plan["source"] or ceremony["ceremony_digest"] != plan["ceremony"]
                 or ceremony["generation"] != plan["generation"] or ceremony["head_digest"] != plan["checkpoint"]):
+            return hold
+        # A stricter policy may veto a verified set, never override a failed check.
+        if before_restore is not None and before_restore() is not True:
             return hold
         hold["inspect_target"] = True
         result = joint_backup.restore(backup, destination, database, trusted_manifest_digest=plan["manifest"])
