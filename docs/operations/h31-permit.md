@@ -38,3 +38,7 @@ emissor em processo separado por `spawn`. O publicador recebe somente o canal
 de emissão, sem a fábrica proprietária. O ambiente descartável de CI administra
 os dois lados e usa autenticação local de teste. Isso não comprova isolamento
 de credenciais por sistema operacional nem autoriza conexão gerenciada.
+
+O código local `unconfirmed` identifica confirmação perdida após gravar a permissão.
+O broker pode ter visto somente o canal fechado. Preserve a evidência em ambos
+os lados e mantenha o recibo consumido. A permissão não prova o commit do head.

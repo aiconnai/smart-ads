@@ -178,7 +178,8 @@ def test_ipc_strict_json_bounds_and_no_leaks(monkeypatch):
             with pytest.raises(permit.PermitError) as exc:
                 issuer.serve_once(srv)
             assert exc.value.code == "invalid" and "SECRET_DSN" not in str(exc.value)
-            if len(raw) <= permit.MAX_FRAME_BYTES and cli.poll(1.0):
+            if len(raw) <= permit.MAX_FRAME_BYTES:
+                assert cli.poll(1.0)
                 reply = cli.recv_bytes(permit.MAX_REPLY_BYTES)
                 assert json.loads(reply) == {"v": 1, "ok": False, "code": "invalid"}
         sender.join(timeout=1.0)
@@ -217,10 +218,49 @@ def test_fail_closed_guards_timeouts_and_client_replay(monkeypatch):
         with pytest.raises(permit.PermitError) as exc:
             slow.serve_once(srv)
         assert exc.value.code == "timeout" and slow.consumed
+    srv, cli = multiprocessing.Pipe(duplex=True)
+    with srv, cli:
         client = permit.pipe_issuer(cli, timeout_s=0.02)
         with pytest.raises(permit.PermitError) as exc:
             client("742", _SCHEMA, _DIGEST, payload)
-        assert exc.value.code == "timeout"
+        assert exc.value.code == "timeout" and not cli.poll()
         with pytest.raises(permit.PermitError) as exc:
             client("742", _SCHEMA, _DIGEST, payload)
         assert exc.value.code == "replay"
+
+
+def test_ack_loss_keeps_issuer_consumed(monkeypatch):
+    payload = _payload()
+    cur = _FakeCursor()
+    issuer = permit.PermitIssuer(owner=_patch_db(monkeypatch, cur), schema=_SCHEMA, broker_pid=42,
+                                 receipt_digest=_DIGEST, expected_payload=payload)
+
+    def lose(*args):
+        raise OSError("not for logs")
+
+    monkeypatch.setattr(permit, "_send_reply", lose)
+    srv, cli = multiprocessing.Pipe()
+    with srv, cli:
+        cli.send_bytes(json.dumps(dict(v=1, tx="742", schema=_SCHEMA, receipt_digest=_DIGEST, payload=payload)).encode())
+        with pytest.raises(permit.PermitError) as exc:
+            issuer.serve_once(srv)
+    assert exc.value.code == "unconfirmed" and issuer.consumed and len(cur.inserts) == 1
+
+
+def test_channel_failure_burns_approval_without_head(private, broker, tmp_path):
+    store, grant, digest, _, kwargs = _live_case(private, broker, tmp_path)
+
+    def fail(*args):
+        assert store.is_receipt_consumed(receipt_digest=digest)
+        raise permit.PermitError("timeout")
+
+    for channels in ({}, dict(authority=private.owner, issue=fail)):
+        with pytest.raises(private_managed.PrivateManagedError, match="exactly one"):
+            private_managed.publish(broker.connect, store, grant, sample(5), **kwargs, **channels)
+    assert not store.is_receipt_consumed(receipt_digest=digest)
+    with direct(private, broker) as conn:
+        with pytest.raises(permit.PermitError, match="timeout"):
+            private_managed.publish(lambda: conn, store, grant, sample(5), issue=fail, **kwargs)
+    assert store.is_receipt_consumed(receipt_digest=digest)
+    assert private.head.read_head(heads._IDENT) is None
+    assert _sql(private.owner, f"SELECT count(*) FROM {private.schema}.publication_permit") == [(0,)]

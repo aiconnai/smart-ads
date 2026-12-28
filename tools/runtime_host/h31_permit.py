@@ -24,6 +24,7 @@ _REQUEST_KEYS: Final[frozenset[str]] = frozenset({"v", "tx", "schema", "receipt_
 _REQUIRED_FIELDS: Final[tuple[str, ...]] = ("ceremony", "admission", "identity", "fingerprint", "published")
 _MESSAGES: Final[dict[str, str]] = {
     "denied": "permit denied",
+    "unconfirmed": "permit recorded without acknowledgement",
     "invalid": "invalid request",
     "tamper": "tamper detected",
     "session": "session mismatch",
@@ -93,7 +94,7 @@ def _validate_tx(tx: Any) -> tuple[str, str]:
 def _encode_json(obj: Any, *, max_bytes: int) -> bytes:
     try:
         raw = json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         raise PermitError("invalid") from None
     if len(raw) > max_bytes:
         raise PermitError("invalid")
@@ -107,7 +108,7 @@ def _decode_json(raw: bytes, *, max_bytes: int) -> dict[str, Any]:
         obj = json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_no_dups, parse_constant=_reject_const)
     except PermitError:
         raise
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
         raise PermitError("invalid") from None
     if type(obj) is not dict:
         raise PermitError("invalid")
@@ -266,7 +267,7 @@ class PermitIssuer:
         try:
             _send_reply(conn, True)
         except OSError:
-            raise PermitError("denied") from None
+            raise PermitError("unconfirmed") from None
 
 
 def pipe_issuer(
