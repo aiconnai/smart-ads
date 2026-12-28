@@ -1,0 +1,23 @@
+# Modelo deliberadamente nao implantavel (H3.1). Preencher somente apos aprovacao.
+app = "REPLACE_PRIVATE_H31_EXECUTOR"
+primary_region = "gru"
+
+[build]
+image = "REPLACE_H31_EXECUTOR_IMAGE_BY_DIGEST"
+
+[env]
+SMART_ADS_RUNTIME_MODE = "h31_synthetic"
+SMART_ADS_CLOCK_HOST = "REPLACE_PRIVATE_H31_CLOCK_HOST"
+SMART_ADS_CLOCK_PORT = "8080"
+SMART_ADS_CLOCK_AUTH_REQUIRED = "true"
+SMART_ADS_EFFECT_AUTHORIZED = "false"
+SMART_ADS_PROFILE = "synthetic"
+SMART_ADS_EGRESS = "deny"
+SMART_ADS_EXPIRES_UTC = "REPLACE_EXPIRY"
+
+[[mounts]]
+source = "h31_executor"
+destination = "/data"
+
+[[restart]]
+policy = "never"
