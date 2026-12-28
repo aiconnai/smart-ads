@@ -151,32 +151,32 @@ def test_rejects_replay_across_roles_wrong_domain_and_tampering(openssl_signers)
         verify(manifest, replayed, trusted, at=_AT, revoked=())
 
     swapped_sigs = {**signatures, "reviewer": signatures["custodian"], "custodian": signatures["reviewer"]}
-    with pytest.raises(H31IdentityError, match="invalid_signature"):
+    with pytest.raises(H31IdentityError, match=r":invalid_signature\Z"):
         verify(manifest, swapped_sigs, trusted, at=_AT, revoked=())
 
     swapped_keys = {**trusted, "reviewer": trusted["custodian"], "custodian": trusted["reviewer"]}
-    with pytest.raises(H31IdentityError, match="invalid_signature"):
+    with pytest.raises(H31IdentityError, match=r":invalid_signature\Z"):
         verify(manifest, swapped_sigs, swapped_keys, at=_AT, revoked=())
 
     wrong_domain = {**signatures, "custodian": sign("custodian", verification_message("reviewer", canonical))}
-    with pytest.raises(H31IdentityError, match="invalid_signature"):
+    with pytest.raises(H31IdentityError, match=r":invalid_signature\Z"):
         verify(manifest, wrong_domain, trusted, at=_AT, revoked=())
 
     no_domain = {role: sign(role, canonical) for role in REQUIRED_ROLES}
-    with pytest.raises(H31IdentityError, match="invalid_signature"):
+    with pytest.raises(H31IdentityError, match=r":invalid_signature\Z"):
         verify(manifest, no_domain, trusted, at=_AT, revoked=())
 
     bad_byte = bytearray(signatures["approver"])
     bad_byte[0] ^= 0x01
-    with pytest.raises(H31IdentityError, match="invalid_signature"):
+    with pytest.raises(H31IdentityError, match=r":invalid_signature\Z"):
         verify(manifest, {**signatures, "approver": bytes(bad_byte)}, trusted, at=_AT, revoked=())
 
     outsider_sigs = sign_manifest(manifest, {"reviewer": "reviewer", "custodian": "custodian", "approver": "outsider"})
-    with pytest.raises(H31IdentityError, match="invalid_signature"):
+    with pytest.raises(H31IdentityError, match=r":invalid_signature\Z"):
         verify(manifest, outsider_sigs, trusted, at=_AT, revoked=())
 
     tampered = _valid_manifest(pair_digest=_digest("9"))
-    with pytest.raises(H31IdentityError, match="invalid_signature"):
+    with pytest.raises(H31IdentityError, match=r":invalid_signature\Z"):
         verify(tampered, signatures, trusted, at=_AT, revoked=())
 
 
@@ -239,7 +239,7 @@ def test_rejects_revoked_identifiers_and_malformed_revocation_sets(openssl_signe
         key_id(trusted["approver"]),
     ]
     for target in revocation_targets:
-        with pytest.raises(H31IdentityError, match="revoked"):
+        with pytest.raises(H31IdentityError, match=r":revoked\Z"):
             verify(manifest, signatures, trusted, at=_AT, revoked={target})
 
     for bad_revoked in (None, manifest_digest, b"sha256:" + b"a" * 64, {manifest_digest: True}, {"SHA256:" + "a" * 64}, {"bad"}):
@@ -318,7 +318,7 @@ def test_fails_closed_on_verifier_errors_non_bool_and_redacts_secrets(openssl_si
         verify(manifest, signatures, trusted, at=_AT, revoked=())
 
     monkeypatch.setattr(h31_identity, "try_verify_ed25519", lambda *_: 1)
-    with pytest.raises(H31IdentityError, match="invalid_signature"):
+    with pytest.raises(H31IdentityError, match=r":invalid_signature\Z"):
         verify(manifest, signatures, trusted, at=_AT, revoked=())
 
     def exploding_verifier(*_):
@@ -360,3 +360,22 @@ def test_runtime_module_contains_no_signing_or_secret_loading() -> None:
     }
     assert imported.isdisjoint(forbidden)
     assert all("sign" not in name.lower() for name in h31_identity.__all__)
+
+
+@pytest.mark.parametrize("reason", ["invalid_trusted_keys", "invalid_signatures"])
+def test_unavailable_role_value_is_redacted(openssl_signers, reason):
+    class Broken(dict):
+        def __getitem__(self, key):
+            raise RuntimeError("CANARY-SECRET")
+
+    trusted, _, _, sign = openssl_signers
+    manifest = _valid_manifest()
+    signatures = sign(manifest)
+    if reason == "invalid_signatures":
+        signatures = Broken(signatures)
+    else:
+        trusted = Broken(trusted)
+    with pytest.raises(H31IdentityError) as exc:
+        verify(manifest, signatures, trusted, at=_AT, revoked=[])
+    assert exc.value.reason == reason and "CANARY" not in str(exc.value)
+    assert exc.value.__cause__ is None
