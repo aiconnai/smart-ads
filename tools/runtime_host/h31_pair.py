@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from typing import Any
 
 RESULT_SCHEMA = "smart_ads.h31.pair_result.v1"
@@ -671,25 +672,25 @@ def _compare_envelope(envelope: Any, *, timeout_s: float) -> dict[str, Any]:
     envelope_sha256 = _sha256_json("smart_ads.h31.pair_envelope.v1", envelope)
     exe = _trusted_executable()
     script = _trusted_script_path()
-    cand_out = _run_isolated_worker(
-        "candidate", cand_bytes, exe=exe, script=script, timeout_s=timeout_s
-    )
-    ref_out = _run_isolated_worker(
-        "reference", ref_bytes, exe=exe, script=script, timeout_s=timeout_s
-    )
+    deadline = time.monotonic() + timeout_s
+
+    def run(role, data):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return _WorkerOutcome(status="BLOCKED", reason_code="WORKER_TIMEOUT")
+        result = _run_isolated_worker(role, data, exe=exe, script=script, timeout_s=remaining)
+        if result.status == "OK":
+            if time.monotonic() > deadline:
+                return _WorkerOutcome(status="BLOCKED", reason_code="WORKER_TIMEOUT")
+            expected = _sha256_json(f"smart_ads.h31.{role}_source.v1", envelope[role])
+            if result.source_sha256 != expected:
+                return _WorkerOutcome(status="BLOCKED", reason_code="WORKER_INCONSISTENT_OUTPUT")
+        return result
+
+    cand_out = run("candidate", cand_bytes)
+    ref_out = run("reference", ref_bytes) if cand_out.status == "OK" else _SKIPPED_WORKER
     if cand_out.status != "OK" or ref_out.status != "OK":
-        if cand_out.reason_code == "WORKER_TIMEOUT" or ref_out.reason_code == "WORKER_TIMEOUT":
-            reason = "WORKER_TIMEOUT"
-        elif cand_out.status != "OK" and ref_out.status != "OK":
-            reason = (
-                cand_out.reason_code
-                if cand_out.reason_code == ref_out.reason_code
-                else "BOTH_WORKERS_BLOCKED"
-            )
-        elif cand_out.status != "OK":
-            reason = cand_out.reason_code
-        else:
-            reason = ref_out.reason_code
+        reason = cand_out.reason_code if cand_out.status != "OK" else ref_out.reason_code
         return _build_result(
             status="BLOCKED",
             reason_code=reason,
@@ -827,10 +828,10 @@ def main(
         _write_json_line(out, _build_result(status="BLOCKED", reason_code="INVALID_CLI_ARGS"))
         return 1
     try:
-        raw = _read_bounded_stream(
-            stdin_stream if stdin_stream is not None else sys.stdin,
-            MAX_STDIN_BYTES,
-        )
+        stream = stdin_stream if stdin_stream is not None else sys.stdin
+        if getattr(stream, "isatty", lambda: False)():
+            raise _ValidationError("MISSING_INPUT")
+        raw = _read_bounded_stream(stream, MAX_STDIN_BYTES)
         result = _compare_raw_bytes(raw, timeout_s=DEFAULT_TIMEOUT_SECONDS)
     except _ValidationError as exc:
         result = _build_result(status="BLOCKED", reason_code=exc.code)

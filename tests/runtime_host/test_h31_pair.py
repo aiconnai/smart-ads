@@ -397,11 +397,15 @@ def test_rejects_duplicates_empty_bounds_and_mismatches() -> None:
 def test_rejects_worker_timeout_partial_and_inconsistent_outputs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    calls = []
+
     def _raise_timeout(*_args: Any, **_kwargs: Any) -> Any:
+        calls.append(1)
         raise subprocess.TimeoutExpired(cmd=["python"], timeout=0.01)
 
     monkeypatch.setattr(h31_pair.subprocess, "run", _raise_timeout)
     res_timeout = compare(example(), timeout_s=0.05)
+    assert len(calls) == 1 and res_timeout["workers"]["reference"]["status"] == "SKIPPED"
     _assert_safe_invariants(res_timeout)
     assert res_timeout["status"] == "BLOCKED"
     assert res_timeout["reason_code"] == "WORKER_TIMEOUT"
@@ -447,7 +451,7 @@ def test_rejects_worker_timeout_partial_and_inconsistent_outputs(
         res = compare(example())
         _assert_safe_invariants(res)
         assert res["status"] == "BLOCKED"
-        assert res["workers"]["candidate"]["reason_code"] == expected_reason
+        assert res["reason_code"] == res["workers"]["candidate"]["reason_code"] == expected_reason
         serialized = json.dumps(res)
         assert "SECRET_TRACEBACK_LEAK" not in serialized
         assert "SECRET_STDERR" not in serialized
@@ -481,3 +485,29 @@ def test_cli_bounds_and_zero_raw_payload_leakage() -> None:
     proc_args = _run_cli(b"{}", "--unexpected")
     assert proc_args.returncode == 1
     assert json.loads(proc_args.stdout.decode("utf-8"))["reason_code"] == "INVALID_CLI_ARGS"
+
+
+@pytest.mark.parametrize("role", ["candidate", "reference"])
+def test_rejects_substituted_source(monkeypatch, role):
+    run = subprocess.run
+
+    def substitute(cmd, **kwargs):
+        proc = run(cmd, **kwargs)
+        if cmd[-1] == role:
+            data = json.loads(proc.stdout)
+            data["source_sha256"] = "f" * 64
+            proc.stdout = json.dumps(data).encode()
+        return proc
+
+    monkeypatch.setattr(h31_pair.subprocess, "run", substitute)
+    result = compare(example())
+    assert result["status"] == "BLOCKED"
+    assert result["reason_code"] == "WORKER_INCONSISTENT_OUTPUT"
+
+
+def test_cli_tty_returns_without_reading():
+    import io
+    from types import SimpleNamespace
+    output = io.StringIO()
+    assert h31_pair.main(argv=[], stdin_stream=SimpleNamespace(isatty=lambda: True), stdout_stream=output) == 1
+    assert json.loads(output.getvalue())["reason_code"] == "MISSING_INPUT"
