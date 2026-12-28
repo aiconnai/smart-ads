@@ -116,6 +116,16 @@ def test_direct_rejects_tamper_wrong_pid_tx_and_replay(private, broker, tmp_path
                 with pytest.raises(permit.PermitError) as exc:
                     issuer.issue(bad_tx, private.schema, digest, payload)
                 assert exc.value.code == "session"
+            count = f"SELECT count(*) FROM {private.schema}.publication_permit"
+            assert _sql(private.owner, count) == [(0,)]
+            control = permit.PermitIssuer(
+                owner=private.owner, schema=private.schema, broker_pid=pid,
+                receipt_digest=digest, expected_payload=payload,
+            )
+            control.issue(tx, private.schema, digest, payload)
+            assert control.consumed and _sql(private.owner, count) == [(1,)]
+            with pytest.raises(permit.PermitError, match="replay"):
+                control.issue(tx, private.schema, digest, payload)
         stale_issuer = permit.PermitIssuer(
             owner=private.owner, schema=private.schema, broker_pid=pid,
             receipt_digest=digest, expected_payload=payload,
@@ -123,7 +133,7 @@ def test_direct_rejects_tamper_wrong_pid_tx_and_replay(private, broker, tmp_path
         with pytest.raises(permit.PermitError) as exc:
             stale_issuer.issue(tx, private.schema, digest, payload)
         assert exc.value.code == "session"
-    assert _sql(private.owner, f"SELECT count(*) FROM {private.schema}.publication_permit") == [(0,)]
+    assert _sql(private.owner, count) == [(1,)]
 
 
 class _FakeCursor:
