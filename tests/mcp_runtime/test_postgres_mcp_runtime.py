@@ -294,6 +294,7 @@ def test_pg18_concurrent_db_sync_readers_and_rollback_detection() -> None:
             with McpHttpServer(follower_svc, resolver, config=McpHttpServerConfig()) as srv:
                 host, port = srv.server_address
                 ep1_seen = threading.Event()
+                ep3_seen = threading.Event()
                 stop_flag = threading.Event()
                 errors: list[BaseException] = []
                 observed: list[str] = []
@@ -317,6 +318,8 @@ def test_pg18_concurrent_db_sync_readers_and_rollback_detection() -> None:
                             local.append(clicks)
                             if clicks == "12":
                                 ep1_seen.set()
+                            elif clicks == "27":
+                                ep3_seen.set()
                     except BaseException as exc:  # noqa: BLE001
                         errors.append(exc)
                     with obs_lock:
@@ -337,21 +340,25 @@ def test_pg18_concurrent_db_sync_readers_and_rollback_detection() -> None:
                 with ThreadPoolExecutor(max_workers=6) as pool:
                     futs = [pool.submit(_http_reader) for _ in range(4)]
                     futs.extend(pool.submit(_db_sync_worker) for _ in range(2))
-                    assert ep1_seen.wait(timeout=5.0)
-                    writer_svc.promote_snapshot(
-                        snapshot_locator=ep2.snapshot_locator,
-                        registry_locator=world.reg_loc,
-                        scope_inventory_locators={PINNA_SCOPE.key: (ep2.inventory_locator,)},
-                        promoted_at_utc="2026-11-11T03:08:10Z",
-                    )
-                    writer_svc.promote_snapshot(
-                        snapshot_locator=ep3.snapshot_locator,
-                        registry_locator=world.reg_loc,
-                        scope_inventory_locators={PINNA_SCOPE.key: (ep3.inventory_locator,)},
-                        promoted_at_utc="2026-11-11T03:09:10Z",
-                    )
-                    follower_svc.sync_from_pointer()
-                    stop_flag.set()
+                    try:
+                        assert ep1_seen.wait(timeout=5.0)
+                        writer_svc.promote_snapshot(
+                            snapshot_locator=ep2.snapshot_locator,
+                            registry_locator=world.reg_loc,
+                            scope_inventory_locators={PINNA_SCOPE.key: (ep2.inventory_locator,)},
+                            promoted_at_utc="2026-11-11T03:08:10Z",
+                        )
+                        writer_svc.promote_snapshot(
+                            snapshot_locator=ep3.snapshot_locator,
+                            registry_locator=world.reg_loc,
+                            scope_inventory_locators={PINNA_SCOPE.key: (ep3.inventory_locator,)},
+                            promoted_at_utc="2026-11-11T03:09:10Z",
+                        )
+                        follower_svc.sync_from_pointer()
+                        # A synchronized pointer does not imply an HTTP reader has observed it.
+                        assert ep3_seen.wait(timeout=5.0), "no complete epoch 3 response"
+                    finally:
+                        stop_flag.set()
                     for f in futs:
                         f.result()
 
