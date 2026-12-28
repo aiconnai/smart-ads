@@ -58,11 +58,14 @@ def _valid_manifest(**overrides) -> dict:
 @pytest.fixture(scope="module")
 def openssl_signers(tmp_path_factory):
     """Test-only local OpenSSL Ed25519 signers; zero network, never used in runtime."""
+    return make_signers(tmp_path_factory.mktemp("h31_synthetic_keys"))
+
+
+def make_signers(workdir):
     openssl = shutil.which("openssl")
     assert openssl is not None, "local openssl binary is required for Ed25519 test signers"
     assert is_available() is True, "OpenSSL 3 libcrypto is required for Ed25519 verification"
 
-    workdir = tmp_path_factory.mktemp("h31_synthetic_keys")
     priv_paths: dict[str, object] = {}
     pub_keys: dict[str, bytes] = {}
     counter = 0

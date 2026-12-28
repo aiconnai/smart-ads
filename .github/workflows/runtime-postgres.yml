@@ -65,7 +65,7 @@ jobs:
           export SMART_ADS_TEST_PG_BIN_DIR="$PG18_BIN"
           export SMART_ADS_CAPACITY_DIR="$RUNNER_TEMP/joint-capacity"
           mkdir -m 700 "$SMART_ADS_CAPACITY_DIR"
-          suites=(tests/d4_runtime)
+          suites=(tests/d4_runtime tests/contract/test_h31_profile.py)
           if [[ -d tests/catalog_runtime ]]; then suites+=(tests/catalog_runtime); fi
           if [[ -d tests/provider_runtime ]]; then suites+=(tests/provider_runtime); fi
           if [[ -d tests/runtime_ops ]]; then suites+=(tests/runtime_ops); fi

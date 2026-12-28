@@ -67,3 +67,15 @@ O artefato `h31-images` registra o SHA e os dois digests de configuração
 Docker locais. Eles permitem identificar as imagens do ensaio, mas ainda
 é preciso atestar a proveniência do manifesto OCI antes de qualquer uso
 privado. Nenhuma imagem é enviada a um registro.
+
+No mesmo job, após instalar os pacotes de teste fixados, rode
+`bash deploy/homologation/h31-smoke.sh`. O script usa o inventário
+de `RUNNER_TEMP` criado pelo passo anterior. Ele assina uma amostra
+sintética no host e monta apenas a referência pública em leitura.
+O supervisor usa a imagem do executor com UID 10003, rede desativada
+e uma reserva efêmera. A segunda invocação no mesmo diretório deve
+bloquear a repetição. O worker Python recebe dados por stdin e usa
+o mesmo UID do supervisor neste teste. Verifique o isolamento por
+identidade e volume em ambiente privado antes de qualquer uso real.
+O [roteiro de integração](../../docs/operations/h31-rehearsal.md)
+delimita o que este teste demonstra.
