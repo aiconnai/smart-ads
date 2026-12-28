@@ -57,3 +57,13 @@ O CI roda `bash deploy/homologation/smoke.sh` em Linux, constrói os dois
 alvos e testa a recusa com rede desativada e diretórios vazios efêmeros.
 Isso verifica as entradas e seus códigos de saída, sem publicar imagens.
 Para um ensaio com admissão, preserve a autoridade fora do rollback do executor.
+
+## H3.1 · Conferência do build local
+
+O teste de CI confere a revisão gravada nas duas imagens e executa uma
+consulta assinada ao relógio em loopback, dentro do contêiner sem rede.
+O vetor público de teste é injetado por stdin e fica apenas no tmpfs.
+O artefato `h31-images` registra o SHA e os dois digests de configuração
+Docker locais. Eles permitem identificar as imagens do ensaio, mas ainda
+é preciso atestar a proveniência do manifesto OCI antes de qualquer uso
+privado. Nenhuma imagem é enviada a um registro.

@@ -5,6 +5,7 @@ COPY src/smart_ads /app/src/smart_ads
 COPY tools/runtime_host/__init__.py /app/tools/runtime_host/
 USER 65532:65532
 FROM base AS clock
+COPY tools/governance/_openssl_ed25519.py /app/tools/governance/
 COPY tools/runtime_host/_host_config.py tools/runtime_host/clock_entrypoint.py tools/runtime_host/clock_server.py /app/tools/runtime_host/
 STOPSIGNAL SIGINT
 RUN python -c "import tools.runtime_host.clock_entrypoint"

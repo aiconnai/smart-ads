@@ -15,3 +15,22 @@ for target in clock executor; do
     jq -e '.state == "BLOCKED" and .dispatch_available == false and .effect_authorized == false' <<<"$output"
   fi
 done
+
+for target in clock executor; do
+  revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "smart-ads-h23-$target:local")
+  [[ "$revision" == "$(git rev-parse HEAD)" ]]
+  image=$(docker image inspect --format '{{.Id}}' "smart-ads-h23-$target:local")
+  [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
+  if [[ $target == clock ]]; then clock="$image"; else executor="$image"; fi
+done
+docker run --rm --pull never -i --platform linux/amd64 --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --tmpfs /data:uid=65532,gid=65532,mode=0700 \
+  --entrypoint sh smart-ads-h23-clock:local -ec 'cat > /data/probe.py && python /data/probe.py' \
+  < deploy/homologation/clock_probe.py
+
+[[ "$clock" != "$executor" ]]
+if [[ -n "${RUNNER_TEMP:-}" ]]; then
+  jq -n --arg sha "$revision" --arg clock "$clock" --arg executor "$executor" \
+    '{schema:"smart_ads/h31_image_configs/v1",sha:$sha,config_digests:{clock:$clock,executor:$executor},
+      synthetic:true,effect_authorized:false}' > "$RUNNER_TEMP/h31-images.json"
+fi
