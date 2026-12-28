@@ -48,6 +48,12 @@ jobs:
           persist-credentials: false
       - name: Build and check both offline entrypoints without publishing
         run: bash deploy/homologation/smoke.sh
+      - name: Retain offline image configuration digests
+        uses: actions/upload-artifact@v4
+        with:
+          name: h31-images-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/h31-images.json
+          if-no-files-found: error
       - uses: actions/setup-python@v5
         with: *pytest_python
       - name: Generate hash-pinned Linux requirements from uv.lock

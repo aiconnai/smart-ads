@@ -63,9 +63,10 @@ def test_clock_restart_and_loss(tmp_path, ed25519):
 def test_separate_image_targets():
     source = Path("deploy/homologation/Containerfile").read_text()
     assert source.count("ENTRYPOINT") == 2
-    assert [line for line in source.splitlines() if line.startswith("USER ")] == ["USER 65532:65532"]
+    assert [line for line in source.splitlines() if line.startswith("USER ")] == [
+        "USER h31_clock:h31_clock", "USER h31_executor:h31_executor"]
     assert source.count("FROM base AS ") == 2
-    assert "USER 65532:65532" in source and "EXPOSE" not in source
+    assert "EXPOSE" not in source
     assert "clock_entrypoint" in source and "offline_executor" in source
     assert "mcp_entrypoint" not in source
     assert "docs/adr/ADR-0001-smart-ads-read-gateway.md" in source
