@@ -185,14 +185,20 @@ def test_ipc_strict_json_bounds_and_no_leaks(monkeypatch):
         with srv, cli:
             issuer = permit.PermitIssuer(owner=owner, schema=_SCHEMA, broker_pid=42, receipt_digest=_DIGEST, expected_payload=payload)
             sender = _send_bg(cli, raw)
-            with pytest.raises(permit.PermitError) as exc:
-                issuer.serve_once(srv)
-            assert exc.value.code == "invalid" and "SECRET_DSN" not in str(exc.value)
-            if len(raw) <= permit.MAX_FRAME_BYTES:
-                assert cli.poll(1.0)
-                reply = cli.recv_bytes(permit.MAX_REPLY_BYTES)
-                assert json.loads(reply) == {"v": 1, "ok": False, "code": "invalid"}
-        sender.join(timeout=1.0)
+            try:
+                with pytest.raises(permit.PermitError) as exc:
+                    issuer.serve_once(srv)
+                assert exc.value.code == "invalid" and "SECRET_DSN" not in str(exc.value)
+                if len(raw) <= permit.MAX_FRAME_BYTES:
+                    assert cli.poll(1.0)
+                    reply = cli.recv_bytes(permit.MAX_REPLY_BYTES)
+                    assert json.loads(reply) == {"v": 1, "ok": False, "code": "invalid"}
+            finally:
+                # The size limit can reject the header before the sender writes the body.
+                # Release a blocked write, then join before closing the sender's handle.
+                srv.close()
+                sender.join(timeout=2.0)
+                assert not sender.is_alive()
     assert cur.inserts == []
     leak_cur = _FakeCursor(fail_insert=True)
     srv, cli = multiprocessing.Pipe(duplex=True)
@@ -203,6 +209,7 @@ def test_ipc_strict_json_bounds_and_no_leaks(monkeypatch):
         with pytest.raises(permit.PermitError) as exc:
             permit.pipe_issuer(cli, timeout_s=2.0)("742", _SCHEMA, _DIGEST, payload)
         t.join(timeout=2.0)
+        assert not t.is_alive()
         assert exc.value.code == "denied" and "SECRET_DSN_LEAK" not in str(exc.value) and "SECRET_DSN_LEAK" not in repr(issuer)
 
 
