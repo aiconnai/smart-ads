@@ -4,7 +4,7 @@ Consulte a [matriz da Rodada 5](acceptance-7b.md) para o ensaio offline, as pend
 
 [BPMN](../bpmn/certificacao-7b.bpmn) · [PDF](../bpmn/certificacao-7b.pdf) · [Contratos de execução](../../tools/readiness_ops/README.md)
 
-O diagrama descreve seis entradas. Use apenas dados sintéticos e provedores simulados no ensaio. Uma execução real exige decisão e evidências próprias. O registro da pré-checagem nunca substitui uma assinatura ou concede permissão.
+O diagrama descreve as entradas independentes da preparação, da recuperação e da comparação. Use apenas dados sintéticos e provedores simulados no ensaio. Uma execução real exige decisão e evidências próprias. O registro da pré-checagem nunca substitui uma assinatura ou concede permissão.
 
 ## 1. Preparar a cerimônia
 
