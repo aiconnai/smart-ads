@@ -22,7 +22,7 @@ GROUPS = {
 def matrix():
     raw = Path(__file__).with_name("acceptance_cases.txt").read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
-    if digest != "702a62e3d423a84c7875d1c0d14c796945066f8c0c48c0944453be53db61ee2c":
+    if digest != "a4c1d9232464b4939c4990400af28bb39bb77f4424a168e2e569a0358fc39c29":
         raise ValueError("mandatory acceptance baseline changed")
     lines = raw.decode("utf-8").splitlines()
     cases = set()
@@ -47,7 +47,8 @@ def coverage(count, digest):
 
 def receipt(root, env, sha):
     expected, digest = matrix()
-    private_prefix = ("tests.readiness_ops.test_private_", "tests.readiness_ops.test_h22_", "tests.runtime_host.test_h22_", "tests.readiness_ops.test_h23_", "tests.runtime_host.test_h23_")
+    private_prefix = ("tests.readiness_ops.test_private_", "tests.readiness_ops.test_h22_", "tests.runtime_host.test_h22_", "tests.readiness_ops.test_h23_", "tests.runtime_host.test_h23_",
+                      "tests.readiness_ops.test_h31_", "tests.runtime_host.test_h31_", "tests.contract.test_h31_")
     for suite in root.iter("testsuite"):
         if any(suite.get(key, "0") != "0" for key in ("errors", "failures")):
             raise ValueError("unsuccessful test suite")

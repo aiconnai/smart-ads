@@ -60,6 +60,8 @@ jobs:
         run: *pytest_locked_requirements
       - name: Install hash-pinned test and build dependencies
         run: *pytest_locked_install
+      - name: Verify signed offline pair and reject replay inside executor
+        run: bash deploy/homologation/h31-smoke.sh
       - name: Install pinned DuckDB CLI and run integration tests
         env:
           SMART_ADS_REQUIRE_DUCKDB: '1'

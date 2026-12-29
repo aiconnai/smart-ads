@@ -54,3 +54,14 @@ cada mapa detalha a respectiva decisão de [preparação](bpmn/preparacao-7b.pdf
 [admissão](bpmn/certificacao-7b.pdf) ou [continuidade](bpmn/continuidade.pdf).
 O publicador efêmero existe apenas na transação do ensaio H2.C. As restrições
 de publicação dos papéis permanentes de H1.C continuam vigentes.
+
+### H3.1 · Fronteiras da homologação sintética
+
+O [supervisor offline](operations/h31-rehearsal.md) verifica as três
+assinaturas e o perfil, reserva a execução e compara as fontes simuladas
+em processos separados. O [emissor de permissão](operations/h31-permit.md)
+e a [recuperação conjunta](operations/h31-continuity.md) são exercitados
+em casos independentes no PostgreSQL descartável do CI. A CLI de comparação
+não recebe uma conexão de proprietário e não publica nenhuma ponta.
+O [roteiro](operations/certification-7b.md) distingue recibo de aceitação,
+medidas de recuperação e autorização operacional.

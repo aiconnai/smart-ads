@@ -83,7 +83,9 @@ def test_current_decision_refuses_other_coverage(change):
         _check_proof(raw, pin, SHA, clock, current=True)
 
 
-@pytest.mark.parametrize("module", ["tests.readiness_ops.test_private_roles", "tests.readiness_ops.test_h22_new", "tests.runtime_host.test_h22_new"])
+@pytest.mark.parametrize("module", ["tests.readiness_ops.test_private_roles", "tests.readiness_ops.test_h22_new", "tests.runtime_host.test_h22_new",
+                                    "tests.readiness_ops.test_h31_new", "tests.runtime_host.test_h31_new",
+                                    "tests.contract.test_h31_new"])
 def test_new_private_case_requires_reviewed_manifest(module):
     root = suite()
     ET.SubElement(root, "testcase", classname=module, name="test_new")

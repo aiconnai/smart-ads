@@ -115,3 +115,19 @@ PYTHONPATH=.:src python -B -m pytest -q -rs -W error tests/readiness_ops/test_ro
 ## Fluxo 06 · Inspeção da composição privada
 
 A [inspeção offline](../../tools/readiness_ops/PRIVATE_COMPOSITION.md) exige o contrato H1.A e uma referência de matrícula independente. Compare os dois descritores e os slots sintéticos. Em caso de divergência, encerre a inspeção sem resolver credenciais. Mesmo com resultado favorável, a execução privada permanece indisponível.
+
+## H3.1 · Ensaio privado com dados sintéticos
+
+Siga o [roteiro supervisionado](h31-rehearsal.md). A revisão exerce três
+caminhos independentes no mesmo candidato de CI.
+
+| Caminho | Evidência a conferir | Interromper quando |
+| --- | --- | --- |
+| [Comparação](h31-pair.md), [identidades](h31-identity.md) e [perfil](h31-profile.md) | Imagens da mesma revisão, assinaturas distintas, reserva exclusiva e repetição recusada | A autoridade mudar, expirar ou divergir dos dados |
+| [Permissão de publicação](h31-permit.md) | PostgreSQL 18 descartável, transação do broker, aprovação consumida e ponta observada | Sessão inválida, resposta ausente ou commit incerto |
+| [Recuperação](h31-continuity.md) | Inventário e testemunha externos ao destino, isolamento e tempos do incidente | Referência antiga, conjunto parcial ou meta excedida |
+
+Exija o recibo de aceitação com a matriz do commit testado, os testes OCI
+e o artefato de continuidade da mesma revisão. Um recibo de PR comprova a
+combinação temporária testada pelo GitHub. A revisão integrada na main
+precisa de evidência própria. Mantenha a 7B real bloqueada.

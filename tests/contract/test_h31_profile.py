@@ -12,7 +12,7 @@ SOURCE_REPO = "https://git.invalid/smart-ads/core"
 ISSUER = "https://provenance.invalid/ci"
 
 
-def profile():
+def profile(*, git_sha=GIT_SHA, images=None):
     files = {}
     observations = {"provenance": {}}
     clock_app = "smart-ads-h31-abcdef12-clock"
@@ -27,7 +27,7 @@ def profile():
         "images": {},
         "expiry": END,
         "clock_host": clock_host,
-        "git_sha": GIT_SHA,
+        "git_sha": git_sha,
         "source_repo": SOURCE_REPO,
         "provenance_issuer": ISSUER,
         "identities": identities,
@@ -35,7 +35,7 @@ def profile():
     }
     for kind, img_digit, att_digit in (("executor", "1", "3"), ("clock", "2", "4")):
         name = pins["apps"][kind] = f"smart-ads-h31-abcdef12-{kind}"
-        digest = "sha256:" + img_digit * 64
+        digest = "sha256:" + img_digit * 64 if images is None else images[kind]
         image = pins["images"][kind] = f"registry.invalid/h31-{kind}@{digest}"
         raw = Path(f"deploy/homologation/h31-{kind}.fly.toml").read_text()
         files[kind] = (
@@ -73,7 +73,7 @@ def profile():
                 "app": name,
                 "image": image,
                 "image_digest": digest,
-                "git_sha": GIT_SHA,
+                "git_sha": git_sha,
                 "identity": dict(identities[kind]),
                 "statement_digest": "sha256:" + att_digit * 64,
                 "verified": True,
@@ -84,7 +84,7 @@ def profile():
             "role": kind,
             "image": image,
             "image_digest": digest,
-            "git_sha": GIT_SHA,
+            "git_sha": git_sha,
             "source_repo": SOURCE_REPO,
             "issuer": ISSUER,
             "predicate_type": "https://slsa.dev/provenance/v1",

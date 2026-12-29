@@ -12,6 +12,7 @@
     <bpmn:participant id="ExecutorH23Pool" name="ExecutorH23" processRef="ExecutorH23" />
     <bpmn:participant id="ClosureH23Pool" name="ClosureH23" processRef="ClosureH23" />
     <bpmn:participant id="PairH31Pool" name="PairH31" processRef="PairH31" />
+    <bpmn:participant id="IntegratedH31Pool" name="IntegratedH31" processRef="IntegratedH31" />
   </bpmn:collaboration>
   <bpmn:process id="Admission" name="Preparar a cerimônia" isExecutable="false">
     <bpmn:documentation>Confira a inscrição ou a sucessão da cabeça sob custódia. A decisão v3 não concede autoridade ao executor. Use dados sintéticos e referências independentes. Revalide o inventário antes da coleta e da publicação. Se houver divergência, interrompa o ensaio.</bpmn:documentation>
@@ -837,6 +838,81 @@
     <bpmn:sequenceFlow id="PairH31Hold2ToStop2" sourceRef="PairH31Hold2" targetRef="PairH31Stop2" />
     <bpmn:sequenceFlow id="PairH31Check3ToHold3" sourceRef="PairH31Check3" targetRef="PairH31Hold3" name="Não" />
     <bpmn:sequenceFlow id="PairH31Hold3ToStop3" sourceRef="PairH31Hold3" targetRef="PairH31Stop3" />
+  </bpmn:process>
+  <bpmn:process id="IntegratedH31" name="Ensaio privado supervisionado" isExecutable="false">
+    <bpmn:documentation>H3.1.F / Ensaio local com dados sintéticos. Nenhuma decisão permite acesso a provedores ou produção.</bpmn:documentation>
+    <bpmn:startEvent id="IntegratedH31Start" name="Admissão">
+      <bpmn:outgoing>IntegratedH31StartToStep1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="IntegratedH31Step1" name="Conferir identidade, perfil e relógio">
+      <bpmn:incoming>IntegratedH31StartToStep1</bpmn:incoming>
+      <bpmn:outgoing>IntegratedH31Step1ToCheck1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="IntegratedH31Check1" name="Coerentes?">
+      <bpmn:incoming>IntegratedH31Step1ToCheck1</bpmn:incoming>
+      <bpmn:outgoing>IntegratedH31Check1ToStep2</bpmn:outgoing>
+      <bpmn:outgoing>IntegratedH31Check1ToHold1</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="IntegratedH31Hold1" name="Recusar a admissão">
+      <bpmn:incoming>IntegratedH31Check1ToHold1</bpmn:incoming>
+      <bpmn:outgoing>IntegratedH31Hold1ToStop1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="IntegratedH31Stop1" name="Suspenso">
+      <bpmn:incoming>IntegratedH31Hold1ToStop1</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="IntegratedH31Step2" name="Reservar uma vez e comparar o par">
+      <bpmn:incoming>IntegratedH31Check1ToStep2</bpmn:incoming>
+      <bpmn:outgoing>IntegratedH31Step2ToCheck2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="IntegratedH31Check2" name="Verificado?">
+      <bpmn:incoming>IntegratedH31Step2ToCheck2</bpmn:incoming>
+      <bpmn:outgoing>IntegratedH31Check2ToStep3</bpmn:outgoing>
+      <bpmn:outgoing>IntegratedH31Check2ToHold2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="IntegratedH31Hold2" name="Isolar sem repetir a leitura">
+      <bpmn:incoming>IntegratedH31Check2ToHold2</bpmn:incoming>
+      <bpmn:outgoing>IntegratedH31Hold2ToStop2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="IntegratedH31Stop2" name="Suspenso">
+      <bpmn:incoming>IntegratedH31Hold2ToStop2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="IntegratedH31Step3" name="Confrontar o resultado e a evidência">
+      <bpmn:incoming>IntegratedH31Check2ToStep3</bpmn:incoming>
+      <bpmn:outgoing>IntegratedH31Step3ToCheck3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="IntegratedH31Check3" name="Confirmado?">
+      <bpmn:incoming>IntegratedH31Step3ToCheck3</bpmn:incoming>
+      <bpmn:outgoing>IntegratedH31Check3ToFinish</bpmn:outgoing>
+      <bpmn:outgoing>IntegratedH31Check3ToHold3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="IntegratedH31Hold3" name="Manter a quarentena">
+      <bpmn:incoming>IntegratedH31Check3ToHold3</bpmn:incoming>
+      <bpmn:outgoing>IntegratedH31Hold3ToStop3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="IntegratedH31Stop3" name="Suspenso">
+      <bpmn:incoming>IntegratedH31Hold3ToStop3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="IntegratedH31Finish" name="Encerrar sem autorizar efeitos">
+      <bpmn:incoming>IntegratedH31Check3ToFinish</bpmn:incoming>
+      <bpmn:outgoing>IntegratedH31FinishToEnd</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="IntegratedH31End" name="Sem efeito real">
+      <bpmn:incoming>IntegratedH31FinishToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="IntegratedH31StartToStep1" sourceRef="IntegratedH31Start" targetRef="IntegratedH31Step1" />
+    <bpmn:sequenceFlow id="IntegratedH31Step1ToCheck1" sourceRef="IntegratedH31Step1" targetRef="IntegratedH31Check1" />
+    <bpmn:sequenceFlow id="IntegratedH31Check1ToStep2" sourceRef="IntegratedH31Check1" targetRef="IntegratedH31Step2" name="Sim" />
+    <bpmn:sequenceFlow id="IntegratedH31Step2ToCheck2" sourceRef="IntegratedH31Step2" targetRef="IntegratedH31Check2" />
+    <bpmn:sequenceFlow id="IntegratedH31Check2ToStep3" sourceRef="IntegratedH31Check2" targetRef="IntegratedH31Step3" name="Sim" />
+    <bpmn:sequenceFlow id="IntegratedH31Step3ToCheck3" sourceRef="IntegratedH31Step3" targetRef="IntegratedH31Check3" />
+    <bpmn:sequenceFlow id="IntegratedH31Check3ToFinish" sourceRef="IntegratedH31Check3" targetRef="IntegratedH31Finish" name="Sim" />
+    <bpmn:sequenceFlow id="IntegratedH31FinishToEnd" sourceRef="IntegratedH31Finish" targetRef="IntegratedH31End" />
+    <bpmn:sequenceFlow id="IntegratedH31Check1ToHold1" sourceRef="IntegratedH31Check1" targetRef="IntegratedH31Hold1" name="Não" />
+    <bpmn:sequenceFlow id="IntegratedH31Hold1ToStop1" sourceRef="IntegratedH31Hold1" targetRef="IntegratedH31Stop1" />
+    <bpmn:sequenceFlow id="IntegratedH31Check2ToHold2" sourceRef="IntegratedH31Check2" targetRef="IntegratedH31Hold2" name="Não" />
+    <bpmn:sequenceFlow id="IntegratedH31Hold2ToStop2" sourceRef="IntegratedH31Hold2" targetRef="IntegratedH31Stop2" />
+    <bpmn:sequenceFlow id="IntegratedH31Check3ToHold3" sourceRef="IntegratedH31Check3" targetRef="IntegratedH31Hold3" name="Não" />
+    <bpmn:sequenceFlow id="IntegratedH31Hold3ToStop3" sourceRef="IntegratedH31Hold3" targetRef="IntegratedH31Stop3" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram">
     <bpmndi:BPMNPlane id="Plane" bpmnElement="Map">
@@ -2445,6 +2521,152 @@
       <bpmndi:BPMNEdge id="PairH31Hold3ToStop3_di" bpmnElement="PairH31Hold3ToStop3">
         <di:waypoint x="842" y="4804" />
         <di:waypoint x="842" y="4844" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="IntegratedH31Pool_di" bpmnElement="IntegratedH31Pool" isHorizontal="true">
+        <dc:Bounds x="0" y="4950" width="1200" height="420" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IntegratedH31Start_di" bpmnElement="IntegratedH31Start">
+        <dc:Bounds x="72.0" y="5066" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="37" y="5101" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IntegratedH31Step1_di" bpmnElement="IntegratedH31Step1">
+        <dc:Bounds x="129.0" y="5041" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IntegratedH31Check1_di" bpmnElement="IntegratedH31Check1">
+        <dc:Bounds x="321.0" y="5059" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="268" y="5010" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IntegratedH31Hold1_di" bpmnElement="IntegratedH31Hold1">
+        <dc:Bounds x="269.0" y="5176" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IntegratedH31Stop1_di" bpmnElement="IntegratedH31Stop1">
+        <dc:Bounds x="328.0" y="5294" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="293" y="5329" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IntegratedH31Step2_di" bpmnElement="IntegratedH31Step2">
+        <dc:Bounds x="394.0" y="5041" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IntegratedH31Check2_di" bpmnElement="IntegratedH31Check2">
+        <dc:Bounds x="571.0" y="5059" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="518" y="5010" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IntegratedH31Hold2_di" bpmnElement="IntegratedH31Hold2">
+        <dc:Bounds x="519.0" y="5176" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IntegratedH31Stop2_di" bpmnElement="IntegratedH31Stop2">
+        <dc:Bounds x="578.0" y="5294" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="543" y="5329" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IntegratedH31Step3_di" bpmnElement="IntegratedH31Step3">
+        <dc:Bounds x="644.0" y="5041" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IntegratedH31Check3_di" bpmnElement="IntegratedH31Check3">
+        <dc:Bounds x="821.0" y="5059" width="42" height="42" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="768" y="5010" width="148" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IntegratedH31Hold3_di" bpmnElement="IntegratedH31Hold3">
+        <dc:Bounds x="769.0" y="5176" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IntegratedH31Stop3_di" bpmnElement="IntegratedH31Stop3">
+        <dc:Bounds x="828.0" y="5294" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="793" y="5329" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IntegratedH31Finish_di" bpmnElement="IntegratedH31Finish">
+        <dc:Bounds x="926.0" y="5041" width="146" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="IntegratedH31End_di" bpmnElement="IntegratedH31End">
+        <dc:Bounds x="1124.0" y="5066" width="28" height="28" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1089" y="5101" width="98" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="IntegratedH31StartToStep1_di" bpmnElement="IntegratedH31StartToStep1">
+        <di:waypoint x="100.0" y="5080" />
+        <di:waypoint x="129.0" y="5080" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IntegratedH31Step1ToCheck1_di" bpmnElement="IntegratedH31Step1ToCheck1">
+        <di:waypoint x="275.0" y="5080" />
+        <di:waypoint x="321.0" y="5080" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IntegratedH31Check1ToStep2_di" bpmnElement="IntegratedH31Check1ToStep2">
+        <di:waypoint x="363.0" y="5080" />
+        <di:waypoint x="394.0" y="5080" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="363" y="5056" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IntegratedH31Step2ToCheck2_di" bpmnElement="IntegratedH31Step2ToCheck2">
+        <di:waypoint x="540.0" y="5080" />
+        <di:waypoint x="571.0" y="5080" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IntegratedH31Check2ToStep3_di" bpmnElement="IntegratedH31Check2ToStep3">
+        <di:waypoint x="613.0" y="5080" />
+        <di:waypoint x="644.0" y="5080" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="613" y="5056" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IntegratedH31Step3ToCheck3_di" bpmnElement="IntegratedH31Step3ToCheck3">
+        <di:waypoint x="790.0" y="5080" />
+        <di:waypoint x="821.0" y="5080" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IntegratedH31Check3ToFinish_di" bpmnElement="IntegratedH31Check3ToFinish">
+        <di:waypoint x="863.0" y="5080" />
+        <di:waypoint x="926.0" y="5080" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="863" y="5056" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IntegratedH31FinishToEnd_di" bpmnElement="IntegratedH31FinishToEnd">
+        <di:waypoint x="1072.0" y="5080" />
+        <di:waypoint x="1124.0" y="5080" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IntegratedH31Check1ToHold1_di" bpmnElement="IntegratedH31Check1ToHold1">
+        <di:waypoint x="342" y="5101" />
+        <di:waypoint x="342" y="5176" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="350" y="5124" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IntegratedH31Hold1ToStop1_di" bpmnElement="IntegratedH31Hold1ToStop1">
+        <di:waypoint x="342" y="5254" />
+        <di:waypoint x="342" y="5294" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IntegratedH31Check2ToHold2_di" bpmnElement="IntegratedH31Check2ToHold2">
+        <di:waypoint x="592" y="5101" />
+        <di:waypoint x="592" y="5176" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="5124" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IntegratedH31Hold2ToStop2_di" bpmnElement="IntegratedH31Hold2ToStop2">
+        <di:waypoint x="592" y="5254" />
+        <di:waypoint x="592" y="5294" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IntegratedH31Check3ToHold3_di" bpmnElement="IntegratedH31Check3ToHold3">
+        <di:waypoint x="842" y="5101" />
+        <di:waypoint x="842" y="5176" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="850" y="5124" width="34" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IntegratedH31Hold3ToStop3_di" bpmnElement="IntegratedH31Hold3ToStop3">
+        <di:waypoint x="842" y="5254" />
+        <di:waypoint x="842" y="5294" />
       </bpmndi:BPMNEdge>
       </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
